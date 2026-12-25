@@ -791,8 +791,10 @@ fn prepublication_scan_refuses_symlinked_directories() {
 
     let error =
         validate_delivery_sources(&at(&working), None, &settings, &HashSet::new()).unwrap_err();
-    assert!(matches!(error, ScanFailure::Refused(_)), "{error:?}");
-    assert!(error.to_string().contains("link or reparse point"));
+    assert!(matches!(
+        error,
+        ScanFailure::Refused(DeliverySourceFault::Link { .. })
+    ));
 }
 
 #[test]
@@ -1417,6 +1419,27 @@ fn a_copy_not_given_its_name_tells_what_making_the_name_answered() {
         name_not_given(why, link()).raw_os_error(),
         Some(libc::EINVAL)
     );
+}
+
+// The job says its destination refused a name, and which entry had it.
+#[test]
+fn a_refused_name_is_its_own_failure_cause() {
+    use crate::jobs::job_failure::JobFailureCode;
+
+    let refused = NameRefused {
+        dest: at("/complete/job"),
+        entry: UnmovedEntry {
+            name: "lantern:1.mkv".to_string(),
+            fault: EntryFault::NotMoved(EntryNotMoved::Step(
+                std::io::ErrorKind::InvalidFilename.into(),
+            )),
+        },
+    };
+    let failure = refused.failure();
+    assert_eq!(failure.code(), JobFailureCode::NameRefused);
+    assert_eq!(failure.code().as_str(), "name_refused");
+    assert_eq!(failure.to_string(), refused.to_string());
+    assert!(failure.to_string().contains("lantern:1.mkv"));
 }
 
 // A category changed while the job waits stages the job on the new folder's

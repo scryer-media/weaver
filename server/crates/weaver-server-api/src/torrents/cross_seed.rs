@@ -29,6 +29,7 @@ use super::{MagnetShare, refuse_detail_only, service, shown_of};
 use crate::auth::{graphql_error, invalid_input};
 use crate::jobs::types::ms_to_datetime;
 use crate::observability::state_error;
+use crate::refusal_code::RefusalCode;
 use crate::settings::types::TorrentCrossSeedMatchGql;
 
 /// What asked for a torrent to be made from another's files.
@@ -83,7 +84,10 @@ impl From<LinkKind> for CrossSeedLinkGql {
 }
 
 fn bad_cursor() -> async_graphql::Error {
-    graphql_error("CURSOR_INVALID", "the cursor is not one of this list's")
+    graphql_error(
+        RefusalCode::CursorInvalid,
+        "the cursor is not one of this list's",
+    )
 }
 
 // The parts of a cursor of the list `kind`, as written by `cursor`.
@@ -125,6 +129,13 @@ pub struct CrossSeedPageGql {
     made: tokio::sync::OnceCell<Made>,
 }
 
+// What a page of cross-seeds is read for.
+crate::selected_field::selected_fields! {
+    CrossSeedPageField of "CrossSeedPage" {
+        Items => "items",
+    }
+}
+
 impl CrossSeedPageGql {
     pub(super) fn of(
         ctx: &Context<'_>,
@@ -132,7 +143,7 @@ impl CrossSeedPageGql {
         first: Option<u32>,
         after: Option<&str>,
     ) -> Result<Self> {
-        let field = ctx.look_ahead().field("items");
+        let field = CrossSeedPageField::Items.within(&ctx.look_ahead());
         refuse_detail_only(&field, "crossSeeds")?;
         let after = after
             .map(|cursor| cursor_parts::<1>(cursor, MADE_CURSOR))
@@ -1028,9 +1039,13 @@ mod tests {
                 Some(9),
             ),
             (AddError::EndedFor(held), Reason::HeldByOtherHash, Some(9)),
-            (AddError::NoNetwork(String::new()), Reason::NoNetwork, None),
+            (AddError::NoNetwork(
+                    weaver_server_core::torrents::service::cause::NoNetworkCause::NeedsDht,
+                ), Reason::NoNetwork, None),
             (
-                AddError::Forbidden(String::new()),
+                AddError::Forbidden(
+                    weaver_server_core::torrents::service::cause::ForbiddenCause::OutsideSaveFolders,
+                ),
                 Reason::FolderNotAllowed,
                 None,
             ),

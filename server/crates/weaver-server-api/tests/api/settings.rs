@@ -6,6 +6,7 @@
 use serde_json::json;
 use weaver_server_api::settings::appearance::AppearanceStore;
 use weaver_server_api::settings::confirmations::DismissedConfirmations;
+use weaver_server_core::persistence::WriteLabel;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
@@ -1229,7 +1230,7 @@ async fn failed_combined_settings_save_leaves_disk_and_runtime_unchanged() {
     let before_disk = h.db.load_config().unwrap().torrent;
     let before_live = h.config.read().await.torrent.clone();
     let datastore = h.db.datastore();
-    SqlRuntime::run_in_transaction(&datastore, "test.reject_retention", |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
         Box::pin(async move {
             tx.execute(
                 "CREATE TRIGGER reject_retention BEFORE INSERT ON settings

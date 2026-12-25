@@ -16,6 +16,7 @@ use scryer_media_auth::otp::{OtpError, OtpSecret, Profile, RecoveryCode};
 use scryer_media_auth::{OsRandom, RandomSource};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
+use weaver_server_db::persistence::refusal_code::OneTimeCodesCode;
 
 use super::clock::{Clock, SystemClock, unix};
 use super::repository::AuthRepositoryQueries;
@@ -45,13 +46,13 @@ pub enum OneTimeCodeRefusal {
 
 impl OneTimeCodeRefusal {
     // The API code.
-    pub const fn code(self) -> &'static str {
+    pub const fn code(self) -> OneTimeCodesCode {
         match self {
-            Self::AlreadyOn => "ONE_TIME_CODES_ALREADY_ON",
-            Self::NotStarted => "ONE_TIME_CODES_NOT_STARTED",
-            Self::NotOn => "ONE_TIME_CODES_NOT_ON",
-            Self::CodeInvalid => "ONE_TIME_CODE_INVALID",
-            Self::LoginNotSet => "ONE_TIME_CODES_LOGIN_NOT_SET",
+            Self::AlreadyOn => OneTimeCodesCode::AlreadyOn,
+            Self::NotStarted => OneTimeCodesCode::NotStarted,
+            Self::NotOn => OneTimeCodesCode::NotOn,
+            Self::CodeInvalid => OneTimeCodesCode::CodeInvalid,
+            Self::LoginNotSet => OneTimeCodesCode::LoginNotSet,
         }
     }
 

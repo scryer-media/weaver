@@ -193,7 +193,11 @@ async fn a_magnet_link_past_its_length_bound_is_refused() {
     else {
         panic!("a link past the bound was not refused as invalid");
     };
-    assert!(message.contains(&MAX_MAGNET_LINK_BYTES.to_string()));
+    assert!(
+        message
+            .to_string()
+            .contains(&MAX_MAGNET_LINK_BYTES.to_string())
+    );
     let held: Vec<JobId> = rig
         .db
         .list_torrents()

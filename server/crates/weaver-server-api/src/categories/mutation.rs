@@ -11,6 +11,7 @@ use crate::observability::{
     refusal_error, spawn_blocking_db, state_error, watch_folder_error, with_timed_config_read,
     with_timed_config_write,
 };
+use crate::refusal_code::RefusalCode;
 use crate::smb_shares::{require_share, share_folder};
 use weaver_server_core::Database;
 use weaver_server_core::categories::{
@@ -26,7 +27,7 @@ pub(crate) struct CategoriesMutation;
 fn validate_category_name(name: &str, dest_dir: Option<&str>) -> Result<()> {
     if dest_dir.is_none_or(str::is_empty) {
         weaver_server_core::categories::validate_category_path_component(name)
-            .map_err(|error| graphql_error("INVALID_INPUT", error.to_string()))?;
+            .map_err(|error| graphql_error(RefusalCode::InvalidInput, error.to_string()))?;
     }
     Ok(())
 }
@@ -36,7 +37,7 @@ async fn check_dest_dir(dest_dir: Option<&str>, saved: Option<&str>) -> Result<(
     match dest_dir {
         Some(dir) => take_job_folder(dir, saved)
             .await
-            .map_err(|refused| graphql_error("INVALID_INPUT", refused.to_string())),
+            .map_err(|refused| graphql_error(RefusalCode::InvalidInput, refused.to_string())),
         None => Ok(()),
     }
 }
@@ -47,7 +48,7 @@ fn new_category(input: &CategoryInput) -> Result<CategoryConfig> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
         return Err(graphql_error(
-            "INVALID_INPUT",
+            RefusalCode::InvalidInput,
             "category name must not be empty",
         ));
     }
@@ -185,7 +186,7 @@ impl CategoriesMutation {
             Made::New(category) => category,
             Made::There(_) => {
                 return Err(graphql_error(
-                    "NAME_TAKEN",
+                    RefusalCode::NameTaken,
                     format!("category '{name}' already exists"),
                 ));
             }
@@ -213,7 +214,7 @@ impl CategoriesMutation {
         let name = input.name.trim().to_string();
         if name.is_empty() {
             return Err(graphql_error(
-                "INVALID_INPUT",
+                RefusalCode::InvalidInput,
                 "category name must not be empty",
             ));
         }
@@ -238,7 +239,7 @@ impl CategoriesMutation {
                     .iter()
                     .find(|category| category.id == id)
                     .ok_or_else(|| {
-                        graphql_error("NOT_FOUND", format!("category {id} not found"))
+                        graphql_error(RefusalCode::NotFound, format!("category {id} not found"))
                     })?;
 
                 if !current.name.eq_ignore_ascii_case(&name)
@@ -248,7 +249,7 @@ impl CategoriesMutation {
                         .any(|other| other.id != id && other.name.eq_ignore_ascii_case(&name))
                 {
                     return Err(graphql_error(
-                        "NAME_TAKEN",
+                        RefusalCode::NameTaken,
                         format!("category '{name}' already exists"),
                     ));
                 }
@@ -316,7 +317,7 @@ impl CategoriesMutation {
             .map_err(state_error)?;
         if removed.is_empty() {
             return Err(graphql_error(
-                "NOT_FOUND",
+                RefusalCode::NotFound,
                 format!("category {id} not found"),
             ));
         }

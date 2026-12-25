@@ -21,12 +21,13 @@ use weaver_server_core::{Database, SchedulerHandle};
 use super::types::ScriptKindGql;
 use crate::auth::{CallerIdentity, graphql_error};
 use crate::jobs::types::Job;
+use crate::refusal_code::RefusalCode;
 
 // The run the caller is, or why the caller is none.
 pub(crate) fn calling_run(ctx: &Context<'_>) -> Result<LiveScriptRun> {
     let Some(CallerIdentity::ScriptRun(run_id)) = ctx.data_opt::<CallerIdentity>() else {
         return Err(graphql_error(
-            "NOT_A_SCRIPT_RUN",
+            RefusalCode::NotAScriptRun,
             "scriptRun is for a running script that calls with its run token",
         ));
     };
@@ -36,14 +37,16 @@ pub(crate) fn calling_run(ctx: &Context<'_>) -> Result<LiveScriptRun> {
 }
 
 fn ended(error: RunActionError) -> async_graphql::Error {
-    graphql_error("SCRIPT_RUN_ENDED", error.to_string())
+    graphql_error(RefusalCode::ScriptRunEnded, error.to_string())
 }
 
 fn refusal(error: RunActionError) -> async_graphql::Error {
     match error {
         RunActionError::Ended => ended(error),
-        RunActionError::NotAllowed(message) => graphql_error("NOT_ALLOWED_FOR_TRIGGER", message),
-        RunActionError::Refused(message) => graphql_error("REFUSED", message),
+        RunActionError::NotAllowed(message) => {
+            graphql_error(RefusalCode::NotAllowedForTrigger, message)
+        }
+        RunActionError::Refused(message) => graphql_error(RefusalCode::Refused, message),
     }
 }
 
@@ -228,7 +231,7 @@ impl ScriptRunActionsGql {
         ];
         if directives.iter().all(Option::is_none) {
             return Err(graphql_error(
-                "REFUSED",
+                RefusalCode::Refused,
                 "setDuplicate needs a key, a score or a mode",
             ));
         }

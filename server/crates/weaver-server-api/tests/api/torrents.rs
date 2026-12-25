@@ -26,10 +26,12 @@ use weaver_server_api::networking::ResolvedBy as ResolvedByGql;
 use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::post_processing::model::PostProcessingSettings;
+use weaver_server_core::proxies::BodyError;
 use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
 use weaver_server_core::settings::{Leaf, SeedingPolicy, TorrentConfig};
+use weaver_server_core::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_core::torrents::net::LegKind;
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_core::torrents::sessions::{
@@ -54,7 +56,7 @@ impl Routes for Offline {
                 names: Some(ResolvedBy::Host),
                 down: Some(
                     weaver_server_core::torrents::sessions::RouteFailure::leg_down(
-                        "offline".into(),
+                        weaver_server_core::proxies::LegDown::said("offline"),
                     ),
                 ),
                 members: Vec::new(),
@@ -66,32 +68,40 @@ impl Routes for Offline {
         &self,
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
-        Some(weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into()))
+        Some(
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            ),
+        )
     }
 
     fn open<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 
@@ -987,7 +997,10 @@ async fn removing_a_private_torrent_short_of_its_goal_is_never_refused() {
     assert!(removed.errors.is_empty(), "{:?}", removed.errors);
     assert_eq!(removed.data.into_json().unwrap()["removeTorrent"], id);
     let history = rig.harness.db.get_job_history(id).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(
+        history.status,
+        weaver_server_core::jobs::model::HistoryStatus::Cancelled
+    );
     let gone = rig
         .execute(&format!("{{ torrent(id: {id}) {{ id }} }}"))
         .await;
@@ -2612,7 +2625,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
     use weaver_server_api::torrents::types::{TorrentPortMappingStateGql, TorrentRouteGql};
     use weaver_server_core::torrents::service::TorrentRoute;
     use weaver_server_core::torrents::sessions::{
-        PortMapped, PortmapProtocol, PortmapTransport, SessionView,
+        MappingRefused, PortMapped, PortmapProtocol, PortmapTransport, SessionView, Unmapped,
     };
 
     let key = RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct);
@@ -2633,7 +2646,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
                     local_port: 6881,
                     external_port: None,
                     external_ip: None,
-                    error: Some("ConflictInMappingEntry".into()),
+                    error: Some(Unmapped::Refused(MappingRefused::Upnp(718))),
                 },
                 PortMapped {
                     transport: PortmapTransport::NatPmp,
@@ -2678,10 +2691,7 @@ fn an_open_route_shows_where_it_listens_and_its_mappings() {
         ]
     );
     assert_eq!(route.mappings[0].external_port, None);
-    assert_eq!(
-        route.mappings[0].error.as_deref(),
-        Some("ConflictInMappingEntry")
-    );
+    assert_eq!(route.mappings[0].error.as_deref(), Some("UPnP error 718"));
     assert_eq!(route.mappings[1].external_port, Some(40_001));
     assert_eq!(
         route.mappings[1].gateway_address.as_deref(),
@@ -2786,7 +2796,9 @@ fn a_down_route_overrides_its_previous_session_state() {
                 scopes: vec![],
                 down: Some(RouteFailure {
                     reason,
-                    detail: Some("link lost".into()),
+                    detail: Some(weaver_server_core::torrents::sessions::RouteDetail::Down(
+                        weaver_server_core::proxies::LegDown::said("link lost"),
+                    )),
                 }),
                 session: Some(SessionView {
                     key,
@@ -2830,25 +2842,29 @@ impl Routes for Planned {
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("never opened".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("never opened").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("never fetched".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 

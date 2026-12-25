@@ -5,6 +5,7 @@ use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 use weaver_server_disk::store::Location;
 
@@ -392,10 +393,10 @@ fn a_snapshot_comes_back_from_the_database() {
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -1345,10 +1346,10 @@ fn checkpoint_database() -> (crate::Database, weaver_server_base::jobs::ids::Job
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -1448,7 +1449,7 @@ async fn age_and_force_share_one_write_behind_an_in_flight_checkpoint() {
         let writer = pending.clone();
         let (entered, waiting) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
-        db.try_queue_write("held_graph_checkpoint", move |db| {
+        db.try_queue_write(WriteLabel::Test, move |db| {
             entered.send(()).unwrap();
             released.recv().unwrap();
             let whole = first.whole;
@@ -1540,7 +1541,7 @@ async fn a_change_held_behind_a_queued_write_is_written_once_its_writes_return()
     // queued behind what it runs.
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    db.try_queue_write("held_database_writer", move |_| {
+    db.try_queue_write(WriteLabel::Test, move |_| {
         entered.send(()).unwrap();
         released.recv().unwrap();
         Ok(())
@@ -1832,7 +1833,7 @@ async fn steps_take_no_checkpoint_each_while_an_old_change_cannot_be_written() {
     // The database's writer is busy, so the change's write waits queued.
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    db.try_queue_write("held_database_writer", move |_| {
+    db.try_queue_write(WriteLabel::Test, move |_| {
         entered.send(()).unwrap();
         released.recv().unwrap();
         Ok(())

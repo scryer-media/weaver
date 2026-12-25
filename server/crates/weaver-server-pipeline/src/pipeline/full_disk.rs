@@ -681,7 +681,7 @@ impl Pipeline {
     // Say on the job's retiring row that it waits for disk space, or that
     // it no longer does.
     fn show_archive_wait(&self, job_id: JobId, waits: bool) {
-        let reason = waits.then(|| crate::jobs::handle::DISK_SPACE_WAIT_REASON.to_owned());
+        let reason = waits.then(|| crate::jobs::wait_reason::WaitCode::DiskSpace.into());
         self.shared_state
             .queue
             .write(|inner| match inner.job_mut(job_id) {
@@ -775,7 +775,7 @@ impl Pipeline {
                 Stage::Moving(dest, again) => self.resume_held_move(job_id, dest, again).await,
                 Stage::Claim(left_behind) => {
                     if let Err(error) = self.launch_move(job_id, None, left_behind).await {
-                        self.fail_job(job_id, error);
+                        self.fail_job(job_id, error.failure());
                     }
                 }
                 Stage::Restored => self.resume_restored_move(job_id).await,

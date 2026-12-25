@@ -3,6 +3,7 @@
 
 use async_graphql::{Context, Object, Result};
 use weaver_server_core::posting::PostingService;
+use weaver_server_core::posting::{PostingRefusalCode, store::PostingCode};
 
 use async_graphql::Upload;
 use weaver_server_core::MAX_TORRENT_FILE_BYTES;
@@ -16,6 +17,7 @@ use super::{
     required, torrent_error, torrent_request_of,
 };
 use crate::auth::{AdminGuard, ControlGuard, graphql_error};
+use crate::refusal_code::RefusalCode;
 
 #[derive(Default)]
 pub struct PostingMutation;
@@ -29,7 +31,7 @@ async fn changed(service: &PostingService, id: u64) -> Result<UploadJobGql> {
         .map(Into::into)
         .ok_or_else(|| {
             graphql_error(
-                weaver_server_core::jobs::model::POSTING_JOB_NOT_FOUND,
+                RefusalCode::Posting(PostingRefusalCode::Job(PostingCode::JobNotFound)),
                 format!("upload job {id} left before it was read"),
             )
         })
@@ -154,9 +156,12 @@ impl PostingMutation {
                 .map(|_| bytes)
         })
         .await
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
         .map_err(|error| {
-            graphql_error("INTERNAL", format!("the upload could not be read: {error}"))
+            graphql_error(
+                RefusalCode::Internal,
+                format!("the upload could not be read: {error}"),
+            )
         })?;
         Ok(creator
             .add_tracker_copy(id, bytes)

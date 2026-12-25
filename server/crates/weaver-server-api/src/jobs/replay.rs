@@ -377,11 +377,11 @@ async fn queue_event_records_from_pipeline_event(
                         global_state: None,
                     });
                 }
-                PipelineEvent::JobFailed { error, .. } => {
+                PipelineEvent::JobFailed { failure, .. } => {
                     let previous_state = previous_item.state;
                     previous_item.state = QueueItemState::Failed;
                     previous_item.delivery_stage = None;
-                    previous_item.error = Some(error.clone());
+                    previous_item.error = Some(failure.to_string());
                     queue_events.push(PersistedQueueEvent {
                         occurred_at_ms,
                         kind: QueueEventKind::ItemStateChanged,
@@ -631,6 +631,7 @@ mod tests {
             job_id: JobId(PURGED_JOB_ID),
             job_hash: None,
             name: "Purged Completion".to_string(),
+            failure_cause: None,
             error: None,
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
@@ -700,7 +701,8 @@ mod tests {
         let event = PipelineEvent::PhaseProgressUpdated { job_id: job.job_id };
 
         for deadline in [Some(1_900_000_000_000.0), Some(1_900_000_300_000.0), None] {
-            job.download_wait_reason = deadline.map(|_| "propagation_delay".to_owned());
+            job.download_wait_reason = deadline
+                .map(|_| weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
             job.download_retry_at_epoch_ms = deadline;
             state.publish_jobs(vec![job.clone()]);
             let records =
@@ -709,7 +711,10 @@ mod tests {
             assert_eq!(records.len(), 1, "{records:?}");
             assert_eq!(records[0].kind, QueueEventKind::ItemStateChanged);
             let item = records[0].item.as_ref().unwrap();
-            assert_eq!(item.download_wait_reason, job.download_wait_reason);
+            assert_eq!(
+                item.download_wait_reason.as_deref(),
+                deadline.map(|_| "propagation_delay")
+            );
             assert_eq!(item.download_retry_at_epoch_ms, deadline);
             assert!(
                 queue_event_records_from_pipeline_event(&event, &handle, &config, &mut caches,)
@@ -840,7 +845,7 @@ mod tests {
         let records = queue_event_records_from_pipeline_event(
             &PipelineEvent::JobFailed {
                 job_id: JobId(PURGED_JOB_ID),
-                error: "boom".to_string(),
+                failure: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
             },
             &handle,
             &config,

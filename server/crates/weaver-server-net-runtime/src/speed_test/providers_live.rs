@@ -52,7 +52,7 @@ async fn probe(leg: &HttpLeg, provider: &str, url: &reqwest::Url, expected: u64,
         Ok(routed) => routed,
         Err(error) => {
             row.elapsed = started.elapsed();
-            row.error = Some(error);
+            row.error = Some(error.to_string());
             return row;
         }
     };
@@ -142,7 +142,7 @@ async fn every_public_endpoint_answers() {
             format!("{} targets", found.download.len())
         }),
         elapsed: started.elapsed(),
-        error: found.as_ref().err().cloned(),
+        error: found.as_ref().err().map(ToString::to_string),
     });
     if let Ok(found) = &found {
         let url = &found.download[0];
@@ -177,7 +177,7 @@ async fn every_public_endpoint_answers() {
                 status: "-".into(),
                 length: "-".into(),
                 elapsed: started.elapsed(),
-                error: Some(error.clone()),
+                error: Some(error.to_string()),
             },
         };
         if let Ok(routed) = routed {
@@ -204,7 +204,7 @@ async fn every_public_endpoint_answers() {
                             parsed.as_ref().map_or(0, Vec::len)
                         ),
                         elapsed: started.elapsed(),
-                        error: parsed.as_ref().err().cloned(),
+                        error: parsed.as_ref().err().map(ToString::to_string),
                     });
                     parsed.unwrap_or_default()
                 }
@@ -215,7 +215,7 @@ async fn every_public_endpoint_answers() {
                         status,
                         length: "-".into(),
                         elapsed: started.elapsed(),
-                        error: Some(error),
+                        error: Some(error.to_string()),
                     });
                     Vec::new()
                 }
@@ -228,7 +228,7 @@ async fn every_public_endpoint_answers() {
                 status: "-".into(),
                 length: "-".into(),
                 elapsed: started.elapsed(),
-                error: Some(error),
+                error: Some(error.to_string()),
             });
             Vec::new()
         }
@@ -262,7 +262,7 @@ async fn every_public_endpoint_answers() {
                 status: "-".into(),
                 length: "-".into(),
                 elapsed: started.elapsed(),
-                error: Some(error),
+                error: Some(error.to_string()),
             },
         });
     }

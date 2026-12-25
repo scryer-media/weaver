@@ -33,7 +33,7 @@ use tracing::{debug, info, warn};
 
 use weaver_nzb::delivery_rename::{DeliveredFile, PlannedRename};
 
-use super::output::SourceUnread;
+use super::fault::SourceUnread;
 use crate::ingest::FileRename;
 use crate::jobs::working_dir::OUTPUT_DIR_MARKER;
 use crate::post_processing::model::PostProcessingSettings;

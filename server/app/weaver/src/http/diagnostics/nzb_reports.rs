@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 use weaver_server_core::support::{
-    ActiveReportGroup, ReportEnvironment, SupportReportError, build_job_support_report,
-    now_epoch_secs,
+    ActiveReportGroup, ReportEnvironment, SupportReportCode, SupportReportError,
+    build_job_support_report, now_epoch_secs,
 };
 use weaver_server_core::{Database, SchedulerHandle};
 
@@ -39,11 +39,20 @@ pub(super) const REPORT_LIMIT: usize = 25;
 pub(super) const REPORT_BUDGET: Duration = Duration::from_secs(30);
 
 // Why the file holds fewer reports than were chosen.
-const CUT_SHORT_TIME_BUDGET: &str = "time_budget_spent";
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CutShort {
+    TimeBudgetSpent,
+}
 
-// The reason a job's entry carries when its report could not be made in the
-// time left.
-const ENTRY_TIME_BUDGET: &str = "time_budget_spent";
+// Why a job's entry has no report.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(untagged)]
+enum EntryReason {
+    Report(SupportReportCode),
+    // It could not be made in the time left.
+    OutOfTime(CutShort),
+}
 
 #[derive(Debug, Serialize)]
 struct NzbReports {
@@ -54,7 +63,7 @@ struct NzbReports {
     written: usize,
     failed: usize,
     // Set when the time budget ran out before every chosen job had an entry.
-    cut_short: Option<&'static str>,
+    cut_short: Option<CutShort>,
     jobs: Vec<JobEntry>,
 }
 
@@ -74,7 +83,7 @@ struct JobEntry {
 
 #[derive(Debug, Serialize)]
 struct EntryError {
-    reason: &'static str,
+    reason: EntryReason,
     message: &'static str,
 }
 
@@ -91,7 +100,7 @@ fn entry_error(error: &SupportReportError) -> EntryError {
         SupportReportError::Task(_) => "the report task stopped before it finished",
     };
     EntryError {
-        reason: error.code(),
+        reason: EntryReason::Report(error.code()),
         message,
     }
 }
@@ -122,7 +131,7 @@ pub(super) async fn collect_nzb_reports_within(
 
     for (group, info) in chosen.jobs {
         if tokio::time::Instant::now() >= deadline {
-            reports.cut_short = Some(CUT_SHORT_TIME_BUDGET);
+            reports.cut_short = Some(CutShort::TimeBudgetSpent);
             break;
         }
         let job_id = info.job_id.0;
@@ -152,10 +161,10 @@ pub(super) async fn collect_nzb_reports_within(
             }
             Err(_) => {
                 entry.error = Some(EntryError {
-                    reason: ENTRY_TIME_BUDGET,
+                    reason: EntryReason::OutOfTime(CutShort::TimeBudgetSpent),
                     message: "the time budget ran out while this report was being made",
                 });
-                reports.cut_short = Some(CUT_SHORT_TIME_BUDGET);
+                reports.cut_short = Some(CutShort::TimeBudgetSpent);
             }
         }
         if entry.error.is_some() {

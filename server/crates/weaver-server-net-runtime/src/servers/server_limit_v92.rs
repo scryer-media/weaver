@@ -17,8 +17,8 @@
 use std::cmp::Reverse;
 
 use crate::servers::persistence::delete_server_rows;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::SqlConn;
+use weaver_server_db::persistence::{ServerStoreFault, StateError};
 
 pub const HOOK_ID: &str = "trim_servers_to_limit_v92";
 pub const SCHEMA_VERSION: i64 = 92;
@@ -44,8 +44,7 @@ pub async fn trim_servers_to_limit(conn: &mut SqlConn<'_>) -> Result<(), StateEr
         .iter()
         .map(|row| {
             Ok(Stored {
-                id: u32::try_from(row.i64("id")?)
-                    .map_err(|error| StateError::Database(error.to_string()))?,
+                id: u32::try_from(row.i64("id")?).map_err(ServerStoreFault::StoredId)?,
                 host: row.text("host")?,
                 port: row.i64("port")?,
                 priority: row.i64("priority")?,

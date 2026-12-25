@@ -55,6 +55,7 @@ fn downloading(id: u64) -> JobInfo {
         category: None,
         metadata: Default::default(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -136,10 +137,17 @@ fn queue_job_holding_no_lane_while_work_is_owed_reads_queued() {
 fn queue_job_waiting_for_lanes_keeps_the_dispatcher_wait_reason() {
     let mut row = active_row(1);
     row.report.download_active = false;
-    row.report.job.download_wait_reason = Some("checkpoint".into());
+    row.report.job.download_wait_reason =
+        Some(crate::jobs::wait_reason::WaitCode::Checkpoint.into());
     let job = row.info(&Globals::default());
     assert_eq!(job.download_state, DownloadState::Queued);
-    assert_eq!(job.download_wait_reason.as_deref(), Some("checkpoint"));
+    assert_eq!(
+        job.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("checkpoint")
+    );
 }
 
 #[test]

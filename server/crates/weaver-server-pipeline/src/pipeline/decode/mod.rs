@@ -16,7 +16,7 @@ pub(super) mod units {
 }
 mod worker;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
-pub(in crate::pipeline) use worker::SegmentWriteError;
+pub(in crate::pipeline) use worker::{SegmentWriteError, SpoolStep};
 
 // In-flight decode task count per job, with their sum kept beside them so the
 // stage gauge reads one number instead of walking every job on each decode.
@@ -101,7 +101,6 @@ impl ActiveDecodes {
 
 use layout::{
     AuthoritativeLayoutError, ExpectedSegmentLayout, YencLayoutMismatch, declared_part_end,
-    expected_segment_layout, format_authoritative_layout_error, format_withdrawn_placement,
-    format_yenc_layout_conflict, format_yenc_layout_mismatch, placement_within_nzb_envelope,
-    validate_yenc_layout,
+    expected_segment_layout, format_withdrawn_placement, format_yenc_layout_conflict,
+    format_yenc_layout_mismatch, placement_within_nzb_envelope, validate_yenc_layout,
 };

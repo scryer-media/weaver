@@ -23,6 +23,7 @@ pub mod rules;
 pub mod scalars;
 pub mod schema;
 pub mod script_runtimes;
+mod selected_field;
 pub mod servers;
 pub mod settings;
 pub mod smb_discovery;
@@ -33,6 +34,7 @@ pub mod tags;
 pub mod torrents;
 pub mod vpn_providers;
 pub mod webhooks;
+mod wire_word;
 
 // Allocation counter for the tests that assert a page push allocates by its
 // page, not by the queue. Test builds only; it counts per thread, so tests

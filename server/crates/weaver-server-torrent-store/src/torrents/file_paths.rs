@@ -26,12 +26,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path};
 use std::sync::Arc;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine, max_rows_for_tx,
 };
+use weaver_server_db::persistence::{StateError, TorrentColumn};
 use weaver_server_disk::store::Location;
 
 use super::file_index::{
@@ -114,6 +115,22 @@ pub struct NamedFile {
     pub placed: bool,
 }
 
+// Why a stored torrent's files do not read.
+#[derive(Debug, thiserror::Error)]
+pub enum FilesUnread {
+    #[error("it has no metainfo")]
+    NoMetainfo,
+    #[error("it has no folder")]
+    NoFolder,
+    #[error("{0}")]
+    Unopened(#[from] super::sealed::Unopened),
+    #[error("{0}")]
+    Metainfo(#[from] metainfo::MetainfoFault),
+    // A name of one is no path under its folder.
+    #[error("{0}")]
+    Names(#[from] std::io::Error),
+}
+
 // Where each of a torrent's files is, by its index in the metainfo's
 // listing: `base` as the filesystem spells it, then the file's name now.
 // Padding has none. Or why the metainfo or a name does not read. Reads the
@@ -122,11 +139,10 @@ pub fn file_paths(
     metainfo: &[u8],
     renamed: &Renamed,
     base: &Location,
-) -> Result<Vec<(u32, Location)>, String> {
+) -> Result<Vec<(u32, Location)>, FilesUnread> {
     let parsed = metainfo::parse(metainfo)?;
     let base = resolved(base);
-    let files =
-        Files::new(&parsed.layout, renamed, base.clone()).map_err(|error| error.to_string())?;
+    let files = Files::new(&parsed.layout, renamed, base.clone())?;
     Ok((0u32..)
         .zip(files.names().iter())
         .filter_map(|(file, name)| Some((file, base.join(name.as_ref()?))))
@@ -176,7 +192,7 @@ impl PathOf {
 pub struct PathRows(Vec<(PathOf, PathHash)>);
 
 impl PathRows {
-    pub fn of(metainfo: &[u8], renamed: &Renamed, base: &Location) -> Result<Self, String> {
+    pub fn of(metainfo: &[u8], renamed: &Renamed, base: &Location) -> Result<Self, FilesUnread> {
         Ok(Self(
             file_paths(metainfo, renamed, base)?
                 .into_iter()
@@ -339,7 +355,7 @@ pub async fn leaving_tx(
             )
             .await?;
         if let Some(row) = hit {
-            return Ok(Some(JobId(count(&row, "job_id")?)));
+            return Ok(Some(JobId(count(&row, TorrentColumn::JobId)?)));
         }
     }
     Ok(None)
@@ -473,7 +489,7 @@ pub(super) async fn stored_layouts(
     let mut layouts = HashMap::with_capacity(rows.len());
     for row in &rows {
         layouts.insert(
-            JobId(count(row, "job_id")?),
+            JobId(count(row, TorrentColumn::JobId)?),
             StoredLayout {
                 storage_dir: row.opt_text("storage_dir")?,
                 files_dir: row.opt_text("files_dir")?,
@@ -676,7 +692,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
             let mut ids = Vec::with_capacity(page.len());
             let mut bytes = 0u64;
             for row in &page {
-                bytes = bytes.saturating_add(count(row, "bytes")?);
+                bytes = bytes.saturating_add(count(row, TorrentColumn::Bytes)?);
                 if !ids.is_empty() && bytes > BACKFILL_BYTES {
                     break;
                 }
@@ -705,7 +721,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
         let datastore = self.borrow().datastore();
         let now = epoch_seconds();
         pass.indexed += self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "index_stored_torrent_paths", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::IndexStoredTorrentPaths, |tx| {
                 let rows = Arc::clone(&rows);
                 Box::pin(async move {
                     let ids: Vec<i64> = rows.iter().map(|(id, _)| *id).collect();

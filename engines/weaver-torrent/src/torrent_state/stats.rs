@@ -5,9 +5,10 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use super::utils::BinarySize;
 use super::{TorrentStateLive, live::stats::snapshot::StatsSnapshot};
@@ -215,6 +216,51 @@ impl std::fmt::Display for TorrentStatsState {
     }
 }
 
+/// What stopped a torrent in its session.
+#[derive(Clone)]
+pub enum TorrentFault {
+    /// The error it stopped on.
+    Stopped(Arc<anyhow::Error>),
+    /// It was read between two states: a bug.
+    NoState,
+}
+
+impl std::fmt::Display for TorrentFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped(error) => write!(f, "{error:?}"),
+            Self::NoState => f.write_str("bug: torrent in broken \"None\" state"),
+        }
+    }
+}
+
+// Its words, as they are shown.
+impl std::fmt::Debug for TorrentFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+// By what it says: a torrent that stops again on the same error has the same
+// fault.
+impl PartialEq for TorrentFault {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Stopped(one), Self::Stopped(two)) => {
+                Arc::ptr_eq(one, two) || format!("{one:#}") == format!("{two:#}")
+            }
+            (Self::NoState, Self::NoState) => true,
+            (Self::Stopped(_), Self::NoState) | (Self::NoState, Self::Stopped(_)) => false,
+        }
+    }
+}
+
+impl Serialize for TorrentFault {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 #[derive(Serialize, Debug)]
 pub struct TorrentStats {
     // Flattens into `{ "state": "initializing", "paused": <bool> }` etc., so
@@ -223,7 +269,7 @@ pub struct TorrentStats {
     #[serde(flatten)]
     pub state: TorrentStatsState,
     pub file_progress: Vec<u64>,
-    pub error: Option<String>,
+    pub error: Option<TorrentFault>,
     pub progress_bytes: u64,
     pub uploaded_bytes: u64,
     pub total_bytes: u64,
@@ -308,6 +354,34 @@ mod tests {
             finished: false,
             live: None,
         }
+    }
+
+    // A fault serializes as the words it shows, and equals another that says
+    // the same.
+    #[test]
+    fn a_fault_is_its_words() {
+        let stopped = |why: &'static str| {
+            TorrentFault::Stopped(Arc::new(
+                anyhow::Error::msg(why).context("the check failed"),
+            ))
+        };
+        assert_eq!(stopped("disk gone"), stopped("disk gone"));
+        assert_ne!(stopped("disk gone"), stopped("disk full"));
+        assert_ne!(stopped("disk gone"), TorrentFault::NoState);
+        let shown = stopped("disk gone").to_string();
+        assert!(shown.starts_with("the check failed\n\nCaused by:\n    disk gone"));
+        let stats = TorrentStats {
+            error: Some(TorrentFault::NoState),
+            ..sample(TorrentStatsState::Error)
+        };
+        assert_eq!(
+            serde_json::to_value(&stats).unwrap()["error"],
+            "bug: torrent in broken \"None\" state"
+        );
+        assert_eq!(
+            stats.to_string(),
+            "error: bug: torrent in broken \"None\" state"
+        );
     }
 
     #[test]

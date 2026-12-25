@@ -56,12 +56,68 @@ pub struct Change {
     pub bytes: Option<Arc<[u8]>>,
 }
 
+// Why a state's facts and their parts do not encode, or do not go back
+// together. The codec's own error is shared, so the fault copies; two are the
+// same when they say the same.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum PartsFault {
+    // The codec refused to encode the owner's own bytes.
+    #[error("{0}")]
+    Encode(Arc<rmp_serde::encode::Error>),
+    // Bytes the codec does not read as what they are said to be.
+    #[error("{0}")]
+    Decode(Arc<rmp_serde::decode::Error>),
+    // A part's value would not encode.
+    #[error("a sealed part does not encode")]
+    PartNotEncoded,
+    #[error("more sealed parts than a key numbers")]
+    TooManyParts,
+    // A part left over once every sealed value took its own.
+    #[error("a part the facts do not name")]
+    Unnamed,
+    #[error("a part recorded twice")]
+    Twice,
+    // A sealed value with no part, or with more than its one.
+    #[error("a sealed part is not one part")]
+    NotOnePart,
+}
+
+impl PartsFault {
+    fn encode(error: rmp_serde::encode::Error) -> Self {
+        Self::Encode(Arc::new(error))
+    }
+
+    fn decode(error: rmp_serde::decode::Error) -> Self {
+        Self::Decode(Arc::new(error))
+    }
+}
+
+impl PartialEq for PartsFault {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Encode(ours), Self::Encode(theirs)) => ours.to_string() == theirs.to_string(),
+            (Self::Decode(ours), Self::Decode(theirs)) => ours.to_string() == theirs.to_string(),
+            (Self::Encode(_) | Self::Decode(_), _) => false,
+            (
+                Self::PartNotEncoded
+                | Self::TooManyParts
+                | Self::Unnamed
+                | Self::Twice
+                | Self::NotOnePart,
+                _,
+            ) => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
+impl Eq for PartsFault {}
+
 fn key(shelf: u32, chunk: u32) -> u64 {
     (u64::from(shelf) << 32) | u64::from(chunk)
 }
 
 // A state's bytes and the parts they name.
-pub fn encode_parts<T: Durable>(state: &T) -> Result<(Vec<u8>, Vec<Part>), String> {
+pub fn encode_parts<T: Durable>(state: &T) -> Result<(Vec<u8>, Vec<Part>), PartsFault> {
     let taken = encode_since(state, None)?;
     Ok((taken.bytes, taken.parts))
 }
@@ -76,14 +132,14 @@ pub struct Taken {
     pub at: Vec<u64>,
 }
 
-pub fn encode_since<T: Durable>(state: &T, since: Option<&[u64]>) -> Result<Taken, String> {
+pub fn encode_since<T: Durable>(state: &T, since: Option<&[u64]>) -> Result<Taken, PartsFault> {
     let mut take = Take {
         since,
         ..Take::default()
     };
     state.parts(&mut take)?;
     Ok(Taken {
-        bytes: rmp_serde::to_vec(state).map_err(|error| error.to_string())?,
+        bytes: rmp_serde::to_vec(state).map_err(PartsFault::encode)?,
         parts: take.parts,
         changes: take.changes,
         at: take.at,
@@ -92,14 +148,14 @@ pub fn encode_since<T: Durable>(state: &T, since: Option<&[u64]>) -> Result<Take
 
 // A state back from its bytes and every part they name: a part they do not
 // name is a blob that is not the one its bytes were taken with.
-pub fn decode_parts<T: Durable>(bytes: &[u8], parts: &[Part]) -> Result<T, String> {
-    let mut state: T = rmp_serde::from_slice(bytes).map_err(|error| error.to_string())?;
+pub fn decode_parts<T: Durable>(bytes: &[u8], parts: &[Part]) -> Result<T, PartsFault> {
+    let mut state: T = rmp_serde::from_slice(bytes).map_err(PartsFault::decode)?;
     let mut give = Give::new(parts)?;
     state.restore_parts(&mut give)?;
     if give.parts.is_empty() {
         Ok(state)
     } else {
-        Err("a part the facts do not name".to_owned())
+        Err(PartsFault::Unnamed)
     }
 }
 
@@ -116,7 +172,7 @@ pub struct Take<'a> {
 }
 
 impl Take<'_> {
-    pub fn sealed<T: Serialize>(&mut self, sealed: &Sealed<T>) -> Result<(), String> {
+    pub fn sealed<T: Serialize>(&mut self, sealed: &Sealed<T>) -> Result<(), PartsFault> {
         let shelf = self.shelve()?;
         self.at.push(sealed.at);
         match self.since(shelf) {
@@ -126,7 +182,7 @@ impl Take<'_> {
         }
     }
 
-    pub fn shelf<T: Serialize>(&mut self, shelf: &Shelf<T>) -> Result<(), String> {
+    pub fn shelf<T: Serialize>(&mut self, shelf: &Shelf<T>) -> Result<(), PartsFault> {
         let number = self.shelve()?;
         self.at.push(shelf.marks.at());
         match self.since(number) {
@@ -152,13 +208,11 @@ impl Take<'_> {
         shelf: u32,
         chunk: u32,
         sealed: Option<&Sealed<T>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), PartsFault> {
         let bytes = match sealed {
             None => None,
             Some(sealed) => Some(Arc::clone(
-                sealed
-                    .sealed_bytes()
-                    .ok_or_else(|| "a sealed part does not encode".to_owned())?,
+                sealed.sealed_bytes().ok_or(PartsFault::PartNotEncoded)?,
             )),
         };
         self.changes.push(Change {
@@ -168,16 +222,19 @@ impl Take<'_> {
         Ok(())
     }
 
-    fn shelve(&mut self) -> Result<u32, String> {
+    fn shelve(&mut self) -> Result<u32, PartsFault> {
         let shelf = self.next;
-        self.next = shelf
-            .checked_add(1)
-            .ok_or_else(|| "more sealed parts than a key numbers".to_owned())?;
+        self.next = shelf.checked_add(1).ok_or(PartsFault::TooManyParts)?;
         Ok(shelf)
     }
 
-    fn keep(&mut self, shelf: u32, chunk: u32, bytes: Option<&Arc<[u8]>>) -> Result<(), String> {
-        let bytes = bytes.ok_or_else(|| "a sealed part does not encode".to_owned())?;
+    fn keep(
+        &mut self,
+        shelf: u32,
+        chunk: u32,
+        bytes: Option<&Arc<[u8]>>,
+    ) -> Result<(), PartsFault> {
+        let bytes = bytes.ok_or(PartsFault::PartNotEncoded)?;
         self.parts.push(Part {
             key: key(shelf, chunk),
             bytes: Arc::clone(bytes),
@@ -194,13 +251,13 @@ pub struct Give {
 }
 
 impl Give {
-    fn new(parts: &[Part]) -> Result<Self, String> {
+    fn new(parts: &[Part]) -> Result<Self, PartsFault> {
         let kept: BTreeMap<u64, Arc<[u8]>> = parts
             .iter()
             .map(|part| (part.key, Arc::clone(&part.bytes)))
             .collect();
         if kept.len() != parts.len() {
-            return Err("a part recorded twice".to_owned());
+            return Err(PartsFault::Twice);
         }
         Ok(Self {
             parts: kept,
@@ -208,7 +265,10 @@ impl Give {
         })
     }
 
-    pub fn sealed<T: DeserializeOwned>(&mut self, sealed: &mut Sealed<T>) -> Result<(), String> {
+    pub fn sealed<T: DeserializeOwned>(
+        &mut self,
+        sealed: &mut Sealed<T>,
+    ) -> Result<(), PartsFault> {
         let shelf = self.shelve();
         match self.chunks(shelf).as_slice() {
             [(0, bytes)] => {
@@ -217,11 +277,11 @@ impl Give {
                 sealed.at = at;
                 Ok(())
             }
-            _ => Err("a sealed part is not one part".to_owned()),
+            _ => Err(PartsFault::NotOnePart),
         }
     }
 
-    pub fn shelf<T: DeserializeOwned>(&mut self, shelf: &mut Shelf<T>) -> Result<(), String> {
+    pub fn shelf<T: DeserializeOwned>(&mut self, shelf: &mut Shelf<T>) -> Result<(), PartsFault> {
         let number = self.shelve();
         for (chunk, bytes) in self.chunks(number) {
             shelf.chunks.insert(chunk, decode(bytes)?);
@@ -250,8 +310,8 @@ impl Give {
     }
 }
 
-fn decode<T: DeserializeOwned>(bytes: Arc<[u8]>) -> Result<Sealed<T>, String> {
-    let value = rmp_serde::from_slice(&bytes).map_err(|error| error.to_string())?;
+fn decode<T: DeserializeOwned>(bytes: Arc<[u8]>) -> Result<Sealed<T>, PartsFault> {
+    let value = rmp_serde::from_slice(&bytes).map_err(PartsFault::decode)?;
     Ok(Sealed {
         value: Arc::new(value),
         bytes: filled(Some(bytes)),
@@ -533,7 +593,9 @@ mod tests {
 
     use serde::{Deserialize, Serialize};
 
-    use super::{Change, Give, Sealed, Shelf, Take, decode_parts, encode_parts, encode_since};
+    use super::{
+        Change, Give, PartsFault, Sealed, Shelf, Take, decode_parts, encode_parts, encode_since,
+    };
     use crate::facts::Durable;
 
     // Counts its own encodings, so a test can see when a value is encoded.
@@ -569,12 +631,12 @@ mod tests {
     impl Durable for Owner {
         const VERSION: u16 = 1;
 
-        fn parts(&self, take: &mut Take) -> Result<(), String> {
+        fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
             take.sealed(&self.settled)?;
             take.shelf(&self.grown)
         }
 
-        fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+        fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
             give.sealed(&mut self.settled)?;
             give.shelf(&mut self.grown)
         }
@@ -589,11 +651,11 @@ mod tests {
     impl Durable for Nested {
         const VERSION: u16 = 1;
 
-        fn parts(&self, take: &mut Take) -> Result<(), String> {
+        fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
             take.sealed(&self.outer)
         }
 
-        fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+        fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
             give.sealed(&mut self.outer)
         }
     }
@@ -808,15 +870,24 @@ mod tests {
         };
         let (bytes, mut parts) = encode_parts(&owner).unwrap();
         parts.push(parts[0].clone());
-        assert!(decode_parts::<Owner>(&bytes, &parts).is_err(), "twice");
+        assert_eq!(
+            decode_parts::<Owner>(&bytes, &parts).err(),
+            Some(PartsFault::Twice)
+        );
         parts.pop();
         let mut extra = parts[0].clone();
         extra.key = u64::MAX;
         parts.push(extra);
-        assert!(decode_parts::<Owner>(&bytes, &parts).is_err(), "unnamed");
+        assert_eq!(
+            decode_parts::<Owner>(&bytes, &parts).err(),
+            Some(PartsFault::Unnamed)
+        );
         parts.pop();
         parts.clear();
-        assert!(decode_parts::<Owner>(&bytes, &parts).is_err(), "missing");
+        assert_eq!(
+            decode_parts::<Owner>(&bytes, &parts).err(),
+            Some(PartsFault::NotOnePart)
+        );
     }
 
     #[test]

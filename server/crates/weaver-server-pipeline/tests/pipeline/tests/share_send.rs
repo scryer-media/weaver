@@ -13,10 +13,9 @@ use weaver_server_composition::jobs::share_send::{
 use weaver_server_composition::shares::{ShareError, VerifyFailure};
 use weaver_server_composition::{JobId, JobInfo, JobStatus};
 use weaver_server_pipeline::Pipeline;
-use weaver_server_pipeline::history::HistoryFailureKind;
-use weaver_server_pipeline::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_pipeline::history::queries::{HistoryQueries, SentFiles};
 use weaver_server_pipeline::jobs::handle::CancellationOrigin;
+use weaver_server_pipeline::jobs::job_failure::JobFailureCode;
 use weaver_server_pipeline::pipeline::tests::{
     cancel_one_job,
     delivery_fixture::{finish_delivery, install_delivery_job},
@@ -496,7 +495,7 @@ async fn a_refused_sign_in_fails_the_job_as_a_failed_move() {
         panic!("{:?}", done.status);
     };
     assert_eq!(
-        error,
+        error.to_string(),
         "could not send the files to the share: the server refused the user name or password"
     );
     let failure = Some(ShareSendFailure {
@@ -507,9 +506,8 @@ async fn a_refused_sign_in_fails_the_job_as_a_failed_move() {
     let db = database(&pipeline);
     let row = db.get_job_history(id.0).unwrap().unwrap();
     assert_eq!(row.failure, failure);
-    assert_eq!(row.error_message.as_ref(), Some(error));
-    let kept = db.nzbget_history_states(&[id.0]).unwrap();
-    assert_eq!(kept[&id.0].failure_kind, Some(HistoryFailureKind::Move));
+    assert_eq!(row.error_message, Some(error.to_string()));
+    assert_eq!(row.failure_code(), Some(JobFailureCode::ShareSendFailed));
     assert!(local.join("payload.bin").exists());
 }
 
@@ -594,7 +592,7 @@ async fn a_file_that_differs_twice_fails_the_job_and_keeps_the_local_copy() {
     let JobStatus::Failed { error } = &done.status else {
         panic!("{:?}", done.status);
     };
-    assert!(error.contains("payload.bin"), "{error}");
+    assert!(error.to_string().contains("payload.bin"), "{error}");
     assert_eq!(
         done.failure,
         Some(ShareSendFailure {
@@ -631,7 +629,7 @@ async fn a_name_the_share_cannot_hold_fails_the_job_and_keeps_the_local_copy() {
     let JobStatus::Failed { error } = &done.status else {
         panic!("{:?}", done.status);
     };
-    assert!(error.contains("what?.txt"), "{error}");
+    assert!(error.to_string().contains("what?.txt"), "{error}");
     assert_eq!(
         done.failure,
         Some(ShareSendFailure {

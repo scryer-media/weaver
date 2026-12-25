@@ -136,7 +136,7 @@ pub fn move_spool_filled(pipeline: &mut Pipeline) {
             file_id,
             std::io::Error::from(std::io::ErrorKind::StorageFull),
         ),
-        "UU spool write failed",
+        crate::pipeline::decode::SpoolStep::UuWrite,
     );
 }
 

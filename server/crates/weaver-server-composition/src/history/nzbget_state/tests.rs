@@ -8,6 +8,7 @@ use crate::jobs::{FieldUpdate, JobUpdate};
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::SqlRuntime;
+use weaver_server_db::persistence::WriteLabel;
 
 fn database_with_history() -> Database {
     let db = Database::open_in_memory().unwrap();
@@ -18,7 +19,8 @@ fn database_with_history() -> Database {
         job_id: 41,
         job_hash: None,
         name: "history fixture".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 100,
         downloaded_bytes: 100,
@@ -49,7 +51,7 @@ fn database_with_history() -> Database {
 fn execute_sql(db: &Database, sql: &'static str) {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "nzbget_state_test_sql", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[]).await?;
                 Ok(())
@@ -184,7 +186,9 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     let stored = |db: &Database, id| db.get_job_history(id).unwrap().unwrap().metadata.to_vec();
 
     let refusal = |error: crate::StateError| match error {
-        crate::StateError::Refused(refusal) => (refusal.code, refusal.params["reason"].clone()),
+        crate::StateError::Refused(refusal) => {
+            (refusal.code.as_str(), refusal.params["reason"].clone())
+        }
         other => panic!("not a refusal: {other}"),
     };
     let grow = JobUpdate {
@@ -193,7 +197,10 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     };
     assert_eq!(
         refusal(db.update_job_history_fields(43, &grow).unwrap_err()),
-        ("INVALID_INPUT", AttributeLimit::Count.reason().into())
+        (
+            "INVALID_INPUT",
+            AttributeLimit::Count.reason().as_str().into()
+        )
     );
     assert_eq!(stored(&db, 43), oversized);
 
@@ -215,7 +222,10 @@ fn history_edits_are_refused_only_when_they_grow_past_a_bound() {
     };
     assert_eq!(
         refusal(db.update_job_history_fields(41, &long_key).unwrap_err()),
-        ("INVALID_INPUT", AttributeLimit::KeyBytes.reason().into())
+        (
+            "INVALID_INPUT",
+            AttributeLimit::KeyBytes.reason().as_str().into()
+        )
     );
     // Weaver's own keys are not counted: a rename always goes through.
     db.update_job_history_fields(
@@ -281,7 +291,7 @@ fn an_rss_jobs_history_edit_does_not_count_the_appended_pairs() {
     match edit(44, vec![("one-more".into(), Some("v".into()))]).unwrap_err() {
         crate::StateError::Refused(refusal) => assert_eq!(
             refusal.params["reason"],
-            serde_json::Value::from(AttributeLimit::Count.reason())
+            serde_json::Value::from(AttributeLimit::Count.reason().as_str())
         ),
         other => panic!("not a refusal: {other}"),
     }

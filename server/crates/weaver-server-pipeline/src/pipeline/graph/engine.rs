@@ -32,6 +32,7 @@ use tokio::sync::mpsc;
 use weaver_graph::slots::{Admissions, Asked, AskerId, Slots, Ticket};
 use weaver_graph::{Emit, Extraction, Marks, NodeId, Why};
 use weaver_server_disk::operations::disk::writer::{Credit, Stand};
+use weaver_server_torrent_store::torrents::fault::Shared;
 
 pub use self::pool::DecodePool;
 use self::volumes::RunVolumes;
@@ -112,7 +113,7 @@ pub enum Heard {
     CheckpointBlocked {
         control: crate::persistence::checkpoint_write::CheckpointControl,
         revision: u64,
-        error: String,
+        fault: CheckpointFault,
     },
     // The job's steps since its last checkpoint are old enough that the
     // write they join is due: the job's actor takes the checkpoint.
@@ -134,6 +135,17 @@ pub enum Heard {
     // but its runs, asked to hear of it: the job's gate looks again. Sent
     // once per ask, on the root's mail.
     Blocked,
+}
+
+// Why the database did not take a checkpoint.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum CheckpointFault {
+    // Its writer could not write it, in its own words.
+    #[error("{0}")]
+    Write(String),
+    // Its writer did not take it.
+    #[error("{0}")]
+    Queue(Shared<crate::StateError>),
 }
 
 // Where every graph job's runs speak, and where the database says a

@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::ReadLabel;
+use crate::persistence::WriteLabel;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -483,7 +485,7 @@ impl SqlRouterStore {
             return Ok((Vec::new(), Vec::new()));
         }
         let (sources, signers) =
-            Sql::run_read_transaction(&self.db, "i2p_read_bootstrap", move |tx| {
+            Sql::run_read_transaction(&self.db, ReadLabel::I2pReadBootstrap, move |tx| {
                 Box::pin(async move {
                     if matches!(tx, SqlTx::Postgres(_)) {
                         tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
@@ -775,7 +777,7 @@ impl SqlRouterStore {
             ]);
         }
         let data = Arc::new((sources, signers, names, targets, file, accepted.clone()));
-        Sql::run_in_transaction(&self.db, "i2p_replace_bootstrap", move |tx| {
+        Sql::run_in_transaction(&self.db, WriteLabel::I2pReplaceBootstrap, move |tx| {
             let data = data.clone();
             Box::pin(async move {
                 // Serialize concurrent replacements even for a previously empty list.
@@ -960,7 +962,7 @@ impl SqlRouterStore {
             [Arg::Text(name.clone()), destination, hash],
             HashMap::from([(name, target)]),
         ));
-        Sql::run_in_transaction(&self.db, "i2p_set_name", move |tx| {
+        Sql::run_in_transaction(&self.db, WriteLabel::I2pSetName, move |tx| {
             let args = args.clone();
             Box::pin(
                 async move { write_names(tx, &args.0, &args.1, false, Writer::Operator).await },
@@ -975,7 +977,7 @@ impl SqlRouterStore {
     /// removed names are kept.
     pub async fn remove_name(&self, name: &str) -> I2pResult<ListChange> {
         let key = Arc::new(names::normalize(name).map_err(|_| refused())?);
-        let removed = Sql::run_in_transaction(&self.db, "i2p_remove_name", move |tx| {
+        let removed = Sql::run_in_transaction(&self.db, WriteLabel::I2pRemoveName, move |tx| {
             let key = Arc::clone(&key);
             Box::pin(async move {
                 let args = [Arg::Text(key.as_ref().clone())];

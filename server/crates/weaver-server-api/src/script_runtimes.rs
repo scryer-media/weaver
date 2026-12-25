@@ -10,6 +10,7 @@ use weaver_server_core::script_runtimes as core;
 
 use crate::auth::{AdminGuard, graphql_error};
 use crate::observability::state_error;
+use crate::refusal_code::RefusalCode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 #[graphql(name = "ScriptRuntimeName")]
@@ -272,15 +273,15 @@ impl From<core::RuntimeStatus> for ScriptRuntime {
 fn refused(refusal: core::RuntimeRefusal) -> async_graphql::Error {
     let message = refusal.to_string();
     let code = match refusal {
-        core::RuntimeRefusal::Unsupported => "SCRIPT_RUNTIME_UNSUPPORTED",
-        core::RuntimeRefusal::NotInContainer => "SCRIPT_RUNTIME_NOT_IN_CONTAINER",
-        core::RuntimeRefusal::Unavailable => "SCRIPT_RUNTIME_UNAVAILABLE",
-        core::RuntimeRefusal::Busy => "SCRIPT_RUNTIME_BUSY",
-        core::RuntimeRefusal::AlreadyInstalled => "SCRIPT_RUNTIME_ALREADY_INSTALLED",
-        core::RuntimeRefusal::NotInstalled => "SCRIPT_RUNTIME_NOT_INSTALLED",
-        core::RuntimeRefusal::NotReported(_) => "SCRIPT_RUNTIME_VERSION_NOT_REPORTED",
-        core::RuntimeRefusal::LineNotOffered(_) => "SCRIPT_RUNTIME_LINE_NOT_OFFERED",
-        core::RuntimeRefusal::Disk(_) => "SCRIPT_RUNTIME_DISK_FAILED",
+        core::RuntimeRefusal::Unsupported => RefusalCode::ScriptRuntimeUnsupported,
+        core::RuntimeRefusal::NotInContainer => RefusalCode::ScriptRuntimeNotInContainer,
+        core::RuntimeRefusal::Unavailable => RefusalCode::ScriptRuntimeUnavailable,
+        core::RuntimeRefusal::Busy => RefusalCode::ScriptRuntimeBusy,
+        core::RuntimeRefusal::AlreadyInstalled => RefusalCode::ScriptRuntimeAlreadyInstalled,
+        core::RuntimeRefusal::NotInstalled => RefusalCode::ScriptRuntimeNotInstalled,
+        core::RuntimeRefusal::NotReported(_) => RefusalCode::ScriptRuntimeVersionNotReported,
+        core::RuntimeRefusal::LineNotOffered(_) => RefusalCode::ScriptRuntimeLineNotOffered,
+        core::RuntimeRefusal::Disk(_) => RefusalCode::ScriptRuntimeDiskFailed,
         core::RuntimeRefusal::Storage(error) => return state_error(error),
     };
     graphql_error(code, message)
@@ -342,7 +343,7 @@ impl ScriptRuntimesMutation {
         let service = service(ctx)?;
         let version = version.parse().map_err(|_| {
             graphql_error(
-                "SCRIPT_RUNTIME_VERSION_INVALID",
+                RefusalCode::ScriptRuntimeVersionInvalid,
                 "a version is three numbers, such as 1.27.5",
             )
         })?;

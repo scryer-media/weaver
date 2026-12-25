@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::deliveries::{
     DELIVERIES_KEPT, DeliveryCause, DeliveryOutcome, DeliveryResult, DeliveryResultQueries,
@@ -530,7 +531,7 @@ async fn deleting_a_job_leaves_what_its_webhooks_are_owed() {
     let datastore = rig.db.datastore();
     rig.db
         .run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
                 Box::pin(async move {
                     tx.execute("DELETE FROM active_jobs WHERE job_id = 7", &[])
                         .await?;

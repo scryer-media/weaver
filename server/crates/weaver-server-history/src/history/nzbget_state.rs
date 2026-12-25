@@ -3,13 +3,13 @@
 
 use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
+use weaver_server_db::persistence::WriteLabel;
 // History state that only the NZBGet-compatible API reads or writes. It lives
 // on the history row, so erasing the row erases it too, and the web UI never
 // sees it.
 
 use std::collections::HashMap;
 
-use super::failure_kind::HistoryFailureKind;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_tx};
 use weaver_server_jobs::jobs::model::{FieldUpdate, JobUpdate};
@@ -18,8 +18,6 @@ use weaver_server_jobs::jobs::model::{FieldUpdate, JobUpdate};
 pub struct NzbgetHistoryState {
     // Removed from the client's default history listing by HistoryDelete.
     pub hidden: bool,
-    // Why the job failed, when it failed and weaver kept the kind.
-    pub failure_kind: Option<HistoryFailureKind>,
     // How the client marked the row with HistoryMark*.
     pub mark: Option<NzbgetMarkStatus>,
 }
@@ -67,11 +65,6 @@ pub trait HistoryNzbgetStateQueries {
         &self,
         job_id: u64,
         mark: NzbgetMarkStatus,
-    ) -> Result<bool, StateError>;
-    fn set_history_failure_kind(
-        &self,
-        job_id: u64,
-        kind: Option<HistoryFailureKind>,
     ) -> Result<bool, StateError>;
     fn nzbget_history_states(
         &self,
@@ -122,7 +115,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
         }
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_nzbget_history_hidden", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetNzbgetHistoryHidden, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     let mut changed = 0;
@@ -162,7 +155,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
         let update = update.clone();
         let datastore = self.borrow().datastore();
         let found = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_job_history_fields", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateJobHistoryFields, |tx| {
                 let update = update.clone();
                 Box::pin(async move {
                     let lookup = match tx {
@@ -267,41 +260,12 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
             .map_err(|_| StateError::Database("job id is too large".into()))?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_nzbget_history_mark", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetNzbgetHistoryMark, |tx| {
                 Box::pin(async move {
                     let changed = tx
                         .execute(
                             "UPDATE job_history SET nzbget_mark_status = {} WHERE job_id = {}",
                             &[SqlArg::Text(mark.as_str().to_string()), SqlArg::I64(job_id)],
-                        )
-                        .await?;
-                    Ok(changed > 0)
-                })
-            })
-            .await
-        })
-    }
-
-    // Record why a history row's job failed, or clear it. Returns false when
-    // no history row exists for the job.
-    fn set_history_failure_kind(
-        &self,
-        job_id: u64,
-        kind: Option<HistoryFailureKind>,
-    ) -> Result<bool, StateError> {
-        let job_id = i64::try_from(job_id)
-            .map_err(|_| StateError::Database("job id is too large".into()))?;
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_history_failure_kind", |tx| {
-                Box::pin(async move {
-                    let changed = tx
-                        .execute(
-                            "UPDATE job_history SET failure_kind = {} WHERE job_id = {}",
-                            &[
-                                SqlArg::OptText(kind.map(|kind| kind.as_str().to_string())),
-                                SqlArg::I64(job_id),
-                            ],
                         )
                         .await?;
                     Ok(changed > 0)
@@ -327,7 +291,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT job_id, nzbget_hidden, failure_kind, nzbget_mark_status FROM job_history WHERE job_id IN ({ids})"
+            "SELECT job_id, nzbget_hidden, nzbget_mark_status FROM job_history WHERE job_id IN ({ids})"
         );
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
@@ -338,10 +302,6 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
                     row.i64("job_id")? as u64,
                     NzbgetHistoryState {
                         hidden: row.i64("nzbget_hidden")? != 0,
-                        failure_kind: row
-                            .opt_text("failure_kind")?
-                            .as_deref()
-                            .and_then(HistoryFailureKind::from_persisted),
                         mark: row
                             .opt_text("nzbget_mark_status")?
                             .as_deref()

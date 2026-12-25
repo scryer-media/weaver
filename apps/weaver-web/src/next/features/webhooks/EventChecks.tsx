@@ -37,7 +37,11 @@ export function EventChecks({
         >
           <div id={`${id}-${group}`}>
             <Eyebrow tone="rail">
-              {t(`next.webhooks.eventGroup.${group}`)}
+              {t(
+                group === "unknown"
+                  ? "next.networking.state.unknown"
+                  : `next.webhooks.eventGroup.${group}`,
+              )}
             </Eyebrow>
           </div>
           {/* Two columns, read down the first and then down the second. */}

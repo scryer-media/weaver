@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::path::Path;
-use weaver_server_pipeline::jobs::working_dir::stamp_working_dir;
+use weaver_server_pipeline::jobs::{job_failure::JobFailureCode, working_dir::stamp_working_dir};
 use weaver_server_pipeline::pipeline::tests::engines::{
     disk_move_fixture::*,
     lifecycle_fixture::{drive, job_status},
@@ -30,7 +30,7 @@ fn assert_move_held(pipeline: &Pipeline) {
     assert!(!move_inflight(pipeline));
     assert_eq!(
         dispatch_reason(pipeline).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 }
 
@@ -80,9 +80,13 @@ async fn a_final_move_whose_destination_fills_waits_for_room_and_delivers_every_
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     // The working directory carries the job's ownership marker, as every
     // directory a job is added with does.
-    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
     let output = complete_ledger(&pipeline);
 
     destination_room(Some(5));
@@ -135,9 +139,13 @@ async fn a_final_move_to_a_folder_on_its_own_disk_waits_on_that_disk() {
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     // The working directory carries the job's ownership marker, as every
     // directory a job is added with does.
-    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
     let output = complete_ledger(&pipeline);
     assert_eq!(waited_paths(&pipeline), 0);
 
@@ -303,9 +311,13 @@ async fn held_after_five(
     let (temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
     if stamped {
-        stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
-            .await
-            .unwrap();
+        stamp_working_dir(
+            &Location::local(intermediate_directory(&pipeline)),
+            &Location::local(&working_dir),
+            JOB,
+        )
+        .await
+        .unwrap();
     }
     destination_room(Some(5));
     drive(&mut pipeline, &scenario, JOB, |pipeline| {
@@ -454,7 +466,9 @@ async fn a_failing_path_on_a_disk_not_known_is_waited_on_as_itself() {
     let below = complete_dir.join("ember").join("a.bin");
     assert_eq!(capacity.known_root_of(&Location::local(&below)), None);
     assert_eq!(
-        capacity.known_root_of(&Location::local(intermediate_directory(&pipeline).join("ember"))),
+        capacity.known_root_of(&Location::local(
+            intermediate_directory(&pipeline).join("ember")
+        )),
         None
     );
     assert_eq!(capacity.known_root_of(&Location::local(&unseen)), None);
@@ -684,7 +698,10 @@ async fn a_restart_never_replaces_a_file_the_move_did_not_write() {
     assert_eq!(std::fs::read(&taken).unwrap(), b"somebody else's");
     assert_eq!(std::fs::read(&own).unwrap(), body);
     match job_status(&pipeline, JOB) {
-        Some(JobStatus::Failed { error }) => assert!(error.contains("holds its name"), "{error}"),
+        Some(JobStatus::Failed { error }) => {
+assert_eq!(error.code(), JobFailureCode::MoveFailed);
+assert!(error.to_string().contains("holds its name"), "{error}");
+}
         other => panic!("{other:?}"),
     }
 }
@@ -738,7 +755,8 @@ async fn a_restarted_move_does_not_make_the_folder_of_its_destination() {
     assert!(working_dir.exists());
     match job_status(&pipeline, JOB) {
         Some(JobStatus::Failed { error }) => {
-            assert!(error.contains("could not make the destination"), "{error}");
+            assert_eq!(error.code(), JobFailureCode::MoveFailed);
+assert!(error.to_string().contains("could not make the destination"), "{error}");
         }
         other => panic!("{other:?}"),
     }
@@ -937,7 +955,8 @@ async fn a_move_that_goes_on_never_puts_a_staged_file_over_another() {
             );
             match job_status(&moved.pipeline, JOB) {
                 Some(JobStatus::Failed { error }) => {
-                    assert!(error.contains("holds its name"), "{error}");
+                    assert_eq!(error.code(), JobFailureCode::MoveFailed);
+assert!(error.to_string().contains("holds its name"), "{error}");
                 }
                 other => panic!("{name}, restarted: {restart}: {other:?}"),
             }
@@ -1118,7 +1137,12 @@ async fn a_restart_during_a_held_move_delivers_every_file_from_the_recorded_sour
         // destination reserved, the row's directory as where it stands, and
         // the source the row recorded.
         assert!(drop_disk_hold(&mut pipeline));
-        resume_recorded_move(&mut pipeline, dest, stored.source.map(|dir| dir.into_local().unwrap())).await;
+        resume_recorded_move(
+            &mut pipeline,
+            dest,
+            stored.source.map(|dir| dir.into_local().unwrap()),
+        )
+        .await;
         assert!(
             move_inflight(&pipeline),
             "the move goes on: {:?}",
@@ -1156,7 +1180,12 @@ async fn a_restart_replaces_a_name_reserved_and_not_yet_renamed_over() {
     }
 
     assert!(drop_disk_hold(&mut pipeline));
-    resume_recorded_move(&mut pipeline, dest, source.map(|dir| dir.into_local().unwrap())).await;
+    resume_recorded_move(
+        &mut pipeline,
+        dest,
+        source.map(|dir| dir.into_local().unwrap()),
+    )
+    .await;
     drive(&mut pipeline, &scenario, JOB, |_| false).await;
 
     assert_eq!(job_status(&pipeline, JOB), Some(JobStatus::Complete));
@@ -1183,9 +1212,13 @@ async fn a_moving_row_the_database_disk_has_no_room_for_holds_the_job_and_is_wri
     let scenario = on_disk_posting(&room, posts);
     let (_temp_dir, mut pipeline, complete_dir) = admit(&scenario).await;
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
 
     refuse_moving_row(weaver_server_composition::StateError::OutOfSpace(
         "database or disk is full".into(),
@@ -1230,9 +1263,13 @@ async fn a_moving_row_refused_waits_on_the_database_folder_not_the_data_folder()
     assert_eq!(database_directory(&pipeline), temp_dir.path());
     assert_ne!(database_directory(&pipeline), data_directory(&pipeline));
     let working_dir = working_dir_of(&pipeline, JOB).clone();
-    stamp_working_dir(&Location::local(intermediate_directory(&pipeline)), &Location::local(&working_dir), JOB)
-        .await
-        .unwrap();
+    stamp_working_dir(
+        &Location::local(intermediate_directory(&pipeline)),
+        &Location::local(&working_dir),
+        JOB,
+    )
+    .await
+    .unwrap();
 
     refuse_moving_row(weaver_server_composition::StateError::OutOfSpace(
         "database or disk is full".into(),

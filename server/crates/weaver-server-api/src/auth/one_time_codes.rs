@@ -8,6 +8,7 @@ use weaver_server_core::auth::{OneTimeCodeError, OneTimeCodes};
 
 use crate::auth::{graphql_error, internal_error};
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 
 /// One-time codes at password sign-in.
 #[derive(Debug, Clone, SimpleObject)]
@@ -78,7 +79,9 @@ async fn run<T: Send + 'static>(
 
 fn refusal(error: OneTimeCodeError) -> Error {
     match error {
-        OneTimeCodeError::Refused(refusal) => graphql_error(refusal.code(), refusal.message()),
+        OneTimeCodeError::Refused(refusal) => {
+            graphql_error(RefusalCode::OneTimeCodes(refusal.code()), refusal.message())
+        }
         OneTimeCodeError::Storage(error) => state_error(error),
         OneTimeCodeError::Random | OneTimeCodeError::SecretUnreadable => {
             internal_error(error.to_string())

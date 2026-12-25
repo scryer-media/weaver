@@ -8,10 +8,7 @@ pub(in crate::pipeline) fn lane_acquire_failure_for_work(
     work_index: usize,
 ) -> DownloadFailure {
     if failure.kind == DownloadFailureKind::ServerQuota && work_index != 0 {
-        DownloadFailure::new(
-            DownloadFailureKind::Unrequested,
-            "BODY not requested because the lease's first work exceeded server quota",
-        )
+        DownloadFailure::new(DownloadFailureKind::Unrequested, FetchFault::LeaseOverQuota)
     } else {
         failure.clone()
     }

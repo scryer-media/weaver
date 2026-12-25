@@ -14,7 +14,6 @@ use super::harness::{ARTICLE, Outcome, Post, Scenario, payload, run};
 use super::harness::{run_holding, run_holding_where};
 use super::rar::{delivered, posts};
 pub(super) use super::rar_fixtures::{body, lz_four, rar5_revs};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::protected_rar4_store_set;
 use crate::pipeline::tests::direct_store::scenarios::{HeaderCheck, header_encrypted_store_set};
 use crate::pipeline::tests::direct_store::{protected_store_set, single_member_store_set};
@@ -23,6 +22,7 @@ use crate::pipeline::tests::{
     single_recovery_volume_for_rar4_set, with_rar4_header_crcs,
 };
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const SECRET: &str = "quill-ember-secret";
 

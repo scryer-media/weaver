@@ -392,7 +392,7 @@ async fn pump_decode_queue_releases_bytes_for_inactive_job() {
         &mut pipeline,
         job_id,
         JobStatus::Failed {
-            error: "inactive".to_string(),
+            error: weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("inactive"),
         },
     );
 
@@ -1173,7 +1173,11 @@ async fn fail_job_clears_write_backlog_accounting() {
     park_for_backlog(&mut pipeline, file_id);
     assert_eq!(held_parts(&pipeline), 1);
 
-    fail_job(&mut pipeline, job_id, "forced failure".to_string());
+    fail_job(
+        &mut pipeline,
+        job_id,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("forced failure"),
+    );
 
     settle_failed_releases(&mut pipeline).await;
 
@@ -1217,7 +1221,7 @@ async fn disk_write_failure_fails_job_before_commit() {
         matches!(
             &status,
             JobStatus::Failed { error }
-                if error.contains("write path failed") && error.contains("blocked.bin")
+                if error.to_string().contains("write path failed") && error.to_string().contains("blocked.bin")
         ),
         "{status:?}"
     );

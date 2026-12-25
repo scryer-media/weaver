@@ -5,10 +5,13 @@ use crate::settings::model::{
     ArchivePasswords, Client, Leaf, PeerTransport, SeedingPolicy, TorrentEncryption,
     TrackerCertificate, TrackerRule, TransportRule,
 };
+use weaver_server_base::security::StoredSwitch;
+use weaver_server_db::persistence::ReadLabel;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::encryption::{
-    EncryptionKey, decrypt_value, encrypt_value, is_encrypted,
+    EncryptionKey, decrypt_value, is_encrypted, seal_value,
 };
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
 
@@ -124,7 +127,7 @@ fn seal_archive_passwords(
     let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
     let json = serde_json::to_string(passwords.as_slice())
         .map_err(|error| StateError::Database(error.to_string()))?;
-    encrypt_value(key, &json).map(Some).map_err(|_| {
+    seal_value(key, &json).map(Some).map_err(|_| {
         StateError::Conflict("could not encrypt a tracker rule's archive passwords".into())
     })
 }
@@ -153,7 +156,7 @@ fn open_archive_passwords(
 // A rule's private key as it is kept: sealed with the database's key.
 fn seal_private_key(key: Option<&EncryptionKey>, pem: &str) -> Result<String, StateError> {
     let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-    encrypt_value(key, pem)
+    seal_value(key, pem)
         .map_err(|_| StateError::Conflict("could not encrypt the SSL private key".into()))
 }
 
@@ -302,7 +305,7 @@ pub async fn offer_i2p_tracker_rule(
             "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
             &[
                 SqlArg::Text(I2P_RULE_OFFERED_KEY.into()),
-                SqlArg::Text("true".into()),
+                SqlArg::Text(StoredSwitch::stored(true).into()),
             ],
         )
         .await?;
@@ -346,8 +349,8 @@ pub async fn offer_i2p_tracker_rule(
 // plain sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackerRuleRefusal {
-    // A field or host the rule's tracker file locked, worded by the lock.
-    Locked(String),
+    // A field or host the rule's tracker file locked.
+    Locked(super::tracker_file::LockFault),
     // Another rule has the name, whatever the case.
     NameTaken(String),
     // Another rule covers one of the rule's hosts.
@@ -359,7 +362,7 @@ pub enum TrackerRuleRefusal {
 impl std::fmt::Display for TrackerRuleRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Locked(sentence) => f.write_str(sentence),
+            Self::Locked(fault) => fault.fmt(f),
             Self::NameTaken(name) => write!(f, "a rule named {name} exists"),
             Self::Covered { pattern, by } => write!(f, "{pattern} is covered by {by}"),
             Self::NotFound(id) => write!(f, "no tracker rule {id}"),
@@ -425,7 +428,7 @@ fn read_rules<T: Send + 'static>(
     );
     let decode = std::sync::Arc::new(decode);
     db.run_sql_blocking_read(async move {
-        SqlRuntime::run_read_transaction(&store, "read_tracker_rules", |tx| {
+        SqlRuntime::run_read_transaction(&store, ReadLabel::ReadTrackerRules, |tx| {
             let sql = sql.clone();
             let decode = decode.clone();
             Box::pin(async move {
@@ -593,7 +596,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         let args = tracker_rule_args(rule, db.encryption_key())?;
         let rule = rule.clone();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertTrackerRule, |tx| {
                 let args = args.clone();
                 let mut rule = rule.clone();
                 Box::pin(async move {
@@ -613,7 +616,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         args.extend([SqlArg::I64(now_ms), SqlArg::I64(i64::from(rule.id))]);
         let (id, patterns) = (rule.id, rule.host_patterns.clone());
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateTrackerRule, |tx| {
                 let args = args.clone();
                 let patterns = patterns.clone();
                 Box::pin(async move {
@@ -645,7 +648,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         let db = self.borrow();
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteTrackerRule, |tx| {
                 Box::pin(async move {
                     let changed = tx
                         .execute(
@@ -734,7 +737,9 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         now_ms: i64,
         rules: &mut Vec<TrackerRule>,
     ) -> Result<TrackerRule, StateError> {
-        let existing = file.rule_in(rules).map_err(StateError::Conflict)?;
+        let existing = file
+            .rule_in(rules)
+            .map_err(|fault| StateError::Conflict(fault.to_string()))?;
         let mut rule = file.apply(existing, now_ms);
         if let Some(refusal) = collision(rules, existing.map(|rule| rule.id), &rule) {
             return Err(StateError::Conflict(refusal.to_string()));
@@ -776,14 +781,25 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
 #[cfg(test)]
 mod tracker_rule_refusal_tests {
     use super::TrackerRuleRefusal;
+    use crate::settings::tracker_file::LockFault;
 
     // Each kind words itself as the sentence it replaced.
     #[test]
     fn each_kind_words_itself_as_the_sentence_it_replaced() {
         let cases = [
             (
-                TrackerRuleRefusal::Locked("the tracker file locks the name".into()),
-                "the tracker file locks the name",
+                TrackerRuleRefusal::Locked(LockFault::Field {
+                    field: "pex".into(),
+                    tracker: "Example".into(),
+                }),
+                "pex is locked by Example's tracker file; unbind the rule to change it.",
+            ),
+            (
+                TrackerRuleRefusal::Locked(LockFault::Host {
+                    pattern: "*.example.org".into(),
+                    tracker: "Example".into(),
+                }),
+                "*.example.org is locked by Example's tracker file; unbind the rule to remove it.",
             ),
             (
                 TrackerRuleRefusal::NameTaken("Linux".into()),

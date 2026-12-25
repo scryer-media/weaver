@@ -544,7 +544,7 @@ async fn a_provider_that_does_not_check_out_is_not_saved() {
     let mut draft = fixture.draft();
     draft.issuer = "http://idp.example.test/".into();
     let refused = fixture.save(draft).await.unwrap_err();
-    assert_eq!(refused.code(), "OIDC_ISSUER_INVALID");
+    assert_eq!(refused.code().as_str(), "OIDC_ISSUER_INVALID");
 }
 
 #[tokio::test]

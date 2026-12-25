@@ -410,12 +410,12 @@ impl Pipeline {
         if let Heard::CheckpointBlocked {
             control,
             revision,
-            error,
+            fault,
         } = &said.heard
             && (self.graph_jobs.contains_key(&job_id)
                 || self.retiring_graph_jobs.contains_key(&job_id))
         {
-            self.pause_graph_checkpoint(job_id, control, *revision, error);
+            self.pause_graph_checkpoint(job_id, control, *revision, fault);
             return;
         }
         if matches!(said.heard, Heard::DiskReturned) {
@@ -678,7 +678,7 @@ impl Pipeline {
                 return;
             }
             warn!(job_id = job_id.0, error = %error, "graph job step failed");
-            self.fail_job_on_extraction_error(job_id, error.to_extraction());
+            self.fail_job_on_extraction_error(job_id, error.into_extraction());
             return;
         }
         self.wake_repair_waiters();

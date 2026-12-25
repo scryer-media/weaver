@@ -72,8 +72,8 @@ pub(super) fn error_without_login(error: NntpError, login: Option<(&str, &str)>)
         NntpError::PostingFailed { message } => NntpError::PostingFailed {
             message: without_login(&message, login),
         },
-        NntpError::MalformedResponse(message) => {
-            NntpError::MalformedResponse(without_login(&message, login))
+        NntpError::MalformedResponse(fault) => {
+            NntpError::MalformedResponse(fault.with_quotes(|quoted| without_login(quoted, login)))
         }
         other => other,
     }

@@ -29,12 +29,14 @@ use weaver_torrent::storage::HeldRoom;
 use super::layout::{PieceLayout, Span};
 use super::relocate::MoveError;
 use super::service::Signal;
+use super::service::fault::Shared;
 use crate::jobs::graph_checkpoint::GraphCheckpoint;
 use crate::persistence::checkpoint_write::CheckpointControl;
+use crate::pipeline::extraction::ExtractionFailure;
 use crate::pipeline::graph::checkpoint::{self, checkpoint_job};
-use crate::pipeline::graph::engine::{Heard, Hears, Outside, Said};
+use crate::pipeline::graph::engine::{CheckpointFault, Heard, Hears, Outside, Said};
 use crate::pipeline::graph::job::restore::RestoreFailure;
-use crate::pipeline::graph::job::{GraphError, GraphJob, RootFile, Storage};
+use crate::pipeline::graph::job::{GraphError, GraphJob, RootFile, Storage, StorageInUse};
 use crate::pipeline::graph::namespace::WriteError;
 use crate::pipeline::graph::root::intake::Decoded;
 use crate::pipeline::graph::root::phase::RootPhase;
@@ -50,6 +52,39 @@ use weaver_server_disk::store::{Cause, Disk, EntryKind, Location, Result as Disk
 mod outputs_tests;
 #[cfg(test)]
 mod tests;
+
+// Why unpacking is over for a torrent, which keeps its files.
+#[derive(Debug, Clone, thiserror::Error)]
+pub(crate) enum UnpackRefusal {
+    // A step's write failed.
+    #[error("the namespace write path failed")]
+    Write,
+    // A checkpoint could not read or move what the job holds.
+    #[error("{0}")]
+    Namespace(Shared<WriteError>),
+    // The job's record contradicts itself.
+    #[error("the graph job's record is inconsistent")]
+    Inconsistent,
+    // The database did not take a checkpoint, as its writer said it.
+    #[error(
+        "Checkpoint could not be persisted: {0}. Unpacking stopped; the torrent's files are kept."
+    )]
+    Checkpoint(CheckpointFault),
+    #[error("could not claim the torrent's unpacking directory: {0}")]
+    WorkDir(Shared<std::io::Error>),
+    // The job's writer refused what it unpacked.
+    #[error("{}", .0.job_failure_reason())]
+    Output(ExtractionFailure),
+}
+
+impl From<&GraphError> for UnpackRefusal {
+    fn from(error: &GraphError) -> Self {
+        match error {
+            GraphError::Write(_) => Self::Write,
+            GraphError::Inconsistent(_) => Self::Inconsistent,
+        }
+    }
+}
 
 // The torrent's files that go to the graph: every one but padding, as a
 // post's files all go, once a name says a file is a container volume; none
@@ -240,11 +275,11 @@ pub struct Tee {
     mail: UnboundedSender<Said>,
     // The first step of the job that failed, and why: unpacking is over for
     // the torrent, which keeps its files and seeds on.
-    broken: Mutex<Option<String>>,
+    broken: Mutex<Option<UnpackRefusal>>,
     // Why the job's writer refused its output, kept each time the job's
     // lock is let go: what the torrent shows reads it without waiting on
     // the job, which an intake writing to disk may hold.
-    refused: Mutex<Option<String>>,
+    refused: Mutex<Option<UnpackRefusal>>,
     // Where the words for the job go, in the order its task takes them.
     words: tokio::sync::mpsc::UnboundedSender<Word>,
     // Counts the words for the job, taken.
@@ -776,10 +811,10 @@ impl Tee {
         if let Heard::CheckpointBlocked {
             control,
             revision,
-            error,
+            fault,
         } = &said.heard
         {
-            self.blocked(control, *revision, error);
+            self.blocked(control, *revision, fault);
         } else if let Heard::CheckpointDue { control } = &said.heard {
             self.due(control);
         } else if let Err(error) = self.step(slots, |job, repairs, limit| {
@@ -802,7 +837,7 @@ impl Tee {
 
     // Unpacking is over for the torrent, for `why`: the job takes nothing
     // more, and the torrent keeps its files.
-    pub(crate) fn refuse(&self, why: String) {
+    pub(crate) fn refuse(&self, why: UnpackRefusal) {
         self.broken
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -924,7 +959,7 @@ impl Tee {
     // A checkpoint that fails, as a file that could not move, fails the
     // job, as it fails a job of the pipeline's: it is kept as the job's
     // failure.
-    fn checkpoint_locked(&self, job: &mut GraphJob, force: bool) -> Result<(), WriteError> {
+    fn checkpoint_locked(&self, job: &mut GraphJob, force: bool) -> Result<(), Shared<WriteError>> {
         loop {
             if job.pending().control().cancelled() {
                 return Ok(());
@@ -942,7 +977,8 @@ impl Tee {
                 Ok(true) => {}
                 Ok(false) => return Ok(()),
                 Err(error) => {
-                    self.refuse(error.to_string());
+                    let error = Shared::from(error);
+                    self.refuse(UnpackRefusal::Namespace(error.clone()));
                     self.signal.mark(self.job_id);
                     return Err(error);
                 }
@@ -953,7 +989,7 @@ impl Tee {
     // A failed step's error, kept as the job's failure.
     fn kept<T>(&self, result: Result<T, GraphError>) -> Result<T, GraphError> {
         if let Err(error) = &result {
-            self.refuse(error.to_string());
+            self.refuse(error.into());
         }
         result
     }
@@ -1383,7 +1419,7 @@ impl Tee {
     }
 
     // Why unpacking refused the torrent's output, or failed, if it did.
-    pub(crate) fn refusal(&self) -> Option<String> {
+    pub(crate) fn refusal(&self) -> Option<UnpackRefusal> {
         let refused = self
             .refused
             .lock()
@@ -1441,7 +1477,7 @@ impl Tee {
 
     // Checkpoint the job as it stands, its change queued for the database
     // at once when `force`, and otherwise once its write is due.
-    pub fn checkpoint(&self, force: bool) -> Result<(), WriteError> {
+    pub fn checkpoint(&self, force: bool) -> Result<(), Shared<WriteError>> {
         let _job = JobScope::enter(self.job_id);
         #[cfg(any(test, feature = "test-support"))]
         self.asked.send_modify(|asked| *asked += 1);
@@ -1453,7 +1489,7 @@ impl Tee {
     // it is back first, as the pipeline's stop hears each back before its
     // last checkpoint, so the checkpoint holds what the work came to. The
     // checkpoint is owed meanwhile, so nothing more goes out.
-    pub(crate) fn checkpoint_stopped(&self) -> Result<(), WriteError> {
+    pub(crate) fn checkpoint_stopped(&self) -> Result<(), Shared<WriteError>> {
         let _job = JobScope::enter(self.job_id);
         #[cfg(any(test, feature = "test-support"))]
         self.asked.send_modify(|asked| *asked += 1);
@@ -1476,15 +1512,13 @@ impl Tee {
     // go, so the writes queued behind it, the torrent's own among them, go
     // on, and the torrent keeps its files. A word for an earlier write, or
     // for one already let go, is not this one's.
-    fn blocked(&self, control: &CheckpointControl, revision: u64, error: &str) {
+    fn blocked(&self, control: &CheckpointControl, revision: u64, fault: &CheckpointFault) {
         let own = self.locked().pending().control();
         if !own.same(control) || own.cancelled() || own.revision() != revision {
             return;
         }
         own.cancel();
-        self.refuse(format!(
-            "Checkpoint could not be persisted: {error}. Unpacking stopped; the torrent's files are kept."
-        ));
+        self.refuse(UnpackRefusal::Checkpoint(fault.clone()));
     }
 
     // No checkpoint of the job is written from here on: its rows go.
@@ -1495,7 +1529,7 @@ impl Tee {
     // The files the job spends rather than hands over: the archive volumes
     // it consumed and its recovery data. Every handle the job holds is
     // closed first, so what unpacking made can move and its directory go.
-    pub(crate) fn spent(&self) -> Result<Vec<Location>, &'static str> {
+    pub(crate) fn spent(&self) -> Result<Vec<Location>, StorageInUse> {
         let _job = JobScope::enter(self.job_id);
         self.locked().release_delivery_files()
     }
@@ -1566,7 +1600,7 @@ impl Drop for Held<'_> {
                 .refused
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert_with(|| refusal.job_failure_reason());
+                .get_or_insert_with(|| UnpackRefusal::Output(refusal.clone()));
         }
     }
 }

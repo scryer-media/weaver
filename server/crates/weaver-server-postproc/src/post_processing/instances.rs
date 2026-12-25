@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::post_processing::database::PostprocDatabase;
+use weaver_server_db::persistence::WriteLabel;
 // Script instances: a script wired to one trigger, with the inputs,
 // categories and run policy the operator saved for it.
 //
@@ -19,7 +20,7 @@ use super::model::{
 };
 use super::secrets_persistence::{SecretRef, secrets_exist_tx};
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::encryption::{decrypt_value, encrypt_value};
+use weaver_server_db::persistence::encryption::{decrypt_value, seal_value};
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRuntime, SqlTx, is_foreign_key_violation,
 };
@@ -355,7 +356,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
         let key = self.encryption_key().ok_or(ScriptInstanceError::Invalid(
             "an encryption key is required to store a secret",
         ))?;
-        encrypt_value(key, value).map_err(|error| ScriptInstanceError::Storage(storage(error)))
+        seal_value(key, value).map_err(|error| ScriptInstanceError::Storage(error.into()))
     }
 
     fn validate_script_instance(
@@ -697,7 +698,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let now = chrono::Utc::now().timestamp_millis();
         let created = id.clone();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "create_script_instance", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateScriptInstance, |tx| {
                 let instance = instance.clone();
                 let rows = rows.clone();
                 let id = id.clone();
@@ -729,7 +730,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let now = chrono::Utc::now().timestamp_millis();
         let target = id.to_string();
         let found = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_script_instance", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateScriptInstance, |tx| {
                 let instance = instance.clone();
                 let id = target.clone();
                 Box::pin(async move {
@@ -818,7 +819,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let datastore = self.datastore();
         let target = id.to_string();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_script_instance", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteScriptInstance, |tx| {
                 let id = target.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -858,7 +859,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let datastore = self.datastore();
         let ids = ids.to_vec();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "reorder_script_instances", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReorderScriptInstances, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     let existing = tx
@@ -975,7 +976,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let datastore = self.datastore();
         let ids = ids.to_vec();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_feed_script_instances", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetFeedScriptInstances, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move { set_feed_scripts_tx(tx, feed_id, &ids).await })
             })
@@ -1097,7 +1098,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesInternalQueries for D {
                         StateError::Database("encryption key is required to load secrets".into())
                     })?;
                     OptionValue::Secret(SecretOptionValue::for_execution(
-                        decrypt_value(key, &sealed).map_err(storage)?,
+                        decrypt_value(key, &sealed).map_err(StateError::from)?,
                     ))
                 }
             };

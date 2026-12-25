@@ -34,7 +34,9 @@ fn answer(pipeline: &Pipeline) -> Read {
     pipeline
         .dispatch_hold_items_examined
         .store(0, Ordering::Relaxed);
-    let answer = pipeline.job_dispatch_hold_reason(JOB);
+    let answer = pipeline
+        .job_dispatch_hold_reason(JOB)
+        .map(|code| code.as_str());
     let read = pipeline
         .dispatch_hold_items_examined
         .load(Ordering::Relaxed);
@@ -223,7 +225,11 @@ async fn the_login_wait_asks_once_per_distinct_exclusion_set() {
     // The job says so the same way while another article of it is
     // being fetched and while one is parked for its refused-login retry.
     let words = "login_refused:hold-1.example.com:563";
-    let reason = |pipeline: &Pipeline| pipeline.dispatch_wait_reason(JOB, view);
+    let reason = |pipeline: &Pipeline| {
+        pipeline
+            .dispatch_wait_reason(JOB, view)
+            .map(|reason| reason.to_string())
+    };
     assert_eq!(reason(&pipeline).as_deref(), Some(words));
     pipeline.active_download_connections_by_job.insert(JOB, 1);
     assert!(pipeline.job_has_current_download_activity(JOB));
@@ -231,7 +237,7 @@ async fn the_login_wait_asks_once_per_distinct_exclusion_set() {
     pipeline.download_wait_by_job.insert(
         JOB,
         crate::pipeline::DownloadWaitStatus {
-            reason: crate::pipeline::AUTH_WAIT_REASON,
+            reason: crate::jobs::wait_reason::WaitCode::LoginBlocked,
             retry_at_epoch_ms: None,
             pending_count: 1,
             exclude_servers: ServerSet::from([0, 2]),
@@ -266,11 +272,15 @@ async fn the_login_wait_names_an_ipv6_server_in_brackets() {
         },
     ));
     assert_eq!(
-        pipeline.login_refused_wait_words(weaver_nntp::ServerSet::from([0, 1])),
+        pipeline
+            .login_refused_wait(weaver_nntp::ServerSet::from([0, 1]))
+            .to_string(),
         "login_refused:[2001:db8::1]:563, news.example.com:563"
     );
     assert_eq!(
-        pipeline.login_refused_wait_words(weaver_nntp::ServerSet::from([1])),
+        pipeline
+            .login_refused_wait(weaver_nntp::ServerSet::from([1]))
+            .to_string(),
         "login_refused:news.example.com:563"
     );
 }

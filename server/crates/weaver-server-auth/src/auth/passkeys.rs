@@ -23,6 +23,7 @@ use scryer_media_auth::{OsRandom, RandomSource, RandomUnavailable, Secret};
 use uuid::Uuid;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
+use weaver_server_db::persistence::refusal_code::PasskeyCode;
 
 use super::clock::{Clock, SystemClock, unix};
 use super::repository::AuthRepositoryQueries;
@@ -62,16 +63,16 @@ pub enum PasskeyRefusal {
 
 impl PasskeyRefusal {
     // The API code.
-    pub const fn code(self) -> &'static str {
+    pub const fn code(self) -> PasskeyCode {
         match self {
-            Self::OriginUnsupported => "PASSKEY_ORIGIN_UNSUPPORTED",
-            Self::CeremonyExpired => "PASSKEY_CEREMONY_EXPIRED",
-            Self::Rejected(_) => "PASSKEY_REFUSED",
-            Self::NotAvailable => "PASSKEY_NOT_AVAILABLE",
-            Self::NameInvalid => "PASSKEY_NAME_INVALID",
-            Self::AlreadyAdded => "PASSKEY_ALREADY_ADDED",
-            Self::TooMany => "PASSKEY_LIMIT_REACHED",
-            Self::NotFound => "PASSKEY_NOT_FOUND",
+            Self::OriginUnsupported => PasskeyCode::OriginUnsupported,
+            Self::CeremonyExpired => PasskeyCode::CeremonyExpired,
+            Self::Rejected(_) => PasskeyCode::Rejected,
+            Self::NotAvailable => PasskeyCode::NotAvailable,
+            Self::NameInvalid => PasskeyCode::NameInvalid,
+            Self::AlreadyAdded => PasskeyCode::AlreadyAdded,
+            Self::TooMany => PasskeyCode::TooMany,
+            Self::NotFound => PasskeyCode::NotFound,
         }
     }
 

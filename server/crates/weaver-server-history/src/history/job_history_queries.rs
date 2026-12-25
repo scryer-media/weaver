@@ -3,6 +3,7 @@
 
 use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
+use crate::history::model::HistoryRowReader;
 use std::path::PathBuf;
 
 use super::model::{
@@ -11,6 +12,8 @@ use super::model::{
 use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_jobs::jobs::job_failure::StoredFailureCause;
+use weaver_server_jobs::jobs::model::HistoryStatus;
 use weaver_server_jobs::jobs::share_send::{
     OutputShare, SentFile, ShareSendFailure, ShareSendFailureCode,
 };
@@ -28,7 +31,7 @@ pub use super::retention::HistoryInternalQueries;
 type PersistedNzbRecord = (PathBuf, Option<Vec<u8>>);
 
 const JOB_HISTORY_SELECT: &str =
-    "SELECT job_id, job_hash, name, status, error_message, total_bytes, downloaded_bytes,
+    "SELECT job_id, job_hash, name, status, error_message, failure_cause, total_bytes, downloaded_bytes,
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
         created_at, completed_at, server_attribution, protocol, archived_at,
@@ -38,7 +41,7 @@ const JOB_HISTORY_SELECT: &str =
    FROM job_history";
 
 const JOB_HISTORY_SELECT_ALIASED: &str =
-    "SELECT h.job_id, h.job_hash, h.name, h.status, h.error_message, h.total_bytes, h.downloaded_bytes,
+    "SELECT h.job_id, h.job_hash, h.name, h.status, h.error_message, h.failure_cause, h.total_bytes, h.downloaded_bytes,
         h.optional_recovery_bytes, h.optional_recovery_downloaded_bytes,
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
         h.created_at, h.completed_at, h.server_attribution, h.protocol,
@@ -79,7 +82,7 @@ pub trait HistoryQueries {
     fn get_job_history_profiled(
         &self,
         job_id: u64,
-        label: &'static str,
+        reader: HistoryRowReader,
     ) -> Result<Option<JobHistoryRow>, StateError>;
     fn list_job_history_output_dirs(
         &self,
@@ -162,9 +165,9 @@ impl<D: HistoryDatabase> HistoryQueries for D {
     fn get_job_history_profiled(
         &self,
         job_id: u64,
-        label: &'static str,
+        reader: HistoryRowReader,
     ) -> Result<Option<JobHistoryRow>, StateError> {
-        let _probe = weaver_server_base::runtime::perf_probe::scope(label);
+        let _probe = weaver_server_base::runtime::perf_probe::scope(reader.as_str());
         self.get_job_history_inner(job_id)
     }
 
@@ -693,7 +696,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
             .await?;
             row.map(|row| {
                 Ok(HistoryOutput {
-                    status: row.text("status")?,
+                    status: HistoryStatus::of_stored(&row.text("status")?),
                     output_dir: row.opt_text("output_dir")?,
                     protocol: history_protocol(&row.text("protocol")?)?,
                     archived_at: row.opt_i64("archived_at")?,
@@ -860,7 +863,10 @@ impl<D: HistoryDatabase> HistoryLocalQueries for D {
 
 #[cfg(any(test, feature = "test-support"))]
 pub trait HistoryUnpagedQueries {
-    fn list_job_history_ids_by_status(&self, statuses: &[&str]) -> Result<Vec<u64>, StateError>;
+    fn list_job_history_ids_by_status(
+        &self,
+        statuses: &[HistoryStatus],
+    ) -> Result<Vec<u64>, StateError>;
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -868,7 +874,10 @@ impl<D: HistoryDatabase> HistoryUnpagedQueries for D {
     // The ids of every history row, hidden ones too, whose status is one of
     // `statuses`, in the order `list_job_history` returns them by default:
     // newest first. The unpaged read the pages replace.
-    fn list_job_history_ids_by_status(&self, statuses: &[&str]) -> Result<Vec<u64>, StateError> {
+    fn list_job_history_ids_by_status(
+        &self,
+        statuses: &[HistoryStatus],
+    ) -> Result<Vec<u64>, StateError> {
         if statuses.is_empty() {
             return Ok(Vec::new());
         }
@@ -876,7 +885,7 @@ impl<D: HistoryDatabase> HistoryUnpagedQueries for D {
         let placeholders = vec!["{}"; statuses.len()].join(", ");
         let args = statuses
             .iter()
-            .map(|status| SqlArg::Text((*status).to_owned()))
+            .map(|status| SqlArg::Text(status.as_str().to_owned()))
             .collect::<Vec<_>>();
         self.borrow().run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
@@ -896,11 +905,10 @@ impl<D: HistoryDatabase> HistoryUnpagedQueries for D {
 }
 
 // A row's place among the states `HistoryOrderKey::State` orders by.
-fn history_state_rank(status: &str) -> i64 {
-    match status.to_ascii_lowercase().as_str() {
-        "complete" => 0,
-        "paused" => 2,
-        _ => 1,
+fn history_state_rank(status: HistoryStatus) -> i64 {
+    match status {
+        HistoryStatus::Complete => 0,
+        HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled => 1,
     }
 }
 
@@ -945,7 +953,7 @@ pub fn sort_history_rows(order: HistoryOrder, rows: &mut Vec<(JobHistoryRow, Str
             HistoryOrderKey::CompletedAt => (row.completed_at, String::new()),
             HistoryOrderKey::TotalBytes => (row.total_bytes as i64, String::new()),
             HistoryOrderKey::Health => (i64::from(row.health as i32), String::new()),
-            HistoryOrderKey::State => (history_state_rank(&row.status), String::new()),
+            HistoryOrderKey::State => (history_state_rank(row.status), String::new()),
             HistoryOrderKey::Name => (0, release_name.to_ascii_lowercase()),
             HistoryOrderKey::Category => (
                 0,
@@ -1000,8 +1008,11 @@ pub fn job_history_row_from_sql(
         job_id: row.i64("job_id")? as u64,
         job_hash: row.opt_bytes("job_hash")?,
         name: row.text("name")?,
-        status: row.text("status")?,
+        status: HistoryStatus::of_stored(&row.text("status")?),
         error_message: row.opt_text("error_message")?,
+        failure_cause: row
+            .opt_text("failure_cause")?
+            .map(StoredFailureCause::of_stored),
         total_bytes: row.i64("total_bytes")? as u64,
         downloaded_bytes: row.i64("downloaded_bytes")? as u64,
         optional_recovery_bytes: row.i64("optional_recovery_bytes")? as u64,

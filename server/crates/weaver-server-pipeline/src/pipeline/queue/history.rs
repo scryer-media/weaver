@@ -13,6 +13,7 @@ use crate::{HistoryDeleteBatchOutcome, JobId, SchedulerError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use weaver_server_disk::store::{Disk, Location};
+use weaver_server_jobs::jobs::error::{ConflictCause, InputFault, InternalFault};
 
 // How many failed jobs one read of the failed-job sweep lists.
 pub(crate) const FAILED_SWEEP_PAGE: usize = 128;
@@ -43,9 +44,7 @@ pub(crate) async fn clear_restart_artifacts(
             if prepare_history_working_dir(&resources.intermediate_dir, working_dir, id).await?
                 != HistoryWorkingDir::Owned
             {
-                return Err(SchedulerError::Conflict(
-                    "restart directory belongs to another job".into(),
-                ));
+                return Err(SchedulerError::Conflict(ConflictCause::RestartDirForeign));
             }
             let root = resources.intermediate_dir.clone();
             let path = working_dir.clone();
@@ -53,11 +52,9 @@ pub(crate) async fn clear_restart_artifacts(
                 crate::jobs::working_dir::remove_job_working_dir_if_there(&root, &path, id)
             })
             .await
-            .map_err(|error| SchedulerError::Internal(error.to_string()))??;
+            .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))??;
             if removed != HistoryWorkingDir::Owned {
-                return Err(SchedulerError::Conflict(
-                    "restart directory ownership changed".into(),
-                ));
+                return Err(SchedulerError::Conflict(ConflictCause::RestartDirChanged));
             }
         } else {
             // A marker naming another job refuses; one from before markers
@@ -69,19 +66,17 @@ pub(crate) async fn clear_restart_artifacts(
                     .is_some_and(|owner| owner.admits(id, true))
                 {
                     return Err(SchedulerError::Conflict(
-                        "restart output directory has no valid ownership marker of the job".into(),
+                        ConflictCause::RestartOutputUnmarked,
                     ));
                 }
                 if weaver_server_torrent_store::torrents::shared::torrent_in(&db, &path) {
-                    return Err(SchedulerError::Conflict(
-                        "a torrent has files in the restart output directory".into(),
-                    ));
+                    return Err(SchedulerError::Conflict(ConflictCause::RestartOutputShared));
                 }
                 crate::jobs::working_dir::remove_owned_output_dir(&path)
                     .map_err(SchedulerError::from)
             })
             .await
-            .map_err(|error| SchedulerError::Internal(error.to_string()))??;
+            .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))??;
         }
     }
     clear_left_working_dirs(&resources.intermediate_dir, id, working_dir).await?;
@@ -109,7 +104,7 @@ pub(crate) async fn clear_left_working_dirs(
         Ok::<_, std::io::Error>(())
     })
     .await
-    .map_err(|error| SchedulerError::Internal(error.to_string()))??;
+    .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))??;
     Ok(())
 }
 
@@ -295,12 +290,12 @@ impl Queue {
             }
             if inner.contains_job(id) || inner.admissions.contains(&id) {
                 return Change::unchanged(Err(SchedulerError::Conflict(
-                    "job is still in the queue".into(),
+                    ConflictCause::StillQueued,
                 )));
             }
             if !inner.history_operations.insert(id) {
                 return Change::unchanged(Err(SchedulerError::Conflict(
-                    "a history operation is still running".into(),
+                    ConflictCause::HistoryOperation,
                 )));
             }
             inner.admissions.insert(id);
@@ -324,32 +319,20 @@ impl Queue {
             let (spec, path, bytes, previous_dir, downloaded_bytes) =
                 tokio::task::spawn_blocking(move || {
                     let row = db
-                        .get_job_history_profiled(id.0, "queue.restart.history")?
+                        .get_job_history_profiled(
+                            id.0,
+                            crate::history::model::HistoryRowReader::QueueRestart,
+                        )?
                         .ok_or(SchedulerError::JobNotFound(id))?;
-                    let status = crate::job_status_from_persisted_str(
-                        &row.status,
-                        row.error_message.as_deref(),
-                    );
-                    if !matches!(
-                        status,
-                        crate::JobStatus::Complete
-                            | crate::JobStatus::Partial
-                            | crate::JobStatus::Failed { .. }
-                    ) {
-                        return Err(SchedulerError::Conflict(
-                            "job is not complete or failed".into(),
-                        ));
-                    }
                     let (path, bytes) = db
                         .load_history_job_persisted_nzb(id.0)?
                         .ok_or(SchedulerError::JobNotFound(id))?;
-                    let bytes = bytes.ok_or_else(|| {
-                        SchedulerError::InvalidInput("persisted NZB is missing".into())
-                    })?;
+                    let bytes = bytes
+                        .ok_or_else(|| SchedulerError::InvalidInput(InputFault::NzbMissing))?;
                     db.nzb_parsed();
                     let nzb =
                         crate::ingest::parse_persisted_nzb_bytes(&bytes).map_err(|error| {
-                            SchedulerError::InvalidInput(format!("invalid persisted NZB: {error}"))
+                            SchedulerError::InvalidInput(InputFault::NzbInvalid(error.into()))
                         })?;
                     let mut metadata: Vec<(String, String)> = row.metadata.to_vec();
                     use crate::history::attributes::{
@@ -382,7 +365,7 @@ impl Queue {
                     ))
                 })
                 .await
-                .map_err(|error| SchedulerError::Internal(error.to_string()))??;
+                .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))??;
             let working_dir = previous_dir
                 .map(|dir| Location::from_text(&dir))
                 .unwrap_or_else(|| {
@@ -427,7 +410,7 @@ impl Queue {
             Ok(())
         })
         .await
-        .map_err(|error| SchedulerError::Internal(error.to_string()))?
+        .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))?
     }
 
     pub(crate) async fn update_history(
@@ -444,12 +427,12 @@ impl Queue {
         self.write(|inner| {
             if inner.contains_job(id) || inner.admissions.contains(&id) {
                 return Change::unchanged(Err(SchedulerError::Conflict(
-                    "the job is still in the queue".into(),
+                    ConflictCause::EntryStillQueued,
                 )));
             }
             if !inner.history_operations.insert(id) {
                 return Change::unchanged(Err(SchedulerError::Conflict(
-                    "a history operation is still running".into(),
+                    ConflictCause::HistoryOperation,
                 )));
             }
             Change::unchanged(Ok(()))
@@ -465,7 +448,7 @@ impl Queue {
             let found =
                 tokio::task::spawn_blocking(move || db.update_job_history_fields(id.0, &persisted))
                     .await
-                    .map_err(|error| SchedulerError::Internal(error.to_string()))??;
+                    .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))??;
             if !found {
                 return Err(SchedulerError::JobNotFound(id));
             }
@@ -476,7 +459,7 @@ impl Queue {
             Ok(())
         })
         .await
-        .map_err(|error| SchedulerError::Internal(error.to_string()))?
+        .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))?
     }
 
     // Housekeeping for what jobs left on disk: the failed jobs' files when
@@ -959,15 +942,10 @@ impl Queue {
                 if inner.contains_job(id) || inner.admissions.contains(&id) {
                     refused.insert(
                         id,
-                        SchedulerError::Conflict(
-                            "cannot delete active job — cancel it first".into(),
-                        ),
+                        SchedulerError::Conflict(ConflictCause::DeleteWhileActive),
                     );
                 } else if !inner.history_operations.insert(id) {
-                    refused.insert(
-                        id,
-                        SchedulerError::Conflict("history deletion is still running".into()),
-                    );
+                    refused.insert(id, SchedulerError::Conflict(ConflictCause::HistoryDeletion));
                 } else {
                     accepted.insert(id);
                 }
@@ -1008,9 +986,7 @@ impl Queue {
             Ok(outcome)
         })
         .await
-        .map_err(|error| {
-            SchedulerError::Internal(format!("history delete worker failed: {error}"))
-        })?
+        .map_err(|error| SchedulerError::Internal(InternalFault::HistoryDelete(error)))?
     }
 
     // Archives history entries: removes their files and keeps the entries, under the
@@ -1119,9 +1095,7 @@ impl Queue {
             Ok(outcomes)
         })
         .await
-        .map_err(|error| {
-            SchedulerError::Internal(format!("history archive worker failed: {error}"))
-        })?
+        .map_err(|error| SchedulerError::Internal(InternalFault::HistoryArchive(error)))?
     }
 }
 
@@ -1150,7 +1124,7 @@ async fn settle_archive_history(
     let db = db.clone();
     tokio::task::spawn_blocking(move || db.settle_archive_history_targets(operation, &settled))
         .await
-        .map_err(|error| SchedulerError::Internal(error.to_string()))?
+        .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))?
         .map_err(SchedulerError::State)
 }
 

@@ -12,6 +12,7 @@ use crate::torrents::cross_seed::Reached;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::saved_peers::{PeersDelta, PeersSaved};
+use crate::torrents::service::cause::{InvalidCause, RestoreHeld, Sealed, ShownTracker};
 
 // The save of `peers` as all of `job_id`'s, as one over nothing known
 // writes it.
@@ -499,7 +500,9 @@ async fn the_operators_bans_past_the_bound_are_refused_whole() {
     let held = rig.db.torrent_peers(full).unwrap();
     assert_eq!(held.banned.len(), MAX_OPERATOR_BANS - 1);
     let refused = |result: Result<(), ActionError>| match result {
-        Err(ActionError::Invalid(why)) => assert!(why.contains(&MAX_OPERATOR_BANS.to_string())),
+        Err(ActionError::Invalid(why)) => {
+            assert!(why.to_string().contains(&MAX_OPERATOR_BANS.to_string()))
+        }
         other => panic!("not refused: {other:?}"),
     };
 
@@ -576,7 +579,7 @@ async fn a_ban_of_many_counts_the_sessions_bans() {
         .ban_peers_many(&jobs, &[ip(MAX_OPERATOR_BANS + 1)])
         .await;
     assert!(
-        matches!(&result, Err(ActionError::Invalid(why)) if why.contains(&MAX_OPERATOR_BANS.to_string())),
+        matches!(&result, Err(ActionError::Invalid(why)) if why.to_string().contains(&MAX_OPERATOR_BANS.to_string())),
         "{result:?}"
     );
     for (job_id, banned) in [(other, 0), (full, MAX_OPERATOR_BANS)] {
@@ -994,7 +997,8 @@ async fn tracker_edits_outlive_a_restart() {
         else {
             panic!("{named} was taken");
         };
-        assert!(!said.contains("secret"), "{said}");
+        assert!(!said.to_string().contains("secret"), "{said}");
+        assert!(!format!("{said:?}").contains("secret"), "{said:?}");
     }
     assert_eq!(
         rig.service
@@ -1352,9 +1356,9 @@ async fn a_reannounce_reaches_the_tracker_now() {
         rig.service
             .reannounce_tracker(job_id, "http://other.invalid/announce?passkey=secret")
             .await,
-        Err(ActionError::Invalid(
-            "no tracker http://other.invalid:80/…".to_owned()
-        ))
+        Err(ActionError::Invalid(InvalidCause::NoTracker(
+            ShownTracker::of("http://other.invalid/announce?passkey=secret")
+        )))
     );
     rig.service.reannounce_tracker(job_id, &url).await.unwrap();
     let mut once_more = heard_announce(&listener).await;
@@ -2745,10 +2749,10 @@ async fn a_torrent_whose_secrets_do_not_decrypt_is_held_with_why() {
         let live = again.inner.live.lock().await;
         let torrent = &live[&job_id];
         assert!(
-            torrent
-                .restore_held
-                .as_deref()
-                .is_some_and(|why| why.contains("do not decrypt")),
+            matches!(
+                torrent.restore_held,
+                Some(RestoreHeld::Sealed(Sealed::Unopened(..)))
+            ),
             "{:?}",
             torrent.restore_held
         );
@@ -2769,7 +2773,10 @@ async fn a_torrent_whose_secrets_do_not_decrypt_is_held_with_why() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&refused, ActionError::Invalid(why) if why.contains("do not decrypt")),
+        matches!(
+            &refused,
+            ActionError::Invalid(InvalidCause::TrackersHeld(Sealed::Unopened(..)))
+        ),
         "{refused:?}"
     );
     assert_eq!(rig.db.list_torrent_trackers(job_id).unwrap(), kept);

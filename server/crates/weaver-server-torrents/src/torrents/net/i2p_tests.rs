@@ -88,7 +88,7 @@ fn a_leg_on_i2p_builds_no_http_client() {
         };
         let error = clients.client(Some(target), shape).unwrap_err();
         assert_eq!(
-            AnnounceError::from(&error).kind,
+            AnnounceError::from(error).kind,
             AnnounceErrorKind::Skipped,
             "{host}"
         );

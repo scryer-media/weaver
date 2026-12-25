@@ -195,7 +195,7 @@ pub(crate) async fn test(ctx: &Context<'_>, input: OidcProviderInput) -> Result<
         Err(error) => Ok(OidcProviderTest {
             ok: false,
             step: Some(step(&error)),
-            code: Some(error.code().to_owned()),
+            code: Some(error.code().as_str().to_owned()),
             message: Some(error.to_string()),
         }),
     }

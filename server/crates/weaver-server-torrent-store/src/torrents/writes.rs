@@ -227,7 +227,7 @@ impl DiskOwner for Heard {
     fn failed(&self, failure: Failure) {
         let torrent = lock(&self.keys).get(&failure.key).and_then(Weak::upgrade);
         if let Some(torrent) = torrent {
-            torrent.failed(&failure);
+            torrent.failed(failure);
         }
     }
 
@@ -280,7 +280,7 @@ impl Current {
     // A failure of the torrent's key: the generation it stopped fails, and
     // every piece it still held hears the error. One of a generation given
     // up, or already replaced, is not this torrent's to hear.
-    fn failed(&self, failure: &Failure) {
+    fn failed(&self, failure: Failure) {
         let generation = lock(&self.state).generation.clone();
         if let Some(generation) = generation
             && generation.submitter.barrier().failed()
@@ -339,25 +339,14 @@ impl Default for Fate {
 
 // A failure, kept to be told to every piece it stopped: the error as the
 // system gave it, so it reads and classifies as it did.
-struct Gone {
-    os: Option<i32>,
-    kind: io::ErrorKind,
-    message: String,
-}
+#[derive(Clone)]
+struct Gone(Arc<io::Error>);
 
 impl Gone {
-    fn of(error: &io::Error) -> Self {
-        Self {
-            os: error.raw_os_error(),
-            kind: error.kind(),
-            message: error.to_string(),
-        }
-    }
-
     fn error(&self) -> anyhow::Error {
-        let error = match self.os {
+        let error = match self.0.raw_os_error() {
             Some(code) => io::Error::from_raw_os_error(code),
-            None => io::Error::new(self.kind, self.message.clone()),
+            None => io::Error::new(self.0.kind(), Arc::clone(&self.0)),
         };
         anyhow::Error::from(error)
     }
@@ -380,17 +369,17 @@ impl Lost {
         }
     }
 
-    fn fail(&self, failure: &Failure) {
+    fn fail(&self, failure: Failure) {
+        let gone = Gone(Arc::new(failure.error));
         let pending = {
             let mut fate = lock(&self.0);
             let Fate::Live(pending) = &mut *fate else {
                 return;
             };
             let pending = std::mem::take(pending);
-            *fate = Fate::Failed(Gone::of(&failure.error));
+            *fate = Fate::Failed(gone.clone());
             pending
         };
-        let gone = Gone::of(&failure.error);
         for done in pending {
             done(Err(gone.error()));
         }

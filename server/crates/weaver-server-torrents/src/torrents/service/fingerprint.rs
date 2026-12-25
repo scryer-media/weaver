@@ -141,7 +141,7 @@ impl TorrentView {
         (
             source,
             state,
-            detail,
+            detail.as_ref().map(ToString::to_string),
             stated,
             stop_cause,
             route_reason,

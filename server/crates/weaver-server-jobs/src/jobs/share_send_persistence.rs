@@ -10,9 +10,9 @@ use std::sync::Arc;
 use super::child_rows::{SENT_FILES_TABLE, delete_job_rows};
 use super::ids::JobId;
 use super::share_send::{SendCheckpoint, SendingFile, SentFile, ShareSendRow};
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_tx};
+use weaver_server_db::persistence::{StateError, WriteLabel};
 
 pub trait JobsShareSendPersistenceQueries {
     // Writes the job's send over what was there. A job no longer in the
@@ -87,7 +87,7 @@ impl JobsShareSendPersistenceQueries for Database {
         let id = job_id.0 as i64;
         let args = send_args(job_id, send);
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_share_sent", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveShareSent, |tx| {
                 let (args, files) = (args.clone(), Arc::clone(&files));
                 Box::pin(async move {
                     if tx.execute(SAVE_SEND, &args).await? == 0 {

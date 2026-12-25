@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::checkpoints::LaneSave;
+use super::cause::{AddInvalid, ForbiddenCause, NoNetworkCause};
 use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::settings::TorrentSettings;
 use super::{
-    Asked, FailCause, NEEDS_DHT, PeerTerms, StateFault, TorrentService, give_back, hashes_of,
-    held_by, identity_of, in_table_order, locked, once_a_tier, queued, state_error, take_turn,
+    Asked, FailCause, PeerTerms, StateFault, TorrentService, give_back, hashes_of, held_by,
+    identity_of, in_table_order, locked, once_a_tier, queued, state_error, take_turn,
     tidy_trackers, tracker_tiers,
 };
 use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_runtime::Commit;
 use crate::pipeline::claim_complete_destination_path;
 use crate::post_processing::model::QueueEvent;
@@ -121,7 +122,7 @@ impl AddRequest {
     /// place a submission becomes a torrent's add.
     pub fn of(submission: crate::jobs::class::Submission) -> Result<Self, AddError> {
         let source = AddSource::of(submission.kind, submission.bytes)
-            .map_err(|_| AddError::Invalid("not a torrent".into()))?;
+            .map_err(|_| AddError::Invalid(AddInvalid::NotATorrent))?;
         Ok(Self {
             source,
             category: submission.category,
@@ -252,8 +253,8 @@ fn kept_place(path: Option<String>) -> Result<Option<String>, AddError> {
     let Some(path) = path else {
         return Ok(None);
     };
-    let place =
-        named_place(path.trim()).map_err(|refused| AddError::Invalid(refused.to_string()))?;
+    let place = named_place(path.trim())
+        .map_err(|refused| AddError::Invalid(AddInvalid::Place(refused)))?;
     Ok(Some(match place.share_key() {
         Some(_) => place.to_string(),
         None => path,
@@ -289,7 +290,7 @@ fn category_folder(
         &settings.categories,
         category.map(|category| category.name.as_str()),
     )
-    .map_err(AddError::Invalid)
+    .map_err(|why| AddError::Invalid(AddInvalid::SaveFolder(why)))
 }
 
 // Where `placement` puts a torrent of `category` added by `caller`: a path
@@ -330,7 +331,7 @@ fn placement_as(
             )
         })
     {
-        return Err(AddError::Forbidden(OUTSIDE_SAVE_FOLDERS.to_owned()));
+        return Err(AddError::Forbidden(ForbiddenCause::OutsideSaveFolders));
     }
     // The layout the add names, else its category's, else the global one;
     // none of them leaves it as weaver's own.
@@ -347,7 +348,7 @@ fn placement_as(
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AddError {
     #[error("{0}")]
-    Invalid(String),
+    Invalid(AddInvalid),
     #[error("{0}")]
     Refused(#[from] Refusal),
     #[error("already added as job {}", .0.0)]
@@ -357,14 +358,40 @@ pub enum AddError {
     #[error("{}", weaver_torrent::AddEnded::Duplicate)]
     EndedFor(JobId),
     #[error("no network for this torrent: {0}")]
-    NoNetwork(String),
+    NoNetwork(NoNetworkCause),
     #[error("{}", status::TORRENTS_OFF)]
     Off,
     #[error("{0}")]
     State(StateFault),
     // The caller may not save there (`may_place`).
     #[error("{0}")]
-    Forbidden(String),
+    Forbidden(ForbiddenCause),
+}
+
+// Why a magnet's fetched metainfo does not go into its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum MetadataUnused {
+    #[error("the magnet's fetch was ended")]
+    FetchEnded,
+    #[error("the magnet was removed")]
+    Removed,
+    #[error("the magnet's metainfo was refused")]
+    Refused,
+    #[error("the magnet's add was let go: {0}")]
+    LetGo(LetGo),
+}
+
+// What lets a magnet's add go once its metainfo is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum LetGo {
+    #[error("removed")]
+    Removed,
+    #[error("paused")]
+    Paused,
+    #[error("its route changed")]
+    RouteChanged,
+    #[error("its network changed")]
+    NetworkChanged,
 }
 
 // What a torrent has from its add, written with it.
@@ -423,7 +450,7 @@ fn infohashes(hashes: InfoHashes) -> Vec<Infohash> {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Parsed, AddError> {
-    metainfo::parse(bytes).map_err(AddError::Invalid)
+    metainfo::parse(bytes).map_err(|fault| AddError::Invalid(AddInvalid::Metainfo(fault)))
 }
 
 // `parse` off the runtime: a large metainfo's decode and hashing are work
@@ -638,7 +665,7 @@ impl TorrentService {
     pub async fn ip_filter(
         &self,
         torrent: &TorrentConfig,
-    ) -> Result<weaver_torrent::IpFilter, String> {
+    ) -> Result<weaver_torrent::IpFilter, crate::torrents::sessions::BlocklistFault> {
         self.inner.sessions.ip_filter(torrent).await
     }
 
@@ -703,7 +730,7 @@ impl TorrentService {
                         {
                             return Err(refused);
                         }
-                        return Err(AddError::Invalid(format!("no category {name}")));
+                        return Err(AddError::Invalid(AddInvalid::NoCategory(name.to_owned())));
                     }
                     Err(_) => Admitted::None,
                 },
@@ -728,7 +755,7 @@ impl TorrentService {
             Admitted::ToMake(category) => category,
         };
         let Some(config) = self.inner.categories.get() else {
-            return Err(AddError::Invalid(format!("no category {}", category.name)));
+            return Err(AddError::Invalid(AddInvalid::NoCategory(category.name)));
         };
         let held = weaver_server_settings::categories::category_writes().await;
         let made = weaver_server_settings::categories::make_category(
@@ -875,12 +902,10 @@ impl TorrentService {
                 // Measured before it is read: a link past the bound costs
                 // no parse.
                 if uri.len() > MAX_MAGNET_LINK_BYTES {
-                    return Err(AddError::Invalid(
-                        weaver_server_composition::ingest::classify::magnet_too_long(),
-                    ));
+                    return Err(AddError::Invalid(AddInvalid::MagnetTooLong));
                 }
                 let magnet = Magnet::parse(&uri)
-                    .map_err(|error| AddError::Invalid(format!("not a magnet: {error}")))?;
+                    .map_err(|error| AddError::Invalid(AddInvalid::NotAMagnet(error.into())))?;
                 let hashes = magnet.info_hashes();
                 self.duplicate(hashes).await?;
                 let (settings, category) = self.made(settings, category).await?;
@@ -909,7 +934,7 @@ impl TorrentService {
                     && let Some(session) = self.inner.sessions.running_session(&plan).await
                     && !self.inner.sessions.runs_dht(&session)
                 {
-                    return Err(AddError::NoNetwork(NEEDS_DHT.into()));
+                    return Err(AddError::NoNetwork(NoNetworkCause::NeedsDht));
                 }
                 let job_id = self.reserve().await?;
                 let incomplete = self
@@ -1311,7 +1336,7 @@ impl TorrentService {
             Some(category) => category
                 .incomplete
                 .resolve(&category.name, global)
-                .map_err(|error| AddError::Invalid(error.to_string()))?,
+                .map_err(|error| AddError::Invalid(AddInvalid::IncompleteFolder(error)))?,
             None => global.map(Path::to_path_buf),
         };
         let Some(incomplete) = incomplete else {
@@ -1347,7 +1372,7 @@ impl TorrentService {
                 })
                 .await
                 .map_err(|error| AddError::State(error.into()))?
-                .map_err(AddError::Invalid)?;
+                .map_err(|why| AddError::Invalid(AddInvalid::Metainfo(why)))?;
                 if any {
                     return Ok(None);
                 }
@@ -1865,10 +1890,10 @@ impl TorrentService {
         {
             let mut live = self.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
-                anyhow::bail!("the magnet's fetch was ended");
+                return Err(MetadataUnused::FetchEnded.into());
             };
             let Some(Resolving::Fetching(task)) = &torrent.resolving else {
-                anyhow::bail!("the magnet's fetch was ended");
+                return Err(MetadataUnused::FetchEnded.into());
             };
             torrent.adding_done = Some(task.ended.clone());
             torrent.resolving = Some(Resolving::Adding);
@@ -1891,20 +1916,20 @@ impl TorrentService {
             Ok(Prepared::Ready(web_seeds)) => web_seeds,
             Ok(Prepared::Gone) => {
                 ended(AddEnd::Done);
-                anyhow::bail!("the magnet was removed");
+                return Err(MetadataUnused::Removed.into());
             }
             Err(error) => {
                 ended(AddEnd::Failed(error));
-                anyhow::bail!("the magnet's metainfo was refused");
+                return Err(MetadataUnused::Refused.into());
             }
         };
         // Its start is judged with its disk known, so a look still out does
         // not build it paused and send its trackers `stopped` and `started`
         // again.
         self.placed_before_joining(job_id).await;
-        let let_go = |why: &str| {
+        let let_go = |why: LetGo| {
             ended(AddEnd::LetGo);
-            anyhow::anyhow!("the magnet's add was let go: {why}")
+            anyhow::Error::from(MetadataUnused::LetGo(why))
         };
         let Some(gate) = self
             .inner
@@ -1914,7 +1939,7 @@ impl TorrentService {
             .get(&job_id)
             .map(|torrent| Arc::clone(&torrent.gate))
         else {
-            return Err(let_go("removed"));
+            return Err(let_go(LetGo::Removed));
         };
         let gate = gate.lock_owned().await;
         if !self
@@ -1925,10 +1950,10 @@ impl TorrentService {
             .get(&job_id)
             .is_some_and(Live::resumed)
         {
-            return Err(let_go("paused"));
+            return Err(let_go(LetGo::Paused));
         }
         let Some(joining) = self.joining(job_id, true).await else {
-            return Err(let_go("removed"));
+            return Err(let_go(LetGo::Removed));
         };
         let same = joining.plan.down.is_none()
             && self
@@ -1940,7 +1965,7 @@ impl TorrentService {
             && joining.identity == fetch.identity
             && joining.terms == fetch.terms;
         if !same {
-            return Err(let_go("its route changed"));
+            return Err(let_go(LetGo::RouteChanged));
         }
         // The fetch's live clients follow the torrent into its run. The
         // new metadata can select different naming on the same exit.
@@ -1965,7 +1990,7 @@ impl TorrentService {
                 .as_deref()
                 .is_some_and(AddTorrentOptions::on_i2p)
         {
-            return Err(let_go("its network changed"));
+            return Err(let_go(LetGo::NetworkChanged));
         }
         join.saved = fetch.saved;
         let after = AfterMetadata {
@@ -2305,7 +2330,7 @@ impl TorrentService {
             let named = Arc::clone(&renamed);
             // On the torrent's lane, as each save of its peers is.
             let saved = taking.saved;
-            self.queue_save(job_id, LaneSave::Metainfo, move |db| {
+            self.queue_save(job_id, WriteLabel::TorrentMetainfo, move |db| {
                 let mut paths = PathsWritten::NoTorrent;
                 super::checkpoints::save_peers_whole(&saved, peers.as_ref(), || {
                     paths = db.set_torrent_metainfo(
@@ -2594,7 +2619,7 @@ async fn names_of(record: &TorrentRecord, layout: &Arc<PieceLayout>) -> Result<R
     tokio::task::spawn_blocking(move || names_in(&metainfo, &layout, &base, then.as_ref()))
         .await
         .map_err(|error| AddError::State(error.into()))?
-        .map_err(AddError::Invalid)
+        .map_err(|why| AddError::Invalid(AddInvalid::Metainfo(why)))
 }
 
 // The name each file of `layout` but padding has on disk.

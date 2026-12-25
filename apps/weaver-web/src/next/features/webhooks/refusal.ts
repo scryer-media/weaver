@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { FailedRequest } from "@/lib/refusal";
+import { isOneOf } from "../../data/named.ts";
 import {
   WEBHOOK_HEADER_PROBLEMS,
   WEBHOOK_TEMPLATE_FIELDS,
@@ -20,11 +21,6 @@ export type WebhookFieldRefusal =
     }
   | { code: "WEBHOOK_HEADER_INVALID"; problem: WebhookHeaderProblem };
 
-const oneOf = <T extends string>(
-  known: readonly T[],
-  value: unknown,
-): T | null => known.find((entry) => entry === value) ?? null;
-
 const numberOr = (value: unknown) => (typeof value === "number" ? value : null);
 const textOr = (value: unknown) => (typeof value === "string" ? value : null);
 
@@ -42,9 +38,12 @@ export function webhookFieldRefusal(
   const given = params as Record<string, unknown>;
   switch (extensions?.code) {
     case "WEBHOOK_TEMPLATE_INVALID": {
-      const field = oneOf(WEBHOOK_TEMPLATE_FIELDS, given.field);
-      const code = oneOf(WEBHOOK_TEMPLATE_PROBLEMS, given.code);
-      if (field === null || code === null) return null;
+      const { field, code } = given;
+      if (
+        !isOneOf(WEBHOOK_TEMPLATE_FIELDS, field) ||
+        !isOneOf(WEBHOOK_TEMPLATE_PROBLEMS, code)
+      )
+        return null;
       return {
         code: "WEBHOOK_TEMPLATE_INVALID",
         field,
@@ -58,9 +57,10 @@ export function webhookFieldRefusal(
       };
     }
     case "WEBHOOK_HEADER_INVALID": {
-      const reason = oneOf(WEBHOOK_HEADER_PROBLEMS, given.reason);
+      const { reason } = given;
       const index = numberOr(given.index);
-      if (reason === null || index === null) return null;
+      if (!isOneOf(WEBHOOK_HEADER_PROBLEMS, reason) || index === null)
+        return null;
       return {
         code: "WEBHOOK_HEADER_INVALID",
         problem: { index, reason, limit: numberOr(given.limit) },

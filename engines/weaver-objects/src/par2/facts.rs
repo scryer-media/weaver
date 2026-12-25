@@ -24,8 +24,8 @@ use par2_rs::packet::{
 use par2_rs::{FileId, Packet, RecoverySetId, SliceChecksum};
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Coverage, Durable, Facts, Give, Kind, MemberId, Object, ObjectId, RestoreError,
-    Sealed, Take, VolumeIndex,
+    ByteRange, Coverage, Durable, Facts, Give, Kind, MemberId, Object, ObjectId, PartsFault,
+    RestoreError, Sealed, Take, VolumeIndex,
 };
 
 use super::Par2;
@@ -252,14 +252,14 @@ impl Durable for Par2Facts {
     // 6: a chunk's closed blocks as a bit and a CRC32 each.
     const VERSION: u16 = 6;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         for set in &self.sets {
             take.sealed(&set.packets)?;
         }
         self.grid.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         for set in &mut self.sets {
             give.sealed(&mut set.packets)?;
         }
@@ -294,11 +294,11 @@ struct Five(Par2Facts);
 impl Durable for Five {
     const VERSION: u16 = 5;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.0.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.0.restore_parts(give)
     }
 

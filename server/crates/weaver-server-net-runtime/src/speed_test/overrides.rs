@@ -4,7 +4,44 @@
 use std::collections::HashMap;
 
 use super::model::PathOverride;
-use crate::proxies::{LegPath, ProxyPool, Route, RouteLeg, Rung};
+use crate::proxies::weighted::AllocationError;
+use crate::proxies::{LegDown, LegPath, ProxyPool, Route, RouteLeg, Rung};
+
+// Why a run's overrides do not apply to its route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverrideFault {
+    NoLeg {
+        leg: usize,
+        legs: usize,
+    },
+    DirectLeg {
+        leg: usize,
+        rung: usize,
+    },
+    NoRung {
+        leg: usize,
+        rung: usize,
+        rungs: usize,
+    },
+}
+
+impl std::fmt::Display for OverrideFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLeg { leg, legs } => {
+                write!(f, "leg {leg} does not exist; the route has {legs} legs")
+            }
+            Self::DirectLeg { leg, rung } => {
+                write!(f, "leg {leg} is direct and has no rung {rung}")
+            }
+            Self::NoRung { leg, rung, rungs } => {
+                write!(f, "leg {leg} has no rung {rung}; it has {rungs} rungs")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OverrideFault {}
 
 // One leg of the route as a run tests it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +54,7 @@ pub enum TestedLeg {
         rung_map: Vec<usize>,
     },
     Down {
-        reason: String,
+        reason: LegDown,
     },
 }
 
@@ -42,31 +79,31 @@ impl PathOverride {
         &self,
         route: &Route,
         pools: &HashMap<u32, ProxyPool>,
-    ) -> Result<TestedRoute, String> {
+    ) -> Result<TestedRoute, OverrideFault> {
+        let no_leg = |leg| OverrideFault::NoLeg {
+            leg,
+            legs: route.legs.len(),
+        };
         for &position in &self.down_legs {
             if position >= route.legs.len() {
-                return Err(format!(
-                    "leg {position} does not exist; the route has {} legs",
-                    route.legs.len()
-                ));
+                return Err(no_leg(position));
             }
         }
         for &(position, rung) in &self.down_rungs {
-            let leg = route.legs.get(position).ok_or_else(|| {
-                format!(
-                    "leg {position} does not exist; the route has {} legs",
-                    route.legs.len()
-                )
-            })?;
+            let leg = route.legs.get(position).ok_or_else(|| no_leg(position))?;
             match &leg.path {
                 LegPath::Direct => {
-                    return Err(format!("leg {position} is direct and has no rung {rung}"));
+                    return Err(OverrideFault::DirectLeg {
+                        leg: position,
+                        rung,
+                    });
                 }
                 LegPath::Ladder { rungs, .. } if rung >= rungs.len() => {
-                    return Err(format!(
-                        "leg {position} has no rung {rung}; it has {} rungs",
-                        rungs.len()
-                    ));
+                    return Err(OverrideFault::NoRung {
+                        leg: position,
+                        rung,
+                        rungs: rungs.len(),
+                    });
                 }
                 LegPath::Ladder { .. } => {}
             }
@@ -91,12 +128,12 @@ impl PathOverride {
     ) -> TestedLeg {
         if self.down_legs.contains(&position) {
             return TestedLeg::Down {
-                reason: "leg taken down".into(),
+                reason: LegDown::TakenDown,
             };
         }
         if self.down_egresses.contains(&leg.egress_id) {
             return TestedLeg::Down {
-                reason: format!("egress {} taken down", leg.egress_id),
+                reason: LegDown::EgressTakenDown(leg.egress_id),
             };
         }
         let (rungs, direct_fallback) = match &leg.path {
@@ -123,7 +160,7 @@ impl PathOverride {
         if kept.is_empty() {
             if !direct_fallback {
                 return TestedLeg::Down {
-                    reason: "every rung is down".into(),
+                    reason: LegDown::RungsTakenDown,
                 };
             }
             return TestedLeg::Up {
@@ -208,7 +245,7 @@ impl TestedRoute {
 
     // Connections per leg, as the live runtime would split `connections`
     // with these legs down.
-    pub fn connection_targets(&self, connections: u16) -> Result<Vec<u16>, String> {
+    pub fn connection_targets(&self, connections: u16) -> Result<Vec<u16>, AllocationError> {
         self.original.targets(connections, &self.healthy())
     }
 

@@ -4,6 +4,7 @@
 use crate::settings::queries::SettingsQueries;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore};
 
@@ -54,7 +55,7 @@ impl SettingsPersistenceQueries for Database {
         let datastore = self.datastore();
         let update = update.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_authenticated_network_access", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateAuthenticatedNetworkAccess, |tx| {
                 let update = update.clone();
                 Box::pin(async move {
                     if let Some(networks) = update.trusted_networks_json {
@@ -195,7 +196,7 @@ impl SettingsPersistenceQueries for Database {
     fn reserve_next_job_id(&self) -> Result<JobId, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "reserve_next_job_id", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReserveNextJobId, |tx| {
                 Box::pin(async move {
                     let next_job_id = reserve_next_job_id_tx(tx).await?;
                     Ok(JobId(next_job_id))

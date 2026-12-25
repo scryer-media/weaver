@@ -1207,7 +1207,7 @@ async fn an_operators_web_seeds_before_a_magnets_metadata_reach_its_metainfo() {
         .add_web_seeds(job_id, vec![SEED_TWO.to_owned(), long])
         .await;
     assert!(
-        matches!(&refused, Err(ActionError::Invalid(why)) if why.contains("8192")),
+        matches!(&refused, Err(ActionError::Invalid(why)) if why.to_string().contains("8192")),
         "{refused:?}"
     );
     let many: Vec<String> = (0..100)
@@ -1215,7 +1215,7 @@ async fn an_operators_web_seeds_before_a_magnets_metadata_reach_its_metainfo() {
         .collect();
     let refused = service.add_web_seeds(job_id, many).await;
     assert!(
-        matches!(&refused, Err(ActionError::Invalid(why)) if why.contains("100")),
+        matches!(&refused, Err(ActionError::Invalid(why)) if why.to_string().contains("100")),
         "{refused:?}"
     );
     assert_eq!(web_seeds_listed(service, job_id).await, [SEED_THREE]);

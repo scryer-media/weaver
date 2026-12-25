@@ -198,7 +198,7 @@ impl RouteDialer {
         .await
         .unwrap_or_else(|_| {
             Err(weaver_tunnel::pipe::DialError::Timeout {
-                stage: weaver_tunnel::pipe::TimedOut::Stage("network route".into()),
+                stage: weaver_tunnel::pipe::TimedOut::NetworkRoute,
             })
         })
         .map_err(|error| NntpError::Route(Arc::new(error)))

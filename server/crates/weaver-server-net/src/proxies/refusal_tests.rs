@@ -7,6 +7,7 @@ use super::EgressQuotaFault as Quota;
 use super::NetworkRefusal as R;
 use super::{Consumer, TorrentScope};
 use weaver_server_db::persistence::error::{Refusal, StateError};
+use weaver_server_db::persistence::refusal_code::RefusalCode;
 
 // Every refusal with the code and the sentence a client is promised. A code
 // is part of the API: renaming one, or rewording a sentence, fails here.
@@ -568,7 +569,7 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             R::SpeedTestLeaseRefused {
                 server: 2,
                 name: "Primary".into(),
-                reason: "its health tracker has it out of service".into(),
+                reason: weaver_server_base::operations::speed_test::LeaseRefusal::OutOfService,
             },
             "SPEED_TEST_LEASE_REFUSED",
             "server Primary cannot lend its connections: its health tracker has it out of service",
@@ -789,7 +790,7 @@ fn every_refusal_keeps_its_code_and_its_sentence() {
         "a refusal has no row in the table"
     );
     for (refusal, code, sentence) in table {
-        assert_eq!(refusal.code(), code, "{refusal:?}");
+        assert_eq!(refusal.code().as_str(), code, "{refusal:?}");
         assert_eq!(refusal.to_string(), sentence, "{refusal:?}");
     }
 }
@@ -832,7 +833,8 @@ fn a_refusal_reaches_a_state_error_as_its_plain_sentence_and_code() {
         assert_eq!(error.to_string(), sentence);
         assert!(!sentence.contains("database error") && !sentence.contains("db error"));
         let carried = error.refusal().expect("a refusal");
-        assert_eq!(carried.code, code);
+        assert_eq!(carried.code, RefusalCode::Network(refusal.code()));
+        assert_eq!(carried.code.as_str(), code);
         assert_eq!(carried.message, sentence);
         assert_eq!(carried, &Refusal::from(refusal));
     }

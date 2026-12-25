@@ -5,6 +5,7 @@
 
 use super::unavailable;
 use crate::auth::{graphql_error, invalid_input};
+use crate::refusal_code::RefusalCode;
 use async_graphql::SimpleObject;
 use weaver_server_core::i2p_starter::{Failure, Verified};
 
@@ -30,23 +31,24 @@ impl From<&Verified> for I2pFetchedList {
 pub(super) fn refused(failure: Failure) -> async_graphql::Error {
     match failure {
         Failure::Unreachable => graphql_error(
-            "I2P_LIST_FETCH",
+            RefusalCode::I2pListFetch,
             "Cannot download the I2P list and signature on the outbound route.",
         ),
-        Failure::NotPublished => {
-            graphql_error("I2P_LIST_NOT_PUBLISHED", "The I2P list is not published.")
-        }
+        Failure::NotPublished => graphql_error(
+            RefusalCode::I2pListNotPublished,
+            "The I2P list is not published.",
+        ),
         Failure::Status => graphql_error(
-            "I2P_LIST_STATUS",
+            RefusalCode::I2pListStatus,
             "The I2P list host answered with an unexpected HTTP status.",
         ),
         Failure::Signature => graphql_error(
-            "I2P_LIST_SIGNATURE",
+            RefusalCode::I2pListSignature,
             "The I2P list signature could not be verified.",
         ),
         Failure::Encoding => invalid_input("The I2P list must be UTF-8."),
         Failure::Older => graphql_error(
-            "I2P_LIST_OLDER",
+            RefusalCode::I2pListOlder,
             "The I2P list is older than one already verified here.",
         ),
         Failure::Storage => unavailable(failure),

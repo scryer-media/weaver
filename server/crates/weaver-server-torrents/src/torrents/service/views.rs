@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::disk_room::disk_warning;
+use super::disk_room::StandingWarning;
 use super::listing::{CategoryPick, FileTotals, Pick, Shown};
 use super::live::Live;
 use super::settings::{Presence, SeedingLevels, TorrentSettings};
@@ -10,6 +10,7 @@ use super::{
 };
 use crate::jobs::JobId;
 use crate::jobs::handle::{HoldOrigin, JobInfo};
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::jobs::model::JobStatus;
 use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
@@ -61,7 +62,8 @@ pub struct TorrentView {
     pub magnet: String,
     pub source: TorrentSource,
     pub state: TorrentState,
-    pub detail: Option<String>,
+    /// What it says of its state beside its reason.
+    pub detail: Option<Arc<status::TorrentDetail>>,
     /// The reason the service states itself, when `detail` is its words.
     pub stated: Option<status::Stated>,
     /// What stopped it, while its state is `Stopped`.
@@ -207,6 +209,11 @@ pub struct TorrentView {
 }
 
 impl TorrentView {
+    /// `detail` in words.
+    pub fn detail_words(&self) -> Option<String> {
+        self.detail.as_ref().map(ToString::to_string)
+    }
+
     /// The view a list's row keeps: every field but its files, each file's
     /// bytes in hand, its trackers and its attributes, which are read one
     /// torrent at a time. Those four are never copied.
@@ -947,21 +954,21 @@ impl TorrentService {
 
     /// Warnings that stand: the stored torrents not all loaded, and the
     /// disk filling up under waiting torrents.
-    pub async fn warnings(&self) -> Vec<String> {
-        let mut warnings: Vec<String> = self
+    pub async fn warnings(&self) -> Vec<StandingWarning> {
+        let mut warnings: Vec<StandingWarning> = self
             .load_fault()
-            .map(|why| NotReady::Faulted(why).to_string())
+            .map(|why| StandingWarning::NotLoaded(NotReady::Faulted(why)))
             .into_iter()
             .collect();
         let live = self.inner.live.lock().await;
-        let waiting: Vec<&str> = live
+        let waiting: Vec<String> = live
             .values()
             .filter(|torrent| torrent.upload_mode())
-            .map(|torrent| torrent.record.shown_name())
+            .map(|torrent| torrent.record.shown_name().to_owned())
             .collect();
         if !waiting.is_empty() {
             let volume = self.settings().complete_dir;
-            warnings.push(disk_warning(&volume, &waiting));
+            warnings.push(StandingWarning::DiskFull { volume, waiting });
         }
         warnings
     }
@@ -1016,18 +1023,15 @@ impl TorrentService {
                 .inner
                 .snapshot
                 .row(other)
-                .map(|row| {
-                    format!(
-                        "the torrent \"{}\" has one of the files to be written, and nothing is written to it",
-                        row.view.name
-                    )
+                .map(|row| status::TorrentDetail::ListedByAnother {
+                    name: row.view.name.clone(),
                 })
                 .or(detail),
             // The error the copy failed with, while it is held.
             Some(status::Stated::CopyFailed) => torrent
                 .copy_error
-                .as_ref()
-                .map(|error| format!("{}: {error}", status::COPY_FAILED))
+                .clone()
+                .map(status::TorrentDetail::CopyFailedWith)
                 .or(detail),
             Some(
                 status::Stated::DiskSpace
@@ -1065,7 +1069,7 @@ impl TorrentService {
                 .to_string(),
             source: record.source,
             state,
-            detail,
+            detail: detail.map(Arc::new),
             stated,
             stop_cause: stopped,
             disk_need_bytes: torrent
@@ -1143,7 +1147,8 @@ impl TorrentService {
             files_dir: record.files_dir.clone(),
             move_to: record.move_to.clone(),
             queue_position: torrent.queue_rank,
-            seeding_left: status::goal_left(&policy, counters, have, now),
+            seeding_left: status::goal_left(&policy, counters, have, now)
+                .map(|left| left.to_string()),
             seeding_goal_met: status::goals_met(&policy, &seeding_goals),
             seeding_goals,
             seeding_override: record.policy_override,
@@ -1189,7 +1194,7 @@ impl TorrentService {
                 let db = self.inner.db.clone();
                 tokio::task::spawn_blocking(move || db.tag_snapshot())
                     .await
-                    .map_err(|error| crate::StateError::Database(error.to_string()))
+                    .map_err(crate::StateError::TaskEnded)
                     .and_then(|result| result)
             }
         };
@@ -2072,7 +2077,12 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
                 | status::StopCause::Linked,
             )
             | None => JobStatus::Failed {
-                error: view.detail.clone().unwrap_or_default(),
+                error: JobFailure::of(
+                    view.detail
+                        .as_deref()
+                        .map_or(JobFailureCode::TorrentFailed, status::TorrentDetail::code),
+                    view.detail_words().unwrap_or_default(),
+                ),
             },
         },
     }

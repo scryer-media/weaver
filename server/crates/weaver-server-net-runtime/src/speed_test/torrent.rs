@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use weaver_server_net::torrents::net::Exposure;
 
+use super::failure::Cause;
+
 // Where the test torrent is found: the directory of the current Debian
 // netinst torrents.
 pub const DEBIAN_TORRENTS: &str = "https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/";
@@ -56,11 +58,47 @@ pub enum P2pStep {
     Inbound,
 }
 
+// What a step that passed found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum P2pFinding {
+    // The test torrent's file name.
+    Torrent(String),
+    // The swarm as the tracker counts it, where its answer did.
+    Announced { swarm: Option<Swarm> },
+    // How many of the peers dialled answered.
+    Answered { peers: usize, dials: usize },
+    // The piece that arrived and verified, and its bytes.
+    Piece { index: u32, bytes: u32 },
+    // How many peers connected in.
+    ConnectedIn { peers: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swarm {
+    pub seeders: u32,
+    pub leechers: u32,
+}
+
+impl std::fmt::Display for P2pFinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Torrent(name) => f.write_str(name),
+            Self::Announced { swarm: Some(swarm) } => {
+                write!(f, "{} seeders, {} leechers", swarm.seeders, swarm.leechers)
+            }
+            Self::Announced { swarm: None } => f.write_str("announced"),
+            Self::Answered { peers, dials } => write!(f, "{peers} of {dials} peers answered"),
+            Self::Piece { index, bytes } => write!(f, "piece {index} ({bytes} bytes) verified"),
+            Self::ConnectedIn { peers } => write!(f, "{peers} connected in"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum P2pOutcome {
-    Passed(String),
-    // What stopped it, in the words of whatever did.
-    Failed(String),
+    Passed(P2pFinding),
+    // What stopped it.
+    Failed(Cause),
     // An earlier step failed.
     NotReached,
 }
@@ -78,7 +116,7 @@ pub enum PeerUpload {
     NoDemand,
     Measured { bytes: u64, elapsed: Duration },
     // The piece to serve never arrived.
-    Failed(String),
+    Failed(Cause),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,8 +131,8 @@ pub struct P2pReport {
 
 impl P2pReport {
     // A test whose path could not be opened: its first step failed.
-    pub fn failed(error: String) -> Self {
-        failed_at(P2pStep::Torrent, error)
+    pub fn failed(cause: Cause) -> Self {
+        failed_at(P2pStep::Torrent, cause)
     }
 
     pub fn passed(&self, step: P2pStep) -> bool {
@@ -104,7 +142,7 @@ impl P2pReport {
     }
 }
 
-pub fn failed_at(step: P2pStep, error: String) -> P2pReport {
+pub fn failed_at(step: P2pStep, cause: Cause) -> P2pReport {
     let steps = [
         P2pStep::Torrent,
         P2pStep::Announce,
@@ -118,7 +156,7 @@ pub fn failed_at(step: P2pStep, error: String) -> P2pReport {
             .map(|each| P2pRung {
                 step: each,
                 outcome: if each == step {
-                    P2pOutcome::Failed(error.clone())
+                    P2pOutcome::Failed(cause.clone())
                 } else {
                     P2pOutcome::NotReached
                 },

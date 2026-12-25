@@ -41,8 +41,8 @@ impl TerminalDone {
         self.0.job_id
     }
 
-    pub fn primary_failure(&self) -> Option<&str> {
-        self.0.primary_failure.as_deref()
+    pub fn primary_failure(&self) -> Option<&crate::jobs::job_failure::JobFailure> {
+        self.0.primary_failure.as_ref()
     }
 
     pub fn report(&self) -> Result<&JobPostProcessingReport, &PostProcessingExecutorError> {

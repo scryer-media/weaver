@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{EgressBinding, EgressInterface};
+use super::{EgressBinding, EgressInterface, Held, LegDown};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,18 +126,18 @@ impl InterfaceSource for SystemInterfaceSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", content = "reason", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EgressHealth {
     Up,
-    Down(String),
+    Down(LegDown),
     Unknown,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterfaceSnapshot {
     pub interfaces: Vec<DiscoveredInterface>,
-    pub error: Option<String>,
+    // Why the interfaces could not be read.
+    pub error: Option<Held<io::Error>>,
 }
 
 impl InterfaceSnapshot {
@@ -147,7 +147,7 @@ impl InterfaceSnapshot {
             return EgressHealth::Up;
         }
         if !egress.enabled {
-            return EgressHealth::Down("Disabled".into());
+            return EgressHealth::Down(LegDown::EgressDisabled);
         }
         if self.error.is_some() {
             return EgressHealth::Unknown;
@@ -158,10 +158,10 @@ impl InterfaceSnapshot {
             EgressBinding::System => EgressHealth::Up,
             EgressBinding::Interface { name } => {
                 match self.interfaces.iter().find(|i| &i.name == name) {
-                    None => EgressHealth::Down("Interface is missing".into()),
-                    Some(i) if !i.up => EgressHealth::Down("Interface is down".into()),
+                    None => EgressHealth::Down(LegDown::InterfaceMissing),
+                    Some(i) if !i.up => EgressHealth::Down(LegDown::InterfaceDown),
                     Some(i) if !i.addresses.iter().any(usable) => {
-                        EgressHealth::Down("No usable address for this destination".into())
+                        EgressHealth::Down(LegDown::NoUsableAddress)
                     }
                     Some(_) => EgressHealth::Up,
                 }
@@ -175,7 +175,7 @@ impl InterfaceSnapshot {
                 }) {
                     EgressHealth::Up
                 } else {
-                    EgressHealth::Down("Source address is unavailable".into())
+                    EgressHealth::Down(LegDown::SourceAddressGone)
                 }
             }
         }
@@ -217,7 +217,7 @@ fn sample(source: &dyn InterfaceSource) -> InterfaceSnapshot {
         },
         Err(error) => InterfaceSnapshot {
             interfaces: Vec::new(),
-            error: Some(error.to_string()),
+            error: Some(Held::new(error)),
         },
     }
 }

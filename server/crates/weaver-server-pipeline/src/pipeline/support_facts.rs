@@ -4,6 +4,7 @@
 use super::*;
 use crate::jobs::JobsSupportFactsPersistenceQueries;
 use crate::jobs::support_facts::{GapKind, GapPosition};
+use weaver_server_db::persistence::WriteLabel;
 
 fn gap_kind(state: SegmentTerminalState) -> GapKind {
     match state {
@@ -109,11 +110,11 @@ impl Pipeline {
         else {
             return;
         };
-        if let Err(error) = self
-            .db
-            .try_queue_job_write(job_id, "active_support_facts", move |db| {
-                db.save_active_support_facts(vec![(job_id, Some(json))])
-            })
+        if let Err(error) =
+            self.db
+                .try_queue_job_write(job_id, WriteLabel::ActiveSupportFacts, move |db| {
+                    db.save_active_support_facts(vec![(job_id, Some(json))])
+                })
         {
             tracing::error!(%error, job_id = job_id.0, "failed to queue support facts before archive");
         }

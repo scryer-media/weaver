@@ -134,13 +134,13 @@ pub use session::{
     MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
-pub use ssl::SslIdentity;
+pub use ssl::{SslIdentity, SslIdentityFault};
 pub use stream_connect::{
     ByKind, Capabilities, ConnectionKind, ConnectionOptions, DialOrder, DialOrders, Names,
 };
 pub use torrent_state::{
-    ManagedTorrent, ManagedTorrentShared, ManagedTorrentState, TorrentMetadata, TorrentStats,
-    TorrentStatsState, TorrentTotals,
+    ManagedTorrent, ManagedTorrentShared, ManagedTorrentState, TorrentFault, TorrentMetadata,
+    TorrentStats, TorrentStatsState, TorrentTotals,
     initializing::Checkpoint,
     live::RunGauges,
     live::UploadWatch,
@@ -149,7 +149,7 @@ pub use torrent_state::{
     rewritten::{Rewriting, Rewritten},
 };
 pub use type_aliases::{BF, FileInfos, PeerSourceFlag, PeerSources};
-pub use url::Url;
+pub use url::{ParseError as UrlError, Url};
 
 pub use crate::buffers::*;
 pub use crate::clone_to_owned::CloneToOwned;

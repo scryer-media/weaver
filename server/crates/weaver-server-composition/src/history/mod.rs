@@ -2,9 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub use weaver_server_history::history::attributes;
+pub use weaver_server_history::history::event_kind;
 pub(crate) mod cache;
 pub mod delete_files;
-pub use weaver_server_history::history::failure_kind;
 pub use weaver_server_history::history::model;
 pub mod nzbget_state;
 pub use weaver_server_history::history::completed_files;
@@ -20,7 +20,6 @@ pub use attributes::{
     is_public_history_attribute_key, normalize_history_search_text, public_history_attributes,
     split_history_metadata,
 };
-pub use failure_kind::HistoryFailureKind;
 pub use model::{
     HistoryEditFields, HistoryFilter, HistoryMetadataEquals, HistoryOrder, HistoryOrderKey,
     HistoryOutput,

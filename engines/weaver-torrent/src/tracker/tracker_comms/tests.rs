@@ -291,7 +291,7 @@ async fn a_failed_announce_logs_and_keeps_no_passkey() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(!leaks(&error.message, &url), "{error}");
+    assert!(!leaks(&error.message(), &url), "{error}");
     let text = lines.text();
     assert!(text.contains("error calling tracker"), "{text}");
     assert!(!leaks(&text, &url), "{text}");
@@ -525,7 +525,10 @@ fn a_refused_answer_is_retried_no_sooner_than_its_interval() {
     // tracker_connection::fail_impl.
     let s = Duration::from_secs;
     let e = read_answer(b"d14:failure reason4:nopee").unwrap_err();
-    assert!(format!("{e:#}").contains("nope"), "{e:#}");
+    assert_eq!(
+        format!("{e:#}"),
+        "tracker returned failure. Failure reason: nope"
+    );
     assert_eq!(Refused::retry_interval(&e), s(1800));
     let e = read_answer(b"d14:failure reason4:nope8:intervali3600ee").unwrap_err();
     assert_eq!(Refused::retry_interval(&e), s(3600));
@@ -534,6 +537,10 @@ fn a_refused_answer_is_retried_no_sooner_than_its_interval() {
     assert_eq!(Refused::retry_interval(&e), MIN_ANNOUNCE_INTERVAL);
     // An answer that does not parse takes the default interval.
     let e = read_answer(b"not bencode").unwrap_err();
+    assert_eq!(
+        format!("{e:#}"),
+        "error deserializing the tracker's answer: invalid value"
+    );
     assert_eq!(Refused::retry_interval(&e), s(1800));
     // A tracker that never answered gives no interval.
     let e = anyhow::anyhow!("connection refused");
@@ -1070,7 +1077,7 @@ async fn a_silent_http_tracker_fails_the_announce() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(error.message.contains("did not answer"), "{error}");
+    assert!(error.message().contains("did not answer"), "{error}");
     assert_eq!(error.kind, AnnounceErrorKind::Failed);
     drop(peers);
     stopped.wait_idle().await;
@@ -1110,7 +1117,7 @@ async fn a_silent_tracker_is_given_up_at(
         .unwrap()
         .result
         .unwrap_err();
-    assert!(error.message.contains(failed_with), "{error}");
+    assert!(error.message().contains(failed_with), "{error}");
     assert_eq!(error.kind, AnnounceErrorKind::Failed);
 
     // What the tracker sees: the request's connection closed, unanswered.
@@ -2787,7 +2794,7 @@ async fn test_announce_table_records_in_flight_success_and_error() {
         .result
         .clone()
         .unwrap_err();
-    assert!(error.message.contains("nope"), "{error}");
+    assert!(error.message().contains("nope"), "{error}");
     assert_eq!(error.kind, AnnounceErrorKind::Refused);
 
     // The table outlives the task: the `stopped` answer is the last
@@ -2922,7 +2929,7 @@ async fn a_refused_stopped_announce_counts_a_failure_and_leaves_none_due() {
     assert_eq!(row.next_announce, None);
     let error = row.last.unwrap().result.unwrap_err();
     assert_eq!(error.kind, AnnounceErrorKind::Refused);
-    assert!(error.message.contains("nope"), "{error}");
+    assert!(error.message().contains("nope"), "{error}");
     token.cancel();
 }
 
@@ -2956,8 +2963,8 @@ async fn a_trackers_refusal_or_warning_naming_its_url_keeps_no_passkey() {
         .unwrap()
         .result
         .unwrap_err();
-    assert!(!error.message.contains("0123456789abcdef"), "{error}");
-    assert!(error.message.contains(shown), "{error}");
+    assert!(!error.message().contains("0123456789abcdef"), "{error}");
+    assert!(error.message().contains(shown), "{error}");
     drop(peers);
     stopped.wait_idle().await;
     token.cancel();

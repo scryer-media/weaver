@@ -498,7 +498,11 @@ pub struct ScriptPresetGql {
 fn trigger_parts(trigger: InstanceTrigger) -> (ScriptKindGql, Option<QueueEventGql>) {
     let event = match trigger {
         InstanceTrigger::Queue(event) => Some(event.into()),
-        _ => None,
+        InstanceTrigger::PostProcessing
+        | InstanceTrigger::Scan
+        | InstanceTrigger::Schedule
+        | InstanceTrigger::Feed
+        | InstanceTrigger::Rule => None,
     };
     (trigger.kind().into(), event)
 }

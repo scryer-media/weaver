@@ -8,7 +8,7 @@
 // never binds keeps the line its names draw.
 
 use super::harness::{Outcome, Post, Scenario, par2_volumes_sliced, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // One article, one recovery block: a lost article is a lost block.
 const ARTICLE: usize = 16 * 1024;
@@ -429,9 +429,13 @@ async fn a_checksum_listing_is_not_counted_as_recovery() {
         (
             graph.status.clone(),
             graph.failure.clone(),
-            graph.failure_kind
+            graph.failure_cause
         ),
-        (twin.status.clone(), twin.failure.clone(), twin.failure_kind),
+        (
+            twin.status.clone(),
+            twin.failure.clone(),
+            twin.failure_cause
+        ),
         "{case} | {}",
         summary(&twin)
     );

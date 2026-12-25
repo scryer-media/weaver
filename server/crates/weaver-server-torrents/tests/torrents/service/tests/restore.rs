@@ -5,12 +5,14 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_runtime::SqlRuntime;
 use crate::settings::SettingsArchivePasswordsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::{EngineFault, RestoreHeld};
 
 // A restart brings back what the operator asked, not the state last shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -452,7 +454,7 @@ async fn a_torrent_that_crashed_the_daemon_stays_paused_until_resumed() {
     );
     let view = again.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.detail.as_deref()),
+        (view.state, view.detail_words().as_deref()),
         (
             TorrentState::Paused,
             Some("crashed the daemon: in its unpacking")
@@ -552,11 +554,11 @@ async fn a_panic_in_a_torrents_restore_leaves_its_marker_and_parks_it() {
     let view = third.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Paused);
     assert!(
-        view.detail
+        view.detail_words()
             .as_deref()
             .is_some_and(|detail| detail.starts_with("crashed the daemon: ")),
         "{:?}",
-        view.detail
+        view.detail_words()
     );
     third.stop().await;
 }
@@ -637,7 +639,12 @@ async fn a_batch_resume_dropped_during_its_write_keeps_the_crash_hold() {
     reopen(&again).await;
     let crashed = Some("crashed the daemon: in its unpacking");
     assert_eq!(
-        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        again
+            .torrent(job_id)
+            .await
+            .unwrap()
+            .detail_words()
+            .as_deref(),
         crashed
     );
 
@@ -662,7 +669,12 @@ async fn a_batch_resume_dropped_during_its_write_keeps_the_crash_hold() {
         TorrentIntent::Paused
     );
     assert_eq!(
-        again.torrent(job_id).await.unwrap().detail.as_deref(),
+        again
+            .torrent(job_id)
+            .await
+            .unwrap()
+            .detail_words()
+            .as_deref(),
         crashed
     );
 
@@ -712,7 +724,7 @@ async fn a_stopped_torrent_that_crashed_the_daemon_says_why() {
     );
     let view = again.torrent(job_id).await.unwrap();
     assert_eq!(
-        (view.state, view.detail.as_deref()),
+        (view.state, view.detail_words().as_deref()),
         (
             TorrentState::Stopped,
             Some("crashed the daemon: in its unpacking")
@@ -1224,7 +1236,7 @@ async fn a_store_made_for_a_torrent_failed_meanwhile_is_let_go_of() {
     assert!(again.inner.restoring.lock().unwrap().is_empty());
     let (landed, landing) = tokio::sync::oneshot::channel();
     rig.db
-        .try_queue_job_write(job_id, "after", move |_| {
+        .try_queue_job_write(job_id, WriteLabel::Test, move |_| {
             let _ = landed.send(());
             Ok(())
         })
@@ -1500,7 +1512,7 @@ async fn a_checkpoint_the_database_fails_to_read_holds_the_restore_until_it_read
         assert!(
             matches!(
                 &torrent.observed(Engine::Absent).engine,
-                Engine::Error(why) if why.starts_with("its restore is held: ")
+                Engine::Error(EngineFault::RestoreHeld(RestoreHeld::Waits(_)))
             ),
             "{:?}",
             torrent.observed(Engine::Absent).engine
@@ -2357,7 +2369,7 @@ async fn a_page_that_fails_is_read_again_from_where_the_load_stood() {
     assert_eq!(again.whole(), Err(NotReady::Faulted(why.clone())));
     assert_eq!(
         again.warnings().await,
-        [NotReady::Faulted(why.clone()).to_string()]
+        [StandingWarning::NotLoaded(NotReady::Faulted(why.clone()))]
     );
     let here = || async {
         again

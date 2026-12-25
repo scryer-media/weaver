@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use weaver_server_core::torrents::TrackerStatus;
 
+use super::answer::Answer;
 use super::text;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -85,14 +86,14 @@ impl Api {
     /// before 4.0.17 and Radarr releases before 2026 take a login as refused unless
     /// its body is "Ok.", and every later client takes it as success.
     pub(super) fn logged_in(self) -> Response {
-        text(StatusCode::OK, "Ok.")
+        Answer::Done.response()
     }
 
     /// `auth/login` when they do not: "Fails.", which those clients report
     /// as a failed login where they report a 401 as a failed connection,
     /// and later clients read as a refusal too.
     pub(super) fn login_refused(self) -> Response {
-        text(StatusCode::OK, "Fails.")
+        Answer::Fails.response()
     }
 
     /// `torrents/add` once every torrent has been tried: the torrents
@@ -109,19 +110,19 @@ impl Api {
             .into_response(),
             (true, true) => text(
                 StatusCode::CONFLICT,
-                refusal.unwrap_or_else(|| "Conflict".to_owned()),
+                refusal.unwrap_or_else(|| Answer::NoneAdded.as_str().to_owned()),
             ),
-            (false, false) => text(StatusCode::OK, "Ok."),
-            (false, true) => text(StatusCode::OK, "Fails."),
+            (false, false) => Answer::Done.response(),
+            (false, true) => Answer::Fails.response(),
         }
     }
 
     /// An action the client does not have, in a group it does.
     pub(super) fn no_action(self) -> Response {
         if self >= Self::ENDPOINT_DOES_NOT_EXIST {
-            text(StatusCode::NOT_FOUND, "Endpoint does not exist")
+            Answer::NoSuchEndpoint.response()
         } else {
-            text(StatusCode::NOT_FOUND, "Not Found")
+            Answer::NotFound.response()
         }
     }
 

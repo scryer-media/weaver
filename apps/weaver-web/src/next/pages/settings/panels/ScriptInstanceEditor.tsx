@@ -35,6 +35,8 @@ import {
   isTorrentQueueEvent,
   jobSchedule,
   newInstanceForm,
+  readQueueEvent,
+  readScriptKind,
   triggerTitle,
   unwiredTriggers,
   withScript,
@@ -44,9 +46,8 @@ import {
   type InstanceForm,
   type InstanceInputForm,
   type JobScheduleForm,
-  type QueueEvent,
+  type NamedQueueEvent,
   type ScriptInstance,
-  type ScriptKind,
 } from "../../../data/script-instances";
 import { SCHEDULE_DAYS } from "../../../data/schedule-options";
 import { withoutTorrentOnly } from "../../../data/torrents-shown";
@@ -255,12 +256,12 @@ export function ScriptInstanceEditor({
 
   // The events offered: without the torrents' own on a server that has no
   // torrents. The one a saved instance runs on stays listed either way.
-  const events: string[] = withoutTorrentOnly(
+  const events: NamedQueueEvent[] = withoutTorrentOnly(
     QUEUE_EVENTS,
     torrentsAvailable,
     isTorrentQueueEvent,
   );
-  const queueEvents: string[] = events.includes(form.queueEvent)
+  const queueEvents: NamedQueueEvent[] = events.includes(form.queueEvent)
     ? events
     : [...events, form.queueEvent];
 
@@ -290,7 +291,12 @@ export function ScriptInstanceEditor({
           value: kind,
           label: t(SCRIPT_KIND_LABELS[kind]),
         })),
-        onChange: (next) => patch({ trigger: next as ScriptKind }),
+        onChange: (next) => {
+          const trigger = readScriptKind(next);
+          if (trigger !== null) {
+            patch({ trigger });
+          }
+        },
       },
     },
     ...(form.trigger === "QUEUE"
@@ -305,8 +311,12 @@ export function ScriptInstanceEditor({
                 value: event,
                 label: event,
               })),
-              onChange: (next: string) =>
-                patch({ queueEvent: next as QueueEvent }),
+              onChange: (next: string) => {
+                const queueEvent = readQueueEvent(next);
+                if (queueEvent !== null) {
+                  patch({ queueEvent });
+                }
+              },
             },
           },
         ]

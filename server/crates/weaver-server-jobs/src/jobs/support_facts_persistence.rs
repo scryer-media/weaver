@@ -3,6 +3,7 @@
 
 use super::{ids::JobId, support_facts::JobSupportFacts};
 use crate::{Database, StateError};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
 pub trait JobsSupportFactsPersistenceQueries {
@@ -23,7 +24,7 @@ impl JobsSupportFactsPersistenceQueries for Database {
     ) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "active_support_facts", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ActiveSupportFacts, |tx| {
                 let snapshots = snapshots.clone();
                 Box::pin(async move {
                     for (job_id, json) in snapshots {

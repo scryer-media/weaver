@@ -6936,12 +6936,12 @@ type QueryRoot {
 }
 
 type QueueAttention {
+	code: String!
 	message: String!
 	"""
 	The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
 	"""
 	lostBytes: Int
-	code: String!
 }
 
 """

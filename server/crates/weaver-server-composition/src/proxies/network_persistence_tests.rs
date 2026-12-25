@@ -8,12 +8,13 @@ use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{Consumer, Failover, ProxyKind, ProxySecrets, RouteLeg, TorrentScope};
 use crate::servers::persistence::ServersPersistenceQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 // The code of the refusal a write was turned away with. A storage fault has
 // none, so a refusal that degrades into one fails here.
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
-        StateError::Refused(refusal) => refusal.code,
+        StateError::Refused(refusal) => refusal.code.as_str(),
         other => panic!("not a refusal: {other}"),
     }
 }
@@ -78,7 +79,7 @@ fn insert_route(db: &Database, route: Route) {
 fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "route_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             let route = route.clone();
             Box::pin(async move {
                 tx.execute(
@@ -477,7 +478,7 @@ async fn restored_missing_egress_stays_down_until_explicitly_repaired() {
         {
             let legs = route.legs.read().unwrap();
             assert_eq!(legs[0].definition.egress_id, 91);
-            assert!(legs[0].warning.as_ref().unwrap().contains("91"));
+            assert!(legs[0].warning.as_ref().unwrap().to_string().contains("91"));
             assert_eq!(route.weighted.allocations()[0].target, 0);
             assert!(matches!(
                 route.weighted.allocations()[0].health,
@@ -539,7 +540,7 @@ fn logical_backup_before_egress_catalog_restores_system_defaults() {
 fn delete_row_behind_the_store(db: &Database, sql: &'static str, id: u32) {
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "row_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[SqlArg::I64(i64::from(id))]).await?;
                 Ok(())
@@ -708,7 +709,7 @@ fn a_wireguard_proxy_is_saved_on_only_one_path_per_egress() {
         "{error}"
     );
     let refusal = error.refusal().expect("a refusal").clone();
-    assert_eq!(refusal.code, "WIREGUARD_PROXY_PATH_CONFLICT");
+    assert_eq!(refusal.code.as_str(), "WIREGUARD_PROXY_PATH_CONFLICT");
     assert_eq!(
         serde_json::Value::Object(refusal.params),
         serde_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })

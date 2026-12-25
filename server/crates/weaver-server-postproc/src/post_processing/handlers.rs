@@ -15,6 +15,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::store::Disk;
+use weaver_server_history::history::event_kind::EventKind;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use super::database::PostprocDatabase;
@@ -597,7 +598,7 @@ async fn record_failure<D: PostprocDatabase>(
     let now_ms = db.script_runtime().clock.get().now_ms();
     let message = format!("{}: scripts could not run: {error}", context.event);
     let recorded = tokio::task::spawn_blocking(move || {
-        worker_db.insert_job_event(job_id, now_ms, "ScriptWarning", &message, None)
+        worker_db.insert_job_event(job_id, now_ms, EventKind::ScriptWarning, &message, None)
     })
     .await;
     if !matches!(recorded, Ok(Ok(()))) {

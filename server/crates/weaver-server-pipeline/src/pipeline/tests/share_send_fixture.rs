@@ -243,7 +243,7 @@ pub fn set_partial(pipeline: &mut Pipeline, job_id: JobId) {
         Some(crate::post_processing::model::DeliveredVerdict {
             partial: true,
             shortfall_stage: crate::post_processing::model::PipelineFailureStage::Download,
-            shortfall_message: None,
+            shortfall: None,
             recovery_verified: false,
             unpacked: false,
         });

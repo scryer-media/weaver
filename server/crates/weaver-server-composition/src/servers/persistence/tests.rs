@@ -21,7 +21,7 @@ fn a_fifty_first_server_is_refused() {
     }
     let error = db.insert_server(&server(51)).unwrap_err();
     assert_eq!(
-        error.refusal().map(|refusal| refusal.code),
+        error.refusal().map(|refusal| refusal.code.as_str()),
         Some("SERVER_LIMIT")
     );
     assert_eq!(error.to_string(), "Weaver takes at most 50 servers");

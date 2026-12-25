@@ -341,7 +341,7 @@ async fn a_pcp_port_is_announced_over_ipv6_only() -> anyhow::Result<()> {
 /// `session`'s clients.
 fn natpmp_over(
     session: &Session,
-    route: Result<crate::natpmp::GatewayRoute, String>,
+    route: Result<crate::natpmp::GatewayRoute, crate::route_interface::RouteFault>,
     requests: Vec<crate::upnp::PortMapRequest>,
 ) -> crate::natpmp::NatPmpMapper {
     crate::natpmp::NatPmpMapper::new(route, requests, None, session.http_clients.clone())
@@ -404,7 +404,7 @@ async fn each_ipv6_address_is_mapped_and_the_first_one_announced() -> anyhow::Re
         local_port,
         external_port: local_port,
     }];
-    let routes: Vec<Result<GatewayRoute, String>> = routes;
+    let routes: Vec<Result<GatewayRoute, crate::route_interface::RouteFault>> = routes;
     session.run_port_mappers(
         routes
             .into_iter()

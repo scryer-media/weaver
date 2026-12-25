@@ -9,6 +9,7 @@ use crate::servers::tls_diagnostics::ServersTlsDiagnosticsQueries;
 use crate::settings::SettingsSchedulesQueries;
 use crate::settings::queries::SettingsInternalQueries;
 use std::collections::BTreeSet;
+use weaver_server_db::persistence::WriteLabel;
 
 use super::*;
 use crate::Database;
@@ -34,7 +35,7 @@ fn stored(servers: &[ServerConfig]) -> Database {
 fn trim(db: &Database) {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "trim_servers_to_limit_test", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move { trim_servers_to_limit(&mut tx.conn()).await })
         })
         .await

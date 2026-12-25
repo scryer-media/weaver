@@ -4,9 +4,9 @@
 //! Which of SABnzbd's two lists a job is in, and under which status.
 
 use weaver_server_api::{QueueItemState, QueueStateFacts, queue_item_state};
-use weaver_server_core::history::HistoryFailureKind;
-use weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON;
+use weaver_server_core::jobs::job_failure::JobFailureCode;
 use weaver_server_core::jobs::model::HistoryStatus;
+use weaver_server_core::jobs::wait_reason::WaitCode;
 use weaver_server_core::pipeline::queue::paging::JobView;
 use weaver_server_core::{JobInfo, JobStatus, RunState};
 
@@ -157,7 +157,7 @@ pub(super) fn place_of_job(job: &JobInfo) -> Place {
 
 fn place(facts: QueueStateFacts<'_>) -> Place {
     let status = facts.status;
-    let propagating = facts.download_wait_reason == Some(PROPAGATION_WAIT_REASON);
+    let propagating = facts.download_wait == Some(WaitCode::Propagation);
     let paused = facts.run_state == RunState::Paused;
     let state = queue_item_state(facts);
     match state {
@@ -211,23 +211,53 @@ fn place(facts: QueueStateFacts<'_>) -> Place {
 // What a failed job says of itself. SABnzbd's clients read its own words for
 // a password and a full disk, so those two causes are said in them; any other
 // is said in the job's words, or in SABnzbd's when it has none.
-pub(super) fn fail_message(kind: HistoryFailureKind, error: Option<&str>) -> String {
-    let unsaid = match kind {
-        HistoryFailureKind::Password => {
+pub(super) fn fail_message(cause: JobFailureCode, said: Option<&str>) -> String {
+    let unsaid = match cause {
+        JobFailureCode::PasswordRequired => {
             return "Unpacking failed, archive requires a password".to_string();
         }
-        HistoryFailureKind::DiskFull => {
+        JobFailureCode::DiskFull => {
             return "Unpacking failed, write error or disk is full?".to_string();
         }
-        HistoryFailureKind::Repair => "Repair failed, not enough repair blocks",
-        HistoryFailureKind::Unpack => "Unpacking failed",
-        HistoryFailureKind::Move => "Moving failed",
-        HistoryFailureKind::Health => "Aborted, cannot be completed",
-        HistoryFailureKind::Duplicate => "Duplicate NZB",
+        JobFailureCode::RepairFailed => "Repair failed, not enough repair blocks",
+        JobFailureCode::ArchiveUnreadable
+        | JobFailureCode::FilesDamaged
+        | JobFailureCode::ExtractionLimit
+        | JobFailureCode::ExtractionDeadline
+        | JobFailureCode::MemoryLimit
+        | JobFailureCode::UnwantedContent
+        | JobFailureCode::DiskError
+        | JobFailureCode::Internal => "Unpacking failed",
+        JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
+        | JobFailureCode::UnsafeDelivery
+        | JobFailureCode::ShareSendFailed => "Moving failed",
+        JobFailureCode::RemovedAsDuplicate => "Duplicate NZB",
+        JobFailureCode::OperatorCancelled
+        | JobFailureCode::Cancelled
+        | JobFailureCode::ScriptMarkedBad
+        | JobFailureCode::ScriptsFailed
+        | JobFailureCode::Shutdown
+        | JobFailureCode::MissingArticles
+        | JobFailureCode::ServersUnavailable
+        | JobFailureCode::CorruptArticles
+        | JobFailureCode::OutOfMemory
+        | JobFailureCode::NzbUnreadable
+        | JobFailureCode::StoreUnavailable
+        | JobFailureCode::TorrentFailed
+        | JobFailureCode::TorrentMetadataMissing
+        | JobFailureCode::TorrentInvalid
+        | JobFailureCode::TorrentConflict
+        | JobFailureCode::TorrentFolderUnusable
+        | JobFailureCode::TorrentTrackerFailed
+        | JobFailureCode::TorrentNoRoute
+        | JobFailureCode::TorrentSessionFailed
+        | JobFailureCode::SecretUnreadable
+        | JobFailureCode::Unrecorded
+        | JobFailureCode::Unclassified => "Aborted, cannot be completed",
     };
-    error
-        .map(str::trim)
-        .filter(|error| !error.is_empty())
+    said.map(str::trim)
+        .filter(|said| !said.is_empty())
         .unwrap_or(unsaid)
         .to_string()
 }

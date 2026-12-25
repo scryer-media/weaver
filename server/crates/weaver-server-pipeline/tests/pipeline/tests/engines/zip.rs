@@ -14,7 +14,7 @@ use std::io::{Cursor, Write};
 use ::zip::write::SimpleFileOptions;
 use ::zip::{AesMode, CompressionMethod, ZipWriter};
 
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::harness::{
     ARTICLE, Claim, Outcome, Post, Scenario, assert_fetched_once, kinds, par2_set, payload, run,
@@ -522,7 +522,7 @@ async fn a_zip_whose_only_whole_member_is_a_directory_fails_with_nothing_whole()
     assert!(
         matches!(
             &graph.status,
-            Some(JobStatus::Failed { error }) if error.starts_with("no file was delivered whole")
+            Some(JobStatus::Failed { error }) if error.to_string().starts_with("no file was delivered whole")
         ),
         "{:?}",
         graph.status

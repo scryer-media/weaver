@@ -130,7 +130,7 @@ pub fn configure_providers(pipeline: &mut Pipeline) {
 pub async fn deliver_fetch_failure(
     pipeline: &mut Pipeline,
     job_id: JobId,
-    error: &weaver_nntp::NntpError,
+    error: weaver_nntp::NntpError,
 ) {
     let work = pipeline
         .jobs

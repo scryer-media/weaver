@@ -5,6 +5,7 @@ use crate::StateError;
 use crate::history::record::JobHistoryRow;
 use crate::jobs::model::CopiedHistoryStatus;
 use crate::persistence::sql_runtime::{SqlRuntime, SqlTx};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_history::history::persistence::unique_runs;
 pub use weaver_server_torrent_store::torrents::history_persistence::*;
 pub use weaver_server_torrent_store::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
@@ -40,7 +41,7 @@ impl crate::persistence::DatabaseWriterExecutor {
         let files = files.to_vec();
         let completed = completed.cloned();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "write_torrent_history", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::WriteTorrentHistory, |tx| {
                 let entry = entry.clone();
                 let status = status.clone();
                 let files = files.clone();
@@ -76,7 +77,7 @@ impl crate::persistence::DatabaseWriterExecutor {
         let entries = std::sync::Arc::new(entries);
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "write_torrent_histories", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::WriteTorrentHistories, |tx| {
                 let entries = std::sync::Arc::clone(&entries);
                 Box::pin(async move {
                     // Each run of distinct jobs at once, as each of its

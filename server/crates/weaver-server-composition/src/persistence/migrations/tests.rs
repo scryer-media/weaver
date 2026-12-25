@@ -160,7 +160,7 @@ active = true
     db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
     db.set_setting(
         weaver_server_base::security::SETTING_INSTALL_GENERATION,
-        weaver_server_base::security::AUTHENTICATED_INSTALL_GENERATION,
+        weaver_server_base::security::InstallGeneration::Authenticated.as_str(),
     )
     .unwrap();
     assert!(db.is_empty().unwrap());
@@ -204,7 +204,7 @@ active = true
     db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
     db.set_setting(
         weaver_server_base::security::SETTING_INSTALL_GENERATION,
-        weaver_server_base::security::AUTHENTICATED_INSTALL_GENERATION,
+        weaver_server_base::security::InstallGeneration::Authenticated.as_str(),
     )
     .unwrap();
     crate::operations::backup::record_started_version_for(&db, env!("CARGO_PKG_VERSION")).unwrap();
@@ -323,7 +323,10 @@ fn migrate_journal_to_sqlite() {
     assert_eq!(jobs.len(), 1);
     let job = &jobs[&JobId(1)];
     assert_eq!(job.nzb_path, nzb_path);
-    assert_eq!(job.status, "verifying");
+    assert_eq!(
+        job.status,
+        crate::jobs::model::StoredStatus::Known(crate::jobs::model::ActiveStatus::Verifying)
+    );
     assert_eq!(job.complete_files.len(), 1);
     assert_eq!(job.category, Some("movies".to_string()));
 

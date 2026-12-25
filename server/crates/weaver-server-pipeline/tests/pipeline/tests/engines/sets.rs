@@ -173,7 +173,7 @@ async fn a_member_its_first_set_cannot_rebuild_is_repaired_by_the_second() {
     let graph = run(&scenario).await;
     assert!(graph.refetched().is_empty());
     assert!(graph.completed(), "{:?}", graph.failure);
-    assert_eq!(graph.failure_kind, None);
+    assert_eq!(graph.failure_cause, None);
     assert!(claims_all(&graph.claims, Claim::Complete));
     assert!(claims_all(&graph.graph().claims, Claim::Complete));
     let ember = payload(3 * ARTICLE, 24);
@@ -431,7 +431,7 @@ async fn a_name_the_set_spells_another_way_moves_nothing() {
 // names only the secondary archive.
 #[tokio::test]
 async fn a_short_set_does_not_void_the_repair_of_a_sibling_set() {
-    use crate::jobs::model::JobStatus;
+    use weaver_server_pipeline::jobs::model::JobStatus;
     use weaver_server_pipeline::pipeline::tests::engines::depth::{articles_inside, rar};
 
     // `archive` with `ARTICLE * 2` bytes zeroed from article `from`.

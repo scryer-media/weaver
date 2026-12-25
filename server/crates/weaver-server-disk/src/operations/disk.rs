@@ -1409,15 +1409,20 @@ pub struct RootState {
     kind: Option<StorageKind>,
 }
 
+// The worker of a look at a folder ended before it answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the look at the folder ended without an answer")]
+pub struct LookLost;
+
 // What [`StorageCapacity::spaces`] tells of a path's free space.
 #[derive(Debug, Clone)]
 pub enum OnDemandSpace {
     // A current reading: the cache's, or the look just made.
     Read(DiskSpace),
     // The look failed, for this reason.
-    Failed(String),
-    // The look's worker ended without an answer, for this reason.
-    Lost(String),
+    Failed(Arc<DiskProbeError>),
+    // The look's worker ended without an answer.
+    Lost(LookLost),
     // The look did not answer within [`ON_DEMAND_TIMEOUT`].
     TimedOut,
 }
@@ -1550,17 +1555,17 @@ struct DeviceLook {
 #[derive(Debug)]
 struct SpaceLook {
     // The path's own filesystem, or why it could not be read.
-    exact: Result<DiskSpace, String>,
+    exact: Result<DiskSpace, Arc<DiskProbeError>>,
     // The filesystem of the nearest folder that exists, the path or one
     // above it: the one a folder not made yet would be made on.
-    nearest: Result<DiskSpace, String>,
+    nearest: Result<DiskSpace, Arc<DiskProbeError>>,
     kind: StorageKind,
     // When the reads finished.
     at: Instant,
 }
 
 impl SpaceLook {
-    fn reading(&self, reach: Reach) -> &Result<DiskSpace, String> {
+    fn reading(&self, reach: Reach) -> &Result<DiskSpace, Arc<DiskProbeError>> {
         match reach {
             Reach::Exact => &self.exact,
             Reach::Nearest => &self.nearest,
@@ -1647,11 +1652,11 @@ fn nearest_existing_ancestor(path: &Location) -> Location {
 // not made yet would be made on, and the kind of storage is read there too.
 fn space_at(probe: &ProbeFn, clock: &Clock, path: &Location) -> SpaceLook {
     let ancestor = nearest_existing_ancestor(path);
-    let exact = probe(path).map_err(|error| error.to_string());
+    let exact = probe(path).map_err(Arc::new);
     let nearest = if ancestor == *path {
         exact.clone()
     } else {
-        probe(&ancestor).map_err(|error| error.to_string())
+        probe(&ancestor).map_err(Arc::new)
     };
     let kind = read_storage_kind(&ancestor);
     SpaceLook {
@@ -1796,7 +1801,7 @@ impl Settled {
             Settled::Device(_) => unreachable!("a space ask is never answered with a device"),
             Settled::Look(look) => match look.reading(reach) {
                 Ok(space) => OnDemandSpace::Read(*space),
-                Err(error) => OnDemandSpace::Failed(error.clone()),
+                Err(error) => OnDemandSpace::Failed(Arc::clone(error)),
             },
         }
     }
@@ -2359,9 +2364,7 @@ impl StorageCapacity {
         for (ticket, (_, reach)) in tickets.into_iter().zip(asks) {
             answers.push(match ticket.settle(Want::Space(*reach), deadline).await {
                 Ok(settled) => settled.space(*reach),
-                Err(Unsettled::Lost) => {
-                    OnDemandSpace::Lost("the look at the folder ended without an answer".into())
-                }
+                Err(Unsettled::Lost) => OnDemandSpace::Lost(LookLost),
                 Err(Unsettled::TimedOut) => OnDemandSpace::TimedOut,
             });
         }
@@ -4069,7 +4072,7 @@ mod tests {
                 panic!("a root whose look failed reports why");
             };
             assert_eq!(
-                *error,
+                error.to_string(),
                 io::Error::from(io::ErrorKind::NotFound).to_string(),
                 "the failure is the probe's own reason"
             );
@@ -4139,7 +4142,7 @@ mod tests {
             panic!("a failing look is reported");
         };
         assert_eq!(
-            error,
+            error.to_string(),
             io::Error::from(io::ErrorKind::PermissionDenied).to_string()
         );
 

@@ -637,6 +637,18 @@ impl WebhookInputGql {
     }
 }
 
+crate::selected_field::selected_fields! {
+    WebhookPageField of "WebhookPage" {
+        Webhooks => "webhooks",
+    }
+}
+
+crate::selected_field::selected_fields! {
+    WebhookRowField of "WebhookRow" {
+        LastDelivery => "lastDelivery",
+    }
+}
+
 #[derive(Default)]
 pub struct WebhooksQuery;
 
@@ -651,11 +663,8 @@ impl WebhooksQuery {
         after: Option<i64>,
     ) -> Result<WebhookPageGql> {
         let limit = limit.clamp(1, PAGE_MAX);
-        let asked = ctx
-            .look_ahead()
-            .field("webhooks")
-            .field("lastDelivery")
-            .exists();
+        let asked = WebhookRowField::LastDelivery
+            .asked(&WebhookPageField::Webhooks.within(&ctx.look_ahead()));
         blocking(ctx, move |service| {
             let mut webhooks = service.list(after, limit + 1)?;
             let more = webhooks.len() > limit as usize;
@@ -821,7 +830,7 @@ impl WebhooksMutation {
         id: i64,
         input: WebhookInputGql,
     ) -> Result<WebhookRowGql> {
-        let asked = ctx.look_ahead().field("lastDelivery").exists();
+        let asked = WebhookRowField::LastDelivery.asked(&ctx.look_ahead());
         blocking(ctx, move |service| {
             service.update(WebhookId(id), input.edit()?)?;
             row(service, WebhookId(id), asked)
@@ -838,7 +847,7 @@ impl WebhooksMutation {
         id: i64,
         enabled: bool,
     ) -> Result<WebhookRowGql> {
-        let asked = ctx.look_ahead().field("lastDelivery").exists();
+        let asked = WebhookRowField::LastDelivery.asked(&ctx.look_ahead());
         blocking(ctx, move |service| {
             service.set_enabled(WebhookId(id), enabled)?;
             row(service, WebhookId(id), asked)

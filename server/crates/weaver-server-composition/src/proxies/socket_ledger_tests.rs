@@ -506,7 +506,7 @@ fn usenet_over_a_tunnel_is_held_to_what_fits_and_warned_with_its_totals() {
             + 3 * weaver_tunnel::pipe::datagram_bytes(1420)
     );
     assert_eq!(
-        over.over_budget_warning(),
+        over.over_budget_warning().to_string(),
         "Usenet servers ask 1747 connections of WireGuard proxy 3 on egress 0, 226 MiB, and the tunnel keeps 291 MiB for itself, over the 516 MiB it holds; usenet is held to 1746."
     );
     // Beside a torrent session, 1461.

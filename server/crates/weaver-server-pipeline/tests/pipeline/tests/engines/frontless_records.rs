@@ -11,8 +11,8 @@ use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{ARTICLE, Outcome, Scenario, payload, run};
 use super::rar::{delivered, posts};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::protected_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "beacon.bin";
 

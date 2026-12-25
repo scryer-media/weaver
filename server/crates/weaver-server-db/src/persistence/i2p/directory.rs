@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_runtime::max_rows_for_tx;
 use weaver_i2p_router::{
     CHECKPOINT_BATCH, CHECKPOINT_ROUTERS, HISTORY_CHECKPOINT_BATCH, HISTORY_PAGE, MAX_ROUTERS,
@@ -319,7 +320,7 @@ impl SqlRouterStore {
     ) -> Result<(), StoreFault> {
         const { assert!(HISTORY_BATCH > 0 && HISTORY_BATCH <= HISTORY_CHECKPOINT_BATCH) }
         let delta = Arc::new(delta);
-        Sql::run_in_transaction(&self.db, "i2p_save_directory", move |tx| {
+        Sql::run_in_transaction(&self.db, WriteLabel::I2pSaveDirectory, move |tx| {
             let delta = delta.clone();
             Box::pin(async move {
                 INFO.remove(tx, &delta.routers_removed).await?;
@@ -351,7 +352,7 @@ impl SqlRouterStore {
     }
 
     pub(super) async fn prune_batch(&self, p: Prune) -> Result<bool, StoreFault> {
-        Sql::run_in_transaction(&self.db, "i2p_prune_directory", move |tx| {
+        Sql::run_in_transaction(&self.db, WriteLabel::I2pPruneDirectory, move |tx| {
             Box::pin(async move {
                 let mut remaining = PRUNE_BATCH;
                 let more = INFO
@@ -372,7 +373,7 @@ impl SqlRouterStore {
     pub(super) async fn clear(&self, table: Table) -> Result<(), StoreFault> {
         let _guard = self.writer.gate.lock().await;
         self.writer.generation.fetch_add(1, Ordering::AcqRel);
-        while Sql::run_in_transaction(&self.db, "i2p_clear_directory", move |tx| {
+        while Sql::run_in_transaction(&self.db, WriteLabel::I2pClearDirectory, move |tx| {
             Box::pin(async move {
                 let mut remaining = PRUNE_BATCH;
                 table.prune(tx, UnixSeconds(0), 0, &mut remaining).await
