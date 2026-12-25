@@ -2147,6 +2147,7 @@ export function TorrentsPanel() {
                 {
                   id: "stopNow",
                   label: t("next.torrents.offStopNow"),
+                  warning: t("next.torrents.offStopNowWarning"),
                   control: {
                     kind: "custom" as const,
                     control: (

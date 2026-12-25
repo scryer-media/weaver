@@ -1325,6 +1325,8 @@ export const nextRu: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Управляется переменной {{variable}} в окружении weaver.",
   "next.security.trustedNetworks": "Доверенные сети",
+  "next.security.trustedNetworksWarning":
+    "Браузеры из этих диапазонов входят без авторизации.",
   "next.security.mcpEnabled": "Разрешить сервер MCP",
   "next.security.signIn": "Вход",
   "next.security.signedInAs": "вход выполнен как {{name}}",
@@ -1355,6 +1357,7 @@ export const nextRu: LocaleDictionary = {
   "next.security.repeatPassword": "Повторите пароль",
   "next.security.currentPassword": "Текущий пароль",
   "next.security.newPassword": "Новый пароль",
+  "next.security.newPasswordWarning": "Смена пароля завершает все сеансы.",
   "next.security.repeatNewPassword": "Повторите новый пароль",
   "next.security.newKey": "Новый ключ API",
   "next.security.createKey": "Создать ключ",
@@ -1448,6 +1451,8 @@ export const nextRu: LocaleDictionary = {
   "next.backup.restoreUnavailable": "восстановление недоступно",
   "next.backup.readArchive": "Прочитать архив",
   "next.backup.restore": "Восстановление",
+  "next.backup.restoreWarning":
+    "Заменяет настройки, провайдеров, категории и историю этого компьютера данными из архива.",
   "next.backup.restoreFromArchive": "Восстановить из архива",
   "next.backup.confirmPassword": "Подтвердите пароль",
   "next.backup.stagedRestore": "Подготовленное восстановление",
@@ -2647,6 +2652,7 @@ export const nextRu: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Все торренты будут принудительно отменены, что может привести к нарушению правил H&R (hit and run) на частных трекерах.",
   "next.torrents.offStopNow": "Немедленно остановить всю работу торрентов",
+  "next.torrents.offStopNowWarning": "Все торренты останавливаются сразу.",
   "next.torrents.stopNow": "Остановить сейчас",
   "next.torrents.finishAllForced":
     "Принудительно запущенный торрент или торрент без ограничения раздачи раздаётся до нажатия «Остановить сейчас».",
@@ -3206,6 +3212,8 @@ export const nextRu: LocaleDictionary = {
   "next.networking.pools.count.many": "{{count}} пулов",
   "next.networking.pools.name": "Имя",
   "next.networking.pools.type": "Тип прокси",
+  "next.networking.pools.typeWarning":
+    "При его смене список участников очищается.",
   "next.networking.pools.members": "Участники",
   "next.networking.pools.noCandidates": "Прокси типа {{kind}} пока нет.",
   "next.networking.pools.state": "Состояние",

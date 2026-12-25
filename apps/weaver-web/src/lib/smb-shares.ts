@@ -338,18 +338,15 @@ export const serverName = (
     : typed;
 };
 
-/** What a share picked from a server's list is saved with, over the server and account it was listed with. */
+/**
+ * What a share picked from a new server's list sets. The list itself cannot be
+ * held to encryption; the share it leads to requires it.
+ */
 export const pickedShare = (
-  server: string,
   share: string,
-): Pick<
-  SmbShareForm,
-  "name" | "share" | "requireEncryption" | "verifyUploads"
-> => ({
-  name: `${server} ${share}`,
+): Pick<SmbShareForm, "share" | "requireEncryption"> => ({
   share,
   requireEncryption: true,
-  verifyUploads: true,
 });
 
 /** The first field a sign-in still needs something typed in, or null once it has them all. */
@@ -376,7 +373,8 @@ export const sharePlace = ({
  * say enough. A saved share whose server and account are as saved is asked by
  * its id, with its saved password; that password goes to no other server, so
  * a form that names another needs its own. A listing cannot hold its
- * connection to encryption, so a form that requires it asks for none.
+ * connection to encryption, so a saved share that requires it asks for none;
+ * a new one is listed first and held to encryption once picked.
  */
 export function hostSharesInput(
   form: SmbShareForm,
@@ -388,7 +386,7 @@ export function hostSharesInput(
     form,
     parsed.address,
   );
-  if (requireEncryption || username === "") return null;
+  if ((saved !== null && requireEncryption) || username === "") return null;
   if (form.password !== "")
     return { host, port, username, domain, password: form.password };
   return saved?.hasPassword &&

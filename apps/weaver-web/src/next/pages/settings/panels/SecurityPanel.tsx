@@ -878,6 +878,7 @@ function SecurityPanelBody({
           {
             id: "trustedNetworks",
             label: t("next.security.trustedNetworks"),
+            warning: t("next.security.trustedNetworksWarning"),
             keywords: "cidr subnet lan",
             control: {
               kind: "textarea" as const,
@@ -1350,6 +1351,7 @@ function SecurityPanelBody({
               {
                 id: "next",
                 label: t("next.security.newPassword"),
+                warning: t("next.security.newPasswordWarning"),
                 control: {
                   kind: "text",
                   type: "password",

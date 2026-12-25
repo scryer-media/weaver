@@ -1258,6 +1258,8 @@ export const nextDa: LocaleDictionary = {
   "next.security.browserAccess": "Browseradgang",
   "next.security.accessPinnedHelp": "Styres af {{variable}} i weavers miljø.",
   "next.security.trustedNetworks": "Betroede netværk",
+  "next.security.trustedNetworksWarning":
+    "Browsere inden for disse områder springer login over.",
   "next.security.mcpEnabled": "Tillad MCP-serveren",
   "next.security.signIn": "Login",
   "next.security.signedInAs": "logget ind som {{name}}",
@@ -1288,6 +1290,8 @@ export const nextDa: LocaleDictionary = {
   "next.security.repeatPassword": "Gentag adgangskoden",
   "next.security.currentPassword": "Nuværende adgangskode",
   "next.security.newPassword": "Ny adgangskode",
+  "next.security.newPasswordWarning":
+    "Når adgangskoden ændres, logges alle sessioner ud.",
   "next.security.repeatNewPassword": "Gentag den nye adgangskode",
   "next.security.newKey": "Ny API-nøgle",
   "next.security.createKey": "Opret nøgle",
@@ -1375,6 +1379,8 @@ export const nextDa: LocaleDictionary = {
   "next.backup.restoreUnavailable": "gendannelse ikke mulig",
   "next.backup.readArchive": "Læs arkiv",
   "next.backup.restore": "Gendan",
+  "next.backup.restoreWarning":
+    "Erstatter denne maskines indstillinger, udbydere, kategorier og historik med arkivets.",
   "next.backup.restoreFromArchive": "Gendan fra arkiv",
   "next.backup.confirmPassword": "Bekræft adgangskode",
   "next.backup.stagedRestore": "Klargjort gendannelse",
@@ -2542,6 +2548,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Dette annullerer alle torrents med magt og kan medføre et hit and run på private trackere.",
   "next.torrents.offStopNow": "Stop al torrentaktivitet nu",
+  "next.torrents.offStopNowWarning": "Alle torrents stopper med det samme.",
   "next.torrents.stopNow": "Stop nu",
   "next.torrents.finishAllForced":
     "En tvungen torrent eller en uden seedinggrænse seeder, indtil der trykkes på »Stop nu«.",
@@ -3092,6 +3099,7 @@ export const nextDa: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} puljer",
   "next.networking.pools.name": "Navn",
   "next.networking.pools.type": "Proxytype",
+  "next.networking.pools.typeWarning": "Hvis den ændres, ryddes medlemmerne.",
   "next.networking.pools.members": "Medlemmer",
   "next.networking.pools.noCandidates": "Ingen {{kind}}-proxyer endnu.",
   "next.networking.pools.state": "Tilstand",

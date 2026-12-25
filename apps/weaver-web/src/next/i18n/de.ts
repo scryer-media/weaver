@@ -1297,6 +1297,8 @@ export const nextDe: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "Wird durch {{variable}} in der Umgebung von weaver verwaltet.",
   "next.security.trustedNetworks": "Vertrauenswürdige Netze",
+  "next.security.trustedNetworksWarning":
+    "Browser in diesen Bereichen überspringen die Anmeldung.",
   "next.security.mcpEnabled": "MCP-Server erlauben",
   "next.security.signIn": "Anmeldung",
   "next.security.signedInAs": "angemeldet als {{name}}",
@@ -1327,6 +1329,8 @@ export const nextDe: LocaleDictionary = {
   "next.security.repeatPassword": "Passwort wiederholen",
   "next.security.currentPassword": "Aktuelles Passwort",
   "next.security.newPassword": "Neues Passwort",
+  "next.security.newPasswordWarning":
+    "Eine Passwortänderung meldet alle Sitzungen ab.",
   "next.security.repeatNewPassword": "Neues Passwort wiederholen",
   "next.security.newKey": "Neuer API-Schlüssel",
   "next.security.createKey": "Schlüssel erstellen",
@@ -1416,6 +1420,8 @@ export const nextDe: LocaleDictionary = {
   "next.backup.restoreUnavailable": "Wiederherstellung nicht möglich",
   "next.backup.readArchive": "Archiv lesen",
   "next.backup.restore": "Wiederherstellen",
+  "next.backup.restoreWarning":
+    "Ersetzt Einstellungen, Anbieter, Kategorien und Verlauf dieses Rechners durch die des Archivs.",
   "next.backup.restoreFromArchive": "Aus Archiv wiederherstellen",
   "next.backup.confirmPassword": "Passwort bestätigen",
   "next.backup.stagedRestore": "Vorbereitete Wiederherstellung",
@@ -2635,6 +2641,7 @@ export const nextDe: LocaleDictionary = {
   "next.torrents.offForceBody":
     "Dadurch werden alle Torrents zwangsweise abgebrochen, was auf privaten Trackern zu einem Hit and Run führen kann.",
   "next.torrents.offStopNow": "Alle Torrent-Aktivität jetzt stoppen",
+  "next.torrents.offStopNowWarning": "Jeder Torrent stoppt sofort.",
   "next.torrents.stopNow": "Jetzt stoppen",
   "next.torrents.finishAllForced":
     "Ein erzwungener Torrent oder einer ohne Seed-Grenze seedet bis „Jetzt stoppen“.",
@@ -3201,6 +3208,8 @@ export const nextDe: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} Pools",
   "next.networking.pools.name": "Name",
   "next.networking.pools.type": "Proxy-Typ",
+  "next.networking.pools.typeWarning":
+    "Eine Änderung leert die Mitgliederliste.",
   "next.networking.pools.members": "Mitglieder",
   "next.networking.pools.noCandidates": "Noch keine {{kind}}-Proxys.",
   "next.networking.pools.state": "Status",

@@ -273,10 +273,13 @@ test("the question says a forced or goal-less torrent seeds on while seeding is 
 });
 
 for (const presence of ["offJobs", "offFinishDownloads"]) {
-  test(`a wind-down under way (${presence}) offers Stop now`, async () => {
+  test(`a wind-down under way (${presence}) offers Stop now, which says that every torrent stops`, async () => {
     const { page, errors } = await open("panel", presence);
     await page.getByTestId("field-stopNow").waitFor();
-    assert.equal(await page.getByTestId("help-stopNow").count(), 0);
+    const warning = page.getByTestId("warning-stopNow");
+    assert.equal(await warning.count(), 1);
+    assert.equal(await warning.isVisible(), true);
+    assert.equal(await warning.innerText(), "Every torrent stops at once.");
     assert.equal(errors.length, 0, errors.join("\n"));
     await page.close();
   });

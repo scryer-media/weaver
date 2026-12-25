@@ -463,6 +463,25 @@ test("a pool can be saved before it has a member, and saves with one", async () 
   }
 });
 
+test("a pool's type says that changing it clears the members", async () => {
+  const page = await open("?pools");
+  try {
+    await action(page.locator("main"), "Add pool").click();
+    const editor = page.getByRole("dialog", { name: "Add pool", exact: true });
+    const member = editor.getByRole("checkbox", {
+      name: "Amsterdam",
+      exact: true,
+    });
+    await member.waitFor();
+    const warning = editor.getByTestId("warning-kind");
+    assert.equal(await warning.count(), 1);
+    assert.equal(await warning.isVisible(), true);
+    assert.match(await warning.innerText(), /clears the members/);
+  } finally {
+    await page.close();
+  }
+});
+
 /** The line of a table that holds `text`, which is a button itself and holds its own Edit button. */
 const line = (page, text) =>
   page.locator("main").getByRole("button").filter({ hasText: text });

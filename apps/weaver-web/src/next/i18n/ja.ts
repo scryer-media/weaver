@@ -1264,6 +1264,8 @@ export const nextJa: LocaleDictionary = {
   "next.security.accessPinnedHelp":
     "weaver の環境変数 {{variable}} で管理されています。",
   "next.security.trustedNetworks": "信頼済みネットワーク",
+  "next.security.trustedNetworksWarning":
+    "この範囲内のブラウザーはサインインを省略します。",
   "next.security.mcpEnabled": "MCP サーバーを許可",
   "next.security.signIn": "サインイン",
   "next.security.signedInAs": "{{name}} としてサインイン中",
@@ -1294,6 +1296,8 @@ export const nextJa: LocaleDictionary = {
   "next.security.repeatPassword": "パスワードの確認",
   "next.security.currentPassword": "現在のパスワード",
   "next.security.newPassword": "新しいパスワード",
+  "next.security.newPasswordWarning":
+    "パスワードを変更するとすべてのセッションがサインアウトされます。",
   "next.security.repeatNewPassword": "新しいパスワードの確認",
   "next.security.newKey": "新しい API キー",
   "next.security.createKey": "鍵を作成",
@@ -1386,6 +1390,8 @@ export const nextJa: LocaleDictionary = {
   "next.backup.restoreUnavailable": "復元不可",
   "next.backup.readArchive": "アーカイブを読み込む",
   "next.backup.restore": "復元",
+  "next.backup.restoreWarning":
+    "このマシンの設定、プロバイダー、カテゴリ、履歴をアーカイブの内容で置き換えます。",
   "next.backup.restoreFromArchive": "アーカイブから復元",
   "next.backup.confirmPassword": "パスワードの確認",
   "next.backup.stagedRestore": "準備済みの復元",
@@ -2582,6 +2588,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.offForceBody":
     "すべての Torrent が強制的にキャンセルされ、プライベートトラッカーでヒットアンドランになる可能性があります。",
   "next.torrents.offStopNow": "すべての Torrent 処理を今すぐ停止",
+  "next.torrents.offStopNowWarning": "すべての Torrent がすぐに停止します。",
   "next.torrents.stopNow": "今すぐ停止",
   "next.torrents.finishAllForced":
     "強制中の Torrent、またはシード上限のない Torrent は「今すぐ停止」までシードを続けます。",
@@ -3141,6 +3148,7 @@ export const nextJa: LocaleDictionary = {
   "next.networking.pools.count.other": "{{count}} プール",
   "next.networking.pools.name": "名前",
   "next.networking.pools.type": "プロキシの種類",
+  "next.networking.pools.typeWarning": "変更するとメンバーは外れます。",
   "next.networking.pools.members": "メンバー",
   "next.networking.pools.noCandidates": "{{kind}} プロキシはまだありません。",
   "next.networking.pools.state": "状態",
