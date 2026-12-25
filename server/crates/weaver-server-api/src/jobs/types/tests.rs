@@ -801,7 +801,7 @@ fn persisted_queue_event_replays_pre_lane_payloads() {
     // A payload written before 0.17 carries a `parsed_release` object; it is
     // ignored.
     let event: PersistedQueueEvent =
-        serde_json::from_str(payload).expect("old event payload should decode");
+        weaver_json::from_str(payload).expect("old event payload should decode");
     let item = event.item.expect("item should decode");
     assert_eq!(item.download_state, QueueDownloadState::Downloading);
     assert_eq!(item.post_state, QueuePostState::Idle);

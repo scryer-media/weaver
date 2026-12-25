@@ -142,7 +142,7 @@ impl AppearanceStore {
     pub fn load(db: &Database) -> Result<Self, StateError> {
         let appearance: WebAppearance = db
             .get_setting(KEY)?
-            .and_then(|value| serde_json::from_str(&value).ok())
+            .and_then(|value| weaver_json::from_str(&value).ok())
             .unwrap_or_default();
         Ok(Self {
             saved: watch::Sender::new(appearance),

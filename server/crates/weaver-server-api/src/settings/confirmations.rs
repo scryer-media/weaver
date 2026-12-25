@@ -44,7 +44,7 @@ impl DismissedConfirmations {
     pub fn load(db: &Database) -> Result<Self, StateError> {
         let ids: Vec<String> = db
             .get_setting(KEY)?
-            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .and_then(|value| weaver_json::from_str::<Vec<String>>(&value).ok())
             .unwrap_or_default()
             .into_iter()
             .filter(|id| valid_id(id))

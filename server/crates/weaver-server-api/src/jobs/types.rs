@@ -1953,7 +1953,7 @@ pub fn decode_output_files_cursor(cursor: Option<&str>) -> Result<OutputFilesCur
         return Err("cursor has an invalid prefix".to_string());
     };
     let (offset, name, rel_path, raw): (usize, String, String, String) =
-        serde_json::from_str(body).map_err(|_| "cursor does not name a file".to_string())?;
+        weaver_json::from_str(body).map_err(|_| "cursor does not name a file".to_string())?;
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
         .map_err(|_| "cursor does not name a file".to_string())?;

@@ -90,7 +90,7 @@ fn built_in_operators() -> &'static HashMap<String, String> {
         struct Sources {
             sources: Vec<SourceEntry>,
         }
-        let list: Sources = serde_json::from_str(weaver_server_core::i2p_starter::PROPOSED)
+        let list: Sources = weaver_json::from_str(weaver_server_core::i2p_starter::PROPOSED)
             .expect("built-in I2P list");
         list.sources
             .into_iter()
@@ -236,7 +236,7 @@ impl Parsed {
                 "Expected a UTF-8 I2P list object of at most 1 MiB.",
             ));
         }
-        let doc: Document = serde_json::from_str(json).map_err(|_| {
+        let doc: Document = weaver_json::from_str(json).map_err(|_| {
             invalid_input("Expected version, up to 32 HTTPS sources, 32 signers and 1,000 names.")
         })?;
         if doc.version != 1 {

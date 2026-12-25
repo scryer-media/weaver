@@ -516,7 +516,7 @@ pub(crate) fn encode_timeline_member_subject(
 }
 
 pub(crate) fn decode_timeline_member_subject(value: Option<&str>) -> Option<TimelineMemberSubject> {
-    serde_json::from_str(value?).ok()
+    weaver_json::from_str(value?).ok()
 }
 
 pub(crate) const DOWNLOAD_FINALIZATION_MARKER: &str = JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;

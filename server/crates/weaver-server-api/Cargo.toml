@@ -23,6 +23,7 @@ base64 = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 async-graphql = { workspace = true }
@@ -41,7 +42,6 @@ axum = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 aws-lc-rs = { workspace = true }
-weaver-json = { workspace = true }
 weaver-server-oidc = { path = "../weaver-server-oidc" }
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["test-util"] }
