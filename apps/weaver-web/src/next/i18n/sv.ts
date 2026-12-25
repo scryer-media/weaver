@@ -1287,7 +1287,14 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint har inte formen host:port.",
   "next.proxies.configBadNumber": "{{key}} är inte ett tal.",
   "next.proxies.removeBody":
-    "Allt som routas genom den här proxyn faller tillbaka på sin nästa rutt, eller på en direktanslutning när en sådan är tillåten.",
+    "Proxyn och dess sparade inloggningsuppgifter tas bort. Om något fortfarande använder den väljer du vad som ska användas i stället.",
+  "next.proxies.useInstead": "Använd i stället",
+  "next.proxies.chooseInstead": "Välj en proxy",
+  "next.proxies.takeOut": "Inget: ta bara bort den",
+  "next.proxies.useInsteadHelp":
+    "Allt som använde den här proxyn flyttas till den du väljer. Ingen rutt växlas till en direktanslutning.",
+  "next.proxies.inUseByBoth":
+    "Används fortfarande av: {{routes}}. Ingår också i en pool: {{pools}}.",
   "next.proxies.forgetKey": "Glöm nyckel",
   "next.proxies.forgetBody":
     "Nästa anslutning litar på vilken nyckel värden än visar upp. Gör bara detta när du vet att värden har byggts om.",
@@ -2325,9 +2332,10 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Proxyn har ändrats någon annanstans. Öppna den igen och försök på nytt.",
   "next.refusal.PROXY_NOT_FOUND": "Proxyn finns inte längre.",
-  "next.refusal.PROXY_IN_POOL":
-    "Proxyn ingår i en pool. Ta bort den från poolen först.",
-  "next.refusal.PROXY_IN_USE": "En rutt använder fortfarande den här proxyn.",
+  "next.refusal.PROXY_IN_POOL": "Ingår fortfarande i en pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Används fortfarande av: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Det skulle inte finnas någon proxy kvar för: {{routes}}. Välj en proxy att använda i stället, eller ändra rutten först.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Bara SSH-proxyer har en värdnyckel.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Hastighetstestet {{runId}} pågår fortfarande.",
@@ -3405,7 +3413,7 @@ export const nextSv: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Använd en NordLynx-konfiguration (WireGuard) med din privata nyckel. En saknad adress fylls i.",
   "next.vpn.providerHelp.PIA":
-    "Logga in med ditt PIA-användarnamn och lösenord. Weaver registrerar en egen WireGuard-nyckel för varje proxy, och en ny när kontot uppdateras.",
+    "Ange ditt PIA-användarnamn och lösenord. Du behöver inte ställa in någon WireGuard-konfiguration eller nyckel. När kontot är kopplat lägger du till en proxy, väljer ”{{start}}” och en region: Weaver skapar nyckeln och byter ut den om den slutar fungera.",
   "next.vpn.providerHelp.PROTONVPN":
     "Skapa en WireGuard-konfiguration i ditt Proton VPN-konto och logga sedan in så att Weaver kan läsa serverlistan.",
   "next.vpn.providerHelp.SURFSHARK":

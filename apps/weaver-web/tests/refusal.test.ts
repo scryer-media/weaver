@@ -278,3 +278,35 @@ test("every kind of speed test failure but OTHER has a sentence here", () => {
     .map((key) => key.slice(failureKey("").length));
   assert.deepEqual([...worded, "OTHER"].sort(), codes);
 });
+
+test("a proxy that cannot go yet names every route and pool that still uses it", () => {
+  const names = {
+    route: (key: string) =>
+      ({ outbound: "Default outbound", "rss:4": "Releases" })[key] ?? key,
+    pool: (id: number) => (id === 2 ? "Exits" : undefined),
+  };
+  const reads = (code: string, params: Record<string, unknown>) => {
+    const refused = failed({ message: code, extensions: { code, params } });
+    assert.equal(refusalNamesSomething(refused), true);
+    return refusalMessage(english, refused, names);
+  };
+  assert.equal(
+    reads("PROXY_IN_USE", {
+      consumer: "outbound",
+      routes: ["outbound", "rss:4"],
+    }),
+    "Still used by: Default outbound, Releases.",
+  );
+  assert.equal(
+    reads("PROXY_IN_POOL", { poolId: 2, pools: [2, 7], routes: [] }),
+    "Still in a pool: Exits, #7.",
+  );
+  assert.equal(
+    reads("PROXY_IN_POOL", { poolId: 2, pools: [2], routes: ["rss:4"] }),
+    "Still used by: Releases. Also in a pool: Exits.",
+  );
+  assert.equal(
+    reads("PROXY_LAST_ON_ROUTE", { routes: ["outbound"] }),
+    "This would leave no proxy for: Default outbound. Choose a proxy to use instead, or change the route first.",
+  );
+});

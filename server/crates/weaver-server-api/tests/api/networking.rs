@@ -282,7 +282,10 @@ async fn egress_and_pool_refusals_carry_their_codes() {
         .await;
     let (message, code, _) = refusal(&response);
     assert_eq!(code, "PROXY_IN_USE");
-    assert_eq!(message, format!("proxy is used by RSS feed {feed}"));
+    assert_eq!(
+        message,
+        format!("proxy is used by RSS feed {feed}; replace it there or take it out first")
+    );
     // A pool saves empty, but no route can name it until it has a member.
     let response = h
         .execute(r#"mutation{createProxyPool(input:{name:"Empty",kind:SOCKS5,memberIds:[]}){id}}"#)
@@ -297,6 +300,70 @@ async fn egress_and_pool_refusals_carry_their_codes() {
     assert_eq!(message, "route references a pool with no members");
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
+// A proxy that is in use is deleted once the caller says what becomes of the
+// routes on it: the running route moves with the save, still with no direct
+// fallback, and a route is never left with no proxy.
+#[tokio::test]
+async fn a_proxy_in_use_is_deleted_once_its_routes_have_another() {
+    use weaver_server_core::proxies::{Consumer, LegPath, Rung};
+    let h = harness().await;
+    let (feed, proxy) = feed_and_proxy(&h).await;
+    assert_no_errors(&h.execute(&format!("mutation{{saveNetworkRoute(kind:RSS,id:{feed},input:{{failover:HOLD,legs:[{{egressId:0,weight:100,path:{{ladder:{{rungs:[{{proxy:{proxy}}}],directFallback:false}}}}}}]}}){{consumer}}}}")).await);
+    let runtime = h.handle.proxy_runtime().unwrap();
+    let on = || {
+        runtime
+            .route(
+                Consumer::Rss(feed as u32),
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap()
+    };
+    let running = on();
+    let delete = |more: &str| format!("mutation{{deleteProxyProfile(id:{proxy}{more})}}");
+    assert_has_errors(
+        &h.execute_as(&delete(",takeOut:true"), CallerScope::Control)
+            .await,
+    );
+
+    let response = h.execute(&delete(",takeOut:true")).await;
+    let (_, code, params) = refusal(&response);
+    assert_eq!(code, "PROXY_LAST_ON_ROUTE");
+    assert_eq!(params["routes"], serde_json::json!([format!("rss:{feed}")]));
+    let response = h.execute(&delete(",takeOut:true,replaceWith:1")).await;
+    assert_eq!(refusal(&response).1, "INVALID_INPUT");
+    let response = h.execute(&delete(",replaceWith:999")).await;
+    assert_eq!(refusal(&response).1, "PROXY_NOT_FOUND");
+    assert!(!running.is_revoked());
+
+    let response = h
+        .execute(r#"mutation{saveProxyProfile(input:{name:"next",kind:SOCKS5,enabled:true,host:"127.0.0.1",port:1081}){id}}"#)
+        .await;
+    assert_no_errors(&response);
+    let next = response_data(&response)["saveProxyProfile"]["id"]
+        .as_u64()
+        .unwrap();
+    assert_no_errors(&h.execute(&delete(&format!(",replaceWith:{next}"))).await);
+    assert!(running.is_revoked());
+    assert!(!on().is_revoked());
+    let kept =
+        h.db.proxy_routing_policy(Consumer::Rss(feed as u32))
+            .unwrap();
+    assert_eq!(
+        kept.legs[0].path,
+        LegPath::Ladder {
+            rungs: vec![Rung::Proxy { id: next as u32 }],
+            direct_fallback: false,
+        }
+    );
+    let profiles = h.db.list_proxy_profiles().unwrap();
+    assert!(
+        profiles
+            .iter()
+            .all(|profile| u64::from(profile.id) != proxy)
+    );
+    runtime.stop_all().await;
+}
+
 #[tokio::test]
 async fn advanced_route_round_trip_refuses_lossy_legacy_writes_and_preserves_unrelated_edits() {
     let h = harness().await;

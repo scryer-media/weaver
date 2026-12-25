@@ -335,7 +335,7 @@ async fn a_pia_account_makes_proxies_and_renews_their_keys() {
     let result = h.execute(&link("")).await;
     assert_no_errors(&result);
     let account = response_data(&result)["linkVpnProviderAccount"]["account"].clone();
-    assert_eq!(account["label"], "Private Internet Access");
+    assert_eq!(account["label"], "PIA (Private Internet Access)");
     let id = account["id"].as_u64().unwrap();
 
     let result = h

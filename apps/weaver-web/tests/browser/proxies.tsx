@@ -93,6 +93,8 @@ const profiles: Stored[] = [
   }),
 ];
 const requests: { name: string; variables: Record<string, unknown> }[] = [];
+/** The proxy the default outbound route goes through. */
+let routed = 1;
 
 const view = (profile: Stored) => {
   const { secrets, ...shown } = profile;
@@ -208,10 +210,40 @@ function graphql(name: string, variables: Record<string, unknown>) {
   if (name === "VpnProxyOrigins") {
     return { data: { vpnProviderAccounts: [], vpnProxyLinks: [] } };
   }
+  if (name === "RouteNames") {
+    return {
+      data: {
+        networkFlow: { consumers: [{ key: "outbound", name: "outbound" }] },
+        servers: [],
+        rssFeeds: [],
+        proxyProfiles: profiles.map(({ id, name }) => ({ id, name })),
+        proxyPools: pools.proxyPools.map(({ id, name }) => ({ id, name })),
+      },
+    };
+  }
   if (name === "DeleteProxyProfile") {
     const id = variables.id as number;
-    // As the daemon does: a pool's member stays until it leaves the pool.
-    if (members(1).includes(id)) return refusal("PROXY_IN_POOL");
+    // As the daemon does: a proxy in use stays until the operator says what takes its place.
+    const pooled = pools.proxyPools.filter((pool) =>
+      pool.memberIds.includes(id),
+    );
+    const routes = routed === id ? ["outbound"] : [];
+    const next = variables.replaceWith as number | null | undefined;
+    if (!next && !variables.takeOut) {
+      if (pooled.length > 0)
+        return refusal("PROXY_IN_POOL", {
+          pools: pooled.map((pool) => pool.id),
+          routes,
+        });
+      if (routes.length > 0) return refusal("PROXY_IN_USE", { routes });
+    }
+    if (!next && routes.length > 0)
+      return refusal("PROXY_LAST_ON_ROUTE", { routes });
+    for (const pool of pooled)
+      pool.memberIds = pool.memberIds.flatMap((member) =>
+        member !== id ? [member] : next ? [next] : [],
+      );
+    if (routes.length > 0 && next) routed = next;
     profiles.splice(
       profiles.findIndex((profile) => profile.id === id),
       1,

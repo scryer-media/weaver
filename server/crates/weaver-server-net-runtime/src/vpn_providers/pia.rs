@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     id: "pia",
-    name: "Private Internet Access",
+    name: "PIA (Private Internet Access)",
     sign_in: SignInKind::UsernamePassword,
     tunnel: TunnelSource::Registered,
     filters: &[ServerFilterKind::Country, ServerFilterKind::Name],

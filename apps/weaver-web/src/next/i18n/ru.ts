@@ -1356,7 +1356,14 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint не в формате host:port.",
   "next.proxies.configBadNumber": "{{key}} не является числом.",
   "next.proxies.removeBody":
-    "Всё, что направлялось через этот прокси, переходит на его следующий маршрут или на прямое соединение, если оно разрешено.",
+    "Прокси и его сохранённые учётные данные будут удалены. Если его что-то ещё использует, вы выберете, что использовать вместо него.",
+  "next.proxies.useInstead": "Использовать вместо него",
+  "next.proxies.chooseInstead": "Выберите прокси",
+  "next.proxies.takeOut": "Ничего: просто убрать",
+  "next.proxies.useInsteadHelp":
+    "Всё, что использовало этот прокси, перейдёт на выбранный. Ни один маршрут не переключается на прямое соединение.",
+  "next.proxies.inUseByBoth":
+    "Ещё используется: {{routes}}. Также входит в пул: {{pools}}.",
   "next.proxies.forgetKey": "Забыть ключ",
   "next.proxies.forgetBody":
     "При следующем соединении будет принят любой ключ, который предъявит хост. Делайте это, только если знаете, что хост был переустановлен.",
@@ -2411,9 +2418,10 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Этот прокси был изменён в другом месте. Откройте его заново и повторите.",
   "next.refusal.PROXY_NOT_FOUND": "Этого прокси больше нет.",
-  "next.refusal.PROXY_IN_POOL":
-    "Этот прокси входит в пул. Сначала удалите его из пула.",
-  "next.refusal.PROXY_IN_USE": "Этот прокси ещё использует маршрут.",
+  "next.refusal.PROXY_IN_POOL": "Ещё входит в пул: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Ещё используется: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без прокси останется: {{routes}}. Выберите прокси на замену или сначала измените маршрут.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Ключ хоста есть только у прокси SSH.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Тест скорости {{runId}} ещё выполняется.",
@@ -3505,7 +3513,7 @@ export const nextRu: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Используйте конфигурацию NordLynx (WireGuard) со своим закрытым ключом. Отсутствующий адрес будет подставлен.",
   "next.vpn.providerHelp.PIA":
-    "Войдите с именем пользователя и паролем PIA. Weaver регистрирует собственный ключ WireGuard для каждого прокси, а при обновлении учётной записи — новый.",
+    "Введите имя пользователя и пароль PIA. Настраивать конфигурацию или ключ WireGuard не нужно. После привязки добавьте прокси, выберите «{{start}}» и регион: Weaver создаст его ключ и заменит, если тот перестанет работать.",
   "next.vpn.providerHelp.PROTONVPN":
     "Создайте конфигурацию WireGuard в своей учётной записи Proton VPN, затем войдите, чтобы Weaver мог прочитать список серверов.",
   "next.vpn.providerHelp.SURFSHARK":

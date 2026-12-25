@@ -1225,7 +1225,13 @@ export const nextZhHk: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint 不是 host:port 格式。",
   "next.proxies.configBadNumber": "{{key}} 不是數字。",
   "next.proxies.removeBody":
-    "所有經此代理路由的連線會改用其下一條路由；如允許，則改為直接連線。",
+    "此代理及其已儲存的憑證會被刪除。如仍有項目使用它，由您選擇改用甚麼。",
+  "next.proxies.useInstead": "改用",
+  "next.proxies.chooseInstead": "選擇代理",
+  "next.proxies.takeOut": "無：只將它移出",
+  "next.proxies.useInsteadHelp":
+    "所有使用此代理的項目會改用您選擇的代理。不會有路由切換為直接連線。",
+  "next.proxies.inUseByBoth": "仍在使用：{{routes}}。亦在代理池中：{{pools}}。",
   "next.proxies.forgetKey": "忘記密鑰",
   "next.proxies.forgetBody":
     "下一次連線會信任主機出示的任何密鑰。請只在確定主機已重建時才這樣做。",
@@ -2172,8 +2178,10 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "此代理已在別處被更改。請重新開啟後再試。",
   "next.refusal.PROXY_NOT_FOUND": "此代理已不存在。",
-  "next.refusal.PROXY_IN_POOL": "此代理在代理池中。請先將它從代理池移除。",
-  "next.refusal.PROXY_IN_USE": "仍有路由使用此代理。",
+  "next.refusal.PROXY_IN_POOL": "仍在代理池中：{{pools}}。",
+  "next.refusal.PROXY_IN_USE": "仍在使用：{{routes}}。",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "以下路由將沒有代理：{{routes}}。請選擇要改用的代理，或先更改路由。",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "只有 SSH 代理才有主機密鑰。",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "速度測試 {{runId}} 仍在執行。",
   "next.refusal.SPEED_TEST_QUEUE_BUSY": "上一次速度測試仍在釋放隊列。",
@@ -3184,7 +3192,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "請使用附有您私鑰的 NordLynx（WireGuard）設定。缺少的地址會自動填上。",
   "next.vpn.providerHelp.PIA":
-    "請以您的 PIA 用戶名稱及密碼登入。Weaver 會為每個代理註冊專屬的 WireGuard 金鑰，並在重新整理帳戶時註冊新金鑰。",
+    "輸入您的 PIA 用戶名稱及密碼，毋須設定任何 WireGuard 設定或金鑰。連結後新增代理，選擇「{{start}}」及地區即可：Weaver 會建立金鑰，並在失效時更換。",
   "next.vpn.providerHelp.PROTONVPN":
     "請在您的 Proton VPN 帳戶中建立 WireGuard 設定，然後登入，讓 Weaver 可讀取伺服器清單。",
   "next.vpn.providerHelp.SURFSHARK":

@@ -1320,7 +1320,14 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint is geen host:port.",
   "next.proxies.configBadNumber": "{{key}} is geen getal.",
   "next.proxies.removeBody":
-    "Alles wat via deze proxy loopt, valt terug op de volgende route, of op een directe verbinding als die is toegestaan.",
+    "De proxy en de opgeslagen inloggegevens worden verwijderd. Als iets hem nog gebruikt, kies je wat er in plaats daarvan wordt gebruikt.",
+  "next.proxies.useInstead": "In plaats daarvan",
+  "next.proxies.chooseInstead": "Kies een proxy",
+  "next.proxies.takeOut": "Niets: alleen eruit halen",
+  "next.proxies.useInsteadHelp":
+    "Alles wat deze proxy gebruikte, gaat over naar de proxy die je kiest. Geen enkele route schakelt over op een directe verbinding.",
+  "next.proxies.inUseByBoth":
+    "Nog in gebruik door: {{routes}}. Zit ook in een pool: {{pools}}.",
   "next.proxies.forgetKey": "Sleutel vergeten",
   "next.proxies.forgetBody":
     "De volgende verbinding vertrouwt elke sleutel die de host aanbiedt. Doe dit alleen als je weet dat de host opnieuw is opgebouwd.",
@@ -2372,9 +2379,10 @@ export const nextNl: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Deze proxy is elders gewijzigd. Open hem opnieuw en probeer het nog eens.",
   "next.refusal.PROXY_NOT_FOUND": "Deze proxy bestaat niet meer.",
-  "next.refusal.PROXY_IN_POOL":
-    "Deze proxy zit in een pool. Haal hem eerst uit de pool.",
-  "next.refusal.PROXY_IN_USE": "Een route gebruikt deze proxy nog.",
+  "next.refusal.PROXY_IN_POOL": "Zit nog in een pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Nog in gebruik door: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Dan blijft er geen proxy over voor: {{routes}}. Kies een vervangende proxy of wijzig eerst de route.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Alleen SSH-proxy's hebben een hostsleutel.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3459,7 +3467,7 @@ export const nextNl: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Gebruik een NordLynx-configuratie (WireGuard) met je privésleutel. Een ontbrekend adres wordt aangevuld.",
   "next.vpn.providerHelp.PIA":
-    "Meld je aan met je PIA-gebruikersnaam en wachtwoord. Weaver registreert voor elke proxy een eigen WireGuard-sleutel, en een nieuwe wanneer het account wordt vernieuwd.",
+    "Vul je PIA-gebruikersnaam en wachtwoord in. Je hoeft geen WireGuard-configuratie of sleutel in te stellen. Voeg na het koppelen een proxy toe, kies ‘{{start}}’ en een regio: Weaver maakt de sleutel en vervangt hem als hij niet meer werkt.",
   "next.vpn.providerHelp.PROTONVPN":
     "Maak een WireGuard-configuratie in je Proton VPN-account en meld je daarna aan, zodat Weaver de serverlijst kan lezen.",
   "next.vpn.providerHelp.SURFSHARK":

@@ -1293,7 +1293,14 @@ export const nextJa: LocaleDictionary = {
     "Endpoint が host:port 形式ではありません。",
   "next.proxies.configBadNumber": "{{key}} は数値ではありません。",
   "next.proxies.removeBody":
-    "このプロキシ経由の通信は次のルートに切り替わります。直接接続が許可されていれば直接接続になります。",
+    "プロキシと保存済みの認証情報を削除します。まだ使っているものがある場合は、代わりに使うものを選びます。",
+  "next.proxies.useInstead": "代わりに使用",
+  "next.proxies.chooseInstead": "プロキシを選択",
+  "next.proxies.takeOut": "なし：外すだけ",
+  "next.proxies.useInsteadHelp":
+    "このプロキシを使っていたものはすべて、選んだプロキシに移ります。直接接続に切り替わるルートはありません。",
+  "next.proxies.inUseByBoth":
+    "まだ使用中：{{routes}}。プールにも入っています：{{pools}}。",
   "next.proxies.forgetKey": "鍵を削除",
   "next.proxies.forgetBody":
     "次回の接続では、ホストが提示するどの鍵も信頼します。ホストを再構築したとわかっている場合にだけ実行してください。",
@@ -2339,9 +2346,10 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "このプロキシは別の場所で変更されました。開き直してもう一度お試しください。",
   "next.refusal.PROXY_NOT_FOUND": "このプロキシはもう存在しません。",
-  "next.refusal.PROXY_IN_POOL":
-    "このプロキシはプールに入っています。先にプールから外してください。",
-  "next.refusal.PROXY_IN_USE": "このプロキシはまだルートで使われています。",
+  "next.refusal.PROXY_IN_POOL": "まだプールに入っています：{{pools}}。",
+  "next.refusal.PROXY_IN_USE": "まだ使用中：{{routes}}。",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "次のルートのプロキシがなくなります：{{routes}}。代わりに使うプロキシを選ぶか、先にルートを変更してください。",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "ホスト鍵があるのは SSH プロキシだけです。",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3429,7 +3437,7 @@ export const nextJa: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "秘密鍵を含む NordLynx(WireGuard)設定を使ってください。アドレスがない場合は補われます。",
   "next.vpn.providerHelp.PIA":
-    "PIA のユーザー名とパスワードでサインインしてください。Weaver はプロキシごとに専用の WireGuard 鍵を登録し、アカウントの更新時に新しい鍵を登録します。",
+    "PIA のユーザー名とパスワードを入力してください。WireGuard の設定や鍵を用意する必要はありません。連携後にプロキシを追加し、「{{start}}」と地域を選ぶと、Weaver が鍵を作成し、使えなくなったら交換します。",
   "next.vpn.providerHelp.PROTONVPN":
     "Proton VPN アカウントで WireGuard 設定を作成し、Weaver がサーバー一覧を読めるようにサインインしてください。",
   "next.vpn.providerHelp.SURFSHARK":

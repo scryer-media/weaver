@@ -1316,7 +1316,14 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint není ve tvaru host:port.",
   "next.proxies.configBadNumber": "{{key}} není číslo.",
   "next.proxies.removeBody":
-    "Vše, co se směruje přes tuto proxy, přejde na svou další trasu, nebo na přímé připojení, pokud je povoleno.",
+    "Proxy a její uložené přihlašovací údaje se smažou. Pokud ji něco stále používá, vyberete, co má použít místo ní.",
+  "next.proxies.useInstead": "Použít místo ní",
+  "next.proxies.chooseInstead": "Vyberte proxy",
+  "next.proxies.takeOut": "Nic: jen ji odebrat",
+  "next.proxies.useInsteadHelp":
+    "Vše, co tuto proxy používalo, přejde na tu, kterou vyberete. Žádná trasa se nepřepne na přímé připojení.",
+  "next.proxies.inUseByBoth":
+    "Stále ji používá: {{routes}}. Je také v poolu: {{pools}}.",
   "next.proxies.forgetKey": "Zapomenout klíč",
   "next.proxies.forgetBody":
     "Příští připojení bude důvěřovat jakémukoli klíči, který hostitel předloží. Udělejte to jen tehdy, když víte, že byl hostitel znovu sestaven.",
@@ -2357,9 +2364,10 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Tato proxy byla změněna jinde. Otevřete ji znovu a zkuste to ještě jednou.",
   "next.refusal.PROXY_NOT_FOUND": "Tato proxy už neexistuje.",
-  "next.refusal.PROXY_IN_POOL":
-    "Tato proxy je v poolu. Nejprve ji z poolu odeberte.",
-  "next.refusal.PROXY_IN_USE": "Tuto proxy stále používá některá trasa.",
+  "next.refusal.PROXY_IN_POOL": "Stále je v poolu: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Stále ji používá: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Bez proxy by zůstalo: {{routes}}. Vyberte proxy, která ji nahradí, nebo nejprve změňte trasu.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Klíč hostitele mají jen proxy SSH.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Test rychlosti {{runId}} stále běží.",
@@ -3439,7 +3447,7 @@ export const nextCs: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Použijte konfiguraci NordLynx (WireGuard) se svým soukromým klíčem. Chybějící adresa se doplní.",
   "next.vpn.providerHelp.PIA":
-    "Přihlaste se uživatelským jménem a heslem PIA. Weaver zaregistruje pro každou proxy vlastní klíč WireGuard a při obnovení účtu nový.",
+    "Zadejte uživatelské jméno a heslo PIA. Žádnou konfiguraci ani klíč WireGuard nastavovat nemusíte. Po propojení přidejte proxy, zvolte „{{start}}“ a vyberte region: Weaver vytvoří její klíč a vymění ho, když přestane fungovat.",
   "next.vpn.providerHelp.PROTONVPN":
     "Vytvořte konfiguraci WireGuard ve svém účtu Proton VPN a pak se přihlaste, aby Weaver mohl číst seznam serverů.",
   "next.vpn.providerHelp.SURFSHARK":

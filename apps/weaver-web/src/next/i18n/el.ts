@@ -1335,7 +1335,14 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Το Endpoint δεν έχει τη μορφή host:port.",
   "next.proxies.configBadNumber": "Το πεδίο {{key}} δεν είναι αριθμός.",
   "next.proxies.removeBody":
-    "Ό,τι δρομολογείται μέσω αυτού του proxy περνά στην επόμενη διαδρομή του ή σε απευθείας σύνδεση, όταν επιτρέπεται.",
+    "Το proxy και τα αποθηκευμένα διαπιστευτήριά του διαγράφονται. Αν κάτι το χρησιμοποιεί ακόμα, επιλέγετε τι θα χρησιμοποιεί στη θέση του.",
+  "next.proxies.useInstead": "Χρήση στη θέση του",
+  "next.proxies.chooseInstead": "Επιλέξτε proxy",
+  "next.proxies.takeOut": "Τίποτα: απλώς αφαίρεση",
+  "next.proxies.useInsteadHelp":
+    "Ό,τι χρησιμοποιούσε αυτό το proxy περνά σε εκείνο που επιλέγετε. Καμία διαδρομή δεν αλλάζει σε απευθείας σύνδεση.",
+  "next.proxies.inUseByBoth":
+    "Χρησιμοποιείται ακόμα από: {{routes}}. Βρίσκεται επίσης σε δεξαμενή: {{pools}}.",
   "next.proxies.forgetKey": "Διαγραφή κλειδιού",
   "next.proxies.forgetBody":
     "Η επόμενη σύνδεση θα εμπιστευτεί όποιο κλειδί παρουσιάσει ο κεντρικός υπολογιστής. Κάντε το μόνο όταν γνωρίζετε ότι ο κεντρικός υπολογιστής στήθηκε ξανά.",
@@ -2407,9 +2414,10 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Αυτό το proxy άλλαξε αλλού. Ανοίξτε το ξανά και δοκιμάστε ξανά.",
   "next.refusal.PROXY_NOT_FOUND": "Αυτό το proxy δεν υπάρχει πλέον.",
-  "next.refusal.PROXY_IN_POOL":
-    "Αυτό το proxy βρίσκεται σε δεξαμενή. Αφαιρέστε το πρώτα από τη δεξαμενή.",
-  "next.refusal.PROXY_IN_USE": "Μια διαδρομή χρησιμοποιεί ακόμα αυτό το proxy.",
+  "next.refusal.PROXY_IN_POOL": "Βρίσκεται ακόμα σε δεξαμενή: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Χρησιμοποιείται ακόμα από: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Δεν θα έμενε proxy για: {{routes}}. Επιλέξτε ένα proxy στη θέση του ή αλλάξτε πρώτα τη διαδρομή.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Μόνο τα proxy SSH έχουν κλειδί κεντρικού υπολογιστή.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3517,7 +3525,7 @@ export const nextEl: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Χρησιμοποιήστε μια διαμόρφωση NordLynx (WireGuard) με το ιδιωτικό σας κλειδί. Αν λείπει η διεύθυνση, συμπληρώνεται.",
   "next.vpn.providerHelp.PIA":
-    "Συνδεθείτε με το όνομα χρήστη και τον κωδικό σας στο PIA. Το Weaver καταχωρίζει δικό του κλειδί WireGuard για κάθε proxy, και νέο όταν ανανεώνεται ο λογαριασμός.",
+    "Εισαγάγετε το όνομα χρήστη και τον κωδικό σας στο PIA. Δεν χρειάζεται να ρυθμίσετε διαμόρφωση ή κλειδί WireGuard. Μετά τη σύνδεση, προσθέστε ένα proxy, επιλέξτε «{{start}}» και μια περιοχή: το Weaver δημιουργεί το κλειδί του και το αντικαθιστά αν πάψει να λειτουργεί.",
   "next.vpn.providerHelp.PROTONVPN":
     "Δημιουργήστε μια διαμόρφωση WireGuard στον λογαριασμό σας στο Proton VPN και έπειτα συνδεθείτε ώστε το Weaver να διαβάσει τη λίστα διακομιστών.",
   "next.vpn.providerHelp.SURFSHARK":

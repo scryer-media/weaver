@@ -119,10 +119,19 @@ pub enum NetworkRefusal {
     ProxyRevisionChanged,
     ProxyGone,
     ProxyNotFound,
+    // What still uses a proxy whose delete was refused: every pool it is a
+    // member of, and every route that names it.
     ProxyInPool {
-        pool: u32,
+        pools: Vec<u32>,
+        routes: Vec<Consumer>,
     },
-    ProxyInUse(Consumer),
+    ProxyInUse {
+        routes: Vec<Consumer>,
+    },
+    // Taking a deleted proxy out would leave these routes with none.
+    ProxyLastOnRoute {
+        routes: Vec<Consumer>,
+    },
     ProxyHostKeyNotSsh,
 
     // DNS server lists and DNS profiles. Each in-use refusal names what
@@ -345,7 +354,8 @@ impl NetworkRefusal {
             Self::ProxyRevisionChanged => "PROXY_REVISION_CHANGED",
             Self::ProxyGone | Self::ProxyNotFound => "PROXY_NOT_FOUND",
             Self::ProxyInPool { .. } => "PROXY_IN_POOL",
-            Self::ProxyInUse(_) => "PROXY_IN_USE",
+            Self::ProxyInUse { .. } => "PROXY_IN_USE",
+            Self::ProxyLastOnRoute { .. } => "PROXY_LAST_ON_ROUTE",
             Self::ProxyHostKeyNotSsh => "PROXY_HOST_KEY_NOT_SSH",
 
             Self::DnsListNameLength => "DNS_LIST_NAME_LENGTH",
@@ -415,7 +425,6 @@ impl NetworkRefusal {
             Self::EgressInUse(holder)
             | Self::PoolInUse(holder)
             | Self::PoolInUseEmpty(holder)
-            | Self::ProxyInUse(holder)
             | Self::RouteI2pTorrentOnly(holder) => serde_json::json!({ "consumer": holder.key() }),
             Self::ProxyI2pQuantityRange => serde_json::json!({
                 "min": super::I2pTunnels::QUANTITY.start(),
@@ -429,7 +438,17 @@ impl NetworkRefusal {
                 "min": super::I2pTunnels::VARIANCE.start(),
                 "max": super::I2pTunnels::VARIANCE.end(),
             }),
-            Self::ProxyInPool { pool } => serde_json::json!({ "poolId": pool }),
+            // `poolId` and `consumer` name the first of each, as before a
+            // refusal named them all.
+            Self::ProxyInPool { pools, routes } => serde_json::json!({
+                "poolId": pools.first(),
+                "pools": pools,
+                "routes": keys(routes),
+            }),
+            Self::ProxyInUse { routes } => serde_json::json!({
+                "consumer": routes.first().map(|route| route.key()),
+                "routes": keys(routes),
+            }),
             Self::DnsListInUse { profiles } => serde_json::json!({ "profiles": profiles }),
             Self::DnsProfileInUse { routes, proxies } => {
                 serde_json::json!({ "routes": routes, "proxies": proxies })
@@ -440,14 +459,14 @@ impl NetworkRefusal {
                     super::DnsProfileKind::ProxyName => "PROXY_NAME",
                 },
             }),
-            Self::DnsProfileNeedsProxy { routes } | Self::DnsProfileNeedsWireGuard { routes } => {
-                serde_json::json!({
-                    "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
-                })
+            Self::DnsProfileNeedsProxy { routes }
+            | Self::DnsProfileNeedsWireGuard { routes }
+            | Self::ProxyLastOnRoute { routes } => {
+                serde_json::json!({ "routes": keys(routes) })
             }
             Self::DnsProfileNeedsTunnelDns { proxies, routes } => serde_json::json!({
                 "proxies": proxies,
-                "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
+                "routes": keys(routes),
             }),
             _ => return serde_json::Map::new(),
         };
@@ -625,14 +644,31 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyRevisionChanged => "proxy revision changed",
             Self::ProxyGone => "proxy no longer exists",
             Self::ProxyNotFound => "proxy not found",
-            Self::ProxyInPool { pool } => {
+            Self::ProxyInPool { pools, routes } => {
+                let mut users: Vec<String> =
+                    pools.iter().map(|pool| format!("pool {pool}")).collect();
+                if !routes.is_empty() {
+                    users.push(RouteHolders(routes).to_string());
+                }
                 return write!(
                     f,
-                    "proxy belongs to pool {pool}; remove it from the pool first"
+                    "proxy is used by {}; replace it there or take it out first",
+                    users.join(", ")
                 );
             }
-            Self::ProxyInUse(holder) => {
-                return write!(f, "proxy is used by {}", RouteHolder(*holder));
+            Self::ProxyInUse { routes } => {
+                return write!(
+                    f,
+                    "proxy is used by {}; replace it there or take it out first",
+                    RouteHolders(routes)
+                );
+            }
+            Self::ProxyLastOnRoute { routes } => {
+                return write!(
+                    f,
+                    "taking the proxy out would leave no proxy for {}; choose one to replace it",
+                    RouteHolders(routes)
+                );
             }
             Self::ProxyHostKeyNotSsh => "only SSH profiles have host-key trust",
 
@@ -772,6 +808,10 @@ impl std::fmt::Display for NetworkRefusal {
 }
 
 impl std::error::Error for NetworkRefusal {}
+
+fn keys(routes: &[Consumer]) -> Vec<String> {
+    routes.iter().map(|route| route.key()).collect()
+}
 
 // The owner of a route, as a refusal names it.
 struct RouteHolder(Consumer);

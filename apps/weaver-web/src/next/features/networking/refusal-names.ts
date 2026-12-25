@@ -18,11 +18,12 @@ type RouteNames = {
   servers: { id: number; host: string }[];
   rssFeeds: { id: number; name: string }[];
   proxyProfiles: { id: number; name: string }[];
+  proxyPools: { id: number; name: string }[];
 };
 
 /**
- * The sentence for a refusal, on a page that does not hold the routes or
- * proxies it may name. A refusal names them by key and id; their names are
+ * The sentence for a refusal, on a page that does not hold the routes,
+ * proxies or pools it may name. A refusal names them by key and id; their names are
  * read only when one does.
  */
 export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
@@ -54,6 +55,9 @@ export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
           (proxy) => [proxy.id, proxy.name] as const,
         ),
       );
+      const pools = new Map(
+        (names?.proxyPools ?? []).map((pool) => [pool.id, pool.name] as const),
+      );
       return refusalMessage(t, failed, {
         route: (key) => {
           const name = routes.get(key);
@@ -64,6 +68,7 @@ export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
             : t("next.networking.deletedRoute");
         },
         proxy: (id) => proxies.get(id),
+        pool: (id) => pools.get(id),
       });
     },
     [client, t],

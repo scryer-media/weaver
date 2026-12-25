@@ -615,12 +615,36 @@ impl ProxiesMutation {
         }
         Ok(profile.into())
     }
+    // Refused while a pool or a route still uses the proxy, naming them all,
+    // unless the caller says what becomes of them: `replaceWith` puts another
+    // proxy in its place, and `takeOut` takes it out of each. Neither changes
+    // whether a route may go direct, and neither leaves a route with no proxy.
     #[graphql(guard = "AdminGuard")]
-    async fn delete_proxy_profile(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {
+    async fn delete_proxy_profile(
+        &self,
+        ctx: &Context<'_>,
+        id: u32,
+        replace_with: Option<u32>,
+        #[graphql(default = false)] take_out: bool,
+    ) -> Result<bool> {
+        let removal = match (replace_with, take_out) {
+            (Some(_), true) => {
+                return Err(crate::auth::graphql_error(
+                    "INVALID_INPUT",
+                    "replaceWith and takeOut cannot be given together",
+                ));
+            }
+            (Some(with), false) => proxies::ProxyRemoval::Replaced(with),
+            (None, true) => proxies::ProxyRemoval::TakenOut,
+            (None, false) => proxies::ProxyRemoval::Refused,
+        };
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
         let db = ctx.data::<Database>()?.clone();
-        spawn_blocking_db("proxies.delete", move || db.delete_proxy_profile(id)).await?;
+        spawn_blocking_db("proxies.delete", move || {
+            db.remove_proxy_profile(id, removal)
+        })
+        .await?;
         refresh_profile(ctx, id).await?;
         Ok(true)
     }

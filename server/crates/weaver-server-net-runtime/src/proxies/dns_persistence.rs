@@ -71,6 +71,7 @@ impl StoredDns {
 pub(crate) enum Touched<'a> {
     All,
     Route(Consumer),
+    Routes(&'a HashSet<Consumer>),
     Profile(u32),
     List(u32),
     Proxies(&'a HashSet<u32>),
@@ -88,7 +89,7 @@ impl Touched<'_> {
     }
 
     // Whether `route`, held by `holder` on `profile`, is one this save
-    // touches: the route saved, a route on the profile or on a profile of
+    // touches: a route saved, a route on the profile or on a profile of
     // the list saved, or a route riding a proxy or the pool saved.
     fn holds(
         self,
@@ -106,6 +107,7 @@ impl Touched<'_> {
         match self {
             Self::All => true,
             Self::Route(consumer) => holder == consumer,
+            Self::Routes(saved) => saved.contains(&holder),
             Self::Profile(id) => profile.id == id,
             Self::List(id) => profile.server_list_id == Some(id),
             Self::Proxies(saved) => rides(&|rung| match rung {

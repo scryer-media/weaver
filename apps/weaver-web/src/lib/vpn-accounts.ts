@@ -82,12 +82,12 @@ export type VpnProvider = {
   filters: VpnServerFilterKind[];
 };
 
-/** What the link form asks for. Until a provider is chosen it shows the configuration alone. */
+/** What the link form asks for: nothing until a provider is chosen. */
 export function linkNeeds(
   provider: Pick<VpnProvider, "signIn" | "tunnelSource"> | undefined,
 ): { configuration: boolean; signIn: "email" | "username" | null } {
   return {
-    configuration: provider?.tunnelSource !== "REGISTERED",
+    configuration: provider?.tunnelSource === "CONFIGURATION",
     signIn:
       provider?.signIn === "EMAIL_PASSWORD"
         ? "email"

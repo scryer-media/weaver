@@ -1323,7 +1323,14 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint није у облику host:port.",
   "next.proxies.configBadNumber": "{{key}} није број.",
   "next.proxies.removeBody":
-    "Све што иде преко овог проксија прелази на следећу руту или на директну везу када је она дозвољена.",
+    "Прокси и његови сачувани акредитиви се бришу. Ако га нешто још користи, бирате шта ће користити уместо њега.",
+  "next.proxies.useInstead": "Користи уместо њега",
+  "next.proxies.chooseInstead": "Изаберите прокси",
+  "next.proxies.takeOut": "Ништа: само га уклони",
+  "next.proxies.useInsteadHelp":
+    "Све што је користило овај прокси прелази на онај који изаберете. Ниједна рута се не пребацује на директну везу.",
+  "next.proxies.inUseByBoth":
+    "Још га користи: {{routes}}. Такође је у пулу: {{pools}}.",
   "next.proxies.forgetKey": "Заборави кључ",
   "next.proxies.forgetBody":
     "Следећа веза ће веровати било ком кључу који хост покаже. Урадите ово само када знате да је хост поново изграђен.",
@@ -2362,9 +2369,10 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Овај прокси је промењен на другом месту. Отворите га поново и покушајте опет.",
   "next.refusal.PROXY_NOT_FOUND": "Овај прокси више не постоји.",
-  "next.refusal.PROXY_IN_POOL":
-    "Овај прокси је у пулу. Прво га уклоните из пула.",
-  "next.refusal.PROXY_IN_USE": "Нека рута још користи овај прокси.",
+  "next.refusal.PROXY_IN_POOL": "Још је у пулу: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Још га користи: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без проксија би остало: {{routes}}. Изаберите прокси који ће га заменити или прво промените руту.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Само SSH проксији имају кључ хоста.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "Тест брзине {{runId}} још траје.",
   "next.refusal.SPEED_TEST_QUEUE_BUSY":
@@ -3443,7 +3451,7 @@ export const nextSr: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Користите NordLynx (WireGuard) конфигурацију са својим приватним кључем. Адреса која недостаје се попуњава.",
   "next.vpn.providerHelp.PIA":
-    "Пријавите се PIA корисничким именом и лозинком. Weaver региструје сопствени WireGuard кључ за сваки прокси, а нови када се налог освежи.",
+    "Унесите PIA корисничко име и лозинку. Нема WireGuard конфигурације ни кључа за подешавање. Када повежете налог, додајте прокси, изаберите „{{start}}“ и регион: Weaver прави његов кључ и мења га ако престане да ради.",
   "next.vpn.providerHelp.PROTONVPN":
     "Направите WireGuard конфигурацију на свом Proton VPN налогу, а затим се пријавите да би Weaver могао да прочита листу сервера.",
   "next.vpn.providerHelp.SURFSHARK":

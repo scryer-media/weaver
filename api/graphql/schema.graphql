@@ -2681,7 +2681,7 @@ type MutationRoot {
 	testEgressInterface(id: Int!, proxyId: Int, host: String!, port: Int!): EgressTestResult! @deprecated(reason: "Use testVia with a direct route on the egress.")
 	testProxyPool(id: Int!, egressId: Int!, host: String, port: Int): [EgressTestResult!]! @deprecated(reason: "Use testVia with a direct route on the egress.")
 	saveProxyProfile(id: Int, input: ProxyProfileInput!): ProxyProfile!
-	deleteProxyProfile(id: Int!): Boolean!
+	deleteProxyProfile(id: Int!, replaceWith: Int, takeOut: Boolean! = false): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
 	startSpeedTest(input: SpeedTestInput!): SpeedTestRun!

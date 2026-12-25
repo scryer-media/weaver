@@ -1312,7 +1312,14 @@ export const nextIt: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint non è host:porta.",
   "next.proxies.configBadNumber": "{{key}} non è un numero.",
   "next.proxies.removeBody":
-    "Tutto ciò che passa per questo proxy ripiega sulla rotta successiva, o su una connessione diretta se consentita.",
+    "Il proxy e le sue credenziali salvate vengono eliminati. Se qualcosa lo usa ancora, scegli cosa usare al suo posto.",
+  "next.proxies.useInstead": "Usa al suo posto",
+  "next.proxies.chooseInstead": "Scegli un proxy",
+  "next.proxies.takeOut": "Niente: toglilo e basta",
+  "next.proxies.useInsteadHelp":
+    "Tutto ciò che usava questo proxy passa a quello che scegli. Nessuna rotta passa a una connessione diretta.",
+  "next.proxies.inUseByBoth":
+    "Ancora usato da: {{routes}}. È anche in un pool: {{pools}}.",
   "next.proxies.forgetKey": "Dimentica chiave",
   "next.proxies.forgetBody":
     "La prossima connessione si fiderà di qualunque chiave presenti l'host. Fallo solo se sai che l'host è stato ricostruito.",
@@ -2372,9 +2379,10 @@ export const nextIt: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Questo proxy è stato modificato altrove. Riaprilo e riprova.",
   "next.refusal.PROXY_NOT_FOUND": "Questo proxy non esiste più.",
-  "next.refusal.PROXY_IN_POOL":
-    "Questo proxy è in un pool. Rimuovilo prima dal pool.",
-  "next.refusal.PROXY_IN_USE": "Un percorso usa ancora questo proxy.",
+  "next.refusal.PROXY_IN_POOL": "Ancora in un pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Ancora usato da: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Resterebbe senza proxy: {{routes}}. Scegli un proxy da usare al suo posto o modifica prima la rotta.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Solo i proxy SSH hanno una chiave host.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3469,7 +3477,7 @@ export const nextIt: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Usa una configurazione NordLynx (WireGuard) con la tua chiave privata. Un indirizzo mancante viene completato.",
   "next.vpn.providerHelp.PIA":
-    "Accedi con il nome utente e la password di PIA. Weaver registra una propria chiave WireGuard per ogni proxy, e una nuova quando l'account viene aggiornato.",
+    "Inserisci il nome utente e la password di PIA. Non c'è alcuna configurazione o chiave WireGuard da preparare. Una volta collegato l'account, aggiungi un proxy, scegli «{{start}}» e una regione: Weaver crea la sua chiave e la sostituisce se smette di funzionare.",
   "next.vpn.providerHelp.PROTONVPN":
     "Crea una configurazione WireGuard nel tuo account Proton VPN, poi accedi perché Weaver possa leggere l'elenco dei server.",
   "next.vpn.providerHelp.SURFSHARK":

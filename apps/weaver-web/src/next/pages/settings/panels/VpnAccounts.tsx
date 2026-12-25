@@ -86,7 +86,9 @@ const FLAG_LABELS: Record<VpnFlagFilter, string> = {
 
 /** Where to find the configuration to paste, in each provider's own terms. */
 const providerHelp = (t: Translate, provider: VpnProvider["id"]) =>
-  t(`next.vpn.providerHelp.${provider}`);
+  t(`next.vpn.providerHelp.${provider}`, {
+    start: t("next.vpn.fromAccount"),
+  });
 
 function useProviders(): VpnProvider[] {
   const [{ data }] = useQuery<{ vpnProviders: VpnProvider[] }>({

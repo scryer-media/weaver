@@ -1359,7 +1359,14 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint nu are forma host:port.",
   "next.proxies.configBadNumber": "{{key}} nu este un număr.",
   "next.proxies.removeBody":
-    "Tot ce este rutat prin acest proxy trece la următoarea rută sau la o conexiune directă, când aceasta este permisă.",
+    "Proxy-ul și datele sale de autentificare salvate sunt șterse. Dacă ceva încă îl folosește, alegeți ce se folosește în locul lui.",
+  "next.proxies.useInstead": "Folosește în loc",
+  "next.proxies.chooseInstead": "Alegeți un proxy",
+  "next.proxies.takeOut": "Nimic: doar scoate-l",
+  "next.proxies.useInsteadHelp":
+    "Tot ce folosea acest proxy trece la cel pe care îl alegeți. Nicio rută nu este trecută la o conexiune directă.",
+  "next.proxies.inUseByBoth":
+    "Încă folosit de: {{routes}}. Este și într-un pool: {{pools}}.",
   "next.proxies.forgetKey": "Uită cheia",
   "next.proxies.forgetBody":
     "Următoarea conexiune va avea încredere în orice cheie prezintă gazda. Faceți asta doar când știți că gazda a fost reconstruită.",
@@ -2424,9 +2431,10 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Acest proxy a fost modificat în altă parte. Redeschideți-l și încercați din nou.",
   "next.refusal.PROXY_NOT_FOUND": "Acest proxy nu mai există.",
-  "next.refusal.PROXY_IN_POOL":
-    "Acest proxy este într-un pool. Eliminați-l mai întâi din pool.",
-  "next.refusal.PROXY_IN_USE": "O rută încă folosește acest proxy.",
+  "next.refusal.PROXY_IN_POOL": "Încă într-un pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Încă folosit de: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Ar rămâne fără proxy: {{routes}}. Alegeți un proxy de înlocuire sau modificați mai întâi ruta.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Doar proxy-urile SSH au o cheie de gazdă.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3530,7 +3538,7 @@ export const nextRo: LocaleDictionary = {
   "next.vpn.providerHelp.NORDVPN":
     "Folosiți o configurație NordLynx (WireGuard) cu cheia dvs. privată. O adresă lipsă este completată.",
   "next.vpn.providerHelp.PIA":
-    "Autentificați-vă cu numele de utilizator și parola PIA. Weaver înregistrează o cheie WireGuard proprie pentru fiecare proxy și una nouă când contul este reîmprospătat.",
+    "Introduceți numele de utilizator și parola PIA. Nu trebuie pregătită nicio configurație sau cheie WireGuard. După legarea contului, adăugați un proxy, alegeți „{{start}}” și o regiune: Weaver îi creează cheia și o înlocuiește dacă nu mai funcționează.",
   "next.vpn.providerHelp.PROTONVPN":
     "Creați o configurație WireGuard în contul Proton VPN, apoi autentificați-vă pentru ca Weaver să poată citi lista de servere.",
   "next.vpn.providerHelp.SURFSHARK":

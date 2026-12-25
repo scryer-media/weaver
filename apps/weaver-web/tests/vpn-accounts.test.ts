@@ -78,7 +78,7 @@ test("an account configuration needs a well-formed private key and nothing of th
 
 test("the link form asks for a configuration or a sign-in as the provider needs them", () => {
   assert.deepEqual(linkNeeds(undefined), {
-    configuration: true,
+    configuration: false,
     signIn: null,
   });
   assert.deepEqual(
