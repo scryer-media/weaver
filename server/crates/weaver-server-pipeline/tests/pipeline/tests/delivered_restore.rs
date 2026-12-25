@@ -235,6 +235,40 @@ async fn a_move_whose_source_is_not_read_to_its_end_is_finished_by_a_restart() {
     );
 }
 
+// A move that fails with nothing delivered removes its empty destination
+// before the failure is recorded. A restart between the two finds a moving
+// row whose destination is gone: it is made again, and every file is
+// delivered.
+#[tokio::test]
+async fn a_restart_makes_the_removed_destination_of_a_failed_move_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, intermediate_dir, complete_dir) = new_direct_pipeline(&temp).await;
+    let job_id = JobId(10306);
+    let job_name = "Slate Harbour Unclaimed";
+    let payload = b"delivered payload".to_vec();
+    let destination = complete_dir.join(sanitize_dirname(job_name));
+    working_dir_listing_fails(&pipeline, &intermediate_dir, 1, 5);
+    let (working_dir, done) =
+        move_without_hearing_it(&mut pipeline, job_id, job_name, &payload).await;
+    assert!(!done.succeeded());
+    assert!(!destination.exists(), "the empty destination was removed");
+    retire_pipeline_database(pipeline).await;
+
+    let mut restored = restart_and_restore(&temp, &intermediate_dir, job_id).await;
+    assert!(move_in_flight(&restored, job_id));
+    settle_moves(&mut restored).await;
+    finished_once(&mut restored, job_id, &complete_dir).await;
+    assert!(!working_dir.exists());
+    assert_eq!(
+        std::fs::read(destination.join("payload.bin")).unwrap(),
+        payload
+    );
+    assert_eq!(
+        std::fs::read(destination.join("sidecar.nfo")).unwrap(),
+        b"sidecar"
+    );
+}
+
 // A pipeline whose complete directory lies inside its intermediate one, as
 // an operator may configure it.
 async fn new_nested_pipeline(temp: &tempfile::TempDir) -> (Pipeline, PathBuf, PathBuf) {

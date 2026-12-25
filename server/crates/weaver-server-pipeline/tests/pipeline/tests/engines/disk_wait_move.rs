@@ -683,6 +683,61 @@ async fn a_restart_never_replaces_a_file_the_move_did_not_write() {
     }
 }
 
+// The destination of a move a restart takes up is gone, and there is no
+// room to make it again: the job waits for room, as one whose first claim
+// found none does, and then delivers every file it still has.
+#[tokio::test]
+async fn a_restarted_move_waits_for_room_to_make_its_destination_again() {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let (_temp_dir, mut pipeline, complete_dir, working_dir, scenario) =
+        held_after_five(&room, true).await;
+    let source = successful_move_facts(&pipeline).source;
+    let dest = cut_short_copies(&pipeline)[0]
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    for (name, _) in twelve() {
+        if dest.join(&name).exists() {
+            std::fs::rename(dest.join(&name), working_dir.join(&name)).unwrap();
+        }
+    }
+    std::fs::remove_dir(&dest).unwrap();
+
+    assert!(drop_disk_hold(&mut pipeline));
+    claim_full(true);
+    resume_recorded_move(&mut pipeline, dest, source).await;
+    assert_move_held(&pipeline);
+    claim_full(false);
+    hears(&mut pipeline, &room, StorageRoot::Complete, 0);
+    hears(&mut pipeline, &room, StorageRoot::Complete, 2 * PLENTY);
+    move_goes_on(&mut pipeline, &scenario, &complete_dir, &working_dir).await;
+}
+
+// The folder the destination was made in is gone too: it is not made again,
+// which would deliver into a folder nobody asked for, and the job fails
+// with the reason, its files where they were.
+#[tokio::test]
+async fn a_restarted_move_does_not_make_the_folder_of_its_destination() {
+    let room = Arc::new(AtomicU64::new(PLENTY));
+    let (_temp_dir, mut pipeline, complete_dir, working_dir, _scenario) =
+        held_after_five(&room, true).await;
+    let source = successful_move_facts(&pipeline).source;
+    let gone = complete_dir.join("unmounted");
+
+    assert!(drop_disk_hold(&mut pipeline));
+    resume_recorded_move(&mut pipeline, gone.join("harbor"), source).await;
+
+    assert!(!move_inflight(&pipeline));
+    assert!(!gone.exists());
+    assert!(working_dir.exists());
+    match job_status(&pipeline, JOB) {
+        Some(JobStatus::Failed { error }) => {
+            assert!(error.contains("could not make the destination"), "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 // A job with a staged delivery whose move found no room and waits.
 struct StagedMove {
     _temp_dir: tempfile::TempDir,

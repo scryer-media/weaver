@@ -2471,6 +2471,16 @@ pub(crate) fn complete_destination_name(dir_name: &str, job_id: JobId, attempt: 
     weaver_model::files::path_component_with_suffix(dir_name, &suffix)
 }
 
+// Makes the claimed destination of an interrupted move again, in the folder
+// it was made in.
+async fn make_destination_again(dest: &Path) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    if CLAIM_FULL.load(Ordering::Acquire) {
+        return Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
+    }
+    tokio::fs::create_dir(dest).await
+}
+
 pub async fn claim_complete_destination_path(
     parent: &Path,
     dir_name: &str,
@@ -2999,14 +3009,28 @@ impl Pipeline {
             }
             return;
         };
-        if !delivered {
-            self.fail_job(
-                job_id,
-                format!(
-                    "the destination {} of an interrupted move is gone",
-                    dest.display()
-                ),
+        // A move that failed with nothing delivered removes its empty
+        // destination before the failure is recorded, and a restart between
+        // the two finds it gone with every file still at its source: it is
+        // made again, and the move goes on. The folder it was made in is
+        // not: that one gone is a disk that is not there.
+        if !delivered && let Err(error) = make_destination_again(&dest).await {
+            let message = format!(
+                "could not make the destination {} again: {error}",
+                dest.display()
             );
+            if crate::operations::is_out_of_space(&error) {
+                let path = dest.parent().unwrap_or(&dest).to_path_buf();
+                self.hold_move_for_full_disk(
+                    job_id,
+                    Stage::Restored,
+                    &path,
+                    &message,
+                    Wants::of(&error, None),
+                );
+            } else {
+                self.fail_job(job_id, message);
+            }
             return;
         }
         if let Some(state) = self.jobs.get_mut(&job_id) {
