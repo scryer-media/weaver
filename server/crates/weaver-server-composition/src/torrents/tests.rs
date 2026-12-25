@@ -19,6 +19,7 @@ use crate::torrents::{
     TorrentRecord, TorrentSource, TrackerEntry,
 };
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_db::persistence::WriteLabel;
 
 pub(crate) use super::test_fixture::torrent;
 
@@ -791,7 +792,7 @@ fn write_deltas(
     use weaver_server_torrent_store::torrents::saved_peers::write_peers;
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "write_peers", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let deltas = deltas.clone();
             Box::pin(async move { write_peers(&mut tx.conn(), &deltas).await })
         })
@@ -1209,7 +1210,7 @@ fn a_failed_save_leaves_nothing_and_the_whole_save_after_it_lands() {
     let (delta, _) = saved.delta(1, &next).unwrap();
     let datastore = db.datastore();
     let failed: Result<(), _> = db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "write_peers", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let delta = delta.clone();
             Box::pin(async move {
                 write_peers(&mut tx.conn(), std::slice::from_ref(&delta)).await?;
@@ -2101,7 +2102,7 @@ fn unseal(db: &Database, rows: &[(i64, Vec<u8>, String)]) {
     let datastore = db.datastore();
     let rows = rows.to_vec();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "unseal", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let rows = rows.clone();
             Box::pin(async move {
                 for (job_id, metainfo, url) in rows {
@@ -2155,12 +2156,12 @@ fn a_sealing_pass_cut_short_completes_at_the_next_start() {
         use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
         use base64::Engine as _;
         let key = db.encryption_key().cloned().unwrap();
-        let text = crate::persistence::encryption::encrypt_value(
+        let text = crate::persistence::encryption::seal_value(
             &key,
             &base64::engine::general_purpose::STANDARD.encode(&written[148].1),
         )
         .unwrap();
-        let twice = crate::persistence::encryption::encrypt_value(&key, &written[149].2).unwrap();
+        let twice = crate::persistence::encryption::seal_value(&key, &written[149].2).unwrap();
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
             SqlRuntime::execute(
@@ -2258,10 +2259,11 @@ fn the_history_of_a_removed_torrent_loses_its_rss_link() {
     };
     let row = |job_id: u64, protocol, metadata: Vec<(String, String)>| crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
-        status: "complete".to_owned(),
+        status: crate::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -2411,10 +2413,10 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         created_at: 1_700_000_000,
         category: None,
         metadata,
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -2430,10 +2432,11 @@ fn a_usenet_jobs_rss_link_is_sealed_by_the_pass_and_opens_for_an_admin_only() {
         .unwrap();
     let history = |job_id: u64| crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
-        status: "complete".to_owned(),
+        status: crate::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -2738,7 +2741,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         }
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "seed_duplicates", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
                 Box::pin(async move {
                     tx.execute(
                         "INSERT INTO semantic_duplicate_groups (group_id, normalized_key, created_at, updated_at) \
@@ -2778,7 +2781,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
         .unwrap();
         // The history rows the jobs already have, as a database holds them.
         for row in stored {
-            db.insert_stored_job_history(row).unwrap();
+            db.insert_stored_job_history(row, "queued").unwrap();
         }
         db
     }
@@ -2788,12 +2791,15 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
     let statuses = ["complete", "failed", "cancelled", "partial", "queued"];
     let rows: Vec<RetiringHistory> = (1..=COUNT)
         .map(|n| {
+            let status =
+                CopiedHistoryStatus::of_stored(statuses[n as usize % statuses.len()].to_owned());
             let entry = JobHistoryRow {
                 output_share: None,
+                failure: None,
                 job_id: n,
                 job_hash: Some(n.to_be_bytes().to_vec()),
                 name: format!("torrent {n}"),
-                status: statuses[n as usize % statuses.len()].to_owned(),
+                status: status.recorded(),
                 error_message: n
                     .is_multiple_of(3)
                     .then(|| "no space left on device".to_owned()),
@@ -2832,7 +2838,6 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
                     whole: true,
                 },
             ];
-            let status = CopiedHistoryStatus::of_stored(entry.status.clone());
             (JobId(n), entry, status, files)
         })
         .collect();
@@ -2853,7 +2858,7 @@ fn archiving_many_retiring_torrents_at_once_ends_as_one_at_a_time_did() {
     let each = rows.clone();
     one_at_a_time
         .run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "old_archive_retiring", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
                 let each = each.clone();
                 Box::pin(async move {
                     for (job_id, entry, status, files) in &each {
@@ -2976,29 +2981,33 @@ fn a_retiring_torrent_whose_history_row_stores_an_odd_word_retires() {
         Ok(())
     })
     .unwrap();
-    db.insert_stored_job_history(&JobHistoryRow {
-        output_share: None,
-        job_id: 7,
-        job_hash: None,
-        name: "torrent 7".to_owned(),
-        status: "queued".to_owned(),
-        error_message: None,
-        total_bytes: 10,
-        downloaded_bytes: 5,
-        optional_recovery_bytes: 0,
-        optional_recovery_downloaded_bytes: 0,
-        failed_bytes: 0,
-        health: 1000,
-        category: None,
-        output_dir: None,
-        nzb_path: None,
-        created_at: 1,
-        completed_at: 2,
-        metadata: Vec::new().into(),
-        server_attribution: None,
-        protocol: crate::jobs::Protocol::Torrent,
-        archived_at: None,
-    })
+    db.insert_stored_job_history(
+        &JobHistoryRow {
+            output_share: None,
+            failure: None,
+            job_id: 7,
+            job_hash: None,
+            name: "torrent 7".to_owned(),
+            status: crate::jobs::model::HistoryStatus::Failed,
+            error_message: None,
+            total_bytes: 10,
+            downloaded_bytes: 5,
+            optional_recovery_bytes: 0,
+            optional_recovery_downloaded_bytes: 0,
+            failed_bytes: 0,
+            health: 1000,
+            category: None,
+            output_dir: None,
+            nzb_path: None,
+            created_at: 1,
+            completed_at: 2,
+            metadata: Vec::new().into(),
+            server_attribution: None,
+            protocol: crate::jobs::Protocol::Torrent,
+            archived_at: None,
+        },
+        "queued",
+    )
     .unwrap();
     db.mark_torrent_retiring(JobId(7), false).unwrap();
 

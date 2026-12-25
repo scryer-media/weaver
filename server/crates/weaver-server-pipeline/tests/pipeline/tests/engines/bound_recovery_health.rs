@@ -8,7 +8,7 @@
 // never binds keeps the line its names draw.
 
 use super::harness::{Outcome, Post, Scenario, par2_volumes_sliced, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // One article, one recovery block: a lost article is a lost block.
 const ARTICLE: usize = 16 * 1024;

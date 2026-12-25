@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::BTreeSet;
+use weaver_server_db::persistence::WriteLabel;
 
 use std::borrow::Borrow;
 
@@ -29,7 +30,7 @@ impl<T: Borrow<Database>> SettingsSchedulesQueries for T {
     fn list_schedules(&self) -> Result<Vec<ScheduleEntry>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "list_schedules", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ListSchedules, |tx| {
                 Box::pin(async move {
                     lock(&mut tx.conn()).await?;
                     let mut entries = read_schedules(&mut tx.conn()).await?;
@@ -48,7 +49,7 @@ impl<T: Borrow<Database>> SettingsSchedulesQueries for T {
         let datastore = self.borrow().datastore();
         let entries = entries.to_vec();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_schedule_tracks", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveScheduleTracks, |tx| {
                 let entries = entries.clone();
                 Box::pin(async move {
                     lock(&mut tx.conn()).await?;

@@ -389,7 +389,9 @@ async fn a_placing_the_policy_left_a_file_out_of_ends_on_the_removal() {
         UnpackEnd::whole()
     );
     let (failure, delivery) = (
-        Failure::post_given_up("in part".into()),
+        Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::Recorded {
+            reason: "in part".to_owned(),
+        }),
         Delivery::default(),
     );
     let part = Shortfall::Failed(&failure, &delivery);
@@ -511,7 +513,7 @@ async fn unpacked_files_that_cannot_be_placed_are_kept_and_said_on_the_unpacking
     assert!(!work.exists());
     assert!(!dir.join("sample.mkv").exists());
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "complete");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Complete);
     again.stop().await;
 }
 

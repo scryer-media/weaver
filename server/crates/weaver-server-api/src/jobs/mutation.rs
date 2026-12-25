@@ -703,11 +703,11 @@ impl JobsMutation {
         // database unchanged unless that final, race-free cancellation succeeds.
         match handle.cancel_semantic_bad(JobId(id)).await {
             Ok(()) | Err(SchedulerError::JobNotFound(_)) => {}
-            Err(SchedulerError::Conflict(message)) => {
+            Err(SchedulerError::Conflict(cause)) => {
                 return Ok(SemanticPromotionResult {
                     accepted: false,
                     job_id: None,
-                    message: Some(message),
+                    message: Some(cause.to_string()),
                 });
             }
             Err(error) => return Err(graphql_error(RefusalCode::Conflict, error.to_string())),
@@ -1228,7 +1228,7 @@ fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
             RefusalCode::Conflict,
             format!("job {job_id} already exists"),
         ),
-        SchedulerError::Conflict(message) => graphql_error(RefusalCode::Conflict, message),
+        SchedulerError::Conflict(cause) => graphql_error(RefusalCode::Conflict, cause.to_string()),
         SchedulerError::FilesUnsettled(why) => {
             graphql_error(RefusalCode::Conflict, why.to_string())
         }
@@ -1236,9 +1236,10 @@ fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
             RefusalCode::Parked,
             "semantic candidate was superseded before materialization",
         ),
-        SchedulerError::InvalidInput(message) => graphql_error(RefusalCode::InvalidInput, message),
-        SchedulerError::Internal(message) => graphql_error(RefusalCode::Internal, message),
-        SchedulerError::Other(message) => graphql_error(RefusalCode::Internal, message),
+        SchedulerError::InvalidInput(fault) => {
+            graphql_error(RefusalCode::InvalidInput, fault.to_string())
+        }
+        SchedulerError::Internal(fault) => graphql_error(RefusalCode::Internal, fault.to_string()),
         SchedulerError::ChannelClosed => graphql_error(RefusalCode::Internal, "channel closed"),
         SchedulerError::Assembly(error) => {
             graphql_error(RefusalCode::Internal, format!("assembly error: {error}"))
@@ -2127,11 +2128,12 @@ mod tests {
     fn history_row(job_id: u64, output_dir: &std::path::Path) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,
             name: format!("job-{job_id}"),
-            status: "failed".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Failed,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,

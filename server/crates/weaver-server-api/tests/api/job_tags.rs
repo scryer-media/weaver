@@ -10,11 +10,12 @@ use weaver_server_core::JobHistoryRow;
 fn history_row(job_id: u64, name: &str) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: name.to_string(),
-        status: "complete".to_string(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1_000,
         downloaded_bytes: 1_000,

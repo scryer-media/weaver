@@ -31,7 +31,7 @@ use weaver_nzb::analysis::{NzbReport, analyze};
 use crate::history::JobEvent;
 use crate::ingest::decode_persisted_nzb_bytes;
 use crate::jobs::Protocol;
-use crate::jobs::model::{HistoryStatus, JobStatus, TerminalDiscardKind};
+use crate::jobs::model::{ActiveStatus, HistoryStatus, TerminalDiscardKind};
 use crate::jobs::server_attribution::{JobServerContribution, contributions_from_storage};
 use crate::jobs::support_facts::JobSupportFacts;
 use crate::persistence::Database;
@@ -499,8 +499,9 @@ impl DemotionOutcome {
         let demotion = facts.demotion.as_ref()?;
         Some(Self {
             reason: demotion.reason.clone(),
-            stage: JobStatus::from_persisted(&demotion.stage, None)
-                .map_or(OTHER_STATUS, |status| status.persisted_status()),
+            stage: ActiveStatus::parse(&demotion.stage)
+                .filter(|stage| *stage != ActiveStatus::Cancelled)
+                .map_or(OTHER_STATUS, ActiveStatus::as_str),
             at_epoch_secs: demotion.at_epoch_secs,
             age_secs: now_epoch_secs.saturating_sub(demotion.at_epoch_secs),
             sets: demotion.sets,
@@ -660,11 +661,6 @@ pub struct JobSection {
 // What a report says for a status it does not name.
 const OTHER_STATUS: &str = "other";
 
-fn recorded_status(row: &JobHistoryRow) -> &'static str {
-    row.recorded_status()
-        .map_or(OTHER_STATUS, HistoryStatus::as_str)
-}
-
 fn providers(contributions: &[JobServerContribution]) -> Vec<ProviderOutcome> {
     let mut providers: Vec<ProviderOutcome> = contributions
         .iter()
@@ -753,10 +749,10 @@ impl JobSection {
     }
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
-        let mut section = Self::empty(JobSource::History, recorded_status(row));
-        section.failure = match (row.recorded_status(), row.error_message.as_deref()) {
-            (Some(HistoryStatus::Cancelled), _) => Some(FailureVerdict::Cancelled),
-            (Some(HistoryStatus::Failed), message) => {
+        let mut section = Self::empty(JobSource::History, row.status.as_str());
+        section.failure = match (row.status, row.error_message.as_deref()) {
+            (HistoryStatus::Cancelled, _) => Some(FailureVerdict::Cancelled),
+            (HistoryStatus::Failed, message) => {
                 Some(FailureVerdict::classify(message.unwrap_or("")))
             }
             (_, Some(message)) if !message.trim().is_empty() => {

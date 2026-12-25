@@ -32,7 +32,7 @@ pub struct JobReport {
     pub category: Option<String>,
     pub output_dir: Option<String>,
     // Why the job waits, while it does.
-    pub wait_reason: Option<String>,
+    pub wait_reason: Option<weaver_server_jobs::jobs::wait_reason::WaitReason>,
     pub created_at_ms: i64,
     pub metadata: std::sync::Arc<[(String, String)]>,
     // Why a partial job is short of whole.
@@ -59,6 +59,7 @@ impl JobReport {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             job_id: self.job_id,
             protocol: self.protocol,
             job_hash: None,
@@ -78,6 +79,8 @@ impl JobReport {
             phase_progress: self.phase_progress,
             failed_bytes: 0,
             health: WHOLE,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 0,
             completed_files: 0,
@@ -99,19 +102,20 @@ impl JobReport {
         }
     }
 
-    // The job as history keeps it, under its stored status name.
+    // The job as history keeps it, as it ended.
     pub fn history_row(
         &self,
-        status: &str,
+        status: weaver_server_jobs::jobs::model::HistoryStatus,
         job_hash: Option<Vec<u8>>,
         completed_at_ms: i64,
     ) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: self.job_id.0,
             job_hash,
             name: self.name.clone(),
-            status: status.to_owned(),
+            status,
             error_message: self.error(),
             total_bytes: self.total_bytes,
             downloaded_bytes: self.downloaded_bytes,

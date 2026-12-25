@@ -189,7 +189,7 @@ pub struct UploadJobRow {
     pub total_bytes: u64,
     pub total_articles: u64,
     pub counters: UploadCounters,
-    pub error_code: Option<String>,
+    pub error_code: Option<UploadErrorCode>,
     pub error_text: Option<String>,
     // Why a failed run ended, beside its code, when it says.
     pub failure: Option<JobFailure>,
@@ -295,7 +295,7 @@ pub struct Settle {
     // The job's files as the run posted them, once it knew every one's real
     // size; none leaves the row's figures as they are.
     pub totals: Option<RunTotals>,
-    pub error: Option<(String, String)>,
+    pub error: Option<(UploadErrorCode, String)>,
     // Why the run ended, beside the error's code, when it says.
     pub failure: Option<JobFailure>,
     // Path, length and BLAKE3 of the NZB written.

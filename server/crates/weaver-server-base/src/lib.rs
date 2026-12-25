@@ -16,6 +16,7 @@ pub mod jobs {
 pub mod operations {
     pub mod instrumentation;
     pub mod metrics;
+    pub mod speed_test;
     pub mod usage_history;
 }
 pub mod runtime;

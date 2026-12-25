@@ -9,7 +9,7 @@ use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{ARTICLE, Post, Scenario, par2_set, par2_volumes, payload, run};
 use super::sfv::{assert_twin, assert_twin_but_text, crc, listing};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // Two tracks under one PAR2 set of `blocks` recovery blocks, and a text
 // file posted beside them that no set describes, of three articles: the

@@ -72,8 +72,8 @@ pub(crate) fn build_job_timeline(
         .map(|event| (event.timestamp as f64).min(current_attempt_started_at))
         .unwrap_or(current_attempt_started_at);
 
-    let outcome = if job.download_wait_reason.as_deref()
-        == Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON)
+    let outcome = if job.download_wait_reason
+        == Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into())
         && matches!(
             job.status,
             weaver_server_core::JobStatus::Queued | weaver_server_core::JobStatus::Downloading

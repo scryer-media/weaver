@@ -426,12 +426,13 @@ pub async fn recover_server_state_with(
             .and_then(|s| s.to_str())
             .unwrap_or("Unknown")
             .to_string();
-        let status = job_status_from_persisted_str(&recovered.status, recovered.error.as_deref());
+        let status = history_status.job_status(recovered.error.as_deref());
         let (download_state, post_state, run_state) = runtime_lanes_from_status_snapshot(&status);
         archive_unfinished_terminal_job(db, job_id, &recovered, &name, history_status, &status);
         initial_history.push(JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: Some(recovered.nzb_hash),
@@ -457,6 +458,8 @@ pub async fn recover_server_state_with(
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 0,
             completed_files: 0,
@@ -626,8 +629,7 @@ pub async fn recover_server_state_with(
                 if !held.insert(job_id) {
                     continue;
                 }
-                let status =
-                    job_status_from_persisted_str(&row.status, row.error_message.as_deref());
+                let status = row.status.job_status(row.error_message.as_deref());
                 let history_error = if let JobStatus::Failed { error } = &status {
                     Some(error.clone())
                 } else {
@@ -638,6 +640,7 @@ pub async fn recover_server_state_with(
                 initial_history.push(JobInfo {
                     send_wait: None,
                     output_share: row.output_share,
+                    failure: row.failure,
                     protocol: row.protocol,
                     job_id,
                     job_hash: row.job_hash.as_ref().and_then(|value| {
@@ -665,6 +668,8 @@ pub async fn recover_server_state_with(
                     phase_progress: Vec::new(),
                     failed_bytes: row.failed_bytes,
                     health: row.health,
+                    critical_health: None,
+                    feed_stop: None,
                     terminal_discards: Vec::new(),
                     total_files: 0,
                     completed_files: 0,
@@ -806,7 +811,6 @@ fn try_archive_unfinished_terminal_job(
 
     // The row is archived with the status its active row stores; `status`,
     // the runtime's reading of it, gives only the error.
-    let status_str = history_status.as_str();
     let error_message = match status {
         JobStatus::Failed { error } => Some(error.clone()),
         _ => None,
@@ -814,11 +818,12 @@ fn try_archive_unfinished_terminal_job(
     let completed_at = (crate::jobs::epoch_ms_now() / 1_000.0) as i64;
     let row = crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: Some(recovered.nzb_hash.to_vec()),
         name: name.to_string(),
-        status: status_str.to_string(),
+        status: history_status,
         error_message,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -839,7 +844,7 @@ fn try_archive_unfinished_terminal_job(
     db.archive_job(job_id, &row)?;
     info!(
         job_id = job_id.0,
-        status = status_str,
+        status = history_status.as_str(),
         "archived a job during startup recovery"
     );
     Ok(())
@@ -888,6 +893,7 @@ mod tests {
     use super::recover_server_state;
     use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
     use crate::history::queries::HistoryQueries;
+    use crate::jobs::model::{ActiveStatus, DownloadState, HistoryStatus, PostState, RunState};
     use crate::jobs::outline_persistence::JobsOutlinePersistenceInternalQueries;
     use crate::jobs::persistence::JobsPersistenceInternalQueries;
     use crate::jobs::persistence::JobsPersistenceQueries;
@@ -912,10 +918,10 @@ mod tests {
             created_at: 1_700_000_000 + id,
             category: None,
             metadata: vec![],
-            status: "queued",
-            download_state: "queued",
-            post_state: "idle",
-            run_state: "active",
+            status: crate::jobs::model::ActiveStatus::Queued,
+            download_state: crate::jobs::model::DownloadState::Queued,
+            post_state: crate::jobs::model::PostState::Idle,
+            run_state: crate::jobs::model::RunState::Active,
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
@@ -1045,7 +1051,7 @@ mod tests {
             let db = Database::open_in_memory().unwrap();
             let mut job =
                 sample_active_job(1, temp.path().join("job.nzb"), temp.path().join("job"));
-            job.status = "complete";
+            job.status = crate::jobs::model::ActiveStatus::Complete;
             db.create_active_job(&job).unwrap();
             db.set_nzb_admitted(JobId(1), true).unwrap();
             execute_sql(
@@ -1174,11 +1180,12 @@ mod tests {
 
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 2,
             job_hash: None,
             name: "failed-history".to_string(),
-            status: "failed".to_string(),
+            status: HistoryStatus::Failed,
             error_message: Some("boom".to_string()),
             total_bytes: 10,
             downloaded_bytes: 5,
@@ -1226,11 +1233,12 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: 2,
             protocol: Default::default(),
             job_hash: None,
             name: "job-2".into(),
-            status: "failed".into(),
+            status: HistoryStatus::Failed,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 0,
@@ -1289,8 +1297,8 @@ mod tests {
                 temp.path().join(format!("job-{id}")),
             );
             if id == 2 {
-                job.status = "downloading";
-                job.download_state = "downloading";
+                job.status = crate::jobs::model::ActiveStatus::Downloading;
+                job.download_state = crate::jobs::model::DownloadState::Downloading;
             }
             db.create_active_job(&job).unwrap();
             let read =
@@ -1366,10 +1374,10 @@ mod tests {
             .unwrap();
         db.set_active_job_runtime(
             JobId(7),
-            "moving",
-            Some("complete"),
-            Some("finalizing"),
-            Some("active"),
+            ActiveStatus::Moving,
+            Some(DownloadState::Complete),
+            Some(PostState::Finalizing),
+            Some(RunState::Active),
             None,
             None,
             None,
@@ -1411,7 +1419,7 @@ mod tests {
         db.create_active_job(&sample_active_job(11, nzb_path, output_dir.clone()))
             .unwrap();
         // Exactly the write the pipeline makes before it queues the archive.
-        db.set_active_job_status(JobId(11), "complete", None)
+        db.set_active_job_status(JobId(11), ActiveStatus::Complete, None)
             .unwrap();
         assert!(db.get_job_history(11).unwrap().is_none());
 
@@ -1423,7 +1431,7 @@ mod tests {
             .get_job_history(11)
             .unwrap()
             .expect("recovery must archive a terminal job with no history row");
-        assert_eq!(archived.status, "complete");
+        assert_eq!(archived.status, crate::jobs::model::HistoryStatus::Complete);
         assert_eq!(archived.name, "completed-job");
         assert_eq!(archived.output_dir, Some(output_dir.display().to_string()));
         assert_eq!(archived.error_message, None);
@@ -1455,10 +1463,15 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
 
         let cases = [
-            (21, "complete", None, "succeeded"),
-            (22, "partial", None, "failed"),
-            (23, "failed", Some("broken"), "failed"),
-            (24, "cancelled", Some("cancelled by operator"), "cancelled"),
+            (21, ActiveStatus::Complete, None, "succeeded"),
+            (22, ActiveStatus::Partial, None, "failed"),
+            (23, ActiveStatus::Failed, Some("broken"), "failed"),
+            (
+                24,
+                ActiveStatus::Cancelled,
+                Some("cancelled by operator"),
+                "cancelled",
+            ),
         ];
         for (id, status, error, _) in cases {
             let output_dir = intermediate_dir.join(format!("job-{id}"));
@@ -1483,7 +1496,7 @@ mod tests {
 
         for (id, status, error, lifecycle) in cases {
             let archived = db.get_job_history(id).unwrap().expect("archived");
-            assert_eq!(archived.status, status, "job {id}");
+            assert_eq!(archived.status.as_str(), status.as_str(), "job {id}");
             assert_eq!(archived.error_message.as_deref(), error, "job {id}");
             assert_eq!(count_rows(&db, "active_jobs", id), 0, "job {id}");
             let datastore = db.datastore();
@@ -1522,16 +1535,17 @@ mod tests {
 
         db.create_active_job(&sample_active_job(12, nzb_path, output_dir))
             .unwrap();
-        db.set_active_job_status(JobId(12), "failed", Some("boom"))
+        db.set_active_job_status(JobId(12), ActiveStatus::Failed, Some("boom"))
             .unwrap();
         db.set_nzb_admitted(JobId(12), true).unwrap();
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 12,
             job_hash: None,
             name: "already-archived".to_string(),
-            status: "failed".to_string(),
+            status: HistoryStatus::Failed,
             error_message: Some("boom".to_string()),
             total_bytes: 4096,
             downloaded_bytes: 2048,

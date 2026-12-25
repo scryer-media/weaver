@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, broadcast};
 
 use crate::jobs::types::{
-    AttentionCode, PersistedQueueEvent, QueueDownloadState, QueueEvent, QueueEventKind, QueueItem,
-    QueueItemState, QueuePhase, QueuePostState, QueueWaitReason, encode_event_cursor,
-    global_queue_state, queue_event_from_record, queue_item_from_job,
+    AttentionCode, PersistedQueueEvent, QueueDeliveryStage, QueueDownloadState, QueueEvent,
+    QueueEventKind, QueueItem, QueueItemState, QueuePhase, QueuePostState, QueueWaitReason,
+    encode_event_cursor, global_queue_state, queue_event_from_record, queue_item_from_job,
 };
 use weaver_server_core::SchedulerHandle;
 use weaver_server_core::events::model::PipelineEvent;
@@ -29,6 +29,7 @@ type DetailSignature = (
     QueueItemState,
     QueueDownloadState,
     QueuePostState,
+    Option<QueueDeliveryStage>,
     Option<QueueWaitReason>,
     Option<String>,
     Option<i64>,
@@ -362,6 +363,7 @@ async fn queue_event_records_from_pipeline_event(
                 PipelineEvent::JobCompleted { .. } => {
                     let previous_state = previous_item.state;
                     previous_item.state = QueueItemState::Completed;
+                    previous_item.delivery_stage = None;
                     previous_item.wait_reason = None;
                     previous_item.attention = None;
                     queue_events.push(PersistedQueueEvent {
@@ -378,6 +380,7 @@ async fn queue_event_records_from_pipeline_event(
                 PipelineEvent::JobFailed { error, .. } => {
                     let previous_state = previous_item.state;
                     previous_item.state = QueueItemState::Failed;
+                    previous_item.delivery_stage = None;
                     previous_item.error = Some(error.clone());
                     queue_events.push(PersistedQueueEvent {
                         occurred_at_ms,
@@ -543,6 +546,7 @@ fn queue_event_detail_signature(item: &QueueItem) -> DetailSignature {
         item.state,
         item.download_state,
         item.post_state,
+        item.delivery_stage,
         item.wait_reason,
         item.download_wait_reason.clone(),
         item.download_retry_at_epoch_ms.map(|at| at as i64),
@@ -622,6 +626,7 @@ mod tests {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id: JobId(PURGED_JOB_ID),
             job_hash: None,
@@ -643,6 +648,8 @@ mod tests {
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 1,
             completed_files: 1,
@@ -693,7 +700,8 @@ mod tests {
         let event = PipelineEvent::PhaseProgressUpdated { job_id: job.job_id };
 
         for deadline in [Some(1_900_000_000_000.0), Some(1_900_000_300_000.0), None] {
-            job.download_wait_reason = deadline.map(|_| "propagation_delay".to_owned());
+            job.download_wait_reason = deadline
+                .map(|_| weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
             job.download_retry_at_epoch_ms = deadline;
             state.publish_jobs(vec![job.clone()]);
             let records =
@@ -702,7 +710,10 @@ mod tests {
             assert_eq!(records.len(), 1, "{records:?}");
             assert_eq!(records[0].kind, QueueEventKind::ItemStateChanged);
             let item = records[0].item.as_ref().unwrap();
-            assert_eq!(item.download_wait_reason, job.download_wait_reason);
+            assert_eq!(
+                item.download_wait_reason.as_deref(),
+                deadline.map(|_| "propagation_delay")
+            );
             assert_eq!(item.download_retry_at_epoch_ms, deadline);
             assert!(
                 queue_event_records_from_pipeline_event(&event, &handle, &config, &mut caches,)

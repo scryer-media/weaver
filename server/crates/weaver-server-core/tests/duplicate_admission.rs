@@ -10,6 +10,7 @@ use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdm
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceApplySemanticTerminalCauseQueries;
 use weaver_server_core::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_core::operations::recovery::credentials::StoredCredentialQueries;
+use weaver_server_core::persistence::WriteLabel;
 
 use weaver_model::files::FileRole;
 use weaver_server_core::ingest::{
@@ -98,14 +99,15 @@ fn accepted(admission: DuplicateAdmission) -> (weaver_server_core::JobId, Duplic
     }
 }
 
-fn history(job_id: u64, status: &str) -> JobHistoryRow {
+fn history(job_id: u64, status: weaver_server_core::jobs::model::HistoryStatus) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: "The.Release-Name".to_string(),
-        status: status.to_string(),
+        status,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -134,10 +136,10 @@ fn active_backfill_job(job_id: u64, nzb_zstd: Vec<u8>) -> ActiveJob {
         created_at: job_id,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Queued,
+        download_state: weaver_server_core::jobs::model::DownloadState::Queued,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -168,8 +170,11 @@ fn sqlite_admission_enforces_default_status_matrix() {
             .unwrap(),
     );
     assert_eq!(action, DuplicateAction::Pause);
-    db.insert_job_history(&history(bytes_changed_job.0, "failed"))
-        .unwrap();
+    db.insert_job_history(&history(
+        bytes_changed_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    ))
+    .unwrap();
 
     let articles_reordered = spec(vec![vec![("two@example", 20), ("one@example", 10)]]);
     let (_, action) = accepted(
@@ -178,7 +183,11 @@ fn sqlite_admission_enforces_default_status_matrix() {
     );
     assert_eq!(action, DuplicateAction::Warn);
 
-    db.insert_job_history(&history(first.0, "failed")).unwrap();
+    db.insert_job_history(&history(
+        first.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    ))
+    .unwrap();
     let (_, action) = accepted(
         db.admit_duplicate_submission(&request(&original, 5))
             .unwrap(),
@@ -218,8 +227,11 @@ fn user_history_deletion_forgets_identity_and_allows_resubmission() {
             .unwrap(),
     );
     db.activate_duplicate_admission(job_id).unwrap();
-    db.insert_job_history(&history(job_id.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        job_id.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
     assert!(
         db.delete_job_history_and_forget_duplicate_identity(job_id.0)
             .unwrap()
@@ -242,8 +254,11 @@ fn nzbget_hidden_history_keeps_duplicate_identity() {
             .unwrap(),
     );
     db.activate_duplicate_admission(job_id).unwrap();
-    db.insert_job_history(&history(job_id.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        job_id.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
 
     assert!(db.set_nzbget_history_hidden(job_id.0, true).unwrap());
     assert!(
@@ -292,9 +307,16 @@ fn user_batch_history_delete_forgets_only_history_identities() {
     db.activate_duplicate_admission(first).unwrap();
     db.activate_duplicate_admission(second).unwrap();
     db.activate_duplicate_admission(active).unwrap();
-    db.insert_job_history(&history(first.0, "complete"))
-        .unwrap();
-    db.insert_job_history(&history(second.0, "failed")).unwrap();
+    db.insert_job_history(&history(
+        first.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
+    db.insert_job_history(&history(
+        second.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    ))
+    .unwrap();
 
     // The active job has no history row, so the batch skips it and its
     // identity stays.
@@ -349,8 +371,11 @@ fn batched_history_delete_sweeps_every_emptied_group_and_keeps_the_rest() {
         .unwrap()
         .group_id;
     for job_id in [b1, b2, a1] {
-        db.insert_job_history(&history(job_id.0, "complete"))
-            .unwrap();
+        db.insert_job_history(&history(
+            job_id.0,
+            weaver_server_core::jobs::model::HistoryStatus::Complete,
+        ))
+        .unwrap();
     }
 
     assert_eq!(
@@ -415,7 +440,7 @@ fn stale_admissions_search_the_reservation_index_and_answer_as_a_scan_does() {
         .unwrap();
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "test.seed_reservations", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 for (job_id, lifecycle, expires_at) in [
                     (1, "reserved", Some(100)),
@@ -569,8 +594,11 @@ fn retention_keeps_every_identity_of_a_pruned_job() {
     first_request.idempotency = Some(key.clone());
     let (first, _) = accepted(db.admit_duplicate_submission(&first_request).unwrap());
     db.activate_duplicate_admission(first).unwrap();
-    db.insert_job_history(&history(first.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        first.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
 
     assert_eq!(
         db.delete_job_histories(&[first], DuplicateIdentityOnDelete::Keep)
@@ -700,8 +728,11 @@ fn retention_keeps_a_pruned_semantic_winner() {
     assert!(winner_before.0 && winner_before.2.is_some() && winner_before.4 == 1);
 
     db.activate_duplicate_admission(winner).unwrap();
-    db.insert_job_history(&history(winner.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        winner.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
     db.delete_job_histories(&[winner, member], DuplicateIdentityOnDelete::Keep)
         .unwrap();
 
@@ -746,8 +777,11 @@ fn operator_delete_forgets_what_retention_keeps() {
     first_request.idempotency = Some(key);
     let (first, _) = accepted(db.admit_duplicate_submission(&first_request).unwrap());
     db.activate_duplicate_admission(first).unwrap();
-    db.insert_job_history(&history(first.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        first.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
 
     assert_eq!(
         db.delete_job_histories(&[first], DuplicateIdentityOnDelete::Forget)
@@ -777,8 +811,11 @@ fn operator_delete_forgets_a_semantic_winner() {
         .unwrap(),
     );
     db.activate_duplicate_admission(winner).unwrap();
-    db.insert_job_history(&history(winner.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        winner.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
     db.delete_job_histories(&[winner], DuplicateIdentityOnDelete::Forget)
         .unwrap();
     assert!(db.semantic_candidate_snapshot(winner).unwrap().is_none());
@@ -807,8 +844,11 @@ fn a_pruned_job_identity_can_still_be_forgotten() {
             .unwrap(),
     );
     db.activate_duplicate_admission(job_id).unwrap();
-    db.insert_job_history(&history(job_id.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        job_id.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
     db.delete_job_histories(&[job_id], DuplicateIdentityOnDelete::Keep)
         .unwrap();
 
@@ -863,7 +903,11 @@ async fn fingerprint_backfill_resumes_and_is_idempotent() {
     }
     // History can legitimately outlive its persisted NZB; it must not stall
     // the cursor after an otherwise valid resume page.
-    db.insert_job_history(&history(66, "complete")).unwrap();
+    db.insert_job_history(&history(
+        66,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
 
     let first = run_duplicate_fingerprint_backfill_batch(&db).await.unwrap();
     assert_eq!(first.scanned, 64);
@@ -963,8 +1007,11 @@ fn score_admission_keeps_ties_parked_and_promotes_higher_scores() {
             .source_stored
     );
 
-    db.insert_job_history(&history(first.0, "cancelled"))
-        .unwrap();
+    db.insert_job_history(&history(
+        first.0,
+        weaver_server_core::jobs::model::HistoryStatus::Cancelled,
+    ))
+    .unwrap();
     let superseded = db.semantic_candidate_snapshot(first).unwrap().unwrap();
     assert_eq!(superseded.state, SemanticCandidateState::Parked);
     assert!(superseded.source_stored);
@@ -1105,7 +1152,7 @@ fn history_status_words_round_trip_and_nothing_else_parses() {
     );
     for status in HistoryStatus::ALL {
         assert_eq!(HistoryStatus::parse(status.as_str()), Some(status));
-        assert_eq!(HistoryStatus::for_write(status.as_str()).unwrap(), status);
+        assert_eq!(HistoryStatus::of_stored(status.as_str()), status);
     }
     for word in [
         "",
@@ -1117,7 +1164,11 @@ fn history_status_words_round_trip_and_nothing_else_parses() {
         " failed",
     ] {
         assert_eq!(HistoryStatus::parse(word), None, "{word:?}");
-        assert!(HistoryStatus::for_write(word).is_err(), "{word:?}");
+        assert_eq!(
+            HistoryStatus::of_stored(word),
+            HistoryStatus::Failed,
+            "{word:?}"
+        );
     }
 }
 
@@ -1150,11 +1201,11 @@ fn every_history_status_ends_the_reservation_and_keeps_the_identity() {
                     .reservation_expires_at
                     .is_some()
             );
-            let row = history(job_id.0, status.as_str());
+            let row = history(job_id.0, status);
             if batch {
                 let store = db.datastore();
                 db.run_sql_blocking(async move {
-                    SqlRuntime::run_in_transaction(&store, "test.history_batch", |tx| {
+                    SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
                         let row = row.clone();
                         Box::pin(async move { insert_job_histories_tx(tx, &[&row]).await })
                     })
@@ -1188,25 +1239,6 @@ fn every_history_status_ends_the_reservation_and_keeps_the_identity() {
     }
 }
 
-// A history row with a word no writer uses is refused before anything is
-// written: no row, and the job's identity as it was.
-#[test]
-fn a_history_row_with_an_unknown_status_is_refused_and_writes_nothing() {
-    use weaver_server_core::jobs::duplicate::DuplicateJobLifecycle;
-    let db = Database::open_in_memory().unwrap();
-    let (job_id, _) = accepted(
-        db.admit_duplicate_submission(&request(&spec(vec![vec![("unknown@example", 10)]]), 95))
-            .unwrap(),
-    );
-    db.activate_duplicate_admission(job_id).unwrap();
-    let before = db.duplicate_snapshot(job_id).unwrap().unwrap();
-    assert!(db.insert_job_history(&history(job_id.0, "paused")).is_err());
-    assert!(db.get_job_history(job_id.0).unwrap().is_none());
-    let after = db.duplicate_snapshot(job_id).unwrap().unwrap();
-    assert_eq!(after, before);
-    assert_eq!(after.lifecycle, DuplicateJobLifecycle::Active);
-}
-
 #[test]
 fn promotable_failure_claims_and_releases_best_parked_candidate() {
     let db = Database::open_in_memory().unwrap();
@@ -1224,7 +1256,10 @@ fn promotable_failure_claims_and_releases_best_parked_candidate() {
         outcome => panic!("expected parked fallback, got {outcome:?}"),
     };
 
-    let mut failed_history = history(failed_job.0, "failed");
+    let mut failed_history = history(
+        failed_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    );
     failed_history.error_message = Some("PAR2 repair failed".to_string());
     db.insert_job_history(&failed_history).unwrap();
     let failed_snapshot = db.semantic_candidate_snapshot(failed_job).unwrap().unwrap();
@@ -1282,7 +1317,10 @@ fn typed_terminal_cause_overrides_legacy_error_in_durable_promotion_policy() {
     let _fallback_job = db
         .admit_duplicate_submission(&score_request(&fallback, 92, "typed-terminal", 90))
         .unwrap();
-    let mut history = history(winner_job.0, "failed");
+    let mut history = history(
+        winner_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    );
     history.error_message = Some("PAR2 repair failed".to_string());
     db.insert_job_history(&history).unwrap();
 
@@ -1296,6 +1334,44 @@ fn typed_terminal_cause_overrides_legacy_error_in_durable_promotion_policy() {
     );
     assert_eq!(snapshot.promotion_state, SemanticPromotionState::None);
     assert!(db.claim_semantic_promotion(winner_job).unwrap().is_none());
+}
+
+// The refusal's text names a password, which alone would promote another copy
+// of a job that only its share refused.
+#[test]
+fn a_failed_share_send_promotes_nothing_whatever_its_text_says() {
+    use weaver_server_core::jobs::share_send::{ShareSendFailure, ShareSendFailureCode};
+
+    let db = Database::open_in_memory().unwrap();
+    let sent = spec(vec![vec![("unsent@example", 10)]]);
+    let fallback = spec(vec![vec![("unsent-fallback@example", 10)]]);
+    let sent_job = accepted(
+        db.admit_duplicate_submission(&score_request(&sent, 95, "unsent", 100))
+            .unwrap(),
+    )
+    .0;
+    let _fallback_job = db
+        .admit_duplicate_submission(&score_request(&fallback, 96, "unsent", 90))
+        .unwrap();
+    let mut history = history(
+        sent_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    );
+    history.error_message = Some(
+        "could not send the files to the share: the server refused the user name or password"
+            .to_string(),
+    );
+    history.failure = Some(ShareSendFailure {
+        code: ShareSendFailureCode::SignInRefused,
+        file: None,
+    });
+    db.insert_job_history(&history).unwrap();
+    let snapshot = db.semantic_candidate_snapshot(sent_job).unwrap().unwrap();
+    assert_eq!(
+        snapshot.terminal_cause,
+        Some(SemanticTerminalCause::DiskOrPermissionFailure)
+    );
+    assert_eq!(snapshot.promotion_state, SemanticPromotionState::None);
 }
 
 // A row stored with the server cause, as a job failing past a refusing
@@ -1321,7 +1397,10 @@ fn a_stored_server_cause_still_decodes_and_promotes_nothing() {
     let _fallback_job = db
         .admit_duplicate_submission(&score_request(&fallback, 94, "stored-server", 90))
         .unwrap();
-    let mut history = history(stored_job.0, "failed");
+    let mut history = history(
+        stored_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    );
     history.error_message = Some("NNTP access denied".to_string());
     db.insert_job_history(&history).unwrap();
     let snapshot = db.semantic_candidate_snapshot(stored_job).unwrap().unwrap();
@@ -1349,8 +1428,11 @@ fn successful_lower_score_is_suppressed_not_redownloaded_after_upgrade_failure()
             .unwrap(),
     )
     .0;
-    db.insert_job_history(&history(lower_job.0, "complete"))
-        .unwrap();
+    db.insert_job_history(&history(
+        lower_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Complete,
+    ))
+    .unwrap();
     assert_eq!(
         db.semantic_candidate_snapshot(lower_job)
             .unwrap()
@@ -1379,7 +1461,10 @@ fn successful_lower_score_is_suppressed_not_redownloaded_after_upgrade_failure()
         outcome => panic!("expected parked lower candidate, got {outcome:?}"),
     };
 
-    let mut failed_upgrade = history(upgrade_job.0, "failed");
+    let mut failed_upgrade = history(
+        upgrade_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    );
     failed_upgrade.error_message = Some("archive unpack failed".to_string());
     db.insert_job_history(&failed_upgrade).unwrap();
     // Defense in depth: the parked score-5 source must not resurrect after
@@ -1483,7 +1568,10 @@ fn higher_score_supersession_preserves_reserved_lower_candidate_for_promotion() 
             .state,
         SemanticCandidateState::Parked
     );
-    let mut failed_higher = history(higher_job.0, "failed");
+    let mut failed_higher = history(
+        higher_job.0,
+        weaver_server_core::jobs::model::HistoryStatus::Failed,
+    );
     failed_higher.error_message = Some("decode corrupt data".to_string());
     db.insert_job_history(&failed_higher).unwrap();
     let claim = db

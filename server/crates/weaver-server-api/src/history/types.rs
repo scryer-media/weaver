@@ -69,6 +69,11 @@ pub struct HistoryItem {
     /// on this machine.
     #[serde(default)]
     pub output_share: Option<crate::jobs::types::OutputShareGql>,
+    /// Why the job's files could not be sent to its SMB share. Null for a job
+    /// that failed for anything else, and for one that failed before this was
+    /// kept.
+    #[serde(default)]
+    pub failure: Option<crate::jobs::types::ShareSendFailureGql>,
     pub created_at: DateTime<Utc>,
     pub completed_at: DateTime<Utc>,
     pub attention: Option<QueueAttention>,
@@ -805,11 +810,12 @@ fn history_item_from_display(
     original_title: String,
     display_title: String,
 ) -> HistoryItem {
-    let progress_percent = if row.total_bytes == 0 {
-        0.0
-    } else {
-        (row.downloaded_bytes as f64 / row.total_bytes as f64 * 100.0).clamp(0.0, 100.0)
-    };
+    let progress_percent = weaver_server_core::jobs::handle::ended_progress(
+        row.total_bytes,
+        row.downloaded_bytes,
+        row.optional_recovery_bytes,
+        row.optional_recovery_downloaded_bytes,
+    ) * 100.0;
     HistoryItem {
         id: row.job_id,
         protocol: row.protocol.into(),
@@ -818,7 +824,7 @@ fn history_item_from_display(
         display_title,
         original_title,
         state,
-        outcome: Some(JobOutcome::of_history(row.recorded_status())),
+        outcome: Some(JobOutcome::of_history(row.status)),
         error: row.error_message.clone(),
         progress_percent,
         total_bytes: row.total_bytes,
@@ -837,6 +843,7 @@ fn history_item_from_display(
         client_request_id,
         output_dir: row.output_dir.clone(),
         output_share: row.output_share.as_ref().map(Into::into),
+        failure: row.failure.as_ref().map(Into::into),
         created_at: secs_to_datetime(row.created_at),
         completed_at: secs_to_datetime(row.completed_at),
         attention: attention_for_history_row(row, state),
@@ -947,10 +954,11 @@ fn secs_to_datetime(secs: i64) -> DateTime<Utc> {
 }
 
 fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Option<QueueAttention> {
-    if row.recorded_status() == Some(HistoryStatus::Cancelled) {
+    if row.status == HistoryStatus::Cancelled {
         return Some(QueueAttention {
             code: AttentionCode::Cancelled,
             message: "item was cancelled".to_string(),
+            lost_bytes: None,
         });
     }
 
@@ -961,13 +969,14 @@ fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Opti
             AttentionCode::Attention
         },
         message: message.clone(),
+        lost_bytes: None,
     })
 }
 
 fn history_state_from_row(row: &JobHistoryRow) -> QueueItemState {
-    match row.recorded_status() {
-        Some(HistoryStatus::Complete) => QueueItemState::Completed,
-        Some(HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled) | None => {
+    match row.status {
+        HistoryStatus::Complete => QueueItemState::Completed,
+        HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled => {
             QueueItemState::Failed
         }
     }

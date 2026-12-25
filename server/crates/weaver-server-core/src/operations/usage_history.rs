@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
+use weaver_server_db::persistence::WriteLabel;
 
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 
@@ -1139,7 +1140,7 @@ impl OperationsUsageHistoryQueries for Database {
         let statements = std::sync::Arc::new(statements);
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "write_usage_flush", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::WriteUsageFlush, |tx| {
                 let statements = statements.clone();
                 Box::pin(async move {
                     for (statement, args) in statements.iter() {

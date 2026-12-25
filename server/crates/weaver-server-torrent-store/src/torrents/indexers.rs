@@ -7,6 +7,7 @@
 // from being asked the same thing again after a restart.
 
 use std::collections::{BTreeMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
@@ -456,7 +457,7 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
         };
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "add_cross_seed_indexer", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::AddCrossSeedIndexer, |tx| {
                 let (new, sealed) = (new.clone(), sealed.clone());
                 Box::pin(async move {
                     let kept = tx
@@ -523,7 +524,7 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
         };
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "edit_cross_seed_indexer", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::EditCrossSeedIndexer, |tx| {
                 let (edit, sealed) = (edit.clone(), sealed.clone());
                 Box::pin(async move {
                     let id_arg = || SqlArg::I64(i64::from(id));
@@ -587,7 +588,7 @@ impl<T: TorrentDatabase> CrossSeedIndexers for T {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             forget_origin(&datastore, CrossSeedOrigin::Indexer, id).await?;
-            SqlRuntime::run_in_transaction(&datastore, "delete_cross_seed_indexer", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteCrossSeedIndexer, |tx| {
                 Box::pin(async move {
                     let gone = tx
                         .execute(

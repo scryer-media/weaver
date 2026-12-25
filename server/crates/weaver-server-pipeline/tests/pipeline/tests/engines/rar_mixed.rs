@@ -24,8 +24,8 @@ use super::harness::{
 };
 use super::rar_fixtures::{delivered, rar5_revs};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use weaver_objects::rar_store::writer::{Item, Options, Version, lifted, literal, write};
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::restart_row;
 
 type Files = Vec<(&'static str, Vec<u8>)>;

@@ -55,7 +55,7 @@ test("each access level has its label, and any other is shown as asked", () => {
 test("the codes the server refuses an app with have their text", () => {
   const api = readFileSync(
     new URL(
-      "../../../server/crates/weaver-server-api/src/auth/oauth.rs",
+      "../../../server/crates/weaver-server-api/src/refusal_code.rs",
       import.meta.url,
     ),
     "utf8",

@@ -467,7 +467,7 @@ impl JobRow {
                 )
             });
         if propagation.is_some() {
-            job.download_wait_reason = Some(crate::jobs::handle::PROPAGATION_WAIT_REASON.into());
+            job.download_wait_reason = Some(crate::jobs::wait_reason::WaitCode::Propagation.into());
             job.download_retry_at_epoch_ms = propagation;
         }
         // A pause or resume the pipeline has not applied yet is already the

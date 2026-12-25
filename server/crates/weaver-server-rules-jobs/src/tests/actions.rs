@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use weaver_rules::job::RateLimit;
 use weaver_server_composition::{Database, StateError};
-use weaver_server_jobs::jobs::error::{FilesUnsettled, SchedulerError};
+use weaver_server_jobs::jobs::error::{
+    ConflictCause, FilesUnsettled, InputFault, InternalFault, SchedulerError,
+};
 use weaver_server_jobs::jobs::{JobId, assembly::AssemblyError};
 use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
 use weaver_server_posting::{PostingError, RandomnessError};
@@ -401,8 +403,14 @@ async fn every_refusal_has_a_result() {
     let io = || std::io::Error::other("said");
     for (error, result) in [
         (SchedulerError::JobNotFound(id), JobGone),
-        (SchedulerError::Conflict(said()), NotApplicable),
-        (SchedulerError::InvalidInput(said()), NotApplicable),
+        (
+            SchedulerError::Conflict(ConflictCause::Archiving),
+            NotApplicable,
+        ),
+        (
+            SchedulerError::InvalidInput(InputFault::NzbMissing),
+            NotApplicable,
+        ),
         (SchedulerError::JobExists(id), Failed),
         (SchedulerError::SemanticSuperseded, Failed),
         (
@@ -419,8 +427,10 @@ async fn every_refusal_has_a_result() {
         (SchedulerError::State(StateError::Io(io())), Failed),
         (SchedulerError::Io(io()), Failed),
         (SchedulerError::ChannelClosed, Failed),
-        (SchedulerError::Internal(said()), Failed),
-        (SchedulerError::Other(said()), Failed),
+        (
+            SchedulerError::Internal(InternalFault::ProxyRuntimeMissing),
+            Failed,
+        ),
     ] {
         assert_eq!(of_scheduler(&error), result, "{error:?}");
     }
@@ -440,14 +450,9 @@ async fn every_refusal_has_a_result() {
     ] {
         assert_eq!(of_action(&error), result, "{error:?}");
     }
-    let ended_early = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let task = tokio::spawn(std::future::pending::<()>());
-            task.abort();
-            task.await.unwrap_err()
-        });
+    let task = tokio::spawn(std::future::pending::<()>());
+    task.abort();
+    let ended_early = task.await.unwrap_err();
     let no_randomness = RandomnessError::UNEXPECTED;
     let store = || StoreError::Tags(said());
     let state = || StateError::Io(io());

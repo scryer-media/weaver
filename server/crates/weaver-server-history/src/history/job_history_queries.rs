@@ -3,6 +3,7 @@
 
 use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
+use crate::history::model::HistoryRowReader;
 use std::path::PathBuf;
 
 use super::model::{
@@ -12,7 +13,7 @@ use super::record::{IntegrationEventRow, JobHistoryRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
 use weaver_server_jobs::jobs::model::HistoryStatus;
-use weaver_server_jobs::jobs::share_send::OutputShare;
+use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure, ShareSendFailureCode};
 
 pub use super::queries::HistoryFileState;
 use super::queries::{
@@ -31,7 +32,8 @@ const JOB_HISTORY_SELECT: &str =
         optional_recovery_bytes, optional_recovery_downloaded_bytes,
         failed_bytes, health, category, output_dir, nzb_path,
         created_at, completed_at, server_attribution, protocol, archived_at,
-        output_share_id, output_share_host, output_share_name, output_share_path
+        output_share_id, output_share_host, output_share_name, output_share_path,
+        failure_code, failure_file
    FROM job_history";
 
 const JOB_HISTORY_SELECT_ALIASED: &str =
@@ -40,7 +42,7 @@ const JOB_HISTORY_SELECT_ALIASED: &str =
         h.failed_bytes, h.health, h.category, h.output_dir, h.nzb_path,
         h.created_at, h.completed_at, h.server_attribution, h.protocol,
         h.archived_at, h.release_name, h.output_share_id, h.output_share_host,
-        h.output_share_name, h.output_share_path
+        h.output_share_name, h.output_share_path, h.failure_code, h.failure_file
    FROM ";
 
 // The column lists every history read decodes, for a test that keeps the
@@ -62,7 +64,7 @@ pub trait HistoryQueries {
     fn get_job_history_profiled(
         &self,
         job_id: u64,
-        label: &'static str,
+        reader: HistoryRowReader,
     ) -> Result<Option<JobHistoryRow>, StateError>;
     fn list_job_history_output_dirs(
         &self,
@@ -137,9 +139,9 @@ impl<D: HistoryDatabase> HistoryQueries for D {
     fn get_job_history_profiled(
         &self,
         job_id: u64,
-        label: &'static str,
+        reader: HistoryRowReader,
     ) -> Result<Option<JobHistoryRow>, StateError> {
-        let _probe = weaver_server_base::runtime::perf_probe::scope(label);
+        let _probe = weaver_server_base::runtime::perf_probe::scope(reader.as_str());
         self.get_job_history_inner(job_id)
     }
 
@@ -610,7 +612,7 @@ impl<D: HistoryDatabase> HistoryQueries for D {
             .await?;
             row.map(|row| {
                 Ok(HistoryOutput {
-                    status: HistoryStatus::parse(&row.text("status")?),
+                    status: HistoryStatus::of_stored(&row.text("status")?),
                     output_dir: row.opt_text("output_dir")?,
                     protocol: history_protocol(&row.text("protocol")?)?,
                     archived_at: row.opt_i64("archived_at")?,
@@ -818,10 +820,10 @@ impl<D: HistoryDatabase> HistoryUnpagedQueries for D {
 }
 
 // A row's place among the states `HistoryOrderKey::State` orders by.
-fn history_state_rank(status: Option<HistoryStatus>) -> i64 {
+fn history_state_rank(status: HistoryStatus) -> i64 {
     match status {
-        Some(HistoryStatus::Complete) => 0,
-        Some(HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled) | None => 1,
+        HistoryStatus::Complete => 0,
+        HistoryStatus::Partial | HistoryStatus::Failed | HistoryStatus::Cancelled => 1,
     }
 }
 
@@ -866,7 +868,7 @@ pub fn sort_history_rows(order: HistoryOrder, rows: &mut Vec<(JobHistoryRow, Str
             HistoryOrderKey::CompletedAt => (row.completed_at, String::new()),
             HistoryOrderKey::TotalBytes => (row.total_bytes as i64, String::new()),
             HistoryOrderKey::Health => (i64::from(row.health as i32), String::new()),
-            HistoryOrderKey::State => (history_state_rank(row.recorded_status()), String::new()),
+            HistoryOrderKey::State => (history_state_rank(row.status), String::new()),
             HistoryOrderKey::Name => (0, release_name.to_ascii_lowercase()),
             HistoryOrderKey::Category => (
                 0,
@@ -921,7 +923,7 @@ pub fn job_history_row_from_sql(
         job_id: row.i64("job_id")? as u64,
         job_hash: row.opt_bytes("job_hash")?,
         name: row.text("name")?,
-        status: row.text("status")?,
+        status: HistoryStatus::of_stored(&row.text("status")?),
         error_message: row.opt_text("error_message")?,
         total_bytes: row.i64("total_bytes")? as u64,
         downloaded_bytes: row.i64("downloaded_bytes")? as u64,
@@ -939,7 +941,25 @@ pub fn job_history_row_from_sql(
         protocol: history_protocol(&row.text("protocol")?)?,
         archived_at: row.opt_i64("archived_at")?,
         output_share: output_share_from_sql(&row)?,
+        failure: failure_from_sql(&row)?,
     })
+}
+
+// Why a row's send to its share failed. A code this build does not know reads
+// as none, and the row then has its text alone.
+fn failure_from_sql(
+    row: &weaver_server_db::persistence::sql_runtime::SqlRow,
+) -> Result<Option<ShareSendFailure>, StateError> {
+    let Some(code) = row
+        .opt_text("failure_code")?
+        .and_then(|code| ShareSendFailureCode::from_persisted(&code))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ShareSendFailure {
+        code,
+        file: row.opt_text("failure_file")?,
+    }))
 }
 
 // A row's share location: all four columns, or none.

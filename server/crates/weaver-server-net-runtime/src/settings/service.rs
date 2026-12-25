@@ -5,6 +5,7 @@ use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::servers::queries::ServersQueries;
 use crate::servers::service_queries::ServersServiceInternalQueries;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_db::persistence::{SettingStoreFault, StateError};
@@ -309,7 +310,7 @@ impl SettingsEdit {
         }
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_settings_edit", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveSettingsEdit, |tx| {
                 let values = values.clone();
                 let remove = remove.clone();
                 Box::pin(async move {

@@ -431,7 +431,7 @@ async fn a_name_the_set_spells_another_way_moves_nothing() {
 // names only the secondary archive.
 #[tokio::test]
 async fn a_short_set_does_not_void_the_repair_of_a_sibling_set() {
-    use crate::jobs::model::JobStatus;
+    use weaver_server_pipeline::jobs::model::JobStatus;
     use weaver_server_pipeline::pipeline::tests::engines::depth::{articles_inside, rar};
 
     // `archive` with `ARTICLE * 2` bytes zeroed from article `from`.

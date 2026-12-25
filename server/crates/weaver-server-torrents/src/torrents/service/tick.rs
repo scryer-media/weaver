@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::cause::InvalidCause;
-use super::checkpoints::LaneSave;
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::file_work::Working;
 use super::intake::Resolving;
@@ -13,6 +12,7 @@ use super::{
     state_error,
 };
 use crate::jobs::JobId;
+use crate::persistence::WriteLabel;
 use crate::proxies::{ResolvedBy, TorrentScope};
 use crate::settings::SeedingPolicy;
 use crate::torrents::metrics::FetchOutcome;
@@ -390,7 +390,7 @@ impl TorrentService {
                 // A checkpoint the tee let go for it ends, on the torrent's
                 // lane, before this: its failure goes with it.
                 drop(
-                    self.queue_save(job_id, LaneSave::CheckpointLetGo, move |db| {
+                    self.queue_save(job_id, WriteLabel::TorrentCheckpointLetGo, move |db| {
                         db.forget_checkpoint_failure(job_id);
                         Ok(())
                     }),

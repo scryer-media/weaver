@@ -3,6 +3,7 @@
 
 use super::cache::HistoryCacheQueries;
 use super::database::HistoryDatabase;
+use weaver_server_db::persistence::WriteLabel;
 // History state that only the NZBGet-compatible API reads or writes. It lives
 // on the history row, so erasing the row erases it too, and the web UI never
 // sees it.
@@ -122,7 +123,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
         }
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_nzbget_history_hidden", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetNzbgetHistoryHidden, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     let mut changed = 0;
@@ -162,7 +163,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
         let update = update.clone();
         let datastore = self.borrow().datastore();
         let found = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_job_history_fields", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateJobHistoryFields, |tx| {
                 let update = update.clone();
                 Box::pin(async move {
                     let lookup = match tx {
@@ -267,7 +268,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
             .map_err(|_| StateError::Database("job id is too large".into()))?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_nzbget_history_mark", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetNzbgetHistoryMark, |tx| {
                 Box::pin(async move {
                     let changed = tx
                         .execute(
@@ -293,7 +294,7 @@ impl<D: HistoryDatabase> HistoryNzbgetStateQueries for D {
             .map_err(|_| StateError::Database("job id is too large".into()))?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_history_failure_kind", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetHistoryFailureKind, |tx| {
                 Box::pin(async move {
                     let changed = tx
                         .execute(

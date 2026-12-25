@@ -3094,22 +3094,39 @@ scope = "all"
 
 [[migration]]
 version = 197
-description = "API key scopes, the setup mark, switches and the access mode are stored in one form"
+description = "Share send failures"
 checksum_algo = "blake3"
 
 [[migration.steps]]
-kind = "rust"
-hook_id = "one_form_per_stored_value_v197"
-scope = "all"
-
-[[migration.steps]]
 kind = "sql"
-file = "migrations/0197_one_form_per_stored_value/sqlite.sql"
+file = "migrations/0197_share_send_failures/sqlite.sql"
 engine = "sqlite"
 scope = "all"
 
 [[migration.steps]]
 kind = "sql"
-file = "migrations/0197_one_form_per_stored_value/postgres.sql"
+file = "migrations/0197_share_send_failures/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 198
+description = "API key scopes, the setup mark, switches and the access mode are stored in one form"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "one_form_per_stored_value_v198"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0198_one_form_per_stored_value/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0198_one_form_per_stored_value/postgres.sql"
 engine = "postgres"
 scope = "all"

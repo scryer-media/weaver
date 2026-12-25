@@ -2,6 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::history::timeline::HistoryTimelineInternalQueries;
+use crate::jobs::model::DownloadState;
+use crate::jobs::model::PostState;
+use crate::jobs::model::RunState;
 use crate::jobs::model::SchedulingMemoryEstimate;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
@@ -12,6 +15,8 @@ use crate::settings::queries::SettingsInternalQueries;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_jobs::jobs::error::{ConflictCause, InputFault, InternalFault};
 
 use tracing::{debug, error, info, warn};
 
@@ -109,36 +114,36 @@ impl Pipeline {
     }
 
     fn normalize_restored_download_state(
-        download_state: crate::jobs::model::DownloadState,
+        download_state: DownloadState,
         nothing_queued: bool,
-    ) -> crate::jobs::model::DownloadState {
-        if !matches!(download_state, crate::jobs::model::DownloadState::Checking) {
+    ) -> DownloadState {
+        if !matches!(download_state, DownloadState::Checking) {
             return download_state;
         }
 
         if nothing_queued {
-            crate::jobs::model::DownloadState::Complete
+            DownloadState::Complete
         } else {
-            crate::jobs::model::DownloadState::Queued
+            DownloadState::Queued
         }
     }
 
     fn restored_download_state_from_status(
         status: &JobStatus,
         nothing_queued: bool,
-    ) -> crate::jobs::model::DownloadState {
+    ) -> DownloadState {
         let download_state = match status {
-            JobStatus::Queued => crate::jobs::model::DownloadState::Queued,
-            JobStatus::Checking => crate::jobs::model::DownloadState::Checking,
+            JobStatus::Queued => DownloadState::Queued,
+            JobStatus::Checking => DownloadState::Checking,
             JobStatus::Complete | JobStatus::Partial | JobStatus::Moving | JobStatus::Sending => {
-                crate::jobs::model::DownloadState::Complete
+                DownloadState::Complete
             }
-            JobStatus::Failed { .. } => crate::jobs::model::DownloadState::Failed,
+            JobStatus::Failed { .. } => DownloadState::Failed,
             _ => {
                 if nothing_queued {
-                    crate::jobs::model::DownloadState::Complete
+                    DownloadState::Complete
                 } else {
-                    crate::jobs::model::DownloadState::Downloading
+                    DownloadState::Downloading
                 }
             }
         };
@@ -178,11 +183,11 @@ impl Pipeline {
             return;
         }
         let identities = identities.values().cloned().collect::<Vec<_>>();
-        if let Err(error) = self
-            .db
-            .try_queue_job_write(job_id, "save_file_identities", move |db| {
-                db.save_file_identities(job_id, &identities)
-            })
+        if let Err(error) =
+            self.db
+                .try_queue_job_write(job_id, WriteLabel::SaveFileIdentities, move |db| {
+                    db.save_file_identities(job_id, &identities)
+                })
         {
             warn!(
                 job_id = job_id.0,
@@ -346,9 +351,7 @@ impl Pipeline {
             })
             .await
             .map_err(|error| {
-                crate::SchedulerError::Internal(format!(
-                    "semantic materialization check worker panicked: {error}"
-                ))
+                crate::SchedulerError::Internal(InternalFault::MaterializationCheck(error))
             })??;
             if !current {
                 return Err(crate::SchedulerError::SemanticSuperseded);
@@ -361,9 +364,7 @@ impl Pipeline {
             })
             .await
             .map_err(|error| {
-                crate::SchedulerError::Internal(format!(
-                    "semantic promotion check worker panicked: {error}"
-                ))
+                crate::SchedulerError::Internal(InternalFault::PromotionCheck(error))
             })??;
             if !current {
                 return Err(crate::SchedulerError::SemanticSuperseded);
@@ -396,9 +397,7 @@ impl Pipeline {
                     })
                     .await
                     .map_err(|error| {
-                        crate::SchedulerError::Internal(format!(
-                            "working directory claim worker panicked: {error}"
-                        ))
+                        crate::SchedulerError::Internal(InternalFault::DirectoryClaim(error))
                     })?
                     .map_err(crate::SchedulerError::Io)?;
                     (working_dir, directory_existed)
@@ -411,9 +410,7 @@ impl Pipeline {
                     })
                     .await
                     .map_err(|error| {
-                        crate::SchedulerError::Internal(format!(
-                            "working directory claim worker panicked: {error}"
-                        ))
+                        crate::SchedulerError::Internal(InternalFault::DirectoryClaim(error))
                     })?
                     .map_err(crate::SchedulerError::Io)?;
                     (claimed.path, claimed.existed)
@@ -445,23 +442,23 @@ impl Pipeline {
             if reprocess {
                 (
                     JobStatus::Downloading,
-                    crate::jobs::model::DownloadState::Downloading,
-                    crate::jobs::model::PostState::Idle,
-                    crate::jobs::model::RunState::Active,
+                    DownloadState::Downloading,
+                    PostState::Idle,
+                    RunState::Active,
                 )
             } else if options.initially_paused {
                 (
                     JobStatus::Paused,
-                    crate::jobs::model::DownloadState::Queued,
-                    crate::jobs::model::PostState::Idle,
-                    crate::jobs::model::RunState::Paused,
+                    DownloadState::Queued,
+                    PostState::Idle,
+                    RunState::Paused,
                 )
             } else {
                 (
                     JobStatus::Queued,
-                    crate::jobs::model::DownloadState::Queued,
-                    crate::jobs::model::PostState::Idle,
-                    crate::jobs::model::RunState::Active,
+                    DownloadState::Queued,
+                    PostState::Idle,
+                    RunState::Active,
                 )
             };
         weaver_server_base::runtime::perf_probe::record(
@@ -479,19 +476,15 @@ impl Pipeline {
             created_at,
             category: spec.category.clone(),
             metadata: spec.metadata.to_vec(),
-            status: initial_status.persisted_status(),
-            download_state: initial_download_state.as_str(),
-            post_state: initial_post_state.as_str(),
-            run_state: initial_run_state.as_str(),
+            status: initial_status.active(),
+            download_state: initial_download_state,
+            post_state: initial_post_state,
+            run_state: initial_run_state,
             paused_resume_status: options
                 .initially_paused
-                .then_some(JobStatus::Queued.persisted_status()),
-            paused_resume_download_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::DownloadState::Queued.as_str()),
-            paused_resume_post_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::PostState::Idle.as_str()),
+                .then_some(JobStatus::Queued.active()),
+            paused_resume_download_state: options.initially_paused.then_some(DownloadState::Queued),
+            paused_resume_post_state: options.initially_paused.then_some(PostState::Idle),
             password_override: Some(spec.password.clone().unwrap_or_default()),
             supplied_password_candidates: options.supplied_password_candidates.clone(),
         };
@@ -543,9 +536,7 @@ impl Pipeline {
             })
             .await
             .map_err(|error| {
-                crate::SchedulerError::Internal(format!(
-                    "create active job persistence worker panicked: {error}"
-                ))
+                crate::SchedulerError::Internal(InternalFault::JobPersistence(error))
             })?;
         match persisted {
             Err(error) => {
@@ -626,12 +617,12 @@ impl Pipeline {
         } else {
             JobStatus::Queued
         };
-        let initial_download_state = crate::jobs::model::DownloadState::Queued;
-        let initial_post_state = crate::jobs::model::PostState::Idle;
+        let initial_download_state = DownloadState::Queued;
+        let initial_post_state = PostState::Idle;
         let initial_run_state = if options.initially_paused {
-            crate::jobs::model::RunState::Paused
+            RunState::Paused
         } else {
-            crate::jobs::model::RunState::Active
+            RunState::Active
         };
         // Resolve the category's shared decoded-byte counter once, here, so the
         // per-segment accounting site does a single `Relaxed` `fetch_add`
@@ -654,12 +645,8 @@ impl Pipeline {
             queued_repair_at_epoch_ms: None,
             queued_extract_at_epoch_ms: None,
             paused_resume_status: options.initially_paused.then_some(JobStatus::Queued),
-            paused_resume_download_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::DownloadState::Queued),
-            paused_resume_post_state: options
-                .initially_paused
-                .then_some(crate::jobs::model::PostState::Idle),
+            paused_resume_download_state: options.initially_paused.then_some(DownloadState::Queued),
+            paused_resume_post_state: options.initially_paused.then_some(PostState::Idle),
             failure_error: None,
             delivered: None,
             delivery_left_behind: Vec::new(),
@@ -826,9 +813,7 @@ impl Pipeline {
     ) -> Result<(), crate::SchedulerError> {
         if let Some(state) = self.jobs.get(&job_id) {
             if !crate::pipeline::is_terminal_status(&state.status) {
-                return Err(crate::SchedulerError::Conflict(
-                    "job is not complete or failed".into(),
-                ));
+                return Err(crate::SchedulerError::Conflict(ConflictCause::NotEnded));
             }
             let mut changes = self.shared_state.queue.subscribe();
             self.record_job_history(job_id, None);
@@ -1034,14 +1019,9 @@ impl Pipeline {
         let state = &self.jobs[&job_id];
         let queued_repair = state.queued_repair_at_epoch_ms;
         let queued_extract = state.queued_extract_at_epoch_ms;
-        let resume_status = state
-            .paused_resume_status
-            .as_ref()
-            .map(Self::persist_active_status_for);
-        let resume_download = state
-            .paused_resume_download_state
-            .map(|value| value.as_str());
-        let resume_post = state.paused_resume_post_state.map(|value| value.as_str());
+        let resume_status = state.paused_resume_status.as_ref().map(JobStatus::active);
+        let resume_download = state.paused_resume_download_state;
+        let resume_post = state.paused_resume_post_state;
         self.blocked_restores.insert(job_id, request);
         self.remove_pending_completion_check(job_id);
         self.update_queue_metrics();
@@ -1051,13 +1031,13 @@ impl Pipeline {
         // the job makes later.
         if let Err(persist_error) =
             self.db
-                .try_queue_job_write(job_id, "set_active_job_runtime", move |db| {
+                .try_queue_job_write(job_id, WriteLabel::SetActiveJobRuntime, move |db| {
                     db.set_active_job_runtime(
                         job_id,
-                        Self::persist_active_status_for(&JobStatus::Paused),
-                        Some(crate::jobs::model::DownloadState::Queued.as_str()),
-                        Some(crate::jobs::model::PostState::Idle.as_str()),
-                        Some(crate::jobs::model::RunState::Paused.as_str()),
+                        JobStatus::Paused.active(),
+                        Some(DownloadState::Queued),
+                        Some(PostState::Idle),
+                        Some(RunState::Paused),
                         Some(&message),
                         queued_repair,
                         queued_extract,
@@ -1105,9 +1085,9 @@ impl Pipeline {
             job_hash: request.job_hash,
             spec,
             status: JobStatus::Paused,
-            download_state: crate::jobs::model::DownloadState::Queued,
-            post_state: crate::jobs::model::PostState::Idle,
-            run_state: crate::jobs::model::RunState::Paused,
+            download_state: DownloadState::Queued,
+            post_state: PostState::Idle,
+            run_state: RunState::Paused,
             articles: JobArticles::Queued(summaries),
             created_at: std::time::Instant::now(),
             created_at_epoch_ms: crate::jobs::model::epoch_ms_now(),
@@ -1180,11 +1160,12 @@ impl Pipeline {
             if self.blocked_restores.contains_key(&job_id) {
                 self.report_job(job_id);
                 return Err(crate::SchedulerError::Conflict(
-                    self.jobs
-                        .get(&job_id)
-                        .and_then(|state| state.failure_error.as_ref())
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
+                    ConflictCause::RestoreBlocked(
+                        self.jobs
+                            .get(&job_id)
+                            .and_then(|state| state.failure_error.clone())
+                            .map(Into::into),
+                    ),
                 ));
             }
         }
@@ -1380,37 +1361,31 @@ impl Pipeline {
                 nothing_queued,
             ),
             post_state: post_state.unwrap_or(match &status {
-                JobStatus::AwaitingQueueScripts => {
-                    crate::jobs::model::PostState::AwaitingQueueScripts
-                }
-                JobStatus::Queued => crate::jobs::model::PostState::Idle,
-                JobStatus::Verifying => crate::jobs::model::PostState::Verifying,
-                JobStatus::QueuedRepair => crate::jobs::model::PostState::QueuedRepair,
-                JobStatus::Repairing => crate::jobs::model::PostState::Repairing,
-                JobStatus::QueuedExtract => crate::jobs::model::PostState::QueuedExtract,
-                JobStatus::Extracting => crate::jobs::model::PostState::Extracting,
-                JobStatus::Moving => crate::jobs::model::PostState::Finalizing,
-                JobStatus::Sending => crate::jobs::model::PostState::Sending,
-                JobStatus::QueuedPostProcessing => {
-                    crate::jobs::model::PostState::QueuedPostProcessing
-                }
-                JobStatus::PostProcessing => crate::jobs::model::PostState::PostProcessing,
-                JobStatus::Complete | JobStatus::Partial => {
-                    crate::jobs::model::PostState::Completed
-                }
-                JobStatus::Failed { .. } => crate::jobs::model::PostState::Failed,
-                JobStatus::Paused => crate::jobs::model::PostState::Idle,
-                JobStatus::Downloading | JobStatus::Checking => crate::jobs::model::PostState::Idle,
+                JobStatus::AwaitingQueueScripts => PostState::AwaitingQueueScripts,
+                JobStatus::Queued => PostState::Idle,
+                JobStatus::Verifying => PostState::Verifying,
+                JobStatus::QueuedRepair => PostState::QueuedRepair,
+                JobStatus::Repairing => PostState::Repairing,
+                JobStatus::QueuedExtract => PostState::QueuedExtract,
+                JobStatus::Extracting => PostState::Extracting,
+                JobStatus::Moving => PostState::Finalizing,
+                JobStatus::Sending => PostState::Sending,
+                JobStatus::QueuedPostProcessing => PostState::QueuedPostProcessing,
+                JobStatus::PostProcessing => PostState::PostProcessing,
+                JobStatus::Complete | JobStatus::Partial => PostState::Completed,
+                JobStatus::Failed { .. } => PostState::Failed,
+                JobStatus::Paused => PostState::Idle,
+                JobStatus::Downloading | JobStatus::Checking => PostState::Idle,
                 JobStatus::FetchingMetadata | JobStatus::CheckingFiles | JobStatus::Stalled => {
-                    crate::jobs::model::PostState::Idle
+                    PostState::Idle
                 }
-                JobStatus::Seeding => crate::jobs::model::PostState::Completed,
+                JobStatus::Seeding => PostState::Completed,
             }),
             run_state: run_state.unwrap_or({
                 if matches!(status, JobStatus::Paused) {
-                    crate::jobs::model::RunState::Paused
+                    RunState::Paused
                 } else {
-                    crate::jobs::model::RunState::Active
+                    RunState::Active
                 }
             }),
             articles,
@@ -1426,18 +1401,16 @@ impl Pipeline {
             }),
             paused_resume_post_state: paused_resume_post_state.or_else(|| {
                 paused_resume_status.as_ref().map(|status| match status {
-                    JobStatus::Verifying => crate::jobs::model::PostState::Verifying,
-                    JobStatus::QueuedRepair => crate::jobs::model::PostState::QueuedRepair,
-                    JobStatus::Repairing => crate::jobs::model::PostState::Repairing,
-                    JobStatus::QueuedExtract => crate::jobs::model::PostState::QueuedExtract,
-                    JobStatus::Extracting => crate::jobs::model::PostState::Extracting,
-                    JobStatus::Moving => crate::jobs::model::PostState::Finalizing,
-                    JobStatus::Sending => crate::jobs::model::PostState::Sending,
-                    JobStatus::Complete | JobStatus::Partial => {
-                        crate::jobs::model::PostState::Completed
-                    }
-                    JobStatus::Failed { .. } => crate::jobs::model::PostState::Failed,
-                    _ => crate::jobs::model::PostState::Idle,
+                    JobStatus::Verifying => PostState::Verifying,
+                    JobStatus::QueuedRepair => PostState::QueuedRepair,
+                    JobStatus::Repairing => PostState::Repairing,
+                    JobStatus::QueuedExtract => PostState::QueuedExtract,
+                    JobStatus::Extracting => PostState::Extracting,
+                    JobStatus::Moving => PostState::Finalizing,
+                    JobStatus::Sending => PostState::Sending,
+                    JobStatus::Complete | JobStatus::Partial => PostState::Completed,
+                    JobStatus::Failed { .. } => PostState::Failed,
+                    _ => PostState::Idle,
                 })
             }),
             failure_error: match status {
@@ -1474,7 +1447,9 @@ impl Pipeline {
                 &state.working_dir,
                 std::sync::Arc::clone(&self.process_memory_budget),
             )
-            .map_err(|error| crate::SchedulerError::InvalidInput(error.to_string()))?
+            .map_err(|error| {
+                crate::SchedulerError::InvalidInput(InputFault::ArticleCache(error.into()))
+            })?
         };
         self.jobs.insert(job_id, state);
         if !waits_its_turn {
@@ -1494,7 +1469,7 @@ impl Pipeline {
         if self
             .jobs
             .get(&job_id)
-            .is_some_and(|state| state.run_state == crate::jobs::model::RunState::Paused)
+            .is_some_and(|state| state.run_state == RunState::Paused)
         {
             self.park_job_articles(job_id);
         }
@@ -1852,7 +1827,7 @@ pub(crate) async fn read_install_after(
                     crate::jobs::model::derive_legacy_job_status(
                         download_state,
                         post_state,
-                        crate::jobs::model::RunState::Active,
+                        RunState::Active,
                         None,
                     )
                 })

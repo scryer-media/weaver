@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::history::queries::HistoryQueries;
+use crate::persistence::WriteLabel;
 use crate::torrents::queries::TorrentsQueries;
 
 // A torrent that cannot go on reaches the finished jobs as failed, once.
@@ -114,7 +115,7 @@ async fn held_tee_checkpoint(attached: bool) -> (Rig, JobId, Arc<crate::torrents
 async fn nothing_of_it_left(rig: &Rig, job_id: JobId) {
     let (landed, landing) = tokio::sync::oneshot::channel();
     rig.db
-        .try_queue_job_write(job_id, "after", move |_| {
+        .try_queue_job_write(job_id, WriteLabel::Test, move |_| {
             let _ = landed.send(());
             Ok(())
         })
@@ -258,7 +259,7 @@ async fn a_private_torrent_short_of_its_goal_is_removed_when_asked_and_kept_from
     assert_eq!(cancelled.get(&job_id), Some(&Ok(())));
     assert_eq!(rig.db.get_torrent(job_id).unwrap(), None);
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Cancelled);
     assert_eq!(history.protocol, Protocol::Torrent);
 
     // A public torrent with no goal leaves when asked.

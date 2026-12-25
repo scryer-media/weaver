@@ -15,8 +15,8 @@ pub(super) use weaver_server_pipeline::pipeline::tests::engines::sfv::{
 use super::harness::{
     ARTICLE, Claim, JOB, Post, Scenario, assert_fetched_once, par2_set, payload, run, run_then,
 };
-use crate::jobs::model::JobStatus;
 use weaver_server_base::events::model::{PipelineEvent, sfv_mismatch_message};
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::{
     assert_restarted, run_restarting,
 };

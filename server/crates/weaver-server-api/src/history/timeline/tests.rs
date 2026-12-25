@@ -9,11 +9,12 @@ use super::*;
 fn history(created_at: i64, completed_at: i64) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 42,
         job_hash: None,
         name: "job".into(),
-        status: "complete".into(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -152,6 +153,7 @@ fn job(status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(42),
         job_hash: None,
@@ -170,6 +172,8 @@ fn job(status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -528,7 +532,7 @@ fn propagation_wait_is_pending_until_the_actual_download_start() {
     let mut held = job(JobStatus::Downloading);
     held.download_state = weaver_server_core::DownloadState::Queued;
     held.download_wait_reason =
-        Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON.to_owned());
+        Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation.into());
     held.download_retry_at_epoch_ms = Some(301_000.0);
     let created = event("JobCreated", 1_000, None, "");
     let waiting = build_job_timeline(&held, None, std::slice::from_ref(&created));

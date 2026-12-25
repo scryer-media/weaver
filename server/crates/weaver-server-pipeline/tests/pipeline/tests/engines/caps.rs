@@ -14,10 +14,10 @@ use super::harness::{ARTICLE, Post, Scenario, assert_fetched_once, payload, run,
 use super::restart::run_restarting;
 use super::streams::{gzip, tar, xz};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::{multi_member_store_set, single_member_store_set};
 use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_disk::pipeline::extraction::safety::ExtractionLimits;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_pipeline::settings::queries::SettingsQueries;
 

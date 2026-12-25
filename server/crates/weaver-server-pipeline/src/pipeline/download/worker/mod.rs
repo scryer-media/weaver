@@ -604,7 +604,7 @@ impl Pipeline {
             self.transition_postprocessing_status(
                 job_id,
                 JobStatus::Downloading,
-                Some("downloading"),
+                crate::pipeline::RuntimeRow::Written,
             );
         }
         self.note_download_activity(job_id);

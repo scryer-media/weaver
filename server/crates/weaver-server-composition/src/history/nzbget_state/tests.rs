@@ -8,16 +8,18 @@ use crate::jobs::{FieldUpdate, JobUpdate};
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::SqlRuntime;
+use weaver_server_db::persistence::WriteLabel;
 
 fn database_with_history() -> Database {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 41,
         job_hash: None,
         name: "history fixture".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 100,
         downloaded_bytes: 100,
@@ -48,7 +50,7 @@ fn database_with_history() -> Database {
 fn execute_sql(db: &Database, sql: &'static str) {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "nzbget_state_test_sql", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[]).await?;
                 Ok(())

@@ -7,6 +7,7 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::deobfuscate::{self, DeliveryNamingPlan, SrrdbInputs};
 use super::fault::{
@@ -2123,7 +2124,11 @@ impl Pipeline {
         // leaves the working directory: a restart then finds the delivery and
         // never fetches the job again.
         let durable = self
-            .transition_postprocessing_status(job_id, JobStatus::Moving, Some("moving"))
+            .transition_postprocessing_status(
+                job_id,
+                JobStatus::Moving,
+                crate::pipeline::RuntimeRow::Written,
+            )
             .unwrap_or_else(|| {
                 let (failed, durable) = tokio::sync::oneshot::channel();
                 let _ = failed.send(Err(crate::persistence::error::WriteFailed::other(
@@ -2193,10 +2198,7 @@ impl Pipeline {
         let (source, names_working_dir) = match found {
             Ok(found) => found,
             Err(error) => {
-                self.fail_job(
-                    job_id,
-                    MoveNotResumed::SourceUnread(error).to_string(),
-                );
+                self.fail_job(job_id, MoveNotResumed::SourceUnread(error).to_string());
                 return;
             }
         };
@@ -2945,12 +2947,11 @@ impl Pipeline {
         // Kept on the job before anything records it as in post-processing,
         // in the same ordered write lane, so a restart resumes the scripts
         // telling them what the ones before it were told.
-        if let Err(error) =
-            self.db
-                .try_queue_job_write(job_id, "record_job_post_processing_facts", move |db| {
-                    db.record_job_post_processing_facts(job_id.0, &facts)
-                })
-        {
+        if let Err(error) = self.db.try_queue_job_write(
+            job_id,
+            WriteLabel::RecordJobPostProcessingFacts,
+            move |db| db.record_job_post_processing_facts(job_id.0, &facts),
+        ) {
             warn!(
                 job_id = job_id.0,
                 error = %error,
@@ -2963,7 +2964,7 @@ impl Pipeline {
         self.transition_postprocessing_status(
             job_id,
             JobStatus::QueuedPostProcessing,
-            Some("queued for post-processing scripts"),
+            crate::pipeline::RuntimeRow::Written,
         );
         // A delivered job's output now lives only at its final location, and
         // the scripts may wait on queue events before the executor records
@@ -3252,7 +3253,7 @@ impl Pipeline {
         self.transition_postprocessing_status(
             job_id,
             JobStatus::PostProcessing,
-            Some("running post-processing scripts"),
+            crate::pipeline::RuntimeRow::Written,
         );
         self.report_job(job_id);
     }

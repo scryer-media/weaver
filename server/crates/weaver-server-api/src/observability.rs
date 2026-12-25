@@ -221,7 +221,6 @@ pub(crate) fn scheduler_code(error: &weaver_server_core::SchedulerError) -> Refu
         SchedulerError::InvalidInput(_) => RefusalCode::InvalidInput,
         SchedulerError::State(state) => state_code(state),
         SchedulerError::Internal(_)
-        | SchedulerError::Other(_)
         | SchedulerError::ChannelClosed
         | SchedulerError::Assembly(_)
         | SchedulerError::Io(_) => RefusalCode::Internal,
@@ -421,6 +420,7 @@ mod tests {
     #[test]
     fn each_scheduler_failure_carries_the_code_of_its_kind() {
         use weaver_server_core::SchedulerError;
+        use weaver_server_core::jobs::error::{ConflictCause, InputFault, InternalFault};
         use weaver_server_core::jobs::ids::JobId;
         let cases = [
             (
@@ -433,15 +433,19 @@ mod tests {
                 "job job-7 already exists",
                 "CONFLICT",
             ),
-            (SchedulerError::Conflict("busy".into()), "busy", "CONFLICT"),
+            (
+                SchedulerError::Conflict(ConflictCause::Archiving),
+                "job is being archived",
+                "CONFLICT",
+            ),
             (
                 SchedulerError::SemanticSuperseded,
                 "semantic candidate was superseded before materialization",
                 "PARKED",
             ),
             (
-                SchedulerError::InvalidInput("bad".into()),
-                "bad",
+                SchedulerError::InvalidInput(InputFault::NzbMissing),
+                "persisted NZB is missing",
                 "INVALID_INPUT",
             ),
             (
@@ -450,8 +454,11 @@ mod tests {
                 "STORAGE_FULL",
             ),
             (SchedulerError::ChannelClosed, "channel closed", "INTERNAL"),
-            (SchedulerError::Internal("boom".into()), "boom", "INTERNAL"),
-            (SchedulerError::Other("other".into()), "other", "INTERNAL"),
+            (
+                SchedulerError::Internal(InternalFault::ProxyRuntimeMissing),
+                "proxy runtime unavailable",
+                "INTERNAL",
+            ),
         ];
         for (error, message, code) in cases {
             assert_eq!(

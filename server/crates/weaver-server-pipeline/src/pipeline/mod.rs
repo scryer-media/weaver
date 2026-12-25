@@ -7,6 +7,7 @@ use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
 pub mod activation;
 pub mod adoption;
 pub(crate) use activation::read_stored_spec_and_passwords;
+pub use completion::finalize::RuntimeRow;
 use completion::finalize::fault::{MoveFault, MoveNoRoom, MoveNotRecorded, UnsafeDelivery};
 pub(crate) use completion::finalize::{ActiveRuntimeValues, RestoredPostProcessing};
 pub mod archive;
@@ -615,7 +616,7 @@ impl RetryWork {
 
 #[derive(Debug, Clone)]
 pub struct DownloadWaitStatus {
-    pub reason: &'static str,
+    pub reason: crate::jobs::wait_reason::WaitCode,
     pub retry_at_epoch_ms: Option<f64>,
     pub pending_count: usize,
     // The servers the article parked last under this wait excludes, so a
@@ -711,28 +712,22 @@ impl DownloadFailureKind {
         )
     }
 
-    fn infrastructure_wait_reason(&self) -> Option<&'static str> {
+    fn infrastructure_wait_reason(&self) -> Option<crate::jobs::wait_reason::WaitCode> {
+        use crate::jobs::wait_reason::WaitCode;
+
         match self {
-            Self::CapacityUnavailable => Some("provider connection capacity unavailable"),
-            Self::ServerQuota => Some("NNTP server quota blocked"),
-            Self::LaneUnavailable => Some("no eligible NNTP server"),
-            Self::RouteCapacity => Some("NNTP server's network route is full"),
-            Self::Unrequested => Some("NNTP lane replaced"),
-            Self::ConnectionEstablishment => Some("NNTP connection unavailable"),
-            Self::EstablishedTransport | Self::Unanswered => {
-                Some("NNTP BODY transport unavailable")
-            }
-            Self::Auth => Some(AUTH_WAIT_REASON),
+            Self::CapacityUnavailable => Some(WaitCode::ConnectionCapacity),
+            Self::ServerQuota => Some(WaitCode::ServerQuota),
+            Self::LaneUnavailable => Some(WaitCode::NoEligibleServer),
+            Self::RouteCapacity => Some(WaitCode::RouteFull),
+            Self::Unrequested => Some(WaitCode::LaneReplaced),
+            Self::ConnectionEstablishment => Some(WaitCode::Connecting),
+            Self::EstablishedTransport | Self::Unanswered => Some(WaitCode::Transport),
+            Self::Auth => Some(WaitCode::LoginBlocked),
             Self::ArticleNotFound | Self::ContentOrProtocol => None,
         }
     }
 }
-
-// The wait an article refused for the login records for its one-second retry.
-pub const AUTH_WAIT_REASON: &str = "NNTP authentication blocked";
-
-// The wait of a job every server of which posting has filled.
-pub const CONNECTIONS_POSTING_WAIT_REASON: &str = "connections_posting";
 
 // What a refusal for want of a selected group (412) says about the article.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1693,14 +1688,15 @@ impl From<Vec<Box<[u8]>>> for DecodedChunk {
 //
 // A segment reaches exactly one of these, exactly once, and the job's
 // `failed_bytes` is the sum of the *declared* sizes of the segments that hold
-// one. Delivery is the fourth terminal state and is recorded where it already
-// was — the assembly bitmap — so a delivered segment never appears here at
-// all.
+// one that was asked for. Delivery is the fourth terminal state and is
+// recorded where it already was — the assembly bitmap — so a delivered
+// segment never appears here at all.
 //
-// The distinction between the variants is diagnostic; every one of them
-// contributes the same declared bytes. What matters is that there is one
-// place a segment can acquire a state and no place at all where bytes are
-// added without one.
+// `Abandoned` alone adds nothing to `failed_bytes`: the feed stopped asking,
+// and nothing says the article is gone, so the post's ledger keeps its bytes
+// apart. Every other variant contributes its declared bytes. What matters is
+// that there is one place a segment can acquire a state and no place at all
+// where bytes are added without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentTerminalState {
     // Every configured server refused the article.

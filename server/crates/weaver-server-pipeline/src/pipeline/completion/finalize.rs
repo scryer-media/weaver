@@ -24,5 +24,6 @@ mod status;
 pub(crate) use status::ActiveRuntimeValues;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
 pub(crate) use status::RUNTIME_WRITES;
+pub use status::RuntimeRow;
 #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
 pub(crate) use status::{MOVING_ROW_REFUSED, MOVING_ROWS_WRITTEN};

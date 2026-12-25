@@ -610,7 +610,7 @@ async fn cancel_mid_download_archives_then_cleans_up() {
     }
     assert_eq!(
         harness.db.get_job_history(id.0).unwrap().unwrap().status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(path.exists());
     drop(script);

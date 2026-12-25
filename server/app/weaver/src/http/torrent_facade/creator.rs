@@ -6,6 +6,7 @@
 //! its `taskID` the job's id.
 
 use std::path::PathBuf;
+use weaver_server_core::posting::store::UploadErrorCode;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -177,8 +178,7 @@ fn found_by_the_run(error: &CreateError) -> bool {
 // failed task. Weaver keeps such a job created.
 fn seeding_failed(row: &UploadJobRow) -> bool {
     row.status == UploadStatus::Created
-        && row.error_code.as_deref().and_then(TorrentCode::from_stored)
-            == Some(TorrentCode::SeedFailed)
+        && row.error_code == Some(UploadErrorCode::Torrent(TorrentCode::SeedFailed))
 }
 
 fn refused(error: TorrentCreateError) -> Response {

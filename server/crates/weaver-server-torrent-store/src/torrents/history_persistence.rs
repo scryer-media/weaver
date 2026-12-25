@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx, name_under};
 use super::model::HistoryEnd;
@@ -77,7 +78,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
         let rows = std::sync::Arc::new((rows, unpacked));
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "mark_torrents_retiring", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::MarkTorrentsRetiring, |tx| {
                 let rows = std::sync::Arc::clone(&rows);
                 Box::pin(async move {
                     let (marks, unpacked) = &*rows;
@@ -241,7 +242,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
         let rows = rows.to_vec();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "archive_retiring_torrents", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ArchiveRetiringTorrents, |tx| {
                 let rows = rows.clone();
                 Box::pin(async move {
                     for run in unique_runs(&rows, |(job_id, ..)| *job_id) {
@@ -370,6 +371,7 @@ fn retiring_row(
     let files_dir = row.opt_text("files_dir")?;
     let history = JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: job_id.0,
         job_hash: hash,
         // The name it was shown by.
@@ -377,7 +379,7 @@ fn retiring_row(
             Some(name) => name,
             None => row.text("name")?,
         },
-        status: status.as_str().to_owned(),
+        status: status.recorded(),
         error_message: if had_row {
             row.opt_text("had_error")?
         } else {

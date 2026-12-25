@@ -5,6 +5,7 @@ use crate::post_processing::database::PostprocDatabase;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::BTreeSet;
 use std::io::Read;
+use weaver_server_db::persistence::WriteLabel;
 
 use super::model::{EventScriptSettings, ScriptEventLabel, ScriptKind, ScriptResult, ScriptStatus};
 use super::run_metrics::RetentionAction;
@@ -251,7 +252,7 @@ impl<D: PostprocDatabase> PostProcessingOutputLocalQueries for D {
         let retention = super::run_metrics::RetentionTally::default();
         let committed = retention.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "retain_script_output", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RetainScriptOutput, |tx| {
                 let mut result = result.clone();
                 let output = output.clone();
                 let limits = limits.clone();
@@ -406,7 +407,7 @@ impl<D: PostprocDatabase> PostProcessingOutputQueries for D {
         let limits = self.post_processing_settings()?.event_scripts;
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "trim_script_outputs", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::TrimScriptOutputs, |tx| {
                 let limits = limits.clone();
                 Box::pin(async move { trim_all_tx(tx, &limits).await })
             })

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::model::ActiveStatus;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::settings::service::SettingsServiceInternalQueries;
 use crate::settings::service::SettingsServiceQueries;
@@ -313,10 +314,10 @@ impl Database {
                 created_at: job.created_at,
                 category: job.category.clone(),
                 metadata: job.metadata.clone(),
-                status: "queued",
-                download_state: "queued",
-                post_state: "idle",
-                run_state: "active",
+                status: crate::jobs::model::ActiveStatus::Queued,
+                download_state: crate::jobs::model::DownloadState::Queued,
+                post_state: crate::jobs::model::PostState::Idle,
+                run_state: crate::jobs::model::RunState::Active,
                 paused_resume_status: None,
                 paused_resume_download_state: None,
                 paused_resume_post_state: None,
@@ -324,20 +325,22 @@ impl Database {
                 supplied_password_candidates: Vec::new(),
             })?;
 
-            // Map the PersistedJobStatus to a string for the active table.
-            let (status_str, error_str) = match &job.status {
-                PersistedJobStatus::Downloading => ("downloading", None),
-                PersistedJobStatus::Verifying => ("verifying", None),
-                PersistedJobStatus::QueuedRepair => ("queued_repair", None),
-                PersistedJobStatus::Repairing => ("repairing", None),
-                PersistedJobStatus::QueuedExtract => ("queued_extract", None),
-                PersistedJobStatus::Extracting => ("extracting", None),
-                PersistedJobStatus::Complete => ("complete", None),
-                PersistedJobStatus::Failed { error } => ("failed", Some(error.as_str())),
-                PersistedJobStatus::Paused => ("paused", None),
-                PersistedJobStatus::Cancelled => ("cancelled", None),
+            // The journal's status as the active table stores it.
+            let (status, error_str) = match &job.status {
+                PersistedJobStatus::Downloading => (ActiveStatus::Downloading, None),
+                PersistedJobStatus::Verifying => (ActiveStatus::Verifying, None),
+                PersistedJobStatus::QueuedRepair => (ActiveStatus::QueuedRepair, None),
+                PersistedJobStatus::Repairing => (ActiveStatus::Repairing, None),
+                PersistedJobStatus::QueuedExtract => (ActiveStatus::QueuedExtract, None),
+                PersistedJobStatus::Extracting => (ActiveStatus::Extracting, None),
+                PersistedJobStatus::Complete => (ActiveStatus::Complete, None),
+                PersistedJobStatus::Failed { error } => {
+                    (ActiveStatus::Failed, Some(error.as_str()))
+                }
+                PersistedJobStatus::Paused => (ActiveStatus::Paused, None),
+                PersistedJobStatus::Cancelled => (ActiveStatus::Cancelled, None),
             };
-            self.set_active_job_status(job.job_id, status_str, error_str)?;
+            self.set_active_job_status(job.job_id, status, error_str)?;
 
             // Insert completed files.
             for file_id in &job.complete_files {

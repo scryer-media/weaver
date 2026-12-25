@@ -399,7 +399,7 @@ impl Pipeline {
             self.transition_postprocessing_status(
                 job_id,
                 JobStatus::AwaitingQueueScripts,
-                Some("waiting for queue scripts"),
+                crate::pipeline::RuntimeRow::Written,
             );
             self.persist_active_runtime(job_id);
             self.report_job(job_id);
@@ -437,7 +437,11 @@ impl Pipeline {
             .get(&job_id)
             .is_some_and(|job| job.status == JobStatus::AwaitingQueueScripts)
         {
-            self.transition_postprocessing_status(job_id, JobStatus::Downloading, None);
+            self.transition_postprocessing_status(
+                job_id,
+                JobStatus::Downloading,
+                crate::pipeline::RuntimeRow::Kept,
+            );
         }
         self.check_job_completion(job_id).await;
     }

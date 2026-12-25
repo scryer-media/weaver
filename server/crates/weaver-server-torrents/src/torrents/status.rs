@@ -4,6 +4,7 @@
 //! A torrent's state as consumers see it, read off what the session reports
 //! and what holds it back, and its seeding goal.
 
+use crate::jobs::wait_reason::WaitCode;
 pub use weaver_server_torrent_store::torrents::status::*;
 use weaver_torrent::{FetchPhase, TorrentStats, TorrentStatsState};
 
@@ -70,24 +71,28 @@ impl Stated {
         Self::Linked(LinkedFault::ListedByAnother { other: JobId(0) }),
     ];
 
-    /// Its key in the support bundle, and the wait reason its torrent's job
-    /// gives: a wait for room and a hold give what a usenet job waiting for
-    /// the same gives.
-    pub const fn key(self) -> &'static str {
+    /// The wait its torrent's job gives: a wait for room and a hold are what
+    /// a usenet job waiting for the same gives.
+    pub const fn wait(self) -> WaitCode {
         match self {
-            Self::DiskSpace => crate::jobs::handle::DISK_SPACE_WAIT_REASON,
-            Self::DiskTooSmall => crate::jobs::handle::DISK_TOO_SMALL_WAIT_REASON,
-            Self::DiskFull => "disk_full",
-            Self::GoalMet => "goal_met",
-            Self::Held(origin) => origin.reason(),
-            Self::Fetching(FetchPhase::Trackers) => "fetch_trackers",
-            Self::Fetching(FetchPhase::Discovery) => "fetch_discovery",
-            Self::Fetching(FetchPhase::Waiting) => "fetch_waiting",
-            Self::ListersUnknown => "listers_unknown",
-            Self::CopyFailed => "copy_failed",
-            Self::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => "linked_files",
-            Self::Linked(LinkedFault::ListedByAnother { .. }) => "listed_files",
+            Self::DiskSpace => WaitCode::DiskSpace,
+            Self::DiskTooSmall => WaitCode::DiskTooSmall,
+            Self::DiskFull => WaitCode::DiskFull,
+            Self::GoalMet => WaitCode::GoalMet,
+            Self::Held(origin) => WaitCode::Held(origin),
+            Self::Fetching(FetchPhase::Trackers) => WaitCode::FetchTrackers,
+            Self::Fetching(FetchPhase::Discovery) => WaitCode::FetchDiscovery,
+            Self::Fetching(FetchPhase::Waiting) => WaitCode::FetchWaiting,
+            Self::ListersUnknown => WaitCode::ListersUnknown,
+            Self::CopyFailed => WaitCode::CopyFailed,
+            Self::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => WaitCode::LinkedFiles,
+            Self::Linked(LinkedFault::ListedByAnother { .. }) => WaitCode::ListedFiles,
         }
+    }
+
+    /// Its key in the support bundle.
+    pub const fn key(self) -> &'static str {
+        self.wait().as_str()
     }
 }
 
@@ -216,9 +221,11 @@ impl Held {
             return None;
         }
         match self {
-            Self::RouteDown(failure) | Self::Session(failure) => {
-                failure.detail.clone().filter(|detail| !detail.is_empty())
-            }
+            Self::RouteDown(failure) | Self::Session(failure) => failure
+                .detail
+                .as_ref()
+                .map(ToString::to_string)
+                .filter(|detail| !detail.is_empty()),
             Self::SessionLimit => None,
         }
     }
@@ -884,11 +891,11 @@ mod tests {
         );
         assert_eq!(
             Stated::DiskSpace.key(),
-            crate::jobs::handle::DISK_SPACE_WAIT_REASON
+            crate::jobs::wait_reason::WaitCode::DiskSpace.as_str()
         );
         assert_eq!(
             Stated::DiskTooSmall.key(),
-            crate::jobs::handle::DISK_TOO_SMALL_WAIT_REASON
+            crate::jobs::wait_reason::WaitCode::DiskTooSmall.as_str()
         );
         for origin in [
             HoldOrigin::Manual,
@@ -1452,7 +1459,7 @@ mod tests {
             project(&Observed {
                 held: Some(Held::Session(RouteFailure::with_detail(
                     crate::torrents::sessions::TorrentRouteReason::ListenPortUnavailable,
-                    "no listening port"
+                    crate::torrents::sessions::RouteDetail::Down("no listening port".into())
                 ))),
                 ..seen(Engine::Absent)
             }),

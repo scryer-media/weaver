@@ -2101,10 +2101,9 @@ impl Database {
     // task; use it to call methods that live on `Database`.
     pub fn try_queue_write(
         &self,
-        label: impl Into<WriteLabel>,
+        label: WriteLabel,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) -> Result<(), StateError> {
-        let label = label.into();
         let command = DbWriteCommand::Write {
             label,
             lane: None,
@@ -2120,10 +2119,9 @@ impl Database {
     pub fn try_queue_job_write(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
-        label: impl Into<WriteLabel>,
+        label: WriteLabel,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) -> Result<(), StateError> {
-        let label = label.into();
         self.queue_job_write(job_id, label, op, None)
     }
 
@@ -2133,10 +2131,9 @@ impl Database {
     pub fn try_queue_job_write_committed(
         &self,
         job_id: weaver_server_base::jobs::ids::JobId,
-        label: impl Into<WriteLabel>,
+        label: WriteLabel,
         op: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) -> Result<oneshot::Receiver<Result<(), super::error::WriteFailed>>, StateError> {
-        let label = label.into();
         let (committed, rx) = oneshot::channel();
         self.queue_job_write(job_id, label, op, Some(committed))?;
         Ok(rx)
@@ -2200,7 +2197,7 @@ impl Database {
     pub fn try_queue_jobs_write(
         &self,
         job_ids: &[weaver_server_base::jobs::ids::JobId],
-        label: impl Into<WriteLabel>,
+        label: WriteLabel,
         op: impl FnOnce(
             &Database,
             &BTreeSet<weaver_server_base::jobs::ids::JobId>,
@@ -2208,7 +2205,6 @@ impl Database {
         + Send
         + 'static,
     ) -> Result<(), StateError> {
-        let label = label.into();
         let mut lanes: Vec<WriteLane> = job_ids.iter().map(|job| WriteLane::Job(job.0)).collect();
         lanes.sort_unstable_by_key(|lane| match lane {
             WriteLane::Job(job) => *job,

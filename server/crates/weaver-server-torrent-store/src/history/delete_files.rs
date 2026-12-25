@@ -15,6 +15,7 @@ use weaver_server_history::history::job_history_queries::HistoryQueries;
 use weaver_server_history::history::output_files::OutputFileListing;
 use weaver_server_history::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_history::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
+use weaver_server_jobs::jobs::error::InternalFault;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsScriptStartsInternalQueries;
@@ -500,9 +501,9 @@ async fn shared_output_dirs<D: DeleteFilesDatabase>(
     tokio::task::spawn_blocking(move || lookup_db.shared_output_dirs(&dirs))
         .await
         .map_err(|error| {
-            weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
-                "failed to join output folder lookup task: {error}"
-            ))
+            weaver_server_jobs::jobs::error::SchedulerError::Internal(
+                InternalFault::OutputFolderLookup(error),
+            )
         })?
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)
 }
@@ -553,7 +554,7 @@ async fn scan_marked_dirs<D: DeleteFilesDatabase>(
         Ok(Ok(marked)) => Ok(marked),
         Ok(Err(error)) => Err(weaver_server_jobs::jobs::error::SchedulerError::Io(error)),
         Err(error) => Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-            format!("failed to join working directory lookup task: {error}"),
+            InternalFault::WorkingDirLookup(error),
         )),
     }
 }
@@ -573,9 +574,9 @@ async fn listed_files<D: DeleteFilesDatabase>(
     tokio::task::spawn_blocking(move || db.torrent_history_lists(&job_ids))
         .await
         .map_err(|error| {
-            weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
-                "failed to join history files lookup task: {error}"
-            ))
+            weaver_server_jobs::jobs::error::SchedulerError::Internal(
+                InternalFault::HistoryFilesLookup(error),
+            )
         })?
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)
 }
@@ -697,10 +698,8 @@ async fn unsettled_files<D: DeleteFilesDatabase>(
     })
     .await
     .map_err(|error| {
-        weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
-            "failed to join shared files lookup task: {error}"
-        ))
-    })
+ weaver_server_jobs::jobs::error::SchedulerError::Internal(InternalFault::SharedFilesLookup(error))
+})
 }
 
 // Which torrents share the files the jobs of one call list, asked for a run
@@ -859,7 +858,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
             return (
                 BTreeSet::new(),
                 Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!("failed to join history lookup task: {error}"),
+                    InternalFault::HistoryLookup(error),
                 )),
             );
         }
@@ -977,19 +976,11 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     .await
     {
         Ok(Ok(_)) => {}
-        Ok(Err(weaver_server_db::persistence::StateError::Conflict(message))) => {
-            return (
-                BTreeSet::new(),
-                Err(weaver_server_jobs::jobs::error::SchedulerError::Conflict(
-                    message,
-                )),
-            );
-        }
         Ok(Err(error)) => {
             return (
                 BTreeSet::new(),
                 Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!("failed to delete history bundles: {error}"),
+                    InternalFault::HistoryBundles(error),
                 )),
             );
         }
@@ -997,7 +988,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
             return (
                 BTreeSet::new(),
                 Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!("failed to join history delete task: {error}"),
+                    InternalFault::HistoryDeleteTask(error),
                 )),
             );
         }
@@ -1230,8 +1221,8 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
     let states = tokio::task::spawn_blocking(move || lookup_db.list_job_history_file_states(&ids))
         .await
         .map_err(|error| {
-            weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
-                "failed to join history lookup task: {error}"
+            weaver_server_jobs::jobs::error::SchedulerError::Internal(InternalFault::HistoryLookup(
+                error,
             ))
         })?
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)?;
@@ -1435,7 +1426,10 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         }
     }
 
-    let staying = staying(db, intermediate_dir, staging_roots, &listed_dirs).await;
+    // One failure answers for every job listed.
+    let staying = staying(db, intermediate_dir, staging_roots, &listed_dirs)
+        .await
+        .map_err(std::sync::Arc::new);
     // A script that started after a job's barrier in step 3, such as one a
     // mark queued while later jobs were listed, stops before the job's files
     // go. Nothing is read again unless a script has started since.
@@ -1504,9 +1498,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                     }
                 }
                 Err(error) => Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!(
-                        "could not read what live torrents hold: {error}; nothing listed was removed"
-                    ),
+                    InternalFault::LiveTorrentsUnread(Box::new(error.clone())),
                 )),
             },
             (removal, _) => removal,

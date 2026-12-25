@@ -11,11 +11,12 @@ use crate::history::record::{IntegrationEventRow, JobHistoryRow};
 use sqlx::{Postgres, QueryBuilder, Sqlite};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx, max_rows_for_tx,
 };
-use weaver_server_jobs::jobs::model::{CopiedHistoryStatus, HistoryStatus, KeptHistoryWord};
-use weaver_server_jobs::jobs::share_send::OutputShare;
+use weaver_server_jobs::jobs::model::{CopiedHistoryStatus, KeptHistoryWord};
+use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure};
 
 fn build_integration_events_pg_sql(row_count: usize) -> String {
     let mut values = String::new();
@@ -157,10 +158,11 @@ const HISTORY_INSERT: &str = "INSERT INTO job_history
      failed_bytes, health, category, output_dir, nzb_path,
      created_at, completed_at, server_attribution, protocol,
      release_name, search_key, archived_at,
-     output_share_id, output_share_host, output_share_name, output_share_path)
+     output_share_id, output_share_host, output_share_name, output_share_path,
+     failure_code, failure_file)
  VALUES ";
-const HISTORY_ROW: &str = "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
-const HISTORY_ARGS: usize = 25;
+const HISTORY_ROW: &str = "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})";
+const HISTORY_ARGS: usize = 27;
 const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     job_hash = excluded.job_hash,
     name = excluded.name,
@@ -191,6 +193,8 @@ const HISTORY_UPSERT: &str = " ON CONFLICT(job_id) DO UPDATE SET
     output_share_host = excluded.output_share_host,
     output_share_name = excluded.output_share_name,
     output_share_path = excluded.output_share_path,
+    failure_code = excluded.failure_code,
+    failure_file = excluded.failure_file,
     protocol = excluded.protocol";
 
 // The job's history row, its attributes and its duplicate identity's move
@@ -199,8 +203,7 @@ pub async fn insert_job_history_tx(
     tx: &mut SqlTx<'_>,
     entry: &JobHistoryRow,
 ) -> Result<(), StateError> {
-    let status = HistoryStatus::for_write(&entry.status)?;
-    insert_copied_job_history_tx(tx, entry, &status.into()).await
+    insert_copied_job_history_tx(tx, entry, &entry.status.into()).await
 }
 
 // `insert_job_history_tx` of a row copied from one a database holds,
@@ -219,7 +222,7 @@ pub async fn insert_copied_job_history_tx(
                 JobId(entry.job_id),
                 *status,
                 entry.error_message.as_deref(),
-                None,
+                entry.typed_terminal_cause(),
                 entry.health,
                 entry.failed_bytes,
                 entry.completed_at,
@@ -271,10 +274,8 @@ pub async fn insert_job_histories_tx(
     tx: &mut SqlTx<'_>,
     entries: &[&JobHistoryRow],
 ) -> Result<(), StateError> {
-    let statuses = entries
-        .iter()
-        .map(|entry| HistoryStatus::for_write(&entry.status).map(CopiedHistoryStatus::from))
-        .collect::<Result<Vec<_>, _>>()?;
+    let statuses: Vec<CopiedHistoryStatus> =
+        entries.iter().map(|entry| entry.status.into()).collect();
     let copied: Vec<(&JobHistoryRow, &CopiedHistoryStatus)> =
         entries.iter().copied().zip(&statuses).collect();
     insert_copied_job_histories_tx(tx, &copied).await
@@ -348,7 +349,7 @@ async fn insert_unique_job_histories_tx(
                     job_id: JobId(entry.job_id),
                     history_status: *history_status,
                     raw_error: entry.error_message.as_deref(),
-                    typed_terminal_cause: None,
+                    typed_terminal_cause: entry.typed_terminal_cause(),
                     health: entry.health,
                     failed_bytes: entry.failed_bytes,
                     now: entry.completed_at,
@@ -394,7 +395,11 @@ pub trait HistoryPersistenceInsertJobHistoryQueries {
     // stored as given even when no writer uses it, and no duplicate
     // identity moved: for tests of what readers make of such rows.
     #[cfg(any(test, feature = "test-support"))]
-    fn insert_stored_job_history(&self, entry: &JobHistoryRow) -> Result<(), StateError>;
+    fn insert_stored_job_history(
+        &self,
+        entry: &JobHistoryRow,
+        word: &'static str,
+    ) -> Result<(), StateError>;
     fn delete_job_history(&self, job_id: u64) -> Result<bool, StateError>;
     fn delete_job_history_and_forget_duplicate_identity(
         &self,
@@ -422,7 +427,7 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
         let observed_generation = self.job_history_cache_generation();
         let entry_in_tx = entry.clone();
         let result = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_job_history", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertJobHistory, |tx| {
                 let entry = entry_in_tx.clone();
                 Box::pin(async move { insert_job_history_tx(tx, &entry).await })
             })
@@ -435,18 +440,26 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    fn insert_stored_job_history(&self, entry: &JobHistoryRow) -> Result<(), StateError> {
+    fn insert_stored_job_history(
+        &self,
+        entry: &JobHistoryRow,
+        word: &'static str,
+    ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         let observed_generation = self.job_history_cache_generation();
         let entry_in_tx = entry.clone();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_stored_job_history", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
                 let entry = entry_in_tx.clone();
-                Box::pin(async move { write_job_history_row_tx(tx, &entry, &entry.status).await })
+                Box::pin(async move { write_job_history_row_tx(tx, &entry, word).await })
             })
             .await
         })?;
-        self.cache_job_history_at(entry.clone(), observed_generation);
+        let stored = JobHistoryRow {
+            status: weaver_server_jobs::jobs::model::HistoryStatus::of_stored(word),
+            ..entry.clone()
+        };
+        self.cache_job_history_at(stored, observed_generation);
         Ok(())
     }
 
@@ -502,13 +515,17 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
         self.borrow().run_sql_blocking(async move {
             match datastore.engine() {
                 SqlEngine::Sqlite => {
-                    SqlRuntime::run_in_transaction(&datastore, "insert_integration_events", |tx| {
-                        let events = events.clone();
-                        Box::pin(async move {
-                            bulk_insert_integration_events_tx(tx, &events).await?;
-                            Ok(())
-                        })
-                    })
+                    SqlRuntime::run_in_transaction(
+                        &datastore,
+                        WriteLabel::InsertIntegrationEvents,
+                        |tx| {
+                            let events = events.clone();
+                            Box::pin(async move {
+                                bulk_insert_integration_events_tx(tx, &events).await?;
+                                Ok(())
+                            })
+                        },
+                    )
                     .await
                 }
                 // Integration events are append-only rows with no parent guard,
@@ -581,7 +598,7 @@ impl<D: HistoryDatabase> HistoryPersistenceDeleteJobHistoryBundlesLocalQueries f
             .into_iter()
             .collect::<Vec<_>>();
         let result = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_job_history_bundles", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteJobHistoryBundles, |tx| {
                 let job_ids = job_ids.clone();
                 Box::pin(async move {
                     let deleted = delete_job_history_bundles_tx(tx, &job_ids).await?;
@@ -665,10 +682,14 @@ impl<D: HistoryDatabase> HistoryPersistenceRecordArchivedHistoryFilesInternalQue
         let job_ids = records.iter().map(|(id, _)| *id as u64).collect::<Vec<_>>();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "record_archived_history_files", |tx| {
-                let records = records.clone();
-                Box::pin(async move { record_archived_history_files_tx(tx, &records).await })
-            })
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::RecordArchivedHistoryFiles,
+                |tx| {
+                    let records = records.clone();
+                    Box::pin(async move { record_archived_history_files_tx(tx, &records).await })
+                },
+            )
             .await
         })?;
         self.invalidate_job_history_cache_for(&job_ids);
@@ -695,7 +716,7 @@ impl<D: HistoryDatabase> HistoryPersistenceRecordArchivedHistoryFilesInternalQue
             .collect::<Result<Vec<_>, _>>()?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "stamp_history_archived", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::StampHistoryArchived, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     for chunk in ids.chunks(max_rows_for_tx(tx, 1).saturating_sub(2).max(1)) {
@@ -746,7 +767,7 @@ impl<D: HistoryDatabase> HistoryPersistenceRecordArchivedHistoryFilesInternalQue
             .collect::<Result<Vec<_>, _>>()?;
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "stamp_history_swept", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::StampHistorySwept, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     for chunk in ids.chunks(max_rows_for_tx(tx, 1).saturating_sub(2).max(1)) {
@@ -915,6 +936,15 @@ pub fn output_share_args(share: Option<&OutputShare>) -> [SqlArg; 4] {
     ]
 }
 
+// The two columns a row's failed send is stored in, in the order every write
+// names them.
+pub fn failure_args(failure: Option<&ShareSendFailure>) -> [SqlArg; 2] {
+    [
+        SqlArg::OptText(failure.map(|failure| failure.code.as_str().to_string())),
+        SqlArg::OptText(failure.and_then(|failure| failure.file.clone())),
+    ]
+}
+
 fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
     let (release_name, search_key) =
         crate::history::attributes::history_search_columns(&entry.name, &entry.metadata);
@@ -942,5 +972,6 @@ fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
         SqlArg::OptI64(entry.archived_at),
     ];
     args.extend(output_share_args(entry.output_share.as_ref()));
+    args.extend(failure_args(entry.failure.as_ref()));
     args
 }

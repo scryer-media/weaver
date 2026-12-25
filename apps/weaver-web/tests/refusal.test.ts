@@ -236,6 +236,20 @@ const PARAM_VALUES: readonly string[] = [
   ...WEBHOOK_HEADER_PROBLEMS,
 ];
 
+/** The script runtimes' codes alone: the file lists the code of every API refusal. */
+function scriptRuntimeCodes(): string {
+  const source = readFileSync(
+    new URL(
+      "../../../server/crates/weaver-server-api/src/refusal_code.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const codes = source.match(/^ +ScriptRuntime\w+ => "[A-Z_]+",$/gm);
+  assert.ok(codes, "the script runtimes' codes were not found");
+  return codes.join("\n");
+}
+
 /** The error codes alone: the file also names each state and refusal of a torrent. */
 function torrentImportCodes(): string {
   const source = readFileSync(
@@ -245,7 +259,7 @@ function torrentImportCodes(): string {
     ),
     "utf8",
   );
-  const codes = source.match(/const fn code\(self\)[^]*?\n    \}/)?.[0];
+  const codes = source.match(/impl ImportCode \{[^]*?\n\}/)?.[0];
   assert.ok(codes, "the torrent import's codes were not found");
   return codes;
 }
@@ -272,12 +286,16 @@ test("every code the daemon refuses with has a sentence here", () => {
   const source = [
     "../../../server/crates/weaver-server-net/src/proxies/refusal.rs",
     "../../../server/crates/weaver-server-net/src/vpn_providers/refusal.rs",
-    "../../../server/crates/weaver-server-api/src/script_runtimes.rs",
+    "../../../server/crates/weaver-server-api/src/smb_shares.rs",
     "../../../server/crates/weaver-server-api/src/client_import/errors.rs",
     "../../../server/crates/weaver-server-webhooks/src/refusal.rs",
   ]
     .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
-    .concat(torrentImportCodes(), `"${torrentsDisabledCode()}"`)
+    .concat(
+      scriptRuntimeCodes(),
+      torrentImportCodes(),
+      `"${torrentsDisabledCode()}"`,
+    )
     .join("\n");
   const codes = [
     ...new Set(

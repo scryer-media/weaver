@@ -8,6 +8,7 @@ use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{Consumer, Failover, ProxyKind, ProxySecrets, RouteLeg, TorrentScope};
 use crate::servers::persistence::ServersPersistenceQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 // The code of the refusal a write was turned away with. A storage fault has
 // none, so a refusal that degrades into one fails here.
@@ -78,7 +79,7 @@ fn insert_route(db: &Database, route: Route) {
 fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "route_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             let route = route.clone();
             Box::pin(async move {
                 tx.execute(
@@ -539,7 +540,7 @@ fn logical_backup_before_egress_catalog_restores_system_defaults() {
 fn delete_row_behind_the_store(db: &Database, sql: &'static str, id: u32) {
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "row_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[SqlArg::I64(i64::from(id))]).await?;
                 Ok(())

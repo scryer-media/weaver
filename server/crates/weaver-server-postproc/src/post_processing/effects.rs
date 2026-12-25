@@ -5,6 +5,7 @@ use crate::post_processing::database::PostprocDatabase;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
 use serde::{Deserialize, Serialize};
@@ -87,7 +88,7 @@ impl<D: PostprocDatabase> PostProcessingEffectsQueries for D {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let saved = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "apply_script_directive", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ApplyScriptDirective, |tx| {
                 let state = state.clone();
                 Box::pin(async move {
                     tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;

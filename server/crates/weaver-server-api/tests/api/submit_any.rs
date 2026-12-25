@@ -20,10 +20,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::proxies::BodyError;
 use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
 use weaver_server_core::settings::TorrentConfig;
+use weaver_server_core::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_core::torrents::net::LegKind;
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_core::torrents::sessions::{
@@ -65,25 +67,25 @@ impl Routes for Offline {
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(LegFault::Route("offline".to_owned())) })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 

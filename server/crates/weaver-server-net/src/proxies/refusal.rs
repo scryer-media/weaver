@@ -199,7 +199,7 @@ pub enum NetworkRefusal {
     SpeedTestLeaseRefused {
         server: u32,
         name: String,
-        reason: String,
+        reason: weaver_server_base::operations::speed_test::LeaseRefusal,
     },
 
     // Tests through a drafted route.
@@ -695,7 +695,9 @@ impl NetworkRefusal {
                 server,
                 name,
                 reason,
-            } => serde_json::json!({ "serverId": server, "name": name, "reason": reason }),
+            } => {
+                serde_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
+            }
             Self::TestPathCount { limit } => serde_json::json!({ "limit": limit }),
             Self::ProxyAddressCount => serde_json::json!({ "limit": super::MAX_TUNNEL_ADDRESSES }),
             Self::ProxyDnsServerCount => serde_json::json!({ "limit": super::MAX_DNS_SERVERS }),

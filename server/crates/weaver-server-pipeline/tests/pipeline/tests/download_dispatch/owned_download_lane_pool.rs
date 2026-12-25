@@ -1719,6 +1719,8 @@ async fn generation_wake_requeues_ten_thousand_segments_in_one_batch() {
             .get_job(job_id)
             .unwrap()
             .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
             .as_deref(),
         Some("no_server")
     );
@@ -3238,7 +3240,13 @@ async fn a_job_the_dispatcher_holds_off_every_lane_reports_why_on_the_queue() {
     pipeline.report_changed_dispatch_holds();
     let view = |pipeline: &DispatchFixture| pipeline.queue_dispatch_report(job_id).unwrap();
     let held = view(&pipeline);
-    assert_eq!(held.download_wait_reason.as_deref(), Some("byte_pressure"));
+    assert_eq!(
+        held.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("byte_pressure")
+    );
     assert_eq!(held.download_state, DownloadState::Queued);
 
     // A lane holding the job is not a hold.
@@ -3257,7 +3265,11 @@ async fn a_job_the_dispatcher_holds_off_every_lane_reports_why_on_the_queue() {
         .store(DownloadPressureState::Clear.as_code(), Ordering::Relaxed);
     pipeline.report_changed_dispatch_holds();
     assert_eq!(
-        view(&pipeline).download_wait_reason.as_deref(),
+        view(&pipeline)
+            .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
         Some("no_server")
     );
 }

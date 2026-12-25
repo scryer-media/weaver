@@ -680,7 +680,7 @@ impl Pipeline {
     // Say on the job's retiring row that it waits for disk space, or that
     // it no longer does.
     fn show_archive_wait(&self, job_id: JobId, waits: bool) {
-        let reason = waits.then(|| crate::jobs::handle::DISK_SPACE_WAIT_REASON.to_owned());
+        let reason = waits.then(|| crate::jobs::wait_reason::WaitCode::DiskSpace.into());
         self.shared_state
             .queue
             .write(|inner| match inner.job_mut(job_id) {

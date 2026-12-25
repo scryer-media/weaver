@@ -9,7 +9,7 @@
 
 use super::harness::{ARTICLE, Claim, Post, Scenario, kinds, payload, run};
 use super::sfv::{crc, listing_text, notes};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // A listing posted under a name that says nothing, opening with a comment
 // and a blank line, is read as a listing: it binds as an SFV, and stands

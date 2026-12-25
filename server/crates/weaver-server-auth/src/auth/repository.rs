@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlExec, SqlRuntime, SqlTx};
 
@@ -213,7 +214,7 @@ impl AuthRepositoryQueries for Database {
     fn mark_initial_setup_pending(&self) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "mark_initial_setup_pending", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::MarkInitialSetupPending, |tx| {
                 Box::pin(async move {
                     for (key, value) in [
                         (SETUP_PENDING_SETTING_KEY, SetupPending::Pending.as_str()),
@@ -243,7 +244,7 @@ impl AuthRepositoryQueries for Database {
         let datastore = self.datastore();
         let setup = setup.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "complete_initial_authenticated_setup", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CompleteInitialAuthenticatedSetup, |tx| {
                 let setup = setup.clone();
                 Box::pin(async move {
                     if SqlRuntime::fetch_optional(
@@ -310,12 +311,16 @@ impl AuthRepositoryQueries for Database {
     fn mark_initial_setup_completed(&self, completed_at: i64) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "mark_initial_setup_completed", |tx| {
-                Box::pin(async move {
-                    claim_setup_completed(tx, completed_at).await?;
-                    Ok(())
-                })
-            })
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::MarkInitialSetupCompleted,
+                |tx| {
+                    Box::pin(async move {
+                        claim_setup_completed(tx, completed_at).await?;
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
     }
@@ -397,7 +402,7 @@ impl AuthRepositoryQueries for Database {
         let username = username.to_string();
         let password_hash = password_hash.to_string();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "change_auth_credentials", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ChangeAuthCredentials, |tx| {
                 let username = username.clone();
                 let password_hash = password_hash.clone();
                 Box::pin(async move {
@@ -424,7 +429,7 @@ impl AuthRepositoryQueries for Database {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            SqlRuntime::run_in_transaction(&datastore, "clear_auth_credentials", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ClearAuthCredentials, |tx| {
                 Box::pin(async move {
                     tx.execute("DELETE FROM auth_credentials WHERE id = 1", &[])
                         .await?;
@@ -451,7 +456,7 @@ impl AuthRepositoryQueries for Database {
         let datastore = self.datastore();
         let session = session.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "create_browser_session", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateBrowserSession, |tx| {
                 let session = session.clone();
                 Box::pin(async move {
                     let token_hash = session.token_hash.clone();

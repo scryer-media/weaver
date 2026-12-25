@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use weaver_server_core::categories::queries::CategoriesQueries;
+use weaver_server_core::persistence::WriteLabel;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
@@ -7337,7 +7338,7 @@ async fn preferences_and_bans_rollback_combined_preferences_on_failure() {
     let before = rig.db.load_config().unwrap();
     let config = rig.config.read().await.clone();
     let store = rig.db.datastore();
-    SqlRuntime::run_in_transaction(&store, "test.reject_share_limit", |tx| {
+    SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
         Box::pin(async move {
             tx.execute(
                 "CREATE TRIGGER reject_share_limit BEFORE INSERT ON settings

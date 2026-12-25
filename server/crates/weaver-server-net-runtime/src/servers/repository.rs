@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::{HashMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
 
 use chrono::{DateTime, TimeZone, Utc};
 
@@ -115,7 +116,7 @@ impl ServersRepositoryQueries for SqlDatabase {
         let statements = std::sync::Arc::new(statements);
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "store_download_usage", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::StoreDownloadUsage, |tx| {
                 let statements = statements.clone();
                 Box::pin(async move {
                     for (statement, args) in statements.iter() {

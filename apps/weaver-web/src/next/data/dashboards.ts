@@ -191,6 +191,7 @@ export const STAGE_ORDER = [
   "move",
   "post_process",
 ] as const;
+export type JobStage = (typeof STAGE_ORDER)[number];
 
 /** Stages in job order; a stage the web does not know goes last. */
 export function stagesInOrder(

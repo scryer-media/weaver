@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
@@ -719,7 +720,7 @@ impl<T: TorrentDatabase> TorrentFilePathsQueries for T {
         let datastore = self.borrow().datastore();
         let now = epoch_seconds();
         pass.indexed += self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "index_stored_torrent_paths", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::IndexStoredTorrentPaths, |tx| {
                 let rows = Arc::clone(&rows);
                 Box::pin(async move {
                     let ids: Vec<i64> = rows.iter().map(|(id, _)| *id).collect();

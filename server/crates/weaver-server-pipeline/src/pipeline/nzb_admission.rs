@@ -3,14 +3,14 @@
 
 use super::*;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
+use crate::jobs::wait_reason::{WaitCode, WaitReason};
 use crate::pipeline::download::LoginRefusalView;
 use crate::pipeline::queue::Change;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_disk::operations::room_wait::StartBooking;
 pub(crate) use weaver_server_disk::operations::start_rule::{
     StartMost, StartRefused as DiskUnadmitted, StartRule,
 };
-
-pub(crate) const NZB_SLOT_WAIT_REASON: &str = "nzb_slot";
 
 // What a job holding a slot was promised on the disk when it started: the
 // bytes it still had to fetch, on the working root's count, and, when the
@@ -824,24 +824,21 @@ impl Pipeline {
         &self,
         row: &crate::pipeline::queue::JobRow,
         login_refusals: LoginRefusalView,
-    ) -> Option<std::borrow::Cow<'static, str>> {
-        use std::borrow::Cow;
+    ) -> Option<WaitReason> {
         if self.waits_for_nzb_slot(row) {
             if !self.disk_unadmitted.is_empty() {
                 match self.disk_unadmitted.get(&row.id) {
                     Some(DiskUnadmitted::Short { .. }) => {
-                        return Some(Cow::Borrowed(crate::jobs::handle::DISK_SPACE_WAIT_REASON));
+                        return Some(WaitCode::DiskSpace.into());
                     }
                     Some(DiskUnadmitted::TooSmall { .. }) => {
-                        return Some(Cow::Borrowed(
-                            crate::jobs::handle::DISK_TOO_SMALL_WAIT_REASON,
-                        ));
+                        return Some(WaitCode::DiskTooSmall.into());
                     }
                     None => {}
                 }
             }
             return (!self.propagation_ready_at.contains_key(&row.id))
-                .then_some(Cow::Borrowed(NZB_SLOT_WAIT_REASON));
+                .then_some(WaitCode::NzbSlot.into());
         }
         self.dispatch_wait_reason(row.id, login_refusals)
     }
@@ -879,7 +876,7 @@ impl Pipeline {
         let replies = self.db_reply_tx.clone();
         let queued = self
             .db
-            .try_queue_job_write(id, "set_nzb_admitted", move |db| {
+            .try_queue_job_write(id, WriteLabel::SetNzbAdmitted, move |db| {
                 let written = db.set_nzb_admitted(id, admitted);
                 let _ = replies.send(crate::pipeline::db_reply::DbReply::Slot {
                     job_id: id,
@@ -969,9 +966,9 @@ impl Pipeline {
             changed = true;
         }
         let reason = self.stored_wait_reason(row, login_refusals);
-        if row.report.job.download_wait_reason.as_deref() != reason.as_deref() {
-            let slot_wait = reason.as_deref() == Some(NZB_SLOT_WAIT_REASON);
-            row.report.job.download_wait_reason = reason.map(std::borrow::Cow::into_owned);
+        if row.report.job.download_wait_reason != reason {
+            let slot_wait = reason == Some(WaitCode::NzbSlot.into());
+            row.report.job.download_wait_reason = reason;
             if slot_wait
                 || (!self.disk_unadmitted.is_empty() && self.disk_unadmitted.contains_key(&row.id))
             {

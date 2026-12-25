@@ -14,8 +14,8 @@
 // fetched, an article still out.
 
 use super::harness::*;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use weaver_server_pipeline::pipeline::tests::engines::stall_fixtures::{
     STALL_ENDED, STALLED, blocked_for_good_and_handed_on, in_progress, stall_lines,

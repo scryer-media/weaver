@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use weaver_server_jobs::jobs::error::{ConflictCause, InternalFault};
 
 use crate::jobs::class::{ByProtocol, JobClasses, PipelineClass};
 use weaver_server_base::events::model::PipelineEvent;
@@ -1776,10 +1777,9 @@ impl SchedulerHandle {
                 .iter_mut()
                 .find(|row| row.id == job_id && row.report.post_processing_cancellable)
             else {
-                return Change::unchanged(Err(SchedulerError::Conflict(format!(
-                    "job {} has no queued or active post-processing attempt",
-                    job_id.0
-                ))));
+                return Change::unchanged(Err(SchedulerError::Conflict(
+                    ConflictCause::NoPostProcessing(job_id),
+                )));
             };
             row.intents.cancel_post_processing = true;
             row.intents.seq += 1;
@@ -2123,11 +2123,7 @@ impl SchedulerHandle {
         let client: Box<dyn std::any::Any + Send> = Box::new(client);
         let client = client
             .downcast::<weaver_nntp::client::NntpClient>()
-            .map_err(|_| {
-                SchedulerError::Internal(
-                    "invalid NNTP runtime client supplied for activation".into(),
-                )
-            })?;
+            .map_err(|_| SchedulerError::Internal(InternalFault::NntpClientForeign))?;
         // A rebuild the pipeline has not taken yet is superseded; its client
         // leaves the lock with the write and is dropped after it.
         let (activation, _superseded) = self.state.queue.write_intent(|inner| {

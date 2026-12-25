@@ -5,6 +5,7 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_runtime::SqlRuntime;
 use crate::settings::SettingsArchivePasswordsQueries;
 use crate::settings::archive_passwords::SettingsArchivePasswordsInternalQueries;
@@ -1225,7 +1226,7 @@ async fn a_store_made_for_a_torrent_failed_meanwhile_is_let_go_of() {
     assert!(again.inner.restoring.lock().unwrap().is_empty());
     let (landed, landing) = tokio::sync::oneshot::channel();
     rig.db
-        .try_queue_job_write(job_id, "after", move |_| {
+        .try_queue_job_write(job_id, WriteLabel::Test, move |_| {
             let _ = landed.send(());
             Ok(())
         })

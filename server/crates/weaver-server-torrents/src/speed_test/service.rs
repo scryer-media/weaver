@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use weaver_server_base::operations::speed_test::LeaseRefusal;
 
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -13,9 +14,7 @@ use weaver_nntp::socket_budget::ConnectionLoan;
 use weaver_nntp::transfer::{ServerTransferControl, StableServerId};
 
 use super::bandwidth::{self, BandwidthLeg, BandwidthPlan};
-use super::cause::{
-    FastComFault, LeaseRefusal, PathFault, RunFault, RunInvalid, ServeFault, ServerListFault,
-};
+use super::cause::{FastComFault, PathFault, RunFault, RunInvalid, ServeFault, ServerListFault};
 use super::failure::SpeedTestFailure;
 use super::http::{HttpLeg, HttpOptions, fetch_test_nzb, read_capped, routed_get};
 use super::model::*;
@@ -551,7 +550,7 @@ impl SpeedTestService {
                 return Err(NetworkRefusal::SpeedTestLeaseRefused {
                     server: server.id,
                     name: consumer_name.clone(),
-                    reason: reason.to_string(),
+                    reason,
                 }
                 .into());
             }
@@ -1498,7 +1497,7 @@ async fn execute(
                     return Outcome::FailedWith(SpeedTestFailure::LeaseRefused {
                         server: server.id,
                         name: cell.consumer_name.clone(),
-                        reason: reason.to_string(),
+                        reason,
                     });
                 }
                 // The legs open every connection the plan counted, so the
@@ -1514,8 +1513,7 @@ async fn execute(
                         reason: LeaseRefusal::TooFewConnections {
                             configured,
                             planned: connections,
-                        }
-                        .to_string(),
+                        },
                     });
                 }
                 let Some(loan) = pool.lend_connections(index, lent) else {

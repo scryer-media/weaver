@@ -26,9 +26,9 @@ use weaver_graph::Why;
 
 use super::harness::{Outcome, Post, Scenario, admit, payload};
 use crate::history::attributes::NO_MEMORY_LIMIT_ATTRIBUTE_KEY;
-use crate::jobs::model::JobStatus;
 use weaver_server_composition::runtime::{HardwareProfile, OverLimit};
 use weaver_server_pipeline::Pipeline;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use weaver_server_composition::operations::StorageRoot;
 use weaver_server_pipeline::pipeline::tests::engines::disk_archive::{finish_disk_job, hears};
@@ -376,7 +376,7 @@ async fn a_window_with_no_room_holds_the_job_until_its_folder_shows_the_room() {
         );
         assert_eq!(
             dispatch_reason(pipeline).as_deref(),
-            Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+            Some(crate::jobs::wait_reason::WaitCode::DiskSpace.as_str())
         );
         window_held(pipeline)
     };

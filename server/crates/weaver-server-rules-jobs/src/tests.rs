@@ -267,6 +267,8 @@ fn info(id: u64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 7,
         health: 990,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 4,
         completed_files: 1,
@@ -280,6 +282,7 @@ fn info(id: u64) -> JobInfo {
         metadata: Default::default(),
         output_dir: Some("/data/job".to_owned()),
         output_share: None,
+        failure: None,
         send_wait: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -299,7 +302,7 @@ fn known_to_tags(db: &Database, id: u64) {
         job_id: id,
         job_hash: None,
         name: format!("job {id}"),
-        status: "complete".to_owned(),
+        status: weaver_server_jobs::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,
@@ -316,6 +319,7 @@ fn known_to_tags(db: &Database, id: u64) {
         server_attribution: None,
         archived_at: None,
         output_share: None,
+        failure: None,
     })
     .unwrap();
 }

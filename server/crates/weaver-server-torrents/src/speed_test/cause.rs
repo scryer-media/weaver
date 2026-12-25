@@ -90,15 +90,6 @@ pub(super) enum FastComFault {
     Discover(String),
 }
 
-// Why the live pool cannot lend a server's connections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(super) enum LeaseRefusal {
-    #[error("its health tracker has it out of service")]
-    OutOfService,
-    #[error("it has {configured} connections, fewer than the {planned} the run planned")]
-    TooFewConnections { configured: usize, planned: u16 },
-}
-
 // Why a run that started failed, where its failure has no variant of its
 // own on the wire.
 #[derive(Debug, thiserror::Error)]

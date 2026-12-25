@@ -18,7 +18,6 @@ use weaver_graph::Why;
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, payload, try_run};
 use super::restart::run_restarting;
 use super::streams::{damaged_in_the_middle, gzip, prose, tar};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::scenarios::{
     HeaderCheck, encrypted_store_set, header_encrypted_store_set,
@@ -30,6 +29,7 @@ use crate::pipeline::tests::{
     build_test_rar_main_header, encode_test_rar_vint, single_member_rar4_old_numbering_set,
     test_rar_compression_info,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const SECRET: &str = "quill-ember-secret";
 const FOLDER: &str = "lantern beacon";

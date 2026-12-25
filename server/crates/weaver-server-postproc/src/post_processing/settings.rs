@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::post_processing::database::PostprocDatabase;
+use weaver_server_db::persistence::WriteLabel;
 // Durable state for post-processing: settings, the scripts root, and the
 // per-job script results appended to the job's own rows.
 //
@@ -194,7 +195,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
         let result = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                "replace_post_processing_script_directory",
+                WriteLabel::ReplacePostProcessingScriptDirectory,
                 |tx| {
                     let directory = directory.clone();
                     Box::pin(async move {
@@ -281,7 +282,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
             .is_some()
             .then(|| self.script_runtime().confinement.paths());
         let result = self.merge_post_processing_settings(
-            "save_script_settings",
+            WriteLabel::SaveScriptSettings,
             confinement_paths,
             move |stored| {
                 let mut settings = settings.clone();
@@ -374,12 +375,14 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
         &self,
         extensions: Vec<String>,
     ) -> Result<PostProcessingSettings, StateError> {
-        self.merge_post_processing_settings("save_unacceptable_extensions", None, move |stored| {
-            PostProcessingSettings {
+        self.merge_post_processing_settings(
+            WriteLabel::SaveUnacceptableExtensions,
+            None,
+            move |stored| PostProcessingSettings {
                 unacceptable_extensions: extensions.clone(),
                 ..stored.clone()
-            }
-        })
+            },
+        )
     }
 
     // Replace what a job holding an unwanted extension comes to and keep
@@ -388,12 +391,14 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
         &self,
         action: UnwantedExtensionAction,
     ) -> Result<PostProcessingSettings, StateError> {
-        self.merge_post_processing_settings("save_unwanted_extension_action", None, move |stored| {
-            PostProcessingSettings {
+        self.merge_post_processing_settings(
+            WriteLabel::SaveUnwantedExtensionAction,
+            None,
+            move |stored| PostProcessingSettings {
                 unwanted_extension_action: action,
                 ..stored.clone()
-            }
-        })
+            },
+        )
     }
 
     // Stamp a job's script results and rollup summary onto whichever of its rows exist.
@@ -412,28 +417,32 @@ impl<D: PostprocDatabase> PostProcessingSettingsQueries for D {
             Some(to_json(&results)?)
         };
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_job_post_processing_results", |tx| {
-                let summary = summary.clone();
-                let results_json = results_json.clone();
-                Box::pin(async move {
-                    for table in ["active_jobs", "job_history"] {
-                        tx.execute(
-                            &format!(
-                                "UPDATE {table} SET post_processing_summary = {{}},
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::SaveJobPostProcessingResults,
+                |tx| {
+                    let summary = summary.clone();
+                    let results_json = results_json.clone();
+                    Box::pin(async move {
+                        for table in ["active_jobs", "job_history"] {
+                            tx.execute(
+                                &format!(
+                                    "UPDATE {table} SET post_processing_summary = {{}},
                                         script_results_json = {{}}
                                   WHERE job_id = {{}}"
-                            ),
-                            &[
-                                SqlArg::Text(summary.clone()),
-                                SqlArg::OptText(results_json.clone()),
-                                SqlArg::I64(job_id),
-                            ],
-                        )
-                        .await?;
-                    }
-                    Ok(())
-                })
-            })
+                                ),
+                                &[
+                                    SqlArg::Text(summary.clone()),
+                                    SqlArg::OptText(results_json.clone()),
+                                    SqlArg::I64(job_id),
+                                ],
+                            )
+                            .await?;
+                        }
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
     }
@@ -761,7 +770,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsInternalQueries for D {
 trait PostProcessingSettingsLocalQueries {
     fn merge_post_processing_settings<M>(
         &self,
-        op_name: &'static str,
+        label: WriteLabel,
         confinement_paths: Option<Vec<PathBuf>>,
         merge: M,
     ) -> Result<PostProcessingSettings, StateError>
@@ -775,7 +784,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsLocalQueries for D {
     // are replaced in it too, when there are any to save.
     fn merge_post_processing_settings<M>(
         &self,
-        op_name: &'static str,
+        label: WriteLabel,
         confinement_paths: Option<Vec<PathBuf>>,
         merge: M,
     ) -> Result<PostProcessingSettings, StateError>
@@ -798,7 +807,7 @@ impl<D: PostprocDatabase> PostProcessingSettingsLocalQueries for D {
         let result = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                op_name,
+                label,
                 |tx| {
                     let default_settings = default_settings.clone();
                     let merge = Arc::clone(&merge);

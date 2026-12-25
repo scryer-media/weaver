@@ -7,6 +7,7 @@
 use scryer_media_auth::Secret;
 use scryer_media_auth::otp::{Algorithm, Profile, RecoveryCode};
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::encryption::{
     decrypt_value, encrypt_secret_for_write, is_encrypted,
@@ -135,7 +136,7 @@ pub(super) fn confirm(
     let hashes = hashes(codes);
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "confirm_one_time_codes", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::ConfirmOneTimeCodes, |tx| {
             let (args, hashes) = (args.clone(), hashes.clone());
             Box::pin(async move {
                 let confirmed = tx
@@ -164,7 +165,7 @@ pub(super) fn replace_recovery_codes(
     let hashes = hashes(codes);
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "replace_recovery_codes", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReplaceRecoveryCodes, |tx| {
             let hashes = hashes.clone();
             Box::pin(async move {
                 let on = tx
@@ -187,7 +188,7 @@ pub(super) fn replace_recovery_codes(
 pub(super) fn turn_off(db: &Database) -> Result<bool, StateError> {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "turn_off_one_time_codes", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::TurnOffOneTimeCodes, |tx| {
             Box::pin(delete_all(tx))
         })
         .await

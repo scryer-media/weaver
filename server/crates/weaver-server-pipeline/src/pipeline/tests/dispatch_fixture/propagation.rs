@@ -7,7 +7,7 @@ use super::*;
 use crate::history::queries::HistoryQueries;
 use crate::{PostState, RunState};
 
-pub const PROPAGATION_WAIT_REASON: &str = crate::jobs::handle::PROPAGATION_WAIT_REASON;
+pub const PROPAGATION_WAIT_REASON: &str = crate::jobs::wait_reason::WaitCode::Propagation.as_str();
 
 impl DispatchFixture {
     pub async fn with_roots(temp: &TempDir) -> (Self, PathBuf, PathBuf) {

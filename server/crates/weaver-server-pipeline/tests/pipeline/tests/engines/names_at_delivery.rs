@@ -16,7 +16,7 @@ use std::io::{Cursor, Write};
 use ::zip::ZipWriter;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::direct_store::multi_member_store_set;
 use weaver_server_pipeline::pipeline::tests::engines::archive_scenario_fixtures::sets::{
     namespace_move_counts, namespace_rename_count,

@@ -53,10 +53,8 @@ pub async fn until_waiting(pipeline: &mut Pipeline, scenario: &Scenario) {
     assert!(pipeline.waits_for_disk_room(), "the job waits for room");
     assert!(working(pipeline).waited_on());
     assert_eq!(
-        pipeline
-            .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
-            .as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view()),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into())
     );
 }
 
@@ -83,6 +81,7 @@ pub fn row_reason(pipeline: &Pipeline, job: JobId) -> Option<String> {
             .iter()
             .find(|row| row.id == job)
             .and_then(|row| row.info(&inner.globals).download_wait_reason)
+            .map(|reason| reason.to_string())
     })
 }
 
@@ -205,8 +204,10 @@ pub fn eligible(pipeline: &Pipeline) -> Vec<JobId> {
 pub fn admitted(pipeline: &Pipeline, id: JobId) -> bool {
     pipeline.nzb_admitted.contains(&id)
 }
-pub fn dispatch_reason(pipeline: &Pipeline) -> Option<std::borrow::Cow<'static, str>> {
-    pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view())
+pub fn dispatch_reason(pipeline: &Pipeline) -> Option<String> {
+    pipeline
+        .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
+        .map(|reason| reason.to_string())
 }
 pub fn has_graph(pipeline: &Pipeline) -> bool {
     pipeline.graph_jobs.contains_key(&JOB)
@@ -400,10 +401,8 @@ pub fn assert_full_disk_held(pipeline: &Pipeline) {
         "the wait hears every reading"
     );
     assert_eq!(
-        pipeline
-            .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
-            .as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view()),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into())
     );
     assert!(
         !pipeline.download_scheduler_eligible_jobs().contains(&JOB),
@@ -427,9 +426,7 @@ pub async fn full_disk_freed(pipeline: &mut Pipeline, scenario: &Scenario, room:
     assert!(!pipeline.waits_for_disk_room());
     assert!(!working(pipeline).waited_on(), "no one waits on the disk");
     assert_eq!(
-        pipeline
-            .dispatch_wait_reason(JOB, pipeline.login_refusal_view())
-            .as_deref(),
+        pipeline.dispatch_wait_reason(JOB, pipeline.login_refusal_view()),
         None
     );
 

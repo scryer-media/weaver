@@ -14,22 +14,12 @@ use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
 
 use crate::jobs::error::SchedulerError;
-use crate::jobs::model::{HeldClass, JobSpec, JobStatus, JobUpdate};
+use crate::jobs::model::{
+    ActiveStatus, DownloadState, HeldClass, JobSpec, JobStatus, JobUpdate, PostState, RunState,
+};
+use crate::jobs::wait_reason::WaitReason;
 
 pub const FINISHED_JOBS_RUNTIME_CAP: usize = 1_000;
-pub const PROPAGATION_WAIT_REASON: &str = "propagation_delay";
-// The job would download now, but every download slot is taken.
-pub const NZB_SLOT_WAIT_REASON: &str = "nzb_slot";
-// The job waits for room on a disk, in whatever phase it is in.
-pub const DISK_SPACE_WAIT_REASON: &str = "disk_space";
-// The job has more to fetch than its disk holds above the reserve even
-// empty: it never starts there, and never fails for it.
-pub const DISK_TOO_SMALL_WAIT_REASON: &str = "disk_too_small";
-// The job waits on a fill server refusing the login until the refusal is
-// the verdict. The stored reason is this code, a colon, and the servers as
-// `host:port`, joined by ", ".
-pub const LOGIN_REFUSED_WAIT_REASON: &str = "login_refused";
-
 // What the download lanes have learned about one server's BODY transport.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerTransportHealth {
@@ -625,7 +615,7 @@ impl JobInfo {
 
 // Summary info about a job (returned by queries). Its `Debug` never shows
 // the archive password.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct JobInfo {
     pub job_id: JobId,
     #[serde(default)]
@@ -658,6 +648,14 @@ pub struct JobInfo {
     // counter, which knows nothing of the repairs and discards that answered
     // its misses.
     pub health: u32,
+    // The health below which the job's recovery cannot make its losses whole.
+    // `None` until the job has lost an article, and for a torrent.
+    #[serde(default)]
+    pub critical_health: Option<u32>,
+    // Why the feed gave the post up, once its loss is past what recovery can
+    // make whole. `None` while recovery may cover what is lost.
+    #[serde(default)]
+    pub feed_stop: Option<crate::jobs::feed_verdict::FeedStop>,
     // Files the settlement dropped from the delivery, with the bytes each one
     // took out of the accounting. Empty for every job that discarded nothing.
     #[serde(default)]
@@ -711,7 +709,7 @@ pub struct JobInfo {
     // Error message (only set when status is Failed).
     pub error: Option<String>,
     #[serde(default)]
-    pub download_wait_reason: Option<String>,
+    pub download_wait_reason: Option<WaitReason>,
     #[serde(default)]
     pub download_retry_at_epoch_ms: Option<f64>,
     // While the job waits to start for its disk: the bytes it still has to
@@ -729,8 +727,28 @@ pub struct JobInfo {
     // Where on a share the job's files are, once they are there.
     #[serde(default)]
     pub output_share: Option<crate::jobs::share_send::OutputShare>,
+    // Why the job's send to its share failed, once it has.
+    #[serde(default)]
+    pub failure: Option<crate::jobs::share_send::ShareSendFailure>,
     // Wall-clock creation time (Unix epoch milliseconds).
     pub created_at_epoch_ms: f64,
+}
+
+// How far a finished job's download got, from 0 to 1: what it brought of
+// the bytes it was out to bring, which are the post's less the optional
+// recovery it never had to fetch.
+pub fn ended_progress(
+    total_bytes: u64,
+    downloaded_bytes: u64,
+    optional_recovery_bytes: u64,
+    optional_recovery_downloaded_bytes: u64,
+) -> f64 {
+    let left = optional_recovery_bytes.saturating_sub(optional_recovery_downloaded_bytes);
+    let wanted = total_bytes.saturating_sub(left);
+    if wanted == 0 {
+        return 0.0;
+    }
+    (downloaded_bytes as f64 / wanted as f64).clamp(0.0, 1.0)
 }
 
 impl std::fmt::Debug for JobInfo {
@@ -756,6 +774,8 @@ impl std::fmt::Debug for JobInfo {
             phase_progress,
             failed_bytes,
             health,
+            critical_health,
+            feed_stop,
             terminal_discards,
             total_files,
             completed_files,
@@ -776,6 +796,7 @@ impl std::fmt::Debug for JobInfo {
             disk_free_bytes,
             send_wait,
             output_share,
+            failure,
             created_at_epoch_ms,
         } = self;
         f.debug_struct("JobInfo")
@@ -800,6 +821,8 @@ impl std::fmt::Debug for JobInfo {
             .field("phase_progress", phase_progress)
             .field("failed_bytes", failed_bytes)
             .field("health", health)
+            .field("critical_health", critical_health)
+            .field("feed_stop", feed_stop)
             .field("terminal_discards", terminal_discards)
             .field("total_files", total_files)
             .field("completed_files", completed_files)
@@ -833,6 +856,7 @@ impl std::fmt::Debug for JobInfo {
             .field("disk_free_bytes", disk_free_bytes)
             .field("send_wait", send_wait)
             .field("output_share", output_share)
+            .field("failure", failure)
             .field("created_at_epoch_ms", created_at_epoch_ms)
             .finish()
     }
@@ -841,16 +865,16 @@ impl std::fmt::Debug for JobInfo {
 // A job's runtime columns in its active row, as the pipeline writes them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveRuntimeValues {
-    pub status: &'static str,
-    pub download_state: Option<&'static str>,
-    pub post_state: Option<&'static str>,
-    pub run_state: Option<&'static str>,
+    pub status: ActiveStatus,
+    pub download_state: Option<DownloadState>,
+    pub post_state: Option<PostState>,
+    pub run_state: Option<RunState>,
     pub error: Option<String>,
     pub queued_repair_at_epoch_ms: Option<f64>,
     pub queued_extract_at_epoch_ms: Option<f64>,
-    pub paused_resume_status: Option<&'static str>,
-    pub paused_resume_download_state: Option<&'static str>,
-    pub paused_resume_post_state: Option<&'static str>,
+    pub paused_resume_status: Option<ActiveStatus>,
+    pub paused_resume_download_state: Option<DownloadState>,
+    pub paused_resume_post_state: Option<PostState>,
 }
 
 // A job's runtime columns as its active row holds them, read by a restart.
@@ -886,15 +910,20 @@ impl StoredRuntimeValues {
 
     // Whether the row already holds every one of `values`.
     pub fn holds(&self, values: &ActiveRuntimeValues) -> bool {
-        self.status == values.status
-            && self.download_state.as_deref() == values.download_state
-            && self.post_state.as_deref() == values.post_state
-            && self.run_state.as_deref() == values.run_state
+        self.status == values.status.as_str()
+            && self.download_state.as_deref() == values.download_state.map(DownloadState::as_str)
+            && self.post_state.as_deref() == values.post_state.map(PostState::as_str)
+            && self.run_state.as_deref() == values.run_state.map(RunState::as_str)
             && self.error == values.error
             && self.queued_repair_at_epoch_ms == values.queued_repair_at_epoch_ms
             && self.queued_extract_at_epoch_ms == values.queued_extract_at_epoch_ms
-            && self.paused_resume_status.as_deref() == values.paused_resume_status
-            && self.paused_resume_download_state.as_deref() == values.paused_resume_download_state
-            && self.paused_resume_post_state.as_deref() == values.paused_resume_post_state
+            && self.paused_resume_status.as_deref()
+                == values.paused_resume_status.map(ActiveStatus::as_str)
+            && self.paused_resume_download_state.as_deref()
+                == values
+                    .paused_resume_download_state
+                    .map(DownloadState::as_str)
+            && self.paused_resume_post_state.as_deref()
+                == values.paused_resume_post_state.map(PostState::as_str)
     }
 }

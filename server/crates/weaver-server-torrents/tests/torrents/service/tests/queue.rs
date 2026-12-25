@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::settings::TorrentLimit;
 use crate::settings::repository::SettingsRepositoryQueries;
 use crate::torrents::queries::TorrentsQueries;
@@ -1193,7 +1194,7 @@ async fn a_client_that_fails_to_start_is_not_seated_as_the_torrent_class() {
     let store = rig.db.datastore();
     rig.db
         .run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "missing_tracker_rules_fixture", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
                 Box::pin(async move {
                     tx.execute("DROP TABLE tracker_rules", &[]).await?;
                     Ok(())

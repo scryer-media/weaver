@@ -9,7 +9,6 @@ use super::sfv::{crc, listing};
 use super::streams::xz;
 use super::streams::{brotli, bzip2, gzip, members, tar, zstd};
 use super::zip;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::scenarios::sevenz_store::{
     Entry, build_7z_shaped, split_volumes,
 };
@@ -21,6 +20,7 @@ use crate::pipeline::tests::direct_store::{
     protected_store_set, single_member_store_set,
 };
 use sevenz_turbo::EncoderMethod;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::{
     CheckpointView, LateAtStop, SECRET, member_check_bytes, repairs_and_end,
     run_folder_gone_while_repairing, run_frozen_after_lend, run_restarted_once_done,

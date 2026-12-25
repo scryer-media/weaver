@@ -112,19 +112,20 @@ fn the_archived_files_page_is_served_by_the_primary_key() {
 fn the_status_id_read_matches_the_full_row_read() {
     let db = Database::open_in_memory().unwrap();
     for (job_id, status, completed_at) in [
-        (1, "complete", 50),
-        (2, "failed", 50),
-        (3, "partial", 10),
-        (4, "cancelled", 70),
-        (5, "complete", 90),
-        (6, "failed", 5),
+        (1, crate::jobs::model::HistoryStatus::Complete, 50),
+        (2, crate::jobs::model::HistoryStatus::Failed, 50),
+        (3, crate::jobs::model::HistoryStatus::Partial, 10),
+        (4, crate::jobs::model::HistoryStatus::Cancelled, 70),
+        (5, crate::jobs::model::HistoryStatus::Complete, 90),
+        (6, crate::jobs::model::HistoryStatus::Failed, 5),
     ] {
         db.insert_job_history(&JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: format!("status-{job_id}"),
-            status: status.into(),
+            status,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,
@@ -259,12 +260,13 @@ fn sort_history_rows_matches_the_database_order() {
     ];
     for job_id in 1..=48u64 {
         // As stored: no writer uses `weird`.
-        db.insert_stored_job_history(&JobHistoryRow {
+        let row = JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: names[(job_id % 8) as usize].to_string(),
-            status: statuses[(job_id % 6) as usize].to_string(),
+            status: crate::jobs::model::HistoryStatus::Failed,
             error_message: None,
             total_bytes: job_id % 5,
             downloaded_bytes: 0,
@@ -291,8 +293,9 @@ fn sort_history_rows_matches_the_database_order() {
             server_attribution: None,
             archived_at: None,
             protocol: crate::jobs::Protocol::Nzb,
-        })
-        .unwrap();
+        };
+        db.insert_stored_job_history(&row, statuses[(job_id % 6) as usize])
+            .unwrap();
     }
     // Each row's stored full release name, which the merge sorts by.
     let datastore = db.datastore();

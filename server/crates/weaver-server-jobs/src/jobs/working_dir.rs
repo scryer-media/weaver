@@ -1567,7 +1567,8 @@ async fn staging_dir_reachable(
         }
     })
     .await
-    .map_err(|error| crate::jobs::error::SchedulerError::Internal(error.to_string()))
+    .map_err(|error| crate::jobs::error::SchedulerError::Internal(
+crate::jobs::error::InternalFault::TaskEnded(error)))
 }
 
 async fn remove_staging_dir(
@@ -1576,12 +1577,18 @@ async fn remove_staging_dir(
 ) -> Result<(), crate::jobs::error::SchedulerError> {
     let removed = tokio::task::spawn_blocking(move || remove_job_staging_dir(&staging, id))
         .await
-        .map_err(|error| crate::jobs::error::SchedulerError::Internal(error.to_string()))?;
+        .map_err(|error| {
+            crate::jobs::error::SchedulerError::Internal(
+                crate::jobs::error::InternalFault::TaskEnded(error),
+            )
+        })?;
     match removed {
         Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => Err(
-            crate::jobs::error::SchedulerError::Conflict(error.to_string()),
-        ),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            Err(crate::jobs::error::SchedulerError::Conflict(
+                crate::jobs::error::ConflictCause::StagingRefused(error),
+            ))
+        }
         Err(error) => Err(error.into()),
     }
 }

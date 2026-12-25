@@ -11,6 +11,7 @@ use crate::post_processing::effects::{JobScriptEffects, PostProcessingEffectsInt
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, StoreDatastore};
 use weaver_server_history::history;
 use weaver_server_history::history::cache::HistoryCacheQueries;
@@ -105,7 +106,7 @@ fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<
         SqlArg::OptBytes(history.job_hash.clone()),
         SqlArg::I64(job_id.0 as i64),
         SqlArg::Text(history.name.clone()),
-        SqlArg::Text(history.status.clone()),
+        SqlArg::Text(history.status.as_str().to_string()),
         SqlArg::OptText(history.error_message.clone()),
         SqlArg::I64(history.total_bytes as i64),
         SqlArg::I64(history.downloaded_bytes as i64),
@@ -132,6 +133,7 @@ fn history_args(history: &history::record::JobHistoryRow, job_id: JobId) -> Vec<
     args.extend(history::persistence::output_share_args(
         history.output_share.as_ref(),
     ));
+    args.extend(history::persistence::failure_args(history.failure.as_ref()));
     args
 }
 
@@ -155,8 +157,9 @@ pub async fn archive_job_sql(
     // the output folder; `None` when nothing could say which.
     incomplete_files: Option<std::sync::Arc<[String]>>,
 ) -> Result<Option<history::record::JobHistoryRow>, StateError> {
-    let status = weaver_server_jobs::jobs::model::HistoryStatus::for_write(&history.status)?;
-    let archived = SqlRuntime::run_in_transaction(&datastore, "archive_job", |tx| {
+    let status = history.status;
+    let typed_terminal_cause = history.typed_terminal_cause().or(typed_terminal_cause);
+    let archived = SqlRuntime::run_in_transaction(&datastore, WriteLabel::ArchiveJob, |tx| {
         let mut history = history.clone();
         let incomplete_files = incomplete_files.clone();
         Box::pin(async move {
@@ -193,7 +196,8 @@ pub async fn archive_job_sql(
                   created_at, completed_at, release_name, search_key,
                   post_processing_summary, script_results_json, server_attribution, support_facts,
                   protocol, archived_at, download_summary,
-                  output_share_id, output_share_host, output_share_name, output_share_path)
+                  output_share_id, output_share_host, output_share_name, output_share_path,
+                  failure_code, failure_file)
                  VALUES ({}, COALESCE({}, (SELECT nzb_hash FROM active_jobs WHERE job_id = {})),
                          {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
                          COALESCE({}, (SELECT nzb_path FROM active_jobs WHERE job_id = {})),
@@ -205,7 +209,7 @@ pub async fn archive_job_sql(
                          {},
                          NULL,
                          (SELECT download_summary FROM active_jobs WHERE job_id = {}),
-                         {}, {}, {}, {})
+                         {}, {}, {}, {}, {}, {})
                  ON CONFLICT(job_id) DO UPDATE SET
                     job_hash = excluded.job_hash,
                     name = excluded.name,
@@ -235,6 +239,8 @@ pub async fn archive_job_sql(
                     output_share_host = excluded.output_share_host,
                     output_share_name = excluded.output_share_name,
                     output_share_path = excluded.output_share_path,
+                    failure_code = excluded.failure_code,
+                    failure_file = excluded.failure_file,
                     -- A job that finishes again has its files again, so it is
                     -- no longer archived,
                     archived_at = NULL,
@@ -248,7 +254,8 @@ pub async fn archive_job_sql(
                     optional_recovery_bytes, optional_recovery_downloaded_bytes,
                     failed_bytes, health, category, output_dir, nzb_path,
                     created_at, completed_at, server_attribution, protocol, archived_at,
-                    output_share_id, output_share_host, output_share_name, output_share_path",
+                    output_share_id, output_share_host, output_share_name, output_share_path,
+                    failure_code, failure_file",
                 &args,
             )
             .await?
@@ -343,7 +350,7 @@ impl<D: PostprocDatabase> JobsRepositoryQueries for D {
         let datastore = self.borrow().datastore();
         let db = self.clone();
         let result = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_active_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteActiveJob, |tx| {
                 Box::pin(async move {
                     weaver_server_jobs::jobs::child_rows::delete_script_state_tx(
                         tx,
@@ -420,24 +427,28 @@ impl<D: PostprocDatabase> JobsRepositoryQueries for D {
             let datastore = self.borrow().datastore();
             let chunk = chunk.to_vec();
             let (removed, nzbs) = self.borrow().run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "prune_orphan_active_state", |tx| {
-                    let chunk = chunk.clone();
-                    Box::pin(async move {
-                        let mut removed = Vec::new();
-                        for table in ACTIVE_TABLES
-                            .into_iter()
-                            .chain(weaver_server_jobs::jobs::graph_checkpoint::TABLES)
-                        {
-                            removed.push(delete_orphan_rows(tx, table, &chunk).await?);
-                        }
-                        let nzbs =
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    WriteLabel::PruneOrphanActiveState,
+                    |tx| {
+                        let chunk = chunk.clone();
+                        Box::pin(async move {
+                            let mut removed = Vec::new();
+                            for table in ACTIVE_TABLES
+                                .into_iter()
+                                .chain(weaver_server_jobs::jobs::graph_checkpoint::TABLES)
+                            {
+                                removed.push(delete_orphan_rows(tx, table, &chunk).await?);
+                            }
+                            let nzbs =
                             weaver_server_jobs::jobs::nzb_persistence::delete_unowned_job_nzbs_tx(
                                 tx, &chunk,
                             )
                             .await?;
-                        Ok((removed, nzbs))
-                    })
-                })
+                            Ok((removed, nzbs))
+                        })
+                    },
+                )
                 .await
             })?;
             counts.active_file_progress += removed[0];

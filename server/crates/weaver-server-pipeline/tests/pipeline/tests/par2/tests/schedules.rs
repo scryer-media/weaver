@@ -15,13 +15,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::engines::harness::{
     ARTICLE, Outcome, Post, Scenario, par2_volumes_sliced, recovery_blocks, recovery_packet, run,
 };
 use crate::pipeline::tests::engines::restart::{
     Down, Restarted, run_restarted_while_repairing, run_restarting_at,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 #[derive(Clone, Copy, Debug)]
 enum Shape {

@@ -371,7 +371,9 @@ async fn an_unreadable_parked_job_is_cancelled_and_frees_its_slot() {
         database(&pipeline)
             .get_job_history(unreadable.0)
             .unwrap()
-            .is_some_and(|row| row.status == "cancelled")
+            .is_some_and(
+                |row| row.status == weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
+            )
     );
 }
 

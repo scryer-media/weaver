@@ -10,8 +10,8 @@ use super::harness::{
 };
 use super::recovery_fixtures::plain_par2::covered;
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn claims_all(claims: &std::collections::BTreeMap<String, Claim>, expected: Claim) -> bool {
     !claims.is_empty() && claims.values().all(|claim| *claim == expected)

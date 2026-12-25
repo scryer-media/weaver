@@ -1262,7 +1262,7 @@ impl Pipeline {
             self.transition_postprocessing_status(
                 job_id,
                 crate::jobs::model::JobStatus::Paused,
-                Some("paused"),
+                crate::pipeline::RuntimeRow::Written,
             );
         }
         if let Some(state) = self.jobs.get_mut(&job_id) {
@@ -1543,7 +1543,7 @@ impl Pending {
                                 tracing::info!(
                                     job_id = job_id.0,
                                     stamp,
-                                    abandoned_files = verdict.abandoned_files.len(),
+                                    abandoned_files = verdict.abandoned_files().count(),
                                     "server feed verdict committed with checkpoint refusals"
                                 );
                             }

@@ -9,6 +9,7 @@ use weaver_server_composition::post_processing::effects::PostProcessingEffectsQu
 use weaver_server_composition::{JobStatus, SchedulerError};
 use weaver_server_pipeline::history::queries::HistoryQueries;
 use weaver_server_pipeline::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
+use weaver_server_pipeline::jobs::feed_verdict::FeedStop;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 use weaver_server_pipeline::pipeline::tests::{
     activate_job, retire_pipeline_database, sample_nzb_zstd, settle_failed_releases,
@@ -164,7 +165,7 @@ async fn shutdown_settles_recorded_cancel_and_refuses_new_admission() {
     assert!(handle.is_closed());
     assert_eq!(
         db.get_job_history(id.0).unwrap().unwrap().status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
 }
 
@@ -197,7 +198,7 @@ async fn history_delete_waits_for_retirement_but_never_needs_a_pipeline_turn() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     // There is no actor task: history deletion owns its persistence and cleanup.
     handle.delete_history(id, false).await.unwrap();
@@ -337,7 +338,15 @@ async fn redownload_clears_the_committed_feed_verdict(cancel: bool) {
     activate_job(&mut pipeline, id).await;
     flush_checkpoint(&mut pipeline, id);
     database(&pipeline).flush_write_queue().await.unwrap();
-    let verdict = save_feed_refusal(&mut pipeline, id, "fixture feed refusal".into(), 0);
+    let verdict = save_feed_refusal(
+        &mut pipeline,
+        id,
+        FeedStop::FirstArticles {
+            missing: 10,
+            total: 10,
+        },
+        0,
+    );
     assert_eq!(recorded_verdict(&pipeline, id), Some(verdict));
 
     if cancel {
@@ -708,7 +717,7 @@ async fn final_delete_archives_before_the_event_and_erases_history_after_cleanup
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(path.exists());
     drop(script);

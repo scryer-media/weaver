@@ -14,11 +14,11 @@ use super::harness::{
 };
 use super::recovery_fixtures::seek::{FOLDER, assert_members, members, named, posts, store_set};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::obfuscate_volumes;
 use std::collections::BTreeSet;
 use std::io::Write;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::seek::{
     Stop, restart_after_announcement, restart_recovery_seek,
 };

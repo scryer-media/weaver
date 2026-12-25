@@ -32,6 +32,7 @@ pub use weaver_server_jobs::jobs::share_send;
 pub use weaver_server_jobs::jobs::share_send_persistence::JobsShareSendPersistenceQueries;
 pub use weaver_server_jobs::jobs::support_facts;
 use weaver_server_jobs::jobs::support_facts_persistence;
+pub use weaver_server_jobs::jobs::wait_reason;
 pub mod working_dir;
 
 pub use weaver_server_base::jobs::ids;

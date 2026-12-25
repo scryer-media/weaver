@@ -387,7 +387,7 @@ async fn terminal_capture_honors_cancellation_accepted_before_retirement() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(handle.get_job(id).is_err());
     assert!(!has_installed(&pipeline, id));
@@ -473,7 +473,7 @@ async fn pause_refused_after_downloads_drain_clears_the_intent_and_releases_the_
                 .unwrap()
                 .unwrap()
                 .status,
-            "complete"
+            weaver_server_pipeline::jobs::model::HistoryStatus::Complete
         );
     }
 }

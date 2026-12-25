@@ -4,6 +4,7 @@
 // The server writes the servers service makes, on the plain database, so the
 // settings below the scheduler can make them too.
 use crate::servers::ServerConfig;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_tx};
 use weaver_server_db::persistence::{ServerStoreFault, StateError};
@@ -45,7 +46,7 @@ impl ServersServiceQueries for SqlDatabase {
     fn set_server_active(&self, server_id: u32, active: bool) -> Result<(), StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_server_active", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetServerActive, |tx| {
                 Box::pin(async move {
                     crate::proxies::lock_network(tx).await?;
                     let changed = tx
@@ -94,7 +95,7 @@ impl ServersServiceInternalQueries for SqlDatabase {
         let desired_ids = seen;
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "replace_servers", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReplaceServers, |tx| {
                 let rows = rows.clone();
                 let desired_ids = desired_ids.clone();
                 Box::pin(async move {

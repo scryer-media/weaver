@@ -6,6 +6,7 @@
 // idle one costs no view and no statement.
 
 use crate::history::queries::HistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
@@ -2339,16 +2340,16 @@ async fn removed_as_one_at_a_time(added: u64) {
     assert_eq!(left, removal_left(&alone, &alone_state, &ids).await);
     // Every one of them is in history, half complete and half cancelled,
     // and none is a torrent any more.
-    let statuses: Vec<String> = ids
+    let statuses: Vec<HistoryStatus> = ids
         .iter()
         .map(|job_id| many.db.get_job_history(job_id.0).unwrap().unwrap().status)
         .collect();
-    let expected: Vec<&str> = (1..=added)
+    let expected: Vec<HistoryStatus> = (1..=added)
         .map(|n| {
             if n.is_multiple_of(2) {
-                "complete"
+                HistoryStatus::Complete
             } else {
-                "cancelled"
+                HistoryStatus::Cancelled
             }
         })
         .collect();
@@ -2404,7 +2405,7 @@ async fn a_batch_history_row_the_disk_has_no_room_for_waits_and_is_written() {
     for job_id in &ids[1..] {
         assert_eq!(
             rig.db.get_job_history(job_id.0).unwrap().unwrap().status,
-            "cancelled"
+            HistoryStatus::Cancelled
         );
         assert!(rig.db.get_torrent(*job_id).unwrap().is_none());
     }
@@ -2416,8 +2417,11 @@ async fn a_batch_history_row_the_disk_has_no_room_for_waits_and_is_written() {
         .find(|job| job.job_id == first)
         .expect("the retiring torrent stays in the queue");
     assert_eq!(
-        row.download_wait_reason.as_deref(),
-        Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON)
+        row.download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some(crate::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 
     rig.db.retry_kept_archives(0);
@@ -2430,7 +2434,7 @@ async fn a_batch_history_row_the_disk_has_no_room_for_waits_and_is_written() {
     );
     retired.wait_for(|retired| *retired >= 3).await.unwrap();
     let history = rig.db.get_job_history(first.0).unwrap().unwrap();
-    assert_eq!(history.status, "cancelled");
+    assert_eq!(history.status, HistoryStatus::Cancelled);
     assert!(rig.db.get_torrent(first).unwrap().is_none());
     assert!(rig.db.kept_archive_jobs().is_empty());
     let listed = state.list_jobs();
@@ -2549,7 +2553,7 @@ async fn a_batch_history_transaction_refused_for_room_goes_on_row_by_row() {
     for job_id in &ids {
         assert_eq!(
             many.db.get_job_history(job_id.0).unwrap().unwrap().status,
-            "cancelled"
+            HistoryStatus::Cancelled
         );
     }
     assert!(many.db.list_torrents().unwrap().is_empty());

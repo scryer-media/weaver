@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
+use weaver_server_db::persistence::WriteLabel;
 pub const QUEUED: u64 = 1_000;
 
 pub async fn enqueue(pipeline: &mut Pipeline, id: u64) {
@@ -399,7 +400,7 @@ pub fn gate_parked_category_edit(pipeline: &Pipeline, id: JobId) -> std::sync::m
     let (open, gate) = std::sync::mpsc::channel::<()>();
     pipeline
         .db
-        .try_queue_job_write(id, "test_gated_edit", move |db| {
+        .try_queue_job_write(id, WriteLabel::Test, move |db| {
             gate.recv().unwrap();
             db.update_active_job(
                 id,

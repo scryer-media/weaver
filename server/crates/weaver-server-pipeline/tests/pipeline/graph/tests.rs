@@ -9,6 +9,7 @@ use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::{ByteRange, Kind, MemberId, Provenance};
@@ -602,7 +603,7 @@ async fn a_hex_named_member_bound_by_its_prefix_is_renamed_and_its_file_moves() 
     let (entered, waiting) = tokio::sync::oneshot::channel();
     pipeline
         .db
-        .try_queue_write("hold_member_rename_checkpoint", move |_| {
+        .try_queue_write(WriteLabel::Test, move |_| {
             let _ = entered.send(());
             let _ = held.recv();
             Ok(())
@@ -1081,7 +1082,7 @@ async fn a_closed_checkpoint_writer_pauses_with_an_actionable_error() {
     let (sent, received) = tokio::sync::oneshot::channel();
     pipeline
         .db
-        .try_queue_write("capture_detached_writer", move |db| {
+        .try_queue_write(WriteLabel::Test, move |db| {
             assert!(sent.send(db.clone()).is_ok());
             Ok(())
         })
@@ -1252,7 +1253,11 @@ async fn repeated_failure_keeps_worker_ownership_and_releases_once() {
     echo_engines(&mut pipeline, job_id, 1);
     decode(&mut pipeline, job_id, &posts, 0, 0, true).await;
     assert!(pipeline.graph_jobs[&job_id].awaits_mail());
-    pipeline.transition_postprocessing_status(job_id, JobStatus::Extracting, None);
+    pipeline.transition_postprocessing_status(
+        job_id,
+        JobStatus::Extracting,
+        crate::pipeline::RuntimeRow::Kept,
+    );
     assert_eq!(
         pipeline
             .metrics
@@ -1368,7 +1373,7 @@ async fn shutdown_hears_cancelled_graph_workers_before_finishing_cancellation() 
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        crate::jobs::model::HistoryStatus::Cancelled
     );
     let mut cancelled = 0;
     while let Ok(event) = events.try_recv() {
@@ -1468,7 +1473,7 @@ async fn cancel_held_failure(ack_before_archive: bool) {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        crate::jobs::model::HistoryStatus::Cancelled
     );
     handle.redownload_job(job_id).await.unwrap();
     pipeline.apply_queue_intents().await;

@@ -5084,4 +5084,69 @@ export const nextEl: LocaleDictionary = {
     "Οι απαντήσεις του διακομιστή δεν περνούν τον έλεγχο υπογραφής",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Ο διακομιστής παραβίασε το πρωτόκολλο SMB",
+  "next.shares.failure.SHARE_GONE":
+    "Η κατηγορία δεν στέλνει πλέον σε αυτόν τον κοινόχρηστο φάκελο",
+  "next.shares.failure.NAME_INVALID":
+    "Ο κοινόχρηστος φάκελος δεν δέχεται το όνομα",
+  "next.shares.failure.VERIFY_FAILED":
+    "Το αρχείο στον κοινόχρηστο φάκελο διαφέρει από της εργασίας",
+  "next.shares.failure.LOCAL_READ":
+    "Δεν ήταν δυνατή η ανάγνωση αρχείου στον υπολογιστή του Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Ο διακομιστής έδωσε απρόσμενη απάντηση",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Λείπει αρχείο ή φάκελος από τον κοινόχρηστο φάκελο",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Άλλο αρχείο στον κοινόχρηστο φάκελο έχει το όνομα",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Στον κοινόχρηστο φάκελο υπάρχει αρχείο στη θέση φακέλου",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Στον κοινόχρηστο φάκελο υπάρχει φάκελος στη θέση αρχείου",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Ένας φάκελος στον κοινόχρηστο φάκελο δεν είναι κενός",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει σκληρούς συνδέσμους",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει αντιγραφή αρχείων",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Οι διαδρομές βρίσκονται σε διαφορετικούς τόμους",
+  "next.shares.failure.TOO_LARGE":
+    "Το αρχείο είναι πολύ μεγάλο για τον διακομιστή",
+  "next.shares.failure.RESUME_REFUSED":
+    "Η μεταφόρτωση δεν μπορεί να συνεχιστεί",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Η αποθηκευμένη θέση της μεταφόρτωσης δεν διαβάζεται",
+  "next.shares.failure.IS_A_LINK":
+    "Στον κοινόχρηστο φάκελο υπάρχει σύνδεσμος στη θέση αρχείου",
+  "next.shares.failure.SHORT_WRITE":
+    "Ο διακομιστής έγραψε λιγότερα από όσα έλαβε",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει την άμεση εγγραφή αρχείων στον δίσκο",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Ο κοινόχρηστος φάκελος δεν υποστηρίζει αραιά αρχεία",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Ο διακομιστής δεν υποστηρίζει δέσμευση χώρου",
+  "next.refusal.NAME_TAKEN": "Το όνομα χρησιμοποιείται ήδη.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Εισαγάγετε όνομα.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Εισαγάγετε διακομιστή.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Εισαγάγετε μόνο το όνομα ή τη διεύθυνση του διακομιστή.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Η θύρα πρέπει να είναι από 1 έως 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Εισαγάγετε κοινόχρηστο φάκελο.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Το όνομα του κοινόχρηστου φακέλου δεν μπορεί να έχει κάθετο.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Εισαγάγετε όνομα χρήστη.",
+  "next.refusal.SMB_SHARE_NOT_FOUND":
+    "Ο κοινόχρηστος φάκελος δεν υπάρχει πλέον.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Η κατηγορία {{category}} στέλνει τις εργασίες της σε αυτόν τον κοινόχρηστο φάκελο.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Δεν ήταν δυνατή η αποθήκευση του κωδικού πρόσβασης.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Δεν ήταν δυνατή η ανάγνωση του αποθηκευμένου κωδικού πρόσβασης.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Ο φάκελος στον κοινόχρηστο φάκελο δεν είναι έγκυρος.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Επιλέξτε αποθηκευμένο κοινόχρηστο φάκελο ή διακομιστή, όχι και τα δύο.",
 };

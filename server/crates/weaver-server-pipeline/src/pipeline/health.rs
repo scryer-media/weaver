@@ -145,7 +145,7 @@ impl Pipeline {
                 JobStatus::Failed {
                     error: error.clone(),
                 },
-                None,
+                crate::pipeline::RuntimeRow::Kept,
             );
             if let Some(state) = self.jobs.get_mut(&job_id)
                 && let Some(active) = state.articles.active_mut()

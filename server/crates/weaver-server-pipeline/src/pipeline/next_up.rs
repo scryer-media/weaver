@@ -16,6 +16,7 @@
 
 use super::*;
 use crate::jobs::model::{JobArticles, MessageIds, SegmentSpec};
+use weaver_server_db::persistence::WriteLabel;
 
 // How many jobs past the slots have their lists read ahead.
 pub(crate) const NEXT_UP_DEPTH: usize = 3;
@@ -264,12 +265,12 @@ impl Pipeline {
             let read = self.next_up.next_read;
             self.next_up.entries.insert(job_id, Entry::Reading(read));
             let (written_tx, written_rx) = tokio::sync::oneshot::channel();
-            if let Err(error) = self
-                .db
-                .try_queue_job_write(job_id, "next_up_read", move |_| {
-                    let _ = written_tx.send(());
-                    Ok(())
-                })
+            if let Err(error) =
+                self.db
+                    .try_queue_job_write(job_id, WriteLabel::NextUpRead, move |_| {
+                        let _ = written_tx.send(());
+                        Ok(())
+                    })
             {
                 warn!(job_id = job_id.0, error = %error, "could not queue the job's read ahead behind its writes");
             }

@@ -189,12 +189,7 @@ pub async fn refused_probe_for_first_article(
 
 pub fn login_refused_reason(pipeline: &Pipeline, server: usize) -> String {
     let identity = &pipeline.nntp.pool().server_identities()[server];
-    format!(
-        "{}:{}:{}",
-        crate::jobs::handle::LOGIN_REFUSED_WAIT_REASON,
-        identity.host,
-        identity.port
-    )
+    format!("login_refused:{}:{}", identity.host, identity.port)
 }
 
 fn anonymous_server_refusing_at_body() -> super::harness::Listener {
@@ -565,8 +560,10 @@ pub fn failure_stage(
     pipeline.pipeline_failure_stages.get(&id).copied()
 }
 
-pub fn dispatch_wait(pipeline: &Pipeline, id: JobId) -> Option<std::borrow::Cow<'static, str>> {
-    pipeline.dispatch_wait_reason(id, pipeline.login_refusal_view())
+pub fn dispatch_wait(pipeline: &Pipeline, id: JobId) -> Option<String> {
+    pipeline
+        .dispatch_wait_reason(id, pipeline.login_refusal_view())
+        .map(|reason| reason.to_string())
 }
 
 pub fn retire_unservable(pipeline: &mut Pipeline, id: JobId) -> usize {
@@ -665,7 +662,7 @@ impl HeldAuthWork {
         pipeline.download_wait_by_job.insert(
             id,
             crate::pipeline::DownloadWaitStatus {
-                reason: crate::pipeline::AUTH_WAIT_REASON,
+                reason: crate::jobs::wait_reason::WaitCode::LoginBlocked,
                 retry_at_epoch_ms: None,
                 pending_count: 1,
                 exclude_servers: excluded,

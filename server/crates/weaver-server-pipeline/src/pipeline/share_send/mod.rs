@@ -17,12 +17,15 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use weaver_server_db::persistence::WriteLabel;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{info, warn};
 use weaver_server_composition::jobs::JobsShareSendPersistenceQueries as _;
-use weaver_server_composition::jobs::share_send::{OutputShare, SendWait, ShareSendRow};
+use weaver_server_composition::jobs::share_send::{
+    OutputShare, SendWait, ShareSendFailure, ShareSendRow,
+};
 
 use super::*;
 use crate::history::delete_files::DeliveredCopy;
@@ -172,7 +175,7 @@ impl SendLedger {
     // last one saved.
     fn save(&self, db: &crate::Database, job_id: JobId, row: ShareSendRow) {
         self.notes().row = Some(row.clone());
-        if let Err(error) = db.try_queue_job_write(job_id, "save_share_send", move |db| {
+        if let Err(error) = db.try_queue_job_write(job_id, WriteLabel::SaveShareSend, move |db| {
             db.save_share_send(job_id, &row)
         }) {
             warn!(job_id = job_id.0, %error, "could not queue the record of a send to a share");
@@ -188,7 +191,7 @@ impl SendLedger {
         row: ShareSendRow,
     ) -> Option<oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>> {
         self.notes().row = Some(row.clone());
-        db.try_queue_job_write_committed(job_id, "save_share_send", move |db| {
+        db.try_queue_job_write_committed(job_id, WriteLabel::SaveShareSend, move |db| {
             db.save_share_send(job_id, &row)
         })
         .inspect_err(|error| {
@@ -214,6 +217,8 @@ struct JobSend {
     retry_at: Option<Instant>,
     // Attempts in a row that ended waiting with nothing sent.
     fruitless: u32,
+    // Why the send failed, once it has.
+    failure: Option<ShareSendFailure>,
     // The job is being removed: no attempt starts and no end is acted on.
     removing: bool,
 }
@@ -265,6 +270,10 @@ impl ShareSends {
 
     pub(crate) fn output_of(&self, job_id: JobId) -> Option<OutputShare> {
         self.jobs.get(&job_id)?.ledger.output()
+    }
+
+    pub(crate) fn failure_of(&self, job_id: JobId) -> Option<ShareSendFailure> {
+        self.jobs.get(&job_id)?.failure.clone()
     }
 
     pub(crate) fn underway(&self, job_id: JobId) -> bool {
@@ -397,7 +406,7 @@ impl Pipeline {
         self.transition_postprocessing_status(
             job_id,
             JobStatus::Sending,
-            Some(Self::persist_active_status_for(&JobStatus::Sending)),
+            crate::pipeline::RuntimeRow::Written,
         );
         self.queue_share_send(job_id, share_id);
         self.report_job(job_id);
@@ -608,6 +617,7 @@ impl Pipeline {
 
     fn fail_share_send(&mut self, job_id: JobId, failure: &SendFailure) {
         self.share_sends.unqueue(job_id);
+        self.share_sends.jobs.entry(job_id).or_default().failure = Some(failure.into());
         self.pipeline_failure_stages.insert(
             job_id,
             crate::post_processing::model::PipelineFailureStage::Move,

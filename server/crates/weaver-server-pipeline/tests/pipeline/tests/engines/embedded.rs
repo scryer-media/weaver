@@ -13,10 +13,10 @@ use super::archive_scenario_fixtures::embedded::{
 };
 use super::harness::{ARTICLE, Claim, Outcome, Post, Scenario, par2_set, par3_set, payload, run};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::protected_rar4_store_set;
 use crate::pipeline::tests::direct_store::{protected_store_set, single_member_store_set};
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const SECRET: &str = "quill-ember-secret";
 

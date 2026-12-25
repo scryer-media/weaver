@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::persistence::WriteLabel;
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
@@ -670,7 +671,7 @@ async fn session_setup_failures_keep_the_cause_that_failed() {
                 use crate::persistence::sql_runtime::SqlRuntime;
                 let store = db.datastore();
                 db.run_sql_blocking(async move {
-                    SqlRuntime::run_in_transaction(&store, "missing_settings_fixture", |tx| {
+                    SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
                         Box::pin(async move {
                             tx.execute("DROP TABLE settings", &[]).await?;
                             Ok(())
@@ -720,8 +721,8 @@ async fn a_route_that_could_not_listen_shows_why() {
     assert_eq!(
         view.held
             .as_ref()
-            .and_then(|failure| failure.detail.as_deref()),
-        error.detail.as_deref()
+            .and_then(|failure| failure.detail.as_ref()),
+        error.detail.as_ref()
     );
     assert_eq!(error.reason, TorrentRouteReason::ListenPortBindFailed);
     assert!(error.message().contains("listen"), "{error:?}");
@@ -762,7 +763,8 @@ async fn a_session_that_cannot_open_is_logged_once_for_each_cause() {
     }
     let first = first.unwrap();
     assert_eq!(first.reason, TorrentRouteReason::SessionBuildFailed);
-    let detail = first.detail.clone().expect("the build failure has a cause");
+    let detail = first.message();
+    first.detail.expect("the build failure has a cause");
     let heard = lines.of("a route's session could not be opened");
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert!(heard[0].contains(&detail), "{heard:?}");
@@ -945,7 +947,7 @@ async fn a_route_whose_tunnel_has_no_handshake_names_its_hop() {
         TorrentRouteReason::LegOpenFailed,
         "{failure:?}"
     );
-    let detail = failure.detail.clone().unwrap();
+    let detail = failure.message();
     assert!(
         detail.starts_with("proxy 1: No handshake within 1 seconds."),
         "{detail}"
@@ -2662,9 +2664,7 @@ async fn a_route_that_goes_down_holds_closed_until_it_is_back() {
     before.cancellation_token().cancelled().await;
     let view = sessions.view(&plan.key).await.unwrap();
     assert_eq!(
-        view.held
-            .as_ref()
-            .and_then(|failure| failure.detail.as_deref()),
+        view.held.as_ref().map(RouteFailure::message).as_deref(),
         Some("link down")
     );
     assert_eq!(view.port, None);

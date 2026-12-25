@@ -54,10 +54,11 @@ mod tests {
     fn history_row(id: u64) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id: id,
             job_hash: None,
             name: "lantern".to_string(),
-            status: "complete".to_string(),
+            status: crate::jobs::model::HistoryStatus::Complete,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,
@@ -80,17 +81,21 @@ mod tests {
     fn put_history_summary(db: &Database, job_id: u64, json: String) {
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "test_history_summary", |tx| {
-                let json = json.clone();
-                Box::pin(async move {
-                    tx.execute(
-                        "UPDATE job_history SET download_summary = {} WHERE job_id = {}",
-                        &[SqlArg::Text(json), SqlArg::I64(job_id as i64)],
-                    )
-                    .await?;
-                    Ok(())
-                })
-            })
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                weaver_server_db::persistence::WriteLabel::Test,
+                |tx| {
+                    let json = json.clone();
+                    Box::pin(async move {
+                        tx.execute(
+                            "UPDATE job_history SET download_summary = {} WHERE job_id = {}",
+                            &[SqlArg::Text(json), SqlArg::I64(job_id as i64)],
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
         .unwrap();

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::database::NetDatabase;
 use std::collections::HashMap;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::{StateError, VpnStoreFault};
 use weaver_server_db::persistence::{
     encryption::{decrypt_value, seal_value},
@@ -326,7 +327,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         let (provider, label) = (provider.to_owned(), label.to_owned());
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "insert_vpn_account", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::InsertVpnAccount, |tx| {
                 let (provider, label, session, tunnel) =
                     (provider.clone(), label.clone(), session.clone(), tunnel.clone());
                 Box::pin(async move {
@@ -418,7 +419,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
     fn delete_vpn_account(&self, id: u32) -> Result<(), StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_vpn_account", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteVpnAccount, |tx| {
                 Box::pin(async move {
                     let id = [SqlArg::I64(i64::from(id))];
                     let deleted = tx
@@ -475,7 +476,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         }
         let servers = Arc::new(servers.to_vec());
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "replace_vpn_servers", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::ReplaceVpnServers, |tx| {
                 let servers = servers.clone();
                 let digest = digest.clone();
                 Box::pin(async move {

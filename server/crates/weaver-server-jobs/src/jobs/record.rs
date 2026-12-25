@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::model::{ActiveStatus, DownloadState, PostState, RunState};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -17,13 +18,13 @@ pub struct ActiveJob {
     pub created_at: u64,
     pub category: Option<String>,
     pub metadata: Vec<(String, String)>,
-    pub status: &'static str,
-    pub download_state: &'static str,
-    pub post_state: &'static str,
-    pub run_state: &'static str,
-    pub paused_resume_status: Option<&'static str>,
-    pub paused_resume_download_state: Option<&'static str>,
-    pub paused_resume_post_state: Option<&'static str>,
+    pub status: ActiveStatus,
+    pub download_state: DownloadState,
+    pub post_state: PostState,
+    pub run_state: RunState,
+    pub paused_resume_status: Option<ActiveStatus>,
+    pub paused_resume_download_state: Option<DownloadState>,
+    pub paused_resume_post_state: Option<PostState>,
     // Effective unpack password for restore. Database writes encrypt this
     // value; `None` keeps the NZB password and an empty string explicitly clears it.
     pub password_override: Option<String>,

@@ -37,7 +37,7 @@ pub enum SpeedTestFailure {
     LeaseRefused {
         server: u32,
         name: String,
-        reason: String,
+        reason: weaver_server_base::operations::speed_test::LeaseRefusal,
     },
     ServerLeftPool,
     // Stopped from outside the run, as when Weaver shuts down.
@@ -80,7 +80,9 @@ impl SpeedTestFailure {
                 server,
                 name,
                 reason,
-            } => serde_json::json!({ "serverId": server, "name": name, "reason": reason }),
+            } => {
+                serde_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
+            }
             _ => return serde_json::Map::new(),
         };
         match value {

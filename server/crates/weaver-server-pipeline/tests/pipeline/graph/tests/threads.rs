@@ -694,7 +694,7 @@ async fn a_job_cancelled_with_bytes_queued_ends_once_its_volume_let_go() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        crate::jobs::model::HistoryStatus::Cancelled
     );
     retire_pipeline_database(pipeline).await;
 }

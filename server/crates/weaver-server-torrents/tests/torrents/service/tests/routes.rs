@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::persistence::WriteLabel;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
@@ -34,7 +35,8 @@ async fn a_route_that_goes_down_holds_its_torrents_and_a_category_move_changes_s
         held[0]
             .held
             .as_ref()
-            .and_then(|failure| failure.detail.as_deref()),
+            .map(|failure| failure.message())
+            .as_deref(),
         Some("tunnel gone")
     );
 
@@ -91,7 +93,7 @@ async fn store_route_unchecked(
     let store = db.datastore();
     let row = (consumer.key(), serde_json::to_string(policy).unwrap());
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "route_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             let (key, policy) = row.clone();
             Box::pin(async move {
                 tx.execute(

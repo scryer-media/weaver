@@ -686,25 +686,28 @@ fn refusal(error: AddError) -> AddRefusal {
 }
 
 pub fn scheduler_error(error: ActionError) -> SchedulerError {
+    use crate::jobs::error::{ConflictCause, InputFault, InternalFault};
     use crate::torrents::rename::RenameCode;
+    let refused =
+        |error: ActionError| SchedulerError::InvalidInput(InputFault::Torrent(error.into()));
+    let conflict =
+        |error: ActionError| SchedulerError::Conflict(ConflictCause::Torrent(error.into()));
     match error {
         ActionError::NotFound(job_id) => SchedulerError::JobNotFound(job_id),
-        ActionError::UnmetGoal(_) => SchedulerError::Conflict(error.to_string()),
-        ActionError::Conflict(cause) => SchedulerError::Conflict(cause.to_string()),
-        ActionError::Invalid(cause) => SchedulerError::InvalidInput(cause.to_string()),
-        ActionError::Forbidden(cause) => SchedulerError::InvalidInput(cause.to_string()),
-        ActionError::Moving => SchedulerError::InvalidInput(error.to_string()),
-        ActionError::State(fault) => SchedulerError::Internal(fault.to_string()),
-        ActionError::Stopping => SchedulerError::Internal(error.to_string()),
-        ActionError::Rename(refusal) => match refusal.code {
+        ActionError::UnmetGoal(_) | ActionError::Conflict(_) => conflict(error),
+        ActionError::Invalid(_) | ActionError::Forbidden(_) | ActionError::Moving => refused(error),
+        ActionError::State(_) | ActionError::Stopping => {
+            SchedulerError::Internal(InternalFault::Torrent(error.into()))
+        }
+        ActionError::Rename(ref refusal) => match refusal.code {
             RenameCode::NameTaken | RenameCode::SharedFile | RenameCode::RenameFailed => {
-                SchedulerError::Conflict(refusal.to_string())
+                conflict(error)
             }
             RenameCode::InvalidName
             | RenameCode::NoSuchPath
             | RenameCode::PaddingFile
             | RenameCode::LinkedPath
-            | RenameCode::NoRootFolder => SchedulerError::InvalidInput(refusal.to_string()),
+            | RenameCode::NoRootFolder => refused(error),
         },
     }
 }

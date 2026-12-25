@@ -85,21 +85,25 @@ pub fn queue_context(pipeline: &Pipeline, id: JobId, event: QueueEvent) -> Optio
     pipeline.queue_script_context(id, event)
 }
 
-pub fn claim_started_run(db: &Database, run_id: &str, tag: &'static str) {
+pub fn claim_started_run(db: &Database, run_id: &str) {
     let datastore = db.datastore();
     let claimed_run = run_id.to_owned();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, tag, |tx| {
-            let claimed_run = claimed_run.clone();
-            Box::pin(async move {
-                tx.execute(
-                    "UPDATE script_event_queue SET state = 'started' WHERE run_id = {}",
-                    &[SqlArg::Text(claimed_run)],
-                )
-                .await?;
-                Ok(())
-            })
-        })
+        SqlRuntime::run_in_transaction(
+            &datastore,
+            weaver_server_db::persistence::WriteLabel::Test,
+            |tx| {
+                let claimed_run = claimed_run.clone();
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE script_event_queue SET state = 'started' WHERE run_id = {}",
+                        &[SqlArg::Text(claimed_run)],
+                    )
+                    .await?;
+                    Ok(())
+                })
+            },
+        )
         .await
     })
     .unwrap();

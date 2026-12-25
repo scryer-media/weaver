@@ -56,8 +56,8 @@ use crate::torrents::rate::SessionRates;
 #[cfg(test)]
 use weaver_server_pipeline::torrents::sessions::connections_within;
 pub use weaver_server_pipeline::torrents::sessions::{
-    LISTEN_PORTS, RouteFailure, RouteKey, TorrentRouteReason, leg_key, leg_kind, leg_unavailable,
-    member_key, names_on, random_port, session_limits,
+    LISTEN_PORTS, RouteDetail, RouteFailure, RouteKey, SharedFault, TorrentRouteReason, leg_key,
+    leg_kind, leg_unavailable, member_key, names_on, random_port, session_limits,
 };
 use weaver_server_pipeline::torrents::sessions::{leg_egress, refused_key};
 
@@ -479,9 +479,10 @@ impl NetworkRoutes {
                                 .first()
                                 .and_then(|member| member.down.clone())
                                 .unwrap_or_else(|| {
-                                    RouteFailure::leg_down(format!(
-                                        "pool {pool} has no member that is enabled"
-                                    ))
+                                    RouteFailure::with_detail(
+                                        TorrentRouteReason::LegDown,
+                                        RouteDetail::PoolEmpty(pool),
+                                    )
                                 })
                         })
                     }
@@ -1022,7 +1023,7 @@ enum Slot {
 // when its pool member went from under it.
 fn abandoned(detail: Option<String>) -> RouteFailure {
     detail.map_or(REVOKED, |detail| {
-        RouteFailure::with_detail(TorrentRouteReason::LegRevoked, detail)
+        RouteFailure::with_detail(TorrentRouteReason::LegRevoked, RouteDetail::Down(detail))
     })
 }
 
@@ -1078,7 +1079,7 @@ impl Slot {
             Self::Open { leg: Some(leg), .. } => match leg.member_down() {
                 Some(reason) if leg.stage.is_revoked() => Some(RouteFailure::with_detail(
                     TorrentRouteReason::LegRevoked,
-                    reason,
+                    RouteDetail::Down(reason),
                 )),
                 Some(reason) => Some(RouteFailure::leg_down(reason)),
                 None => leg.stage.is_revoked().then_some(REVOKED),
@@ -1820,13 +1821,19 @@ impl Sessions {
         let torrent = self.config();
         let dir = self.env.root_of(&torrent).join(plan.key.as_str());
         tokio::fs::create_dir_all(&dir).await.map_err(|error| {
-            RouteFailure::with_detail(TorrentRouteReason::StateDirectoryFailed, error.to_string())
+            RouteFailure::with_detail(
+                TorrentRouteReason::StateDirectoryFailed,
+                RouteDetail::StateDirectory(Arc::new(error)),
+            )
         })?;
         // A session closing because its route's path changed lets its leg
         // go before this one's leg dials.
         self.closing.moved_released(plan).await;
         let leg = self.routes.open(plan, peers).await.map_err(|fault| {
-            RouteFailure::with_detail(TorrentRouteReason::LegOpenFailed, fault.to_string())
+            RouteFailure::with_detail(
+                TorrentRouteReason::LegOpenFailed,
+                RouteDetail::Leg(Arc::new(fault)),
+            )
         })?;
         // Only a session that binds ports of the host takes a port slot. One
         // whose sockets are all a tunnel's binds its ports there, on the
@@ -1836,7 +1843,7 @@ impl Sessions {
             self.port_slot(&plan.key).await.map_err(|fault| {
                 RouteFailure::with_detail(
                     TorrentRouteReason::SessionStateUnreadable,
-                    fault.to_string(),
+                    RouteDetail::StoredPorts(Arc::new(fault)),
                 )
             })?
         } else {
@@ -1850,7 +1857,10 @@ impl Sessions {
             return Err(TorrentRouteReason::UtpUnavailable.into());
         }
         let ip_filter = self.ip_filter(&torrent).await.map_err(|fault| {
-            RouteFailure::with_detail(TorrentRouteReason::BlocklistFailed, fault.to_string())
+            RouteFailure::with_detail(
+                TorrentRouteReason::BlocklistFailed,
+                RouteDetail::Blocklist(Arc::new(fault)),
+            )
         })?;
         let ssl_port = if torrent.ssl_enabled {
             let base = self
@@ -1859,7 +1869,7 @@ impl Sessions {
                 .map_err(|fault| {
                     RouteFailure::with_detail(
                         TorrentRouteReason::SessionStateUnreadable,
-                        fault.to_string(),
+                        RouteDetail::StoredPorts(Arc::new(fault)),
                     )
                 })?;
             let port = base
@@ -1949,7 +1959,7 @@ impl Sessions {
                 }
                 Err(RouteFailure::with_detail(
                     TorrentRouteReason::LegOpenFailed,
-                    format!("proxy {}: {}", hop.proxy, hop.fault),
+                    RouteDetail::Hop(hop),
                 ))
             }
             Err(error) => {
@@ -1958,7 +1968,12 @@ impl Sessions {
                 } else {
                     TorrentRouteReason::SessionBuildFailed
                 };
-                Err(RouteFailure::with_detail(reason, format!("{error:#}")))
+                Err(RouteFailure::with_detail(
+                    reason,
+                    RouteDetail::Session(Arc::from(
+                        Box::<dyn std::error::Error + Send + Sync>::from(error),
+                    )),
+                ))
             }
         }
     }
@@ -2421,6 +2436,7 @@ async fn refilter(
             lock(&config).lay_over();
         }
         Err(fault) if lock(&config).given == given => {
+            let fault: SharedFault = Arc::new(fault);
             let mut slots = slots.lock().await;
             let open: Vec<RouteKey> = slots
                 .iter()
@@ -2439,7 +2455,7 @@ async fn refilter(
                     closing.close(&key, session, leg, maps);
                     let reason = RouteFailure::with_detail(
                         TorrentRouteReason::BlocklistFailed,
-                        fault.to_string(),
+                        RouteDetail::Blocklist(Arc::clone(&fault)),
                     );
                     slots.insert(
                         key,
@@ -2504,7 +2520,7 @@ fn withhold(key: &RouteKey, session: &Session, reason: &RouteFailure) {
     tracing::info!(
         route = key.as_str(),
         reason = ?reason.reason,
-        detail = ?reason.detail,
+        detail = ?reason.detail.as_ref().map(ToString::to_string),
         "a route's session sends its trackers no stopped announce"
     );
     session.withhold_stopped();

@@ -510,8 +510,7 @@ pub(crate) fn of_scheduler(error: &SchedulerError) -> ActionResult {
         | SchedulerError::State(_)
         | SchedulerError::Io(_)
         | SchedulerError::ChannelClosed
-        | SchedulerError::Internal(_)
-        | SchedulerError::Other(_) => ActionResult::Failed,
+        | SchedulerError::Internal(_) => ActionResult::Failed,
     }
 }
 

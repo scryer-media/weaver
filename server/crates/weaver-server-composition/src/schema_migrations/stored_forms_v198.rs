@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-pub(crate) use weaver_server_migrations::schema_migrations::stored_forms_v197::*;
+pub(crate) use weaver_server_migrations::schema_migrations::stored_forms_v198::*;
 
 #[cfg(test)]
 mod tests {
@@ -14,8 +14,8 @@ mod tests {
 
     use crate::persistence::connection::Database;
 
-    // A database at 196 holding `rows`, upgraded by opening it.
-    async fn upgraded_from_196(directory: &tempfile::TempDir, rows: &str) -> Database {
+    // A database at 197 holding `rows`, upgraded by opening it.
+    async fn upgraded_from_197(directory: &tempfile::TempDir, rows: &str) -> Database {
         use super::super::{
             embedded_catalog, embedded_payload_bytes, replay_catalog_into_fresh_db,
         };
@@ -58,7 +58,7 @@ mod tests {
     async fn older_values_take_the_one_form_the_readers_accept() {
         let directory = tempfile::tempdir().unwrap();
         let before = chrono::Utc::now().timestamp();
-        let db = upgraded_from_196(&directory, OLDER).await;
+        let db = upgraded_from_197(&directory, OLDER).await;
         tokio::task::spawn_blocking(move || {
             let mut keys: Vec<(i64, CallerScope)> = db
                 .list_api_key_auth_rows()
@@ -106,7 +106,7 @@ mod tests {
         ] {
             let directory = tempfile::tempdir().unwrap();
             let rows = format!("INSERT INTO settings (key, value) VALUES ('{key}', '{stored}')");
-            let db = upgraded_from_196(&directory, &rows).await;
+            let db = upgraded_from_197(&directory, &rows).await;
             let read = tokio::task::spawn_blocking(move || db.get_setting(key).unwrap())
                 .await
                 .unwrap()
@@ -151,7 +151,7 @@ mod tests {
             rule(2, "require", &bound("preferred")),
         );
         let directory = tempfile::tempdir().unwrap();
-        let db = upgraded_from_196(&directory, &rows).await;
+        let db = upgraded_from_197(&directory, &rows).await;
         tokio::task::spawn_blocking(move || {
             assert_eq!(
                 db.get_setting("torrent.encryption").unwrap().as_deref(),
@@ -194,7 +194,7 @@ mod tests {
             ("", SetupCompletion::NotCompleted),
         ] {
             let directory = tempfile::tempdir().unwrap();
-            let db = upgraded_from_196(&directory, rows).await;
+            let db = upgraded_from_197(&directory, rows).await;
             let read = tokio::task::spawn_blocking(move || db.initial_setup_completion().unwrap())
                 .await
                 .unwrap();
@@ -205,7 +205,7 @@ mod tests {
     #[tokio::test]
     async fn a_key_stored_without_a_scope_is_a_control_key() {
         let directory = tempfile::tempdir().unwrap();
-        let db = upgraded_from_196(&directory, "").await;
+        let db = upgraded_from_197(&directory, "").await;
         tokio::task::spawn_blocking(move || {
             let datastore = db.datastore();
             let default = db

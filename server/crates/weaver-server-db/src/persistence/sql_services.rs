@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use crate::persistence::WriteLabel;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -297,7 +298,7 @@ impl SqliteServices {
     )]
     pub async fn vacuum_into(&self, dest_path: &str) -> Result<(), StateError> {
         let dest_path = dest_path.to_string();
-        SqlRuntime::run_serialized_sqlite(&self.datastore(), "vacuum_into", move |pool| {
+        SqlRuntime::run_serialized_sqlite(&self.datastore(), WriteLabel::VacuumInto, move |pool| {
             let dest_path = dest_path.clone();
             async move {
                 sqlx::query("VACUUM INTO ?")

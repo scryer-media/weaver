@@ -7,7 +7,7 @@
 
 use weaver_graph::recovery::RepairOutcome;
 
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::harness::{
     ARTICLE, Outcome, Post, Scenario, assert_fetched_once, kinds, par2_set, par3_set, payload, run,

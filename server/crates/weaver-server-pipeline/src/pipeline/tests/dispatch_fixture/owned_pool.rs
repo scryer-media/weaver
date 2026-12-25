@@ -48,7 +48,9 @@ impl FailureKind {
     }
 
     pub fn infrastructure_wait_reason(self) -> Option<&'static str> {
-        self.0.infrastructure_wait_reason()
+        self.0
+            .infrastructure_wait_reason()
+            .map(|code| code.as_str())
     }
 }
 
@@ -251,7 +253,7 @@ impl DispatchFixture {
         self.0.download_wait_by_job.insert(
             job,
             DownloadWaitStatus {
-                reason: "no eligible NNTP server",
+                reason: crate::jobs::wait_reason::WaitCode::NoEligibleServer,
                 retry_at_epoch_ms: None,
                 pending_count: count,
                 exclude_servers: weaver_nntp::ServerSet::EMPTY,

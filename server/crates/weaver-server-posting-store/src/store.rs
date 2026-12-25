@@ -14,10 +14,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_posting::{MAX_RESUME_BYTES, PostStage};
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, encrypt_value};
+use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, seal_value};
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, max_rows_for_engine, max_rows_for_tx,
 };
@@ -301,7 +302,9 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
             reposts: count(row, "reposts")?,
             elapsed_ms: count(row, "elapsed_ms")?,
         },
-        error_code: row.opt_text("error_code")?,
+        error_code: row
+            .opt_text("error_code")?
+            .map(UploadErrorCode::from_stored),
         error_text: row.opt_text("error_text")?,
         failure: failure_from_row(row)?,
         nzb_path: row.opt_text("nzb_path")?,
@@ -425,7 +428,7 @@ fn seal_urls<T: serde::Serialize>(
                 .to_string(),
         )
     })?;
-    Ok(encrypt_value(key, &json).map_err(StateError::Database)?)
+    Ok(seal_value(key, &json).map_err(StateError::from)?)
 }
 
 // What `seal_urls` stored, opened. A list written before it was sealed
@@ -603,7 +606,7 @@ where
         options: TorrentOptions,
         texts: TorrentTexts,
         settled_at: i64,
-        error: (String, String),
+        error: (UploadErrorCode, String),
     ) -> Result<u64, StoreError> {
         check_torrent_texts(&texts)?;
         let key = self.db.encryption_key();
@@ -620,7 +623,7 @@ where
         &self,
         job: NewUploadJob,
         torrent: Option<(TorrentOptions, TorrentTexts, String, String)>,
-        failed: Option<(i64, (String, String))>,
+        failed: Option<(i64, (UploadErrorCode, String))>,
     ) -> Result<u64, StoreError> {
         if job.plan.len() > MAX_RESUME_BYTES {
             return Err(StoreError::StateTooLarge(job.plan.len()));
@@ -634,7 +637,7 @@ where
                     .encryption_key()
                     .filter(|key| !key.is_ephemeral())
                     .ok_or(StoreError::PasswordNeedsKey)?;
-                Some(encrypt_value(key, &password.text).map_err(StateError::Database)?)
+                Some(seal_value(key, &password.text).map_err(StateError::from)?)
             }
             None => None,
         };
@@ -646,7 +649,7 @@ where
         let torrent = Arc::new(torrent);
         let failed = Arc::new(failed);
         let id = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.create_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadCreateJob, |tx| {
                 let job = Arc::clone(&job);
                 let torrent = Arc::clone(&torrent);
                 let failed = Arc::clone(&failed);
@@ -658,7 +661,7 @@ where
                         Some((at, (code, text))) => (
                             UploadStatus::Failed,
                             Some(*at),
-                            Some(code.clone()),
+                            Some(code.as_str().to_owned()),
                             Some(text.clone()),
                         ),
                         None => (UploadStatus::Queued, None, None, None),
@@ -1067,7 +1070,7 @@ where
             .map(|(code, text)| (code.as_str().to_owned(), text))
             .unzip();
         let moved = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.move_all", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadMoveAll, |tx| {
                 let mut sql = format!(
                     "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}}, \
                      {CLEAR_FAILURE} \
@@ -1110,7 +1113,7 @@ where
             .map(|(code, text)| (code.as_str().to_owned(), text))
             .unzip();
         let moved = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.set_status", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadSetStatus, |tx| {
                 let sql = format!(
                     "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}}, \
                      {CLEAR_FAILURE} \
@@ -1135,7 +1138,7 @@ where
     pub fn set_staging_left(&self, id: u64, bytes: u64) -> Result<(), StateError> {
         let datastore = self.db.datastore();
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.staging_left", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadStagingLeft, |tx| {
                 Box::pin(async move {
                     tx.execute(
                         "UPDATE upload_jobs SET staging_bytes = {} WHERE id = {} AND status = {}",
@@ -1163,7 +1166,7 @@ where
         let datastore = self.db.datastore();
         let staging = staging.to_owned();
         let started = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.start_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadStartJob, |tx| {
                 let staging = staging.clone();
                 Box::pin(async move {
                     let moved = tx
@@ -1209,7 +1212,7 @@ where
     pub fn begin(&self, id: u64, now: i64) -> Result<bool, StateError> {
         let datastore = self.db.datastore();
         let moved = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.begin_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadBeginJob, |tx| {
                 let args = [
                     SqlArg::I64(UploadStatus::Preparing.code()),
                     SqlArg::I64(now),
@@ -1291,7 +1294,7 @@ where
         let datastore = self.db.datastore();
         let checkpoint = Arc::new(checkpoint);
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.save_progress", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadSaveProgress, |tx| {
                 let checkpoint = Arc::clone(&checkpoint);
                 Box::pin(async move {
                     let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
@@ -1378,7 +1381,7 @@ where
             .unzip();
         let failure = failure_args(failure);
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.stop_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadStopJob, |tx| {
                 let [posted, accepted, failed, reposts, elapsed] = counter_args(&counters);
                 let [total_bytes, total_articles] = totals_args(totals);
                 let mut args = vec![
@@ -1449,14 +1452,18 @@ where
         let settle = Arc::new(settle);
         let torrent = Arc::new(torrent);
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.settle_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadSettleJob, |tx| {
                 let settle = Arc::clone(&settle);
                 let torrent = Arc::clone(&torrent);
                 Box::pin(async move {
                     let [posted, accepted, failed, reposts, elapsed] =
                         counter_args(&settle.counters);
                     let [total_bytes, total_articles] = totals_args(settle.totals);
-                    let (code, text) = settle.error.clone().unzip();
+                    let (code, text) = settle
+                        .error
+                        .as_ref()
+                        .map(|(code, text)| (code.as_str().to_owned(), text.clone()))
+                        .unzip();
                     let (nzb_path, nzb_len, nzb_blake3) = match &settle.nzb {
                         Some((path, len, hash)) => {
                             (Some(path.clone()), Some(db_i64(*len)), Some(hash.to_vec()))
@@ -1542,7 +1549,7 @@ where
     pub fn set_torrent_seed(&self, id: u64, seed_job_id: Option<u64>) -> Result<bool, StateError> {
         let datastore = self.db.datastore();
         let moved = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.torrent_links", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadTorrentLinks, |tx| {
                 let args = [
                     SqlArg::OptI64(seed_job_id.map(db_i64)),
                     SqlArg::I64(db_i64(id)),
@@ -1757,7 +1764,7 @@ where
             .collect::<Vec<_>>()
             .join(", ");
         let removed = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.remove_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadRemoveJob, |tx| {
                 let removable = removable.clone();
                 Box::pin(async move {
                     let Some(row) = tx
@@ -1852,7 +1859,7 @@ where
         let datastore = self.db.datastore();
         let deleted = Arc::clone(&ids);
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "upload.prune_settled", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadPruneSettled, |tx| {
                 let ids = Arc::clone(&deleted);
                 Box::pin(async move {
                     for chunk in ids.chunks(max_rows_for_tx(tx, 1)) {
@@ -1974,7 +1981,7 @@ where
         let datastore = self.db.datastore();
         let owned = name.to_owned();
         let saved = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.save_profile", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::PostingSaveProfile, |tx| {
                 let name = owned.clone();
                 let text = text.clone();
                 Box::pin(async move {
@@ -2032,7 +2039,7 @@ where
         let datastore = self.db.datastore();
         let name = name.to_owned();
         let deleted = self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.delete_profile", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::PostingDeleteProfile, |tx| {
                 let name = name.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -2071,7 +2078,7 @@ where
         let text = encode_settings(settings)?;
         let datastore = self.db.datastore();
         self.db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "posting.save_defaults", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::PostingSaveDefaults, |tx| {
                 let text = text.clone();
                 Box::pin(async move {
                     tx.execute(

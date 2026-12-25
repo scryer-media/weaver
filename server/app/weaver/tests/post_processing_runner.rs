@@ -167,11 +167,12 @@ async fn wait_at_gate(gate: PathBuf) {
 fn finished_job(db: &Database, job_id: u64, working_directory: &Path) {
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: "finished".into(),
-        status: "complete".into(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -957,11 +958,12 @@ async fn results_are_persisted_on_the_job_and_a_rerun_replaces_them() {
     enable_execution(&db);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 106,
         job_hash: None,
         name: "rerun".into(),
-        status: "complete".into(),
+        status: weaver_server_core::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

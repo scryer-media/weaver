@@ -600,8 +600,8 @@ test("a file over its limit is refused here and never sent", async () => {
   });
 });
 
-/** The quoted words of one of the daemon's functions. */
-function wordsOf(signature: string): string[] {
+/** The source of one of the daemon's items, from its first words to its end. */
+function itemOf(signature: string): string {
   const source = readFileSync(
     new URL(
       "../../../server/app/weaver/src/http/torrent_import.rs",
@@ -611,8 +611,7 @@ function wordsOf(signature: string): string[] {
   );
   const start = source.indexOf(signature);
   assert.notEqual(start, -1, signature);
-  const body = source.slice(start, source.indexOf("\n}", start));
-  return [...body.matchAll(/=> "([A-Z0-9_]+)"/g)].map((match) => match[1]!);
+  return source.slice(start, source.indexOf("\n}", start));
 }
 
 test("each refusal of a torrent the daemon names has a sentence", () => {
@@ -626,10 +625,10 @@ test("each refusal of a torrent the daemon names has a sentence", () => {
   );
   const off = model.match(/Self::Torrents => "([A-Z_]+)"/)?.[1];
   assert.ok(off, "the code of torrents turned off was not found");
-  assert.deepEqual(
-    [...wordsOf("const fn as_str(self)"), off].sort(),
-    [...IMPORT_REFUSALS].sort(),
-  );
+  const refusals = [
+    ...itemOf("impl RefusalCode {").matchAll(/=> "([A-Z0-9_]+)"/g),
+  ].map((match) => match[1]!);
+  assert.deepEqual([...refusals, off].sort(), [...IMPORT_REFUSALS].sort());
   for (const refusal of IMPORT_REFUSALS) {
     assert.notEqual(importRefusalText(englishTranslate, refusal), refusal);
   }
@@ -637,8 +636,17 @@ test("each refusal of a torrent the daemon names has a sentence", () => {
 
 test("files that cannot be read say what is wrong with them", () => {
   // A file over its limit is refused with a code of its own.
+  // Each reason is spelled as its variant, or as the name given above it.
+  const reasons = [
+    ...itemOf("enum InvalidReason {").matchAll(
+      /^ {4}(?:#\[serde\(rename = "([A-Z0-9_]+)"\)\]\n {4})?([A-Z]\w+),$/gm,
+    ),
+  ].map(
+    ([, given, variant]) =>
+      given ?? variant!.replace(/(?<!^)([A-Z])/g, "_$1").toUpperCase(),
+  );
   assert.deepEqual(
-    wordsOf("const fn invalid_reason(").sort(),
+    reasons.sort(),
     [...TORRENT_INVALID_REASONS, "TOO_LARGE"].sort(),
   );
   const code = "TORRENT_IMPORT_INVALID";

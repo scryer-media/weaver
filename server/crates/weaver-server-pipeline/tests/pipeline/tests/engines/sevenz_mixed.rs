@@ -18,11 +18,11 @@ use super::harness::{
     run_holding,
 };
 use super::sevenz_fixtures::delivered;
-use crate::jobs::model::JobStatus;
 use sevenz_turbo::encoder_options::{DeltaOptions, Lzma2Options};
 use sevenz_turbo::{
     ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, SourceReader,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::restart_row;
 
 type Files = Vec<(&'static str, Vec<u8>)>;

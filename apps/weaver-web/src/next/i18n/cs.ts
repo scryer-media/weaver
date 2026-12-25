@@ -4951,4 +4951,60 @@ export const nextCs: LocaleDictionary = {
   "next.shares.outcome.SHARE_NOT_FOUND": "Server takovou sdílenou složku nemá",
   "next.shares.outcome.TAMPERED": "Odpovědi serveru neprošly kontrolou podpisu",
   "next.shares.outcome.PROTOCOL_ERROR": "Server porušil protokol SMB",
+  "next.shares.failure.SHARE_GONE":
+    "Kategorie už do této sdílené složky neodesílá",
+  "next.shares.failure.NAME_INVALID":
+    "Sdílená složka nemůže tento název uložit",
+  "next.shares.failure.VERIFY_FAILED":
+    "Soubor ve sdílené složce se liší od souboru úlohy",
+  "next.shares.failure.LOCAL_READ":
+    "Soubor na počítači s Weaverem nelze přečíst",
+  "next.shares.failure.UNEXPECTED_STATUS": "Server odpověděl neočekávaně",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Ve sdílené složce chybí soubor nebo složka",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Tento název má ve sdílené složce jiný soubor",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Ve sdílené složce je soubor tam, kam patří složka",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Ve sdílené složce je složka tam, kam patří soubor",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Složka ve sdílené složce není prázdná",
+  "next.shares.failure.LINKS_UNSUPPORTED": "Server nepodporuje pevné odkazy",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Server nepodporuje kopírování souborů",
+  "next.shares.failure.DIFFERENT_SHARE": "Cesty jsou na různých svazcích",
+  "next.shares.failure.TOO_LARGE": "Soubor je pro server příliš velký",
+  "next.shares.failure.RESUME_REFUSED": "V nahrávání nelze pokračovat",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Uloženou pozici nahrávání nelze přečíst",
+  "next.shares.failure.IS_A_LINK":
+    "Ve sdílené složce je odkaz tam, kam patří soubor",
+  "next.shares.failure.SHORT_WRITE": "Server zapsal méně dat, než dostal",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Server nepodporuje vynucený zápis souborů na disk",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Sdílená složka nepodporuje řídké soubory",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Server nepodporuje rezervaci místa",
+  "next.refusal.NAME_TAKEN": "Tento název je už obsazený.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Zadejte název.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Zadejte server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Zadejte jen název nebo adresu serveru.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Port musí být mezi 1 a 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Zadejte sdílenou složku.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Název sdílené složky nesmí obsahovat lomítko.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Zadejte uživatelské jméno.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Sdílená složka už neexistuje.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Kategorie {{category}} odesílá své úlohy do této sdílené složky.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Heslo se nepodařilo uložit.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Uložené heslo se nepodařilo přečíst.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Složka ve sdílené složce není platná.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Vyberte uloženou sdílenou složku, nebo server, ne obojí.",
 };

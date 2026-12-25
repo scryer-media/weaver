@@ -209,8 +209,9 @@ impl DispatchFixture {
         self.0.metrics.articles_not_found.load(Ordering::Relaxed)
     }
 
-    pub fn dead_post_reason(&self, id: JobId) -> Option<&String> {
-        self.0.post_probes.dead.get(&id)
+    pub fn dead_post_reason(&self, id: JobId) -> Option<String> {
+        let stop = self.0.post_probes.dead.get(&id)?;
+        Some(stop.to_string())
     }
 
     pub fn missing_and_unservable_counts(&self) -> (usize, usize) {

@@ -20,7 +20,7 @@ use weaver_torrent::{FetchPhase, Magnet};
 
 use super::{
     FailureVerdict, JobSource, OTHER_STATUS, OutputShape, ReportEnvironment, SupportReport,
-    SupportReportError, clip, human_age, human_bytes, recorded_status, write_environment, yes_no,
+    SupportReportError, clip, human_age, human_bytes, write_environment, yes_no,
 };
 use crate::history::JobEvent;
 use crate::jobs::JobId;
@@ -593,10 +593,10 @@ impl TorrentJobSection {
     }
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
-        let mut section = Self::empty(JobSource::History, recorded_status(row));
-        section.failure = match (row.recorded_status(), row.error_message.as_deref()) {
-            (Some(HistoryStatus::Cancelled), _) => Some(FailureVerdict::Cancelled),
-            (Some(HistoryStatus::Failed), message) => {
+        let mut section = Self::empty(JobSource::History, row.status.as_str());
+        section.failure = match (row.status, row.error_message.as_deref()) {
+            (HistoryStatus::Cancelled, _) => Some(FailureVerdict::Cancelled),
+            (HistoryStatus::Failed, message) => {
                 Some(FailureVerdict::classify(message.unwrap_or("")))
             }
             (_, Some(message)) if !message.trim().is_empty() => {

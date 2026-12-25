@@ -27,7 +27,7 @@ use crate::persistence::sql_runtime::{SqlConn, StoreDatastore};
 use crate::schema_migrations::{
     egress_quotas_v53, history_retention_v89, history_search_key_v88, networking_bandwidth_v94,
     proxy_dns_v125, proxy_resolver_v64, script_concurrency_v58, script_instances_v55,
-    server_limit_v92, stored_forms_v197, unwanted_extensions_v56,
+    server_limit_v92, stored_forms_v198, unwanted_extensions_v56,
 };
 use weaver_server_base::security::RuntimeSecurityConfig;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
@@ -1309,15 +1309,15 @@ async fn trim_older_server_list(
     Ok(())
 }
 
-// A bundle written before schema 197 can carry the older forms of the values
+// A bundle written before schema 198 can carry the older forms of the values
 // that migration rewrites. No migration runs over a restore, so the
 // step that rewrites them on an upgrade is run here instead.
 async fn store_older_values_in_one_form(
     conn: &mut SqlConn<'_>,
     source_schema_version: i64,
 ) -> Result<(), StateError> {
-    if source_schema_version < stored_forms_v197::SCHEMA_VERSION {
-        stored_forms_v197::store_one_form(conn, chrono::Utc::now().timestamp()).await?;
+    if source_schema_version < stored_forms_v198::SCHEMA_VERSION {
+        stored_forms_v198::store_one_form(conn, chrono::Utc::now().timestamp()).await?;
     }
     Ok(())
 }
@@ -2301,11 +2301,11 @@ pub async fn validate_legacy_encryption_key(
             })?;
             for value in values {
                 crate::persistence::encryption::decrypt_value(key, &value)
-                    .map_err(StateError::Database)?;
+                    .map_err(StateError::from)?;
             }
             if let Some(sealed) = sealed {
                 crate::persistence::encryption::decrypt_bytes(key, &sealed)
-                    .map_err(StateError::Database)?;
+                    .map_err(StateError::from)?;
             }
         }
     }
@@ -3041,11 +3041,9 @@ mod logical_reader_tests {
         }
         // The wiring as the build before instances saved it.
         let source = Database::open_in_memory().unwrap();
-        let sealed = crate::persistence::encryption::encrypt_value(
-            source.encryption_key().unwrap(),
-            "carried",
-        )
-        .unwrap();
+        let sealed =
+            crate::persistence::encryption::seal_value(source.encryption_key().unwrap(), "carried")
+                .unwrap();
         for (key, value) in [
             (
                 "post_processing.script_directory.v1",
@@ -3476,10 +3474,11 @@ mod logical_reader_tests {
         source
             .insert_job_history(&JobHistoryRow {
                 output_share: None,
+                failure: None,
                 job_id: 77,
                 job_hash: None,
                 name: "lantern".into(),
-                status: "complete".into(),
+                status: crate::jobs::model::HistoryStatus::Complete,
                 error_message: None,
                 total_bytes: 30,
                 downloaded_bytes: 30,
@@ -3507,17 +3506,21 @@ mod logical_reader_tests {
         let datastore = source.datastore();
         source
             .run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "test_history_summary", |tx| {
-                    let json = json.clone();
-                    Box::pin(async move {
-                        tx.execute(
-                            "UPDATE job_history SET download_summary = {} WHERE job_id = 77",
-                            &[SqlArg::Text(json)],
-                        )
-                        .await?;
-                        Ok(())
-                    })
-                })
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    weaver_server_db::persistence::WriteLabel::Test,
+                    |tx| {
+                        let json = json.clone();
+                        Box::pin(async move {
+                            tx.execute(
+                                "UPDATE job_history SET download_summary = {} WHERE job_id = 77",
+                                &[SqlArg::Text(json)],
+                            )
+                            .await?;
+                            Ok(())
+                        })
+                    },
+                )
                 .await
             })
             .unwrap();

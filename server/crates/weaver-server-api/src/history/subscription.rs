@@ -288,10 +288,11 @@ mod tests {
     fn history_row(job_id: u64) -> weaver_server_core::JobHistoryRow {
         weaver_server_core::JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: format!("job-{job_id}"),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
             error_message: None,
             total_bytes: 1_000,
             downloaded_bytes: 1_000,

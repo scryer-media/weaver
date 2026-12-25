@@ -402,6 +402,8 @@ fn job(id: u64, status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 1,
         completed_files: 0,
@@ -415,6 +417,7 @@ fn job(id: u64, status: JobStatus) -> JobInfo {
         metadata: Vec::new().into(),
         output_dir: None,
         output_share: None,
+        failure: None,
         send_wait: None,
         error,
         download_wait_reason: None,
@@ -435,7 +438,7 @@ fn finished(id: u64, status: HistoryStatus) -> JobHistoryRow {
         job_id: id,
         job_hash: None,
         name: format!("History.Release.{id}"),
-        status: status.as_str().to_owned(),
+        status,
         error_message: failed.then(|| "article failures".to_owned()),
         total_bytes: 456,
         downloaded_bytes: if complete { 456 } else { 100 },
@@ -452,6 +455,7 @@ fn finished(id: u64, status: HistoryStatus) -> JobHistoryRow {
         server_attribution: None,
         archived_at: None,
         output_share: None,
+        failure: None,
     }
 }
 

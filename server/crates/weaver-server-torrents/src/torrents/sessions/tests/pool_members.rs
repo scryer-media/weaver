@@ -402,7 +402,7 @@ async fn an_active_member_removed_fails_only_its_session() {
         .unwrap();
     assert_eq!(held.reason, TorrentRouteReason::LegRevoked);
     assert_eq!(
-        held.detail.as_deref(),
+        held.detail.as_ref().map(ToString::to_string).as_deref(),
         Some(format!("proxy 2 is no longer a member of pool {}", pool.id).as_str())
     );
     drop(two);
@@ -459,7 +459,7 @@ async fn an_active_member_edited_reopens_only_its_session() {
         .held
         .unwrap();
     assert_eq!(
-        held.detail.as_deref(),
+        held.detail.as_ref().map(ToString::to_string).as_deref(),
         Some(format!("proxy 2 changed in pool {}", pool.id).as_str())
     );
 

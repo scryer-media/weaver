@@ -23,6 +23,7 @@ use super::{ActionError, StateFault, TorrentService, queued, ratelimits_of, take
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldSet;
+use crate::persistence::WriteLabel;
 use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::model::QueueEvent;
 use crate::settings::model::TorrentConfig;
@@ -999,7 +1000,7 @@ impl TorrentService {
             match self
                 .inner
                 .db
-                .try_queue_write("torrent_seed_modes", move |db| {
+                .try_queue_write(WriteLabel::TorrentSeedModes, move |db| {
                     let _ = landed.send(db.write_torrent_seed_modes(writes));
                     Ok(())
                 }) {

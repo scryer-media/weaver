@@ -345,7 +345,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
         .unwrap();
     retired.wait_for(|retired| *retired > before).await.unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
     assert_eq!(history.error_message.as_deref(), Some(NEEDS_DHT));
 
     // The route's session runs: the add is refused.
@@ -745,7 +745,7 @@ async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool, two_r
     rig.service.fetches_ended(2).await;
 
     let history = rig.db.get_job_history(by_v1.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
     assert_eq!(
         history.error_message,
         Some(weaver_torrent::AddEnded::Duplicate.to_string())
@@ -885,7 +885,7 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
     waiting.await.unwrap();
 
     let history = rig.db.get_job_history(ended.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
     assert_eq!(
         history.error_message,
         Some(weaver_torrent::AddEnded::Duplicate.to_string())

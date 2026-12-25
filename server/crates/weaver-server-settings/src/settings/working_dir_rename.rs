@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_jobs::jobs::database::JobsDatabase;
-use weaver_server_jobs::jobs::error::SchedulerError;
+use weaver_server_jobs::jobs::error::{InternalFault, SchedulerError};
 use weaver_server_jobs::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_jobs::jobs::working_dir::{
     MarkerMatch, marker_job_id, match_marker, open_working_directory, owned_working_directory,
@@ -40,7 +40,7 @@ pub fn rename_job_working_dir<D: JobsDatabase>(
         }
     }
     let journal = serde_json::to_string(&(old, new))
-        .map_err(|error| SchedulerError::Internal(error.to_string()))?;
+        .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
     db.borrow().set_setting(&rename_journal_key(id), &journal)?;
     recover_working_dir_rename(db, root, old, id)
 }
@@ -71,7 +71,7 @@ pub fn recover_working_dir_rename_from<D: JobsDatabase>(
         return Ok(current.to_path_buf());
     };
     let (old, new): (PathBuf, PathBuf) = serde_json::from_str(&journal)
-        .map_err(|error| SchedulerError::Internal(error.to_string()))?;
+        .map_err(|error| SchedulerError::Internal(InternalFault::RenameJournal(error)))?;
     if old.parent() != Some(root)
         || new.parent() != Some(root)
         || (current != old && current != new)

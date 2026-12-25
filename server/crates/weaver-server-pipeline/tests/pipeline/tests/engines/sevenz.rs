@@ -24,13 +24,13 @@ use super::harness::{
 use super::sevenz_fixtures::store::{SECRET, assert_members, packed_end, sealed_header, stored};
 use super::sevenz_fixtures::{container, delivered, members, split};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
 use crate::pipeline::tests::direct_store::scenarios::sevenz_store::{Entry, build_7z_shaped};
 use sevenz_turbo::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_turbo::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, Password};
 use std::io::Cursor;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 #[tokio::test]
 async fn a_stored_7z_delivers_its_members() {

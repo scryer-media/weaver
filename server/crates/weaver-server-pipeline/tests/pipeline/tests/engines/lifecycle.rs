@@ -12,6 +12,7 @@ use weaver_server_composition::{
 use weaver_server_pipeline::history::{
     nzbget_state::HistoryNzbgetStateQueries, queries::HistoryQueries,
 };
+use weaver_server_pipeline::jobs::model::HistoryStatus;
 use weaver_server_pipeline::pipeline::tests::{
     control_fixture::{move_deferred, move_in_flight},
     engines::{
@@ -36,7 +37,7 @@ use weaver_server_composition::{
 };
 use weaver_server_pipeline::history::HistoryFailureKind;
 use weaver_server_pipeline::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
-use weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON;
+use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::pipeline::tests::{
     dispatch_order_fixture::eligible,
     history_fixture::set_installed_status,
@@ -154,7 +155,7 @@ async fn the_last_server_refusing_credentials_fails_the_job(servers: &[u32], nam
         Some(PipelineFailureStage::Download)
     );
     let row = history(&mut pipeline, job).await;
-    assert_eq!(row.status, "failed");
+    assert_eq!(row.status, HistoryStatus::Failed);
     let error = row.error_message.unwrap_or_default();
     assert_eq!(
         failure_kind(&pipeline, job),
@@ -262,7 +263,7 @@ async fn a_lone_server_refusing_the_login_holds_the_job_waiting_until_it_takes_t
     hold_for_disk(&mut pipeline, job, true);
     assert_eq!(
         dispatch_wait(&pipeline, job).as_deref(),
-        Some(DISK_SPACE_WAIT_REASON)
+        Some(WaitCode::DiskSpace.as_str())
     );
     hold_for_disk(&mut pipeline, job, false);
 
@@ -282,7 +283,7 @@ async fn a_lone_server_refusing_the_login_holds_the_job_waiting_until_it_takes_t
     assert!(!booked_terminal(&pipeline, refused));
     drive(&mut pipeline, &scenario, job, |_| false).await;
     let row = history(&mut pipeline, job).await;
-    assert_eq!(row.status, "complete");
+    assert_eq!(row.status, HistoryStatus::Complete);
     assert_eq!(row.error_message, None);
     assert_eq!(not_found(&pipeline), 0);
 }
@@ -363,7 +364,7 @@ async fn a_lone_server_refusing_the_login_past_its_give_up_time_fails_the_job_fo
         Some(JobStatus::Failed { .. })
     ));
     let row = history(&mut pipeline, job).await;
-    assert_eq!(row.status, "failed");
+    assert_eq!(row.status, HistoryStatus::Failed);
     assert_eq!(
         failure_kind(&pipeline, job),
         Some(HistoryFailureKind::Health)
@@ -440,7 +441,7 @@ async fn a_series_of_refused_probes_reaches_the_verdict_at_the_give_up_time() {
         Some(JobStatus::Failed { .. })
     ));
     let row = history(&mut pipeline, job).await;
-    assert_eq!(row.status, "failed");
+    assert_eq!(row.status, HistoryStatus::Failed);
     assert_eq!(
         failure_kind(&pipeline, job),
         Some(HistoryFailureKind::Health)
@@ -511,7 +512,7 @@ async fn a_lone_anonymous_server_refusing_at_body_is_waited_for_then_fails_the_j
     assert_eq!(connections(&pipeline), 0);
     assert!(!has_connections(&pipeline, job));
     let row = history(&mut pipeline, job).await;
-    assert_eq!(row.status, "failed");
+    assert_eq!(row.status, HistoryStatus::Failed);
     let error = row.error_message.unwrap_or_default();
     assert_eq!(
         failure_kind(&pipeline, job),
@@ -665,7 +666,10 @@ async fn an_article_only_a_server_refusing_the_login_could_bring_waits_for_it() 
     // The other articles come from the first server; the lost one from the
     // second once it takes the login. Nothing is booked on the way.
     drive(&mut pipeline, &scenario, job, |_| false).await;
-    assert_eq!(history(&mut pipeline, job).await.status, "complete");
+    assert_eq!(
+        history(&mut pipeline, job).await.status,
+        HistoryStatus::Complete
+    );
     assert_eq!(not_found(&pipeline), 0);
 }
 
@@ -831,7 +835,7 @@ async fn failed_record(
     SemanticPromotionState,
 ) {
     let row = history(pipeline, job).await;
-    assert_eq!(row.status, "failed");
+    assert_eq!(row.status, HistoryStatus::Failed);
     let candidate = database(pipeline)
         .semantic_candidate_snapshot(job)
         .unwrap()
@@ -967,7 +971,7 @@ async fn a_job_its_recovery_covers_completes_past_an_article_a_refusing_server_n
         drive(&mut pipeline, &scenario, job, |_| false).await;
 
         let row = history(&mut pipeline, job).await;
-        assert_eq!(row.status, "complete");
+        assert_eq!(row.status, HistoryStatus::Complete);
         assert_eq!(row.error_message, None);
         assert_eq!(failure_kind(&pipeline, job), None);
         assert!(!has_login_refusals(&pipeline, job));
@@ -1087,7 +1091,7 @@ async fn history_is_archived_before_the_job_is_announced_complete() {
             .get_job_history(JOB.0)
             .unwrap()
             .map(|row| row.status),
-        Some("complete".to_string())
+        Some(HistoryStatus::Complete)
     );
     let listed = database(&pipeline)
         .list_job_history(&HistoryFilter::default())
@@ -1144,7 +1148,10 @@ async fn a_retiring_job_refuses_mutations_until_its_history_commits() {
         |event| matches!(event, PipelineEvent::JobCompleted { job_id } if *job_id == JOB),
     )
     .await;
-    assert_eq!(history(&mut pipeline, JOB).await.status, "complete");
+    assert_eq!(
+        history(&mut pipeline, JOB).await.status,
+        HistoryStatus::Complete
+    );
 }
 
 // History hides a job the queue still holds, so a job retiring into history
@@ -1278,7 +1285,10 @@ async fn a_final_move_that_fails_fails_the_job() {
         other => panic!("the job did not fail: {other:?}"),
     }
     assert!(complete_dir.is_file());
-    assert_eq!(history(&mut pipeline, JOB).await.status, "failed");
+    assert_eq!(
+        history(&mut pipeline, JOB).await.status,
+        HistoryStatus::Failed
+    );
 }
 
 // `weaver_files_missing_total` counts files, not articles: two articles lost
@@ -1547,7 +1557,7 @@ async fn a_job_ruled_failed_after_post_processing_is_announced_failed() {
     let (terminal, heard) = terminal_after_post_processing(&mut pipeline, job).await;
 
     let row = history(&mut pipeline, job).await;
-    assert_eq!(row.status, "failed");
+    assert_eq!(row.status, HistoryStatus::Failed);
     match terminal {
         PipelineEvent::JobFailed { job_id, error } => {
             assert_eq!(job_id, job);
@@ -1580,7 +1590,10 @@ async fn a_job_ruled_complete_after_post_processing_is_announced_completed() {
     .await;
     let (terminal, heard) = terminal_after_post_processing(&mut pipeline, job).await;
 
-    assert_eq!(history(&mut pipeline, job).await.status, "complete");
+    assert_eq!(
+        history(&mut pipeline, job).await.status,
+        HistoryStatus::Complete
+    );
     assert!(
         matches!(terminal, PipelineEvent::JobCompleted { job_id } if job_id == job),
         "a complete job was announced as {terminal:?}"

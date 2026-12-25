@@ -231,12 +231,12 @@ pub struct CheckpointVerdict(crate::jobs::feed_verdict::FeedVerdict);
 pub fn save_feed_refusal(
     pipeline: &mut Pipeline,
     id: JobId,
-    reason: String,
+    stop: crate::jobs::feed_verdict::FeedStop,
     file: u32,
 ) -> CheckpointVerdict {
     use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
-    let mut verdict = crate::jobs::feed_verdict::FeedVerdict::new(reason);
-    verdict.abandoned_files.insert(file);
+    let mut verdict = crate::jobs::feed_verdict::FeedVerdict::new(stop);
+    verdict.abandon_file(file);
     pipeline
         .db
         .save_graph_checkpoint(

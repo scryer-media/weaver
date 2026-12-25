@@ -153,11 +153,12 @@ async fn export_and_import_stable_state_roundtrip() {
         .unwrap();
     src.insert_job_history(&JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 77,
         job_hash: None,
         name: "test".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -332,11 +333,12 @@ fn restore_target_is_not_pristine_with_history() {
     assert!(db.restore_target_is_pristine().unwrap());
     db.insert_job_history(&JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
         name: "x".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -578,11 +580,12 @@ async fn a_legacy_bundles_history_attribute_lists_come_back_as_rows() {
     let src = Database::open_in_memory().unwrap();
     let row = |job_id: u64| JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: format!("job {job_id}"),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,

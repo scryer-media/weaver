@@ -8,6 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
+use weaver_server_core::jobs::error::{InputFault, InternalFault};
 use weaver_server_core::jobs::queries::JobsQueries;
 use weaver_server_core::post_processing::events::PostProcessingEventsCancelEventScriptsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
@@ -3135,7 +3136,7 @@ async fn set_job_category(
     let category =
         weaver_server_core::ingest::resolve_submission_category(&ctx.config, Some(requested))
             .await
-            .map_err(|error| SchedulerError::InvalidInput(error.to_string()))?;
+            .map_err(|error| SchedulerError::InvalidInput(InputFault::Category(error.into())))?;
     let mut metadata = Vec::new();
     let submitted = category.as_ref().map(|_| requested);
     record_submitted_category(&mut metadata, submitted, category.as_deref());
@@ -3220,9 +3221,7 @@ fn parameter_metadata_key(name: &str) -> Result<&str, SchedulerError> {
     } else if weaver_server_core::is_public_history_attribute_key(name) {
         Ok(name)
     } else {
-        Err(SchedulerError::InvalidInput(
-            "reserved parameter name".into(),
-        ))
+        Err(SchedulerError::InvalidInput(InputFault::ReservedParameter))
     }
 }
 
@@ -3265,7 +3264,7 @@ async fn mark_history(
         weaver_server_core::post_processing::hooks::mark_history(&db, job_id, mark)
     })
     .await
-    .map_err(|error| SchedulerError::InvalidInput(error.to_string()))?
+    .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))?
     .map_err(SchedulerError::from)?;
     Ok(())
 }
@@ -3277,7 +3276,7 @@ async fn history_row(
     let db = ctx.db.clone();
     tokio::task::spawn_blocking(move || db.get_job_history(job_id.0))
         .await
-        .map_err(|error| SchedulerError::InvalidInput(error.to_string()))?
+        .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))?
         .map_err(SchedulerError::from)
 }
 
@@ -3309,7 +3308,7 @@ async fn set_history_category(
     let category =
         weaver_server_core::ingest::resolve_submission_category(&ctx.config, Some(requested))
             .await
-            .map_err(|error| SchedulerError::InvalidInput(error.to_string()))?;
+            .map_err(|error| SchedulerError::InvalidInput(InputFault::Category(error.into())))?;
     let mut metadata = Vec::new();
     let submitted = category.as_ref().map(|_| requested);
     record_submitted_category(&mut metadata, submitted, category.as_deref());

@@ -9,9 +9,9 @@ use sevenz_turbo::encoder_options::Lzma2Options;
 
 use super::harness::{ARTICLE, JOB, Outcome, Post, Scenario, par2_set, par3_set, payload, run};
 use super::rar::posts;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::single_member_store_set;
 use weaver_server_base::events::model::PipelineEvent;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::run_restarted_after_repairing;
 
 // The run's stage events as words a row can compare.

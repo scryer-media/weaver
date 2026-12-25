@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_volumes, par3_set, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // The file, a PAR2 index with up to three volumes sharing `par2_blocks`, and a
 // PAR3 set of `par3_blocks`.

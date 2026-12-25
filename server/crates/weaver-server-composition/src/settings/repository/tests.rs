@@ -16,6 +16,7 @@ use crate::settings::model::{Client, Leaf, TrackerRule};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_settings::categories::queries::CategoriesQueries;
@@ -1726,7 +1727,7 @@ fn store_route_rows(db: &Database, consumers: &[&str]) {
     let keys: Vec<String> = consumers.iter().map(|key| (*key).to_owned()).collect();
     let policy = serde_json::to_string(&crate::proxies::RoutingPolicy::default()).unwrap();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "route_rows", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             let (keys, policy) = (keys.clone(), policy.clone());
             Box::pin(async move {
                 for key in keys {

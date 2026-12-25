@@ -700,7 +700,7 @@ impl From<TorrentRoute> for TorrentRouteGql {
         let session = route.session.filter(|_| reason.is_none());
         let detail = reason
             .as_ref()
-            .and_then(|failure| failure.detail.clone())
+            .and_then(|failure| failure.detail.as_ref().map(ToString::to_string))
             .filter(|detail| !detail.is_empty());
         let reason = reason.map(|failure| failure.reason.into());
         Self {

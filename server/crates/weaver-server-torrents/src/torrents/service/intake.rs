@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::cause::{AddInvalid, ForbiddenCause, NoNetworkCause};
-use super::checkpoints::LaneSave;
 use super::live::Live;
 use super::retire::{held_at, held_tops};
 use super::settings::TorrentSettings;
@@ -14,6 +13,7 @@ use super::{
 use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::persistence::sql_runtime::Commit;
 use crate::pipeline::claim_complete_destination_path;
 use crate::post_processing::model::QueueEvent;
@@ -2251,7 +2251,7 @@ impl TorrentService {
             let operator = operator.clone();
             // On the torrent's lane, as each save of its peers is.
             let saved = taking.saved;
-            self.queue_save(job_id, LaneSave::Metainfo, move |db| {
+            self.queue_save(job_id, WriteLabel::TorrentMetainfo, move |db| {
                 let mut paths = PathsWritten::NoTorrent;
                 super::checkpoints::save_peers_whole(&saved, peers.as_ref(), || {
                     paths = db.set_torrent_metainfo(

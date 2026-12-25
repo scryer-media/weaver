@@ -9,6 +9,7 @@
 // else grows them. A route names its profile in `proxy_routes.dns_profile_id`,
 // indexed, and a profile its list in `dns_profiles.server_list_id`, indexed.
 use std::collections::{HashMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::network_persistence::{lock_network, stored_route};
 use super::{
@@ -748,7 +749,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_dns_server_list", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveDnsServerList, |tx| {
                 let mut list = list.clone();
                 let stored = stored.clone();
                 Box::pin(async move {
@@ -788,7 +789,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
     fn delete_dns_server_list(&self, id: u32) -> Result<(), StateError> {
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_dns_server_list", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteDnsServerList, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if !exists(tx, "dns_server_lists", id).await? {
@@ -824,7 +825,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         profile.validate()?;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_dns_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveDnsProfile, |tx| {
                 let mut profile = profile.clone();
                 Box::pin(async move {
                     super::lock_network(tx).await?;
@@ -886,7 +887,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_dns_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteDnsProfile, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if !exists(tx, "dns_profiles", id).await? {

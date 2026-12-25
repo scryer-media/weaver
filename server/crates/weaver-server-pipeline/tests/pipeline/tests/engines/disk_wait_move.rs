@@ -30,7 +30,7 @@ fn assert_move_held(pipeline: &Pipeline) {
     assert!(!move_inflight(pipeline));
     assert_eq!(
         dispatch_reason(pipeline).as_deref(),
-        Some(weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON)
+        Some(weaver_server_pipeline::jobs::wait_reason::WaitCode::DiskSpace.as_str())
     );
 }
 

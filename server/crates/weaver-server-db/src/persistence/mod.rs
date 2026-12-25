@@ -22,4 +22,4 @@ pub use error::{
     StateError, TorrentStoreFault, UsageField, VpnStoreFault,
 };
 pub use wal_checkpoint::WalCheckpointMetricsSnapshot;
-pub use write_label::WriteLabel;
+pub use write_label::{ReadLabel, WriteLabel};

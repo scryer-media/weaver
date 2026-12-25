@@ -6,6 +6,7 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_tunnel::{TunnelProvider, pipe::Purpose};
 
 fn proxy() -> ProxyProfile {
@@ -2981,7 +2982,7 @@ async fn a_list_whose_stored_servers_cannot_be_read_resolves_nothing_and_says_wh
     let store = db.datastore();
     let id = list.id;
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "unreadable_dns_list", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "UPDATE dns_server_lists SET servers = {} WHERE id = {}",

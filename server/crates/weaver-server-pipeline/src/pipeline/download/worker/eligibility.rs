@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::wait_reason::{RefusingServer, WaitCode, WaitReason};
 
 // The gate a job that holds no lane is stopped at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,12 +16,12 @@ enum DispatchHold {
 
 impl DispatchHold {
     // The wait reason the queue reports.
-    fn reason(self) -> &'static str {
+    fn reason(self) -> WaitCode {
         match self {
-            Self::BytePressure => "byte_pressure",
-            Self::NoServer => "no_server",
-            Self::Checkpoint => "checkpoint",
-            Self::Posting => crate::pipeline::CONNECTIONS_POSTING_WAIT_REASON,
+            Self::BytePressure => WaitCode::BytePressure,
+            Self::NoServer => WaitCode::NoServer,
+            Self::Checkpoint => WaitCode::Checkpoint,
+            Self::Posting => WaitCode::ConnectionsPosting,
         }
     }
 }
@@ -135,7 +136,7 @@ impl Pipeline {
     // None while a lane holds the job or none of its queued work is gated, so
     // a job only waiting its turn behind another reads as plain queued.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn job_dispatch_hold_reason(&self, job_id: JobId) -> Option<&'static str> {
+    pub fn job_dispatch_hold_reason(&self, job_id: JobId) -> Option<WaitCode> {
         self.jobs
             .get(&job_id)
             .and_then(|state| self.hold_of(job_id, state))
@@ -266,28 +267,27 @@ impl Pipeline {
         &self,
         job_id: JobId,
         login_refusals: LoginRefusalView,
-    ) -> Option<std::borrow::Cow<'static, str>> {
-        use std::borrow::Cow;
+    ) -> Option<WaitReason> {
         let mut login = None;
         if let Some(wait) = self.download_wait_by_job.get(&job_id) {
-            if wait.reason != crate::pipeline::AUTH_WAIT_REASON {
-                return Some(Cow::Borrowed(wait.reason));
+            if wait.reason != WaitCode::LoginBlocked {
+                return Some(wait.reason.into());
             }
             login = self
                 .job_login_refusal_wait(job_id, login_refusals, Some(wait.exclude_servers))
                 .map(|wait| wait.servers);
             if login.is_none() {
-                return Some(Cow::Borrowed(wait.reason));
+                return Some(wait.reason.into());
             }
         }
         let state = self.jobs.get(&job_id)?;
         if let Some(hold) = self.hold_of(job_id, state) {
-            return Some(Cow::Borrowed(hold.reason()));
+            return Some(hold.reason().into());
         }
         if (!self.disk_waiting.is_empty() && self.disk_waiting.contains(&job_id))
             || self.held_for_full_disk(job_id)
         {
-            return Some(Cow::Borrowed(crate::jobs::handle::DISK_SPACE_WAIT_REASON));
+            return Some(WaitCode::DiskSpace.into());
         }
         if login.is_none()
             && !login_refusals.waiting.is_empty()
@@ -297,29 +297,22 @@ impl Pipeline {
                 .job_login_refusal_wait(job_id, login_refusals, None)
                 .map(|wait| wait.servers);
         }
-        login.map(|servers| Cow::Owned(self.login_refused_wait_words(servers)))
+        login.map(|servers| self.login_refused_wait(servers))
     }
 
-    // `login_refused:` and the servers named, as `host:port` (`[host]:port`
-    // for an IPv6 address, whose own colons would run into the port), read
-    // from the configuration of those servers alone.
-    pub fn login_refused_wait_words(&self, servers: weaver_nntp::ServerSet) -> String {
+    // The servers named, read from the configuration of those servers alone.
+    pub fn login_refused_wait(&self, servers: weaver_nntp::ServerSet) -> WaitReason {
         let configs = self.nntp.pool().server_configs();
-        let mut words = String::from(crate::jobs::handle::LOGIN_REFUSED_WAIT_REASON);
-        for (n, server) in servers
-            .iter()
-            .filter_map(|idx| configs.get(idx))
-            .enumerate()
-        {
-            use std::fmt::Write as _;
-            words.push_str(if n == 0 { ":" } else { ", " });
-            let _ = if server.host.contains(':') && !server.host.starts_with('[') {
-                write!(words, "[{}]:{}", server.host, server.port)
-            } else {
-                write!(words, "{}:{}", server.host, server.port)
-            };
-        }
-        words
+        WaitReason::LoginRefused(
+            servers
+                .iter()
+                .filter_map(|idx| configs.get(idx))
+                .map(|server| RefusingServer {
+                    host: server.host.clone(),
+                    port: server.port,
+                })
+                .collect(),
+        )
     }
 
     // A hold lands or lifts, and a job gains or loses its lanes, with no job
@@ -358,8 +351,8 @@ impl Pipeline {
                 .filter(|job_id| {
                     self.jobs.contains_key(job_id)
                         && inner.job(*job_id).is_some_and(|row| {
-                            row.report.job.download_wait_reason.as_deref()
-                                != self.stored_wait_reason(row, login_refusals).as_deref()
+                            row.report.job.download_wait_reason
+                                != self.stored_wait_reason(row, login_refusals)
                                 || row.report.download_active
                                     != self.job_has_current_download_activity(*job_id)
                         })

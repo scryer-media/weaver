@@ -51,6 +51,8 @@ use weaver_model::files::{FileRole, archive_base_name};
 use weaver_nntp::client::ProbeBatchResult;
 use weaver_nntp::pool::ServerId;
 
+use crate::JobState;
+use crate::jobs::feed_verdict::{FeedStop, FeedVerdict, Sampled};
 use crate::jobs::model::{FileSpec, JobSpec, SegmentSpec};
 use crate::pipeline::download::queue::QueuedWork;
 use crate::pipeline::{Pipeline, SegmentTerminalState, health_milli};
@@ -338,12 +340,16 @@ pub(crate) struct Probes {
     sender: mpsc::Sender<ProbeMail>,
     receiver: mpsc::Receiver<ProbeMail>,
     pub(crate) states: HashMap<JobId, ProbeState>,
-    // The posts the feed gave up, in its words.
-    pub(crate) dead: HashMap<JobId, String>,
+    // The posts the feed gave up, and why.
+    pub(crate) dead: HashMap<JobId, FeedStop>,
     // The posts whose health would give them up, held until every file
     // that may yet bind as recovery has its first article in or lost.
     pub(crate) held: std::collections::HashSet<JobId>,
-    pub(crate) verdicts: HashMap<JobId, crate::jobs::feed_verdict::FeedVerdict>,
+    // Jobs whose row reads below the line their recovery draws now, while a
+    // file that may yet bind as recovery has its first article to come: the
+    // line is read again as each of those arrives.
+    pub(crate) line_waits: std::collections::HashSet<JobId>,
+    pub(crate) verdicts: HashMap<JobId, FeedVerdict>,
     // The jobs whose dead files are being abandoned now, and whether one of
     // the refusals booked since asked for the post to be weighed again.
     // Empty between passes.
@@ -363,6 +369,7 @@ impl Default for Probes {
             states: HashMap::new(),
             dead: HashMap::new(),
             held: std::collections::HashSet::new(),
+            line_waits: std::collections::HashSet::new(),
             verdicts: HashMap::new(),
             abandoning: HashMap::new(),
             waiting: VecDeque::new(),
@@ -372,13 +379,9 @@ impl Default for Probes {
 }
 
 impl Probes {
-    pub(crate) fn restore_verdict(
-        &mut self,
-        job_id: JobId,
-        verdict: Option<crate::jobs::feed_verdict::FeedVerdict>,
-    ) {
+    pub(crate) fn restore_verdict(&mut self, job_id: JobId, verdict: Option<FeedVerdict>) {
         if let Some(verdict) = verdict {
-            self.dead.insert(job_id, verdict.reason.clone());
+            self.dead.insert(job_id, verdict.stop.clone());
             self.verdicts.insert(job_id, verdict);
         }
     }
@@ -403,6 +406,7 @@ impl Probes {
     pub(crate) fn retire(&mut self, job_id: JobId) {
         self.states.remove(&job_id);
         self.held.remove(&job_id);
+        self.line_waits.remove(&job_id);
         self.lane_rounds.remove(&job_id);
         self.waiting.retain(|batch| batch.job_id != job_id);
     }
@@ -645,10 +649,6 @@ pub(crate) fn gate_of(total: usize, lost: usize, outstanding: usize) -> Gate {
     }
 }
 
-pub(crate) fn first_article_verdict_error(missing: usize, total: usize) -> String {
-    format!("aborted: {missing} of {total} first articles are missing, the post cannot complete")
-}
-
 // The articles a round samples from: every article of every file that
 // counts toward the post's health, in post order. Built from the files
 // alone; an article is found by its place, so a round reads only the
@@ -822,11 +822,10 @@ impl Pipeline {
             .count()
     }
 
-    // Why the post is dead, if it is, in the feed's own words. The
-    // first-article sample rules first, and until it has, nothing does:
-    // past its share the post is dead, unless the recovery files whose
-    // first articles have not been lost outweigh the payload files the
-    // sample lost; short of it with first articles still to come that could
+    // Why the post is dead, if it is. The first-article sample rules first,
+    // and until it has, nothing does: past its share the post is dead, unless
+    // the recovery files whose first articles have not been lost outweigh the
+    // payload files the sample lost; short of it with first articles still to come that could
     // take it there, the post has no verdict yet. Only a post the sample let
     // through is weighed by its health, at the failed bytes it lost or a
     // round projected it will, against its critical line: the recovery the
@@ -835,7 +834,7 @@ impl Pipeline {
     // bound. Either verdict is held while a file nothing counts as recovery
     // yet still has its first article to come and those files could still
     // save the post, and given once each has arrived or been lost.
-    pub(in crate::pipeline) fn post_health_verdict(&mut self, job_id: JobId) -> Option<String> {
+    pub(in crate::pipeline) fn post_health_verdict(&mut self, job_id: JobId) -> Option<FeedStop> {
         if self.post_probes.dead.contains_key(&job_id) || !self.jobs.contains_key(&job_id) {
             return None;
         }
@@ -850,7 +849,10 @@ impl Pipeline {
                 self.post_probes.held.insert(job_id);
                 None
             }
-            (_, Some((missing, total))) => Some(Some(first_article_verdict_error(missing, total))),
+            (_, Some((missing, total))) => Some(Some(FeedStop::FirstArticles {
+                missing: missing as u64,
+                total: total as u64,
+            })),
             (Gate::Dead { .. } | Gate::Open, None) => {
                 match self.health_verdict(job_id, spec, first_articles.recovery()) {
                     Some(_)
@@ -878,14 +880,61 @@ impl Pipeline {
         if verdict.is_some() {
             self.post_probes.held.remove(&job_id);
         }
-        // Kept only beside the graph it was read from: a sample read with no
-        // graph in place holds nothing in hand, and is read again whole.
+        self.keep_first_articles(job_id, first_articles);
+        verdict.flatten()
+    }
+
+    // Kept only beside the graph it was read from: a sample read with no
+    // graph in place holds nothing in hand, and is read again whole.
+    fn keep_first_articles(&mut self, job_id: JobId, first_articles: FirstArticles) {
+        if let Some(state) = self.jobs.get(&job_id)
+            && first_articles.unresolved() > 0
+            && below_critical(
+                health_milli(state.spec.total_bytes, state.failed_bytes),
+                self.critical_health_at(job_id, &state.spec, first_articles.recovery()),
+            )
+        {
+            self.post_probes.line_waits.insert(job_id);
+        } else {
+            self.post_probes.line_waits.remove(&job_id);
+        }
         if self.graph_jobs.contains_key(&job_id)
             && let Some(given_up) = self.given_up.get_mut(&job_id)
         {
             given_up.keep_first_articles(first_articles);
         }
-        verdict.flatten()
+    }
+
+    // The critical line `recovery` draws, on the scale the job's row gives
+    // its health: a volume the post declares again is in the row's size, so
+    // the line leaves room to lose the copies.
+    fn critical_health_at(&self, job_id: JobId, spec: &JobSpec, recovery: u64) -> u32 {
+        let post = self.post_bytes(job_id, spec);
+        let critical = Self::critical_health_milli(post, recovery);
+        if post == spec.total_bytes {
+            return critical;
+        }
+        (u128::from(critical) * u128::from(post))
+            .checked_div(u128::from(spec.total_bytes))
+            .unwrap_or(0) as u32
+    }
+
+    // The health below which the job's recovery cannot make its losses
+    // whole, against which its row's health is read. While a file may yet
+    // bind as recovery it counts as recovery here, so the line only rises to
+    // what is known. `None` until the job has lost an article.
+    pub(in crate::pipeline) fn critical_health(&self, state: &JobState) -> Option<u32> {
+        let sample = self
+            .given_up
+            .get(&state.job_id)
+            .and_then(GivenUp::first_articles)?;
+        let recovery = self.reach(
+            state.job_id,
+            &state.spec,
+            sample.recovery(),
+            sample.unresolved_reach(),
+        );
+        Some(self.critical_health_at(state.job_id, &state.spec, recovery))
     }
 
     // The job's first-article sample brought up to date: the files whose
@@ -976,7 +1025,7 @@ impl Pipeline {
 
     // The post's health against its critical line, once the sample has let
     // it through: at the failed bytes it lost or a round projected it will.
-    fn health_verdict(&self, job_id: JobId, spec: &JobSpec, recovery: u64) -> Option<String> {
+    fn health_verdict(&self, job_id: JobId, spec: &JobSpec, recovery: u64) -> Option<FeedStop> {
         let probe = self
             .post_probes
             .states
@@ -991,18 +1040,19 @@ impl Pipeline {
         if !below_critical(health, critical) {
             return None;
         }
-        let below = format!(
-            "health {:.1}% below critical {:.1}%",
-            f64::from(health) / 10.0,
-            f64::from(critical) / 10.0
-        );
         // The probe's projection, when it is what takes the post there, is
         // named with what the round found.
-        Some(match probe.sampled {
-            Some((missed, asked)) if probe.projected >= lost => {
-                format!("health probe: {missed} of {asked} samples missing; {below}")
-            }
-            _ => below,
+        let sampled = probe
+            .sampled
+            .filter(|_| probe.projected >= lost)
+            .map(|(missed, asked)| Sampled {
+                missed: missed as u64,
+                asked: asked as u64,
+            });
+        Some(FeedStop::Health {
+            health,
+            critical,
+            sampled,
         })
     }
 
@@ -1410,8 +1460,8 @@ impl Pipeline {
             update.missed,
             update.inconclusive,
         );
-        if let Some(error) = self.post_health_verdict(job_id) {
-            self.stop_feeding_post(job_id, error);
+        if let Some(stop) = self.post_health_verdict(job_id) {
+            self.stop_feeding_post(job_id, stop);
         }
     }
 
@@ -1432,8 +1482,8 @@ impl Pipeline {
         }
         let dead = self.post_health_verdict(job_id);
         self.abandon_dead_files(job_id);
-        if let Some(error) = dead {
-            self.stop_feeding_post(job_id, error);
+        if let Some(stop) = dead {
+            self.stop_feeding_post(job_id, stop);
         } else if !self.fail_graph_job_ruled_short(job_id) {
             self.arm_post_probe(job_id);
         }
@@ -1455,18 +1505,20 @@ impl Pipeline {
         {
             return;
         }
-        if let Some(error) = self.post_health_verdict(job_id) {
-            self.stop_feeding_post(job_id, error);
+        if let Some(stop) = self.post_health_verdict(job_id) {
+            self.stop_feeding_post(job_id, stop);
         }
     }
 
     // An article of the post arrived. When the post's health verdict is
     // held and the article is its file's first, the post is weighed again:
     // that file may have bound as recovery, or was the last the hold waited
-    // for. Any other article costs one lookup.
+    // for. When only the row's critical line waits on it, the line is read
+    // again and the feed rules nothing. Any other article costs a lookup.
     pub(in crate::pipeline) fn post_article_came(&mut self, segment: SegmentId) {
         let job_id = segment.file_id.job_id;
-        if !self.post_probes.held.contains(&job_id)
+        let held = self.post_probes.held.contains(&job_id);
+        if !(held || self.post_probes.line_waits.contains(&job_id))
             || !self
                 .jobs
                 .get(&job_id)
@@ -1482,8 +1534,15 @@ impl Pipeline {
         if first != Some(segment.segment_number) {
             return;
         }
-        if let Some(error) = self.post_health_verdict(job_id) {
-            self.stop_feeding_post(job_id, error);
+        if !held {
+            if let Some(first_articles) = self.read_first_articles(job_id) {
+                self.keep_first_articles(job_id, first_articles);
+                self.reports_due.insert(job_id);
+            }
+            return;
+        }
+        if let Some(stop) = self.post_health_verdict(job_id) {
+            self.stop_feeding_post(job_id, stop);
         }
     }
 
@@ -1512,13 +1571,16 @@ impl Pipeline {
     // those files; the others are still fetched and may yet arrive whole.
     // The job then ends as its rulings say, partial when a file is whole,
     // and otherwise failed in the feed's words.
-    pub(in crate::pipeline) fn stop_feeding_post(&mut self, job_id: JobId, error: String) {
+    pub(in crate::pipeline) fn stop_feeding_post(&mut self, job_id: JobId, stop: FeedStop) {
         if self.post_probes.dead.contains_key(&job_id) {
             return;
         }
-        warn!(job_id = job_id.0, reason = %error, "post given up: files that lost an article are no longer fetched");
-        self.post_probes.dead.insert(job_id, error);
+        warn!(job_id = job_id.0, reason = %stop, "post given up: files that lost an article are no longer fetched");
+        self.post_probes.dead.insert(job_id, stop);
         self.abandon_dead_files(job_id);
+        // The job's row says so: a round's answer books nothing that would
+        // have its report written.
+        self.reports_due.insert(job_id);
     }
 
     // A dead post's file with a missing article is abandoned: every article
@@ -1532,7 +1594,7 @@ impl Pipeline {
     // abandoning a file costs its articles and one walk of the queues, not
     // a walk per article.
     pub(in crate::pipeline) fn abandon_dead_files(&mut self, job_id: JobId) {
-        let Some(reason) = self.post_probes.dead.get(&job_id).cloned() else {
+        let Some(stop) = self.post_probes.dead.get(&job_id).cloned() else {
             return;
         };
         if let Some(again) = self.post_probes.abandoning.get_mut(&job_id) {
@@ -1542,21 +1604,20 @@ impl Pipeline {
             self.maybe_finish_download_pass(job_id);
             return;
         }
-        let mut verdict = self
-            .post_probes
-            .verdicts
-            .get(&job_id)
-            .cloned()
-            .unwrap_or_else(|| crate::jobs::feed_verdict::FeedVerdict::new(reason));
         let mut lost = self.files_past_saving(job_id);
-        lost.extend(verdict.abandoned_files.iter().copied());
+        if let Some(verdict) = self.post_probes.verdicts.get(&job_id) {
+            lost.extend(verdict.abandoned_files());
+        }
         let Some(mut abandoned) = self.take_lost_work(job_id, &lost) else {
             return;
         };
         self.post_probes.abandoning.insert(job_id, false);
+        let mut refused = Vec::with_capacity(abandoned.len());
         loop {
             for work in abandoned {
-                self.book_terminal_segment(work.segment_id, SegmentTerminalState::Abandoned);
+                if self.book_terminal_segment(work.segment_id, SegmentTerminalState::Abandoned) {
+                    refused.push(work.segment_id);
+                }
             }
             // A refusal asked for the post to be weighed again: what its
             // booking lost or queued of a lost file is refused now.
@@ -1578,8 +1639,25 @@ impl Pipeline {
         // Publish the new decision to the checkpoint only after all its
         // refusals have reached the root. Earlier checkpoints may commit
         // earlier decisions, never this decision without its refusals.
-        verdict.abandoned_files = lost;
-        self.post_probes.verdicts.insert(job_id, verdict);
+        let verdict = self
+            .post_probes
+            .verdicts
+            .entry(job_id)
+            .or_insert_with(|| FeedVerdict::new(stop));
+        for file in lost {
+            verdict.abandon_file(file);
+        }
+        for segment in refused {
+            verdict.abandon_article(segment.file_id.file_index, segment.segment_number);
+        }
+        if let Some(given_up) = self.given_up.get(&job_id) {
+            info!(
+                job_id = job_id.0,
+                failed_bytes = given_up.failed_bytes(),
+                abandoned_bytes = given_up.abandoned_bytes(),
+                "files that lost an article are abandoned"
+            );
+        }
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         count_abandon_work(|work| work.checkpoints += 1);
         self.checkpoint_graph_job(job_id);

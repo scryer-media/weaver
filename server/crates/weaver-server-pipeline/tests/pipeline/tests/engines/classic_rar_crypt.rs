@@ -11,10 +11,10 @@ use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, payload, run};
 use super::rar::{delivered, posts};
 use super::restart::restart_row;
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::scenarios::{
     HeaderCheck, encrypted_rar4_store_set, encrypted_store_set, header_encrypted_store_set,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "beacon.bin";
 const SECRET: &str = "moonlit-harbour";

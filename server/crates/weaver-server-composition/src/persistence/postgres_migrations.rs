@@ -13,7 +13,7 @@ use crate::schema_migrations::{
     history_release_name_v87, history_retention_v89, history_search_key_v88, job_attributes_v157,
     networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125, proxy_resolver_v64,
     rss_attributes_v158, script_concurrency_v58, script_instances_v55, server_limit_v92,
-    stored_forms_v197, torrent_metainfo_outputs_v140, torrent_private_v126,
+    stored_forms_v198, torrent_metainfo_outputs_v140, torrent_private_v126,
     torrent_saved_peers_v156, tracker_hosts_v105, unwanted_extensions_v56,
 };
 pub(crate) use runner::max_recorded_migration_version;
@@ -128,8 +128,8 @@ async fn run_postgres_rust_hook(
         candidate_attributes_v160::HOOK_ID => {
             candidate_attributes_v160::move_candidate_attributes(&mut SqlConn::Postgres(tx)).await
         }
-        stored_forms_v197::HOOK_ID => {
-            stored_forms_v197::store_one_form(
+        stored_forms_v198::HOOK_ID => {
+            stored_forms_v198::store_one_form(
                 &mut SqlConn::Postgres(tx),
                 chrono::Utc::now().timestamp(),
             )
@@ -165,7 +165,7 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         rss_attributes_v158::HOOK_ID,
         history_attributes_v159::HOOK_ID,
         candidate_attributes_v160::HOOK_ID,
-        stored_forms_v197::HOOK_ID,
+        stored_forms_v198::HOOK_ID,
     ]
 }
 
@@ -513,13 +513,13 @@ mod tests {
         .await;
     }
 
-    // 0197: a key's scope and the setup mark take the form Weaver writes, a
+    // 0198: a key's scope and the setup mark take the form Weaver writes, a
     // value already in it is kept, and a key stored without a scope is a
     // control key.
     #[tokio::test]
-    async fn postgres_0197_stores_one_form_when_configured() {
+    async fn postgres_0198_stores_one_form_when_configured() {
         in_scoped_schema(|pool| async move {
-            upgrade_from(&pool, 196, |pool| async move {
+            upgrade_from(&pool, 197, |pool| async move {
                 sqlx::raw_sql(
                     "INSERT INTO api_keys (id, name, key_hash, scope, created_at) VALUES
                         (1, 'old', '\\x01', 'integration', 1),

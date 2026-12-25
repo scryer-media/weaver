@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::HashMap;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQueries;
 
 use super::{
@@ -419,7 +420,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         let bandwidth = *bandwidth;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "set_network_bandwidth", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SetNetworkBandwidth, |tx| {
                 Box::pin(write_bandwidth(tx, bandwidth))
             })
             .await
@@ -457,7 +458,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_egress", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteEgress, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if let Some((holder, _)) = routes_by_holder(tx)
@@ -505,7 +506,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
     fn delete_proxy_pool(&self, id: u32) -> Result<(), StateError> {
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_proxy_pool", |tx| Box::pin(async move {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteProxyPool, |tx| Box::pin(async move {
                 lock_network(tx).await?;
                 for (holder, route) in routes_by_holder(tx).await? {
                     for leg in route.legs {
@@ -540,7 +541,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
         let egress = egress.clone();
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_egress", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveEgress, |tx| {
                 let mut egress = egress.clone();
                 Box::pin(async move {
                     lock_network(tx).await?;
@@ -576,7 +577,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
         let pool = pool.clone();
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_proxy_pool", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyPool, |tx| {
                 let mut pool = pool.clone();
                 Box::pin(async move {
                     lock_network(tx).await?;

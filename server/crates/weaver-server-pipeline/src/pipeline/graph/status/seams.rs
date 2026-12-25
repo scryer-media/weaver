@@ -10,16 +10,17 @@ use tracing::{debug, info, warn};
 use weaver_graph::recovery::{RepairOutcome, SetRuling};
 use weaver_graph::slots::AskerId;
 use weaver_graph::{MemberId, NodeId, Why};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::claims::{self, Claim, ClaimedMember, Described};
 use super::{
-    Delivery, Failure, FailureCause, RecoverySummary, RootJob, SetSummary, Step, Unarrived, drive, failure,
-    metrics, shown_status,
+    Delivery, Failure, FailureCause, RecoverySummary, RootJob, SetSummary, Step, Unarrived, drive,
+    failure, metrics, shown_status,
 };
 use crate::jobs::JobPhase;
+use crate::jobs::hold::JobFault;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::completion::finalize::check::par2_damage_ignorable;
-use crate::jobs::hold::JobFault;
 use crate::pipeline::completion::finalize::fault::Undelivered;
 use crate::pipeline::extraction::ExtractionError;
 use crate::pipeline::graph::job::{GraphJob, Note};
@@ -107,10 +108,7 @@ pub async fn advance(pipeline: &mut Pipeline, job_id: JobId) {
     // does, and its resume reads the policy again.
     let policy_read = unread.is_ok();
     if let (Step::Deliver, Err(error)) = (&step, unread) {
-        pipeline.hold_graph_job_on_host_error(
-            job_id,
-            JobFault::PolicyUnread(error),
-        );
+        pipeline.hold_graph_job_on_host_error(job_id, JobFault::PolicyUnread(error));
         return;
     }
     let waits = step == Step::Wait;
@@ -787,7 +785,11 @@ impl Pipeline {
         metrics::failed(rejection.reason().as_str());
         self.metrics
             .note_extraction_rejection(rejection.reason().as_str());
-        self.transition_postprocessing_status(job_id, JobStatus::Extracting, None);
+        self.transition_postprocessing_status(
+            job_id,
+            JobStatus::Extracting,
+            crate::pipeline::RuntimeRow::Kept,
+        );
         self.fail_job_on_extraction_error(job_id, ExtractionError::Refused(rejection));
         true
     }
@@ -821,7 +823,7 @@ impl Pipeline {
                 JobStatus::Extracting
             }
         };
-        self.transition_postprocessing_status(job_id, stalled, None);
+        self.transition_postprocessing_status(job_id, stalled, crate::pipeline::RuntimeRow::Kept);
     }
 
     // What the root's recovery objects can say of a graph job now, read
@@ -1058,7 +1060,7 @@ impl Pipeline {
                         .is_none_or(|file| file.role.counts_toward_health())
                 },
                 // A posted file the feed gave up every byte of that the
-                // post declared for it.
+                // post declared for it, lost or abandoned.
                 lost: &|member| {
                     let file = files.get(member.0 as usize)?;
                     let declared: u64 = file
@@ -1074,7 +1076,6 @@ impl Pipeline {
                     .post_probes
                     .dead
                     .get(&job_id)
-                    .cloned()
                     .map(Failure::post_given_up),
             },
         ))
@@ -1245,7 +1246,7 @@ impl Pipeline {
         }
         if let Err(error) =
             self.db
-                .try_queue_job_write(job_id, "save_active_job_root_phase", move |db| {
+                .try_queue_job_write(job_id, WriteLabel::SaveActiveJobRootPhase, move |db| {
                     db.save_active_job_root_phase(job_id, phase.as_str())
                 })
         {

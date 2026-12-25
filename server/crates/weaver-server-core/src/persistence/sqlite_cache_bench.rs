@@ -28,6 +28,7 @@
 // separated) replace the sizes, WEAVER_BENCH_SQLITE_REPEATS the processes
 // per configuration, WEAVER_SQLITE_MAX_CONNECTIONS the pool.
 
+use crate::jobs::model::HistoryStatus;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -193,9 +194,9 @@ fn random(bytes: usize) -> Vec<u8> {
 fn history_row(index: u64) -> JobHistoryRow {
     let id = FIRST_HISTORY + index;
     let status = match index % 20 {
-        0 | 1 => "failed",
-        2 => "partial",
-        _ => "complete",
+        0 | 1 => HistoryStatus::Failed,
+        2 => HistoryStatus::Partial,
+        _ => HistoryStatus::Complete,
     };
     let total = 700_000_000 + (index * 7_919 % 40_000) * 1_000_000;
     // A name whose order is not the order the jobs finished in.
@@ -205,8 +206,8 @@ fn history_row(index: u64) -> JobHistoryRow {
         job_id: id,
         job_hash: Some(random(32)),
         name: format!("Release.{scattered:07}.A.Descriptive.Name.With.Several.Words.x64-GROUP"),
-        status: status.to_string(),
-        error_message: (status == "failed")
+        status,
+        error_message: (status == HistoryStatus::Failed)
             .then(|| "repair failed: not enough recovery blocks".to_string()),
         total_bytes: total,
         downloaded_bytes: total,
@@ -228,6 +229,7 @@ fn history_row(index: u64) -> JobHistoryRow {
         protocol: Default::default(),
         archived_at: None,
         output_share: None,
+        failure: None,
     }
 }
 
@@ -318,10 +320,10 @@ fn seed(path: &Path) {
             created_at: NOW as u64 - index,
             category: Some(format!("category-{}", index % 6)),
             metadata: vec![("priority".to_string(), "NORMAL".to_string())],
-            status: "queued",
-            download_state: "queued",
-            post_state: "idle",
-            run_state: "active",
+            status: crate::jobs::model::ActiveStatus::Queued,
+            download_state: crate::jobs::model::DownloadState::Queued,
+            post_state: crate::jobs::model::PostState::Idle,
+            run_state: crate::jobs::model::RunState::Active,
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
@@ -486,12 +488,12 @@ fn history_counts(db: &Database, search: Option<&str>) {
     };
     db.count_job_history(&all).unwrap();
     db.count_job_history(&HistoryFilter {
-        statuses: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
+        statuses: Some(vec![HistoryStatus::Complete]),
         ..all.clone()
     })
     .unwrap();
     db.count_job_history(&HistoryFilter {
-        status_not_in: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
+        status_not_in: Some(vec![HistoryStatus::Complete]),
         ..all.clone()
     })
     .unwrap();
@@ -593,10 +595,10 @@ fn perform(db: &Database, op: Op, run: usize) {
         Op::WriteJobRuntime => db
             .set_active_job_runtime(
                 live,
-                "downloading",
-                Some("downloading"),
-                Some("idle"),
-                Some("active"),
+                crate::jobs::model::ActiveStatus::Downloading,
+                Some(crate::jobs::model::DownloadState::Downloading),
+                Some(crate::jobs::model::PostState::Idle),
+                Some(crate::jobs::model::RunState::Active),
                 None,
                 None,
                 None,

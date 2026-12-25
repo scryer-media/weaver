@@ -20,8 +20,8 @@ use weaver_server_pipeline::pipeline::tests::engines::large_window_fixtures::{
 
 use super::harness::{Outcome, Post, Scenario, run};
 use crate::history::attributes::NO_MEMORY_LIMIT_ATTRIBUTE_KEY;
-use crate::jobs::model::JobStatus;
 use weaver_server_composition::runtime::HardwareProfile;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::{
     TEST_RAR5_SIG, build_test_rar_compressed_file_header, build_test_rar_end_header,
     build_test_rar_main_header, test_rar_compression_info,

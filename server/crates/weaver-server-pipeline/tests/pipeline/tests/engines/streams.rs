@@ -12,9 +12,9 @@ use super::harness::{
     repair_and_terminal_events, run,
 };
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use weaver_server_base::events::model::PipelineEvent;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::stream_fixtures::{
     brotli, bzip2, damaged_in_the_middle, deflate, ember, gzip, members, prose, tar, xz, zstd,

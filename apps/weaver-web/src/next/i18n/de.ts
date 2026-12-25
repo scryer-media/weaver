@@ -5060,4 +5060,67 @@ export const nextDe: LocaleDictionary = {
     "Die Antworten des Servers bestehen die Signaturprüfung nicht",
   "next.shares.outcome.PROTOCOL_ERROR":
     "Der Server hat das SMB-Protokoll verletzt",
+  "next.shares.failure.SHARE_GONE":
+    "Die Kategorie sendet nicht mehr an diese Freigabe",
+  "next.shares.failure.NAME_INVALID":
+    "Die Freigabe kann den Namen nicht speichern",
+  "next.shares.failure.VERIFY_FAILED":
+    "Die Datei auf der Freigabe weicht von der des Jobs ab",
+  "next.shares.failure.LOCAL_READ":
+    "Eine Datei auf dem Weaver-Rechner war nicht lesbar",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Der Server hat unerwartet geantwortet",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Auf der Freigabe fehlt eine Datei oder ein Ordner",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Eine andere Datei auf der Freigabe hat den Namen",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Auf der Freigabe liegt eine Datei, wo ein Ordner hingehört",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Auf der Freigabe liegt ein Ordner, wo eine Datei hingehört",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Ein Ordner auf der Freigabe ist nicht leer",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Der Server unterstützt keine Hardlinks",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Der Server unterstützt kein Kopieren von Dateien",
+  "next.shares.failure.DIFFERENT_SHARE":
+    "Die Pfade liegen auf verschiedenen Laufwerken",
+  "next.shares.failure.TOO_LARGE": "Die Datei ist zu groß für den Server",
+  "next.shares.failure.RESUME_REFUSED":
+    "Der Upload kann nicht fortgesetzt werden",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Die gespeicherte Position des Uploads ist nicht lesbar",
+  "next.shares.failure.IS_A_LINK":
+    "Auf der Freigabe liegt ein Link, wo eine Datei hingehört",
+  "next.shares.failure.SHORT_WRITE":
+    "Der Server hat weniger geschrieben, als er erhalten hat",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Der Server unterstützt das sofortige Schreiben auf die Platte nicht",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Die Freigabe unterstützt keine Sparse-Dateien",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Der Server unterstützt das Reservieren von Speicherplatz nicht",
+  "next.refusal.NAME_TAKEN": "Der Name ist bereits vergeben.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Gib einen Namen ein.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Gib einen Server ein.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Gib nur den Namen oder die Adresse des Servers ein.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Der Port muss zwischen 1 und 65535 liegen.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Gib eine Freigabe ein.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Der Name der Freigabe darf keinen Schrägstrich enthalten.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Gib einen Benutzernamen ein.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Die Freigabe existiert nicht mehr.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Die Kategorie {{category}} sendet ihre Jobs an diese Freigabe.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED":
+    "Das Passwort konnte nicht gespeichert werden.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Das gespeicherte Passwort konnte nicht gelesen werden.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Der Ordner auf der Freigabe ist ungültig.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Wähle eine gespeicherte Freigabe oder einen Server, nicht beides.",
 };

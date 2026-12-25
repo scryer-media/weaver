@@ -719,7 +719,7 @@ impl TorrentCreateService {
                 options,
                 texts_of(&request),
                 now,
-                (error.0.as_str().to_owned(), error.1),
+                (error.0.into(), error.1),
             )?;
             inner.count_jobs();
             drop(control);
@@ -1234,7 +1234,7 @@ fn settle(
         },
         totals: None,
         failure: None,
-        error: error.map(|(code, text)| (code.as_str().to_owned(), text)),
+        error: error.map(|(code, text)| (code.into(), text)),
         nzb: None,
     }
 }

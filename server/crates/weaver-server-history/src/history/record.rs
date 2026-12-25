@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_jobs::jobs::duplicate::SemanticTerminalCause;
 use weaver_server_jobs::jobs::model::HistoryStatus;
-use weaver_server_jobs::jobs::share_send::OutputShare;
+use weaver_server_jobs::jobs::share_send::{OutputShare, ShareSendFailure};
 
 // Serialized only to keep a torrent's row a removal could not write for want
 // of room on the torrent itself, which a start then writes.
@@ -11,7 +12,7 @@ pub struct JobHistoryRow {
     pub job_id: u64,
     pub job_hash: Option<Vec<u8>>,
     pub name: String,
-    pub status: String,
+    pub status: HistoryStatus,
     pub error_message: Option<String>,
     pub total_bytes: u64,
     pub downloaded_bytes: u64,
@@ -43,13 +44,20 @@ pub struct JobHistoryRow {
     // one. `None` for a job whose files stayed on this machine.
     #[serde(default)]
     pub output_share: Option<OutputShare>,
+    // Why the job's send to its share failed. `None` for a job that failed
+    // for anything else, and for one that failed before this was kept: those
+    // have their `error_message` alone.
+    #[serde(default)]
+    pub failure: Option<ShareSendFailure>,
 }
 
 impl JobHistoryRow {
-    // How the row says its job ended. None for a word no writer uses, which
-    // every reader takes for a failure.
-    pub fn recorded_status(&self) -> Option<HistoryStatus> {
-        HistoryStatus::parse(&self.status)
+    // Why the job ended, when the row holds the cause itself and not only
+    // its text.
+    pub fn typed_terminal_cause(&self) -> Option<SemanticTerminalCause> {
+        self.failure
+            .as_ref()
+            .map(|failure| failure.code.terminal_cause())
     }
 }
 

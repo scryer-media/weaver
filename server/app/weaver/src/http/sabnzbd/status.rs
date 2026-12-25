@@ -5,8 +5,8 @@
 
 use weaver_server_api::{QueueItemState, QueueStateFacts, queue_item_state};
 use weaver_server_core::history::HistoryFailureKind;
-use weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON;
 use weaver_server_core::jobs::model::HistoryStatus;
+use weaver_server_core::jobs::wait_reason::WaitCode;
 use weaver_server_core::pipeline::queue::paging::JobView;
 use weaver_server_core::{JobInfo, JobStatus, RunState};
 
@@ -157,7 +157,7 @@ pub(super) fn place_of_job(job: &JobInfo) -> Place {
 
 fn place(facts: QueueStateFacts<'_>) -> Place {
     let status = facts.status;
-    let propagating = facts.download_wait_reason == Some(PROPAGATION_WAIT_REASON);
+    let propagating = facts.download_wait == Some(WaitCode::Propagation);
     let paused = facts.run_state == RunState::Paused;
     let state = queue_item_state(facts);
     match state {

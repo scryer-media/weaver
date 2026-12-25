@@ -270,11 +270,12 @@ async fn disabling_execution_stops_an_event_waiting_for_capacity() {
 fn history(db: &Database, job_id: u64) {
     db.insert_job_history(&crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: "script-history".into(),
-        status: "cancelled".into(),
+        status: crate::jobs::model::HistoryStatus::Cancelled,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -1157,10 +1158,11 @@ async fn a_mark_raises_the_marked_event_of_its_jobs_kind() {
     ] {
         db.insert_job_history(&crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: format!("marked-{job_id}"),
-            status: "complete".into(),
+            status: crate::jobs::model::HistoryStatus::Complete,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

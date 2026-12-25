@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use chrono::{DateTime, Local, Utc};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQueries;
 
@@ -82,7 +83,7 @@ impl ServersPersistenceQueries for SqlDatabase {
         let id = server.id;
         let consumer = crate::proxies::Consumer::Server(id);
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
                 let args = args.clone();
                 let routing = routing.clone();
                 let posting = posting.clone();
@@ -164,7 +165,7 @@ impl ServersPersistenceQueries for SqlDatabase {
     fn delete_server_at(&self, id: u32, now: DateTime<Local>) -> Result<ServerRemoval, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_routed_consumer", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteRoutedConsumer, |tx| {
                 Box::pin(async move {
                     let kept_usage = keep_removed_usage(tx, id, now).await?;
                     SqlDatabase::remove_server_schedules(&mut tx.conn(), id).await?;
@@ -244,7 +245,7 @@ impl ServersPersistenceLocalQueries for SqlDatabase {
         let id = server.id;
         let consumer = crate::proxies::Consumer::Server(id);
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_consumer_routing", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
                 let args = args.clone(); let routing = routing.clone();
                 let posting = posting.clone();
                 Box::pin(async move {

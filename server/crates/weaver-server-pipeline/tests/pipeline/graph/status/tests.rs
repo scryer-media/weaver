@@ -805,8 +805,9 @@ fn an_empty_delivery_cannot_complete() {
 
 #[test]
 fn an_empty_delivery_preserves_the_feed_failure() {
-    let failure =
-        super::Failure::post_given_up("the source ended without usable output".to_string());
+    let failure = super::Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::Recorded {
+        reason: "the source ended without usable output".to_string(),
+    });
     assert_eq!(
         Delivery::default().status(Some(&failure)),
         JobStatus::Failed {
@@ -898,7 +899,11 @@ fn a_posted_file_that_never_arrived_is_what_its_name_says() {
     );
     // The feed gave the post up over the file that never came: its words
     // rule nothing, and the delivery is still complete.
-    let feed = super::Failure::post_given_up("health 75.0% below critical 85.0%".to_string());
+    let feed = super::Failure::post_given_up(&crate::jobs::feed_verdict::FeedStop::Health {
+        health: 750,
+        critical: 850,
+        sampled: None,
+    });
     assert_eq!(
         unnamed(&[("ember.bin", 1)]).status(Some(&feed)),
         JobStatus::Complete

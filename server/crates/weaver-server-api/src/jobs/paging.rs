@@ -260,8 +260,10 @@ impl QueueWalk {
                     .filter_map(|phase| phase.rate_bps)
                     .max()
                     .unwrap_or_default(),
-                propagating: view.download_wait_reason()
-                    == Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON),
+                propagating: view.download_wait_reason().is_some_and(|wait| {
+                    wait.code()
+                        == Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation)
+                }),
                 titles: titles(job),
             });
             walk.leading += usize::from(walk.rows.last().is_some_and(WalkedRow::leads));
@@ -1132,6 +1134,7 @@ mod tests {
         JobInfo {
             send_wait: None,
             output_share: None,
+            failure: None,
             job_id: JobId(id),
             protocol: Default::default(),
             job_hash: None,
@@ -1150,6 +1153,8 @@ mod tests {
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 1,
             completed_files: 0,

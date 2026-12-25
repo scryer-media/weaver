@@ -17,13 +17,13 @@ use super::harness::{
 use super::rar::{delivered, posts};
 use super::recovery_fixtures::par3::{assert_delivers, assert_repaired_and_announced};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::single_member_store_set;
 use par3_rs::creation::{CreationCodec, CreationOptions};
 use sevenz_turbo::{ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod};
 use std::collections::BTreeMap;
 use std::io::Cursor;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::disk_reserve::disk_with_room;
 
 // Plain files followed by one PAR3 set over them, the index then the

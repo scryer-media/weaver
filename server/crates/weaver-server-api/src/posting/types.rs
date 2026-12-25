@@ -926,7 +926,7 @@ impl From<UploadJobRow> for UploadJobGql {
             failed_tries: row.counters.failed_tries,
             reposts: row.counters.reposts,
             elapsed_ms: row.counters.elapsed_ms,
-            error_code: row.error_code,
+            error_code: row.error_code.map(|code| code.as_str().to_owned()),
             error_text: row.error_text,
             error_reason,
             failed_try,

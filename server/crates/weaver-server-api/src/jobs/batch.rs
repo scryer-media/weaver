@@ -137,7 +137,6 @@ pub(crate) fn queue_code(error: &SchedulerError) -> RefusalCode {
         | SchedulerError::InvalidInput(_)
         | SchedulerError::State(_)
         | SchedulerError::Internal(_)
-        | SchedulerError::Other(_)
         | SchedulerError::ChannelClosed
         | SchedulerError::Assembly(_)
         | SchedulerError::Io(_) => RefusalCode::Internal,

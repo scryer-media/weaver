@@ -9,6 +9,7 @@ use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
 use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_core::jobs::repository::JobsRepositoryQueries;
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
@@ -1479,11 +1480,12 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
         job_hash: None,
         name: "Complete.Release".into(),
-        status: "complete".into(),
+        status: HistoryStatus::Complete,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1503,11 +1505,12 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
     .unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 101,
         job_hash: None,
         name: "Failed.Release".into(),
-        status: "failed".into(),
+        status: HistoryStatus::Failed,
         error_message: Some("article failures".into()),
         total_bytes: 456,
         downloaded_bytes: 100,
@@ -1571,7 +1574,7 @@ async fn nzbget_history_returns_arr_status_fields_and_drone_parameter() {
 // sealed text.
 #[tokio::test]
 async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
-    use weaver_server_core::persistence::encryption::{EncryptionKey, encrypt_value};
+    use weaver_server_core::persistence::encryption::{EncryptionKey, seal_value};
 
     const LINK: &str = "https://tracker.invalid/dl/1?passkey=f00d";
     let key = EncryptionKey::generate();
@@ -1582,23 +1585,18 @@ async fn nzbget_history_gives_an_rss_link_to_an_admin_key_only() {
             weaver_server_api::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
             "drone-rss".to_string(),
         ),
-        (
-            "rss.item_id".to_string(),
-            encrypt_value(&key, LINK).unwrap(),
-        ),
-        (
-            "rss.item_url".to_string(),
-            encrypt_value(&key, LINK).unwrap(),
-        ),
+        ("rss.item_id".to_string(), seal_value(&key, LINK).unwrap()),
+        ("rss.item_url".to_string(), seal_value(&key, LINK).unwrap()),
         ("rss.feed_name".to_string(), "feed".to_string()),
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 100,
         job_hash: None,
         name: "Linked.Release".into(),
-        status: "complete".into(),
+        status: HistoryStatus::Complete,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1684,11 +1682,12 @@ async fn nzbget_history_reports_the_folder_named_after_the_original_title() {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 110,
         job_hash: None,
         name: display.clone(),
-        status: "complete".into(),
+        status: HistoryStatus::Complete,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1802,14 +1801,14 @@ async fn nzbget_history_prefers_persisted_rows_over_terminal_duplicates() {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&nzbget_history_row(
         202,
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_300,
         Some(drone_metadata("drone-db-duplicate")),
     ))
     .unwrap();
     db.insert_job_history(&nzbget_history_row(
         203,
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_400,
         Some(drone_metadata("drone-db-newer")),
     ))
@@ -1861,7 +1860,7 @@ async fn nzbget_history_maps_cancelled_db_rows_to_manual_delete() {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&nzbget_history_row(
         301,
-        "cancelled",
+        HistoryStatus::Cancelled,
         1_700_000_500,
         Some(drone_metadata("drone-cancelled")),
     ))
@@ -2009,7 +2008,7 @@ async fn nzbget_history_script_status_counts_only_blocking_post_processing() {
     for (job_id, results) in &jobs {
         db.insert_job_history(&nzbget_history_row(
             *job_id,
-            "complete",
+            HistoryStatus::Complete,
             1_700_000_000 + *job_id as i64,
             None,
         ))
@@ -2075,7 +2074,7 @@ async fn nzbget_history_repeat_poll_is_memo_transparent() {
     let db = Database::open_in_memory().unwrap();
     db.insert_job_history(&nzbget_history_row(
         401,
-        "complete",
+        HistoryStatus::Complete,
         1_700_000_600,
         Some(drone_metadata("drone-memo")),
     ))
@@ -3061,14 +3060,24 @@ async fn nzbget_history_reports_compound_status_history_time_and_stage_timings()
     let db = Database::open_in_memory().unwrap();
     // A fifth of the job was optional recovery data, so it stays repairable
     // down to (1000 - 400) / (1000 - 200) = 75% health.
-    let mut complete = nzbget_history_row(400, "complete", 1_700_000_400, None);
+    let mut complete = nzbget_history_row(400, HistoryStatus::Complete, 1_700_000_400, None);
     complete.total_bytes = 1_000;
     complete.optional_recovery_bytes = 200;
     db.insert_job_history(&complete).unwrap();
-    db.insert_job_history(&nzbget_history_row(401, "failed", 1_700_000_500, None))
-        .unwrap();
-    db.insert_job_history(&nzbget_history_row(402, "cancelled", 1_700_000_600, None))
-        .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        401,
+        HistoryStatus::Failed,
+        1_700_000_500,
+        None,
+    ))
+    .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        402,
+        HistoryStatus::Cancelled,
+        1_700_000_600,
+        None,
+    ))
+    .unwrap();
     // Stage boundaries in epoch milliseconds: 300s download, 40s repair.
     let stage_event =
         |kind: &str, timestamp: i64| weaver_server_core::history::timeline::JobEvent {
@@ -3121,8 +3130,13 @@ async fn nzbget_history_reports_compound_status_history_time_and_stage_timings()
 #[tokio::test]
 async fn nzbget_history_repair_time_of_a_failed_job_is_the_repair_alone() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(403, "failed", 1_700_000_405, None))
-        .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        403,
+        HistoryStatus::Failed,
+        1_700_000_405,
+        None,
+    ))
+    .unwrap();
     let job_id = JobId(403);
     let repair_ended = 1_700_000_340_000;
     let recorded = [
@@ -3209,10 +3223,10 @@ async fn nzbget_listfiles_reports_nzb_files_with_progress() {
         created_at: 1_700_000_000,
         category: Some("tv".into()),
         metadata: vec![],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Downloading,
+        download_state: weaver_server_core::jobs::model::DownloadState::Downloading,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -4761,10 +4775,10 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
         created_at: 1_700_000_000,
         category: Some("tv".to_string()),
         metadata: vec![],
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Queued,
+        download_state: weaver_server_core::jobs::model::DownloadState::Queued,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -4776,11 +4790,12 @@ async fn job_nzb_download_handler_returns_uncompressed_history_nzb() {
         JobId(10_000),
         &weaver_server_core::JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id: 10_000,
             job_hash: None,
             name: "Silver Horizon".to_string(),
-            status: "complete".to_string(),
+            status: HistoryStatus::Complete,
             error_message: None,
             total_bytes: 123,
             downloaded_bytes: 123,
@@ -4857,11 +4872,12 @@ async fn job_output_file_download_handler_streams_history_file() {
     std::fs::write(&file_path, b"video-bytes").unwrap();
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: 10_001,
         job_hash: None,
         name: "Silver Horizon".to_string(),
-        status: "complete".to_string(),
+        status: HistoryStatus::Complete,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -4990,11 +5006,16 @@ fn history_ids(entries: &serde_json::Value) -> Vec<u64> {
 #[tokio::test]
 async fn nzbget_hidden_history_does_not_consume_the_visible_page() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(1, "failed", 1, None))
+    db.insert_job_history(&nzbget_history_row(1, HistoryStatus::Failed, 1, None))
         .unwrap();
     for id in 2..=1001 {
-        db.insert_job_history(&nzbget_history_row(id, "complete", id as i64, None))
-            .unwrap();
+        db.insert_job_history(&nzbget_history_row(
+            id,
+            HistoryStatus::Complete,
+            id as i64,
+            None,
+        ))
+        .unwrap();
         db.set_nzbget_history_hidden(id, true).unwrap();
     }
     // A hidden row still in the scheduler must not reappear as a memory-only item.
@@ -5024,10 +5045,20 @@ async fn nzbget_hidden_history_does_not_consume_the_visible_page() {
 #[tokio::test]
 async fn nzbget_history_delete_hides_the_row_and_final_delete_erases_it() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(501, "complete", 1_700_000_100, None))
-        .unwrap();
-    db.insert_job_history(&nzbget_history_row(502, "complete", 1_700_000_200, None))
-        .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        501,
+        HistoryStatus::Complete,
+        1_700_000_100,
+        None,
+    ))
+    .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        502,
+        HistoryStatus::Complete,
+        1_700_000_200,
+        None,
+    ))
+    .unwrap();
     let handle = scheduler_handle_with_jobs_and_db(vec![], db.clone()).await;
     let app = nzbget_test_router(
         db.clone(),
@@ -5094,10 +5125,20 @@ async fn nzbget_history_delete_hides_the_row_and_final_delete_erases_it() {
 #[tokio::test]
 async fn nzbget_history_delete_keeps_the_row_on_weavers_history_listings() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(801, "complete", 1_700_000_100, None))
-        .unwrap();
-    db.insert_job_history(&nzbget_history_row(802, "complete", 1_700_000_200, None))
-        .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        801,
+        HistoryStatus::Complete,
+        1_700_000_100,
+        None,
+    ))
+    .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        802,
+        HistoryStatus::Complete,
+        1_700_000_200,
+        None,
+    ))
+    .unwrap();
     let queue = scheduler_handle_with_jobs_and_db(vec![], db.clone()).await;
     let handle = queue.handle.clone();
     let app = nzbget_test_router(
@@ -5184,8 +5225,13 @@ async fn nzbget_history_delete_survives_reopening_the_database() {
     let path = dir.path().join("weaver.db");
     {
         let db = Database::open(&path).unwrap();
-        db.insert_job_history(&nzbget_history_row(601, "complete", 1_700_000_100, None))
-            .unwrap();
+        db.insert_job_history(&nzbget_history_row(
+            601,
+            HistoryStatus::Complete,
+            1_700_000_100,
+            None,
+        ))
+        .unwrap();
         let handle = scheduler_handle_with_jobs_and_db(vec![], db.clone()).await;
         let app = nzbget_test_router(
             db,
@@ -5362,7 +5408,7 @@ async fn archive_server() -> ArchiveServer {
 
 impl ArchiveServer {
     // A finished job whose output folder Weaver made, holding one file.
-    fn owned_output(&self, job_id: u64, status: &str) -> std::path::PathBuf {
+    fn owned_output(&self, job_id: u64, status: HistoryStatus) -> std::path::PathBuf {
         let mut row = nzbget_history_row(job_id, status, 1_700_000_000 + job_id as i64, None);
         let dir = self.complete.join("tv").join(&row.name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -5376,7 +5422,12 @@ impl ArchiveServer {
 
     // A failed job that kept its working folder, and recorded no output.
     fn failed_working_dir(&self, job_id: u64) -> std::path::PathBuf {
-        let mut row = nzbget_history_row(job_id, "failed", 1_700_000_000 + job_id as i64, None);
+        let mut row = nzbget_history_row(
+            job_id,
+            HistoryStatus::Failed,
+            1_700_000_000 + job_id as i64,
+            None,
+        );
         row.output_dir = None;
         let dir = weaver_server_core::jobs::working_dir::compute_working_dir(
             &self.intermediate,
@@ -5500,8 +5551,8 @@ impl WeaverHistory {
 #[tokio::test]
 async fn nzbget_history_delete_archives_a_completed_job() {
     let server = archive_server().await;
-    let output = server.owned_output(901, "complete");
-    server.owned_output(902, "complete");
+    let output = server.owned_output(901, HistoryStatus::Complete);
+    server.owned_output(902, HistoryStatus::Complete);
 
     assert_eq!(server.history_delete(&[901]).await, true);
     server.archived(901).await;
@@ -5509,7 +5560,7 @@ async fn nzbget_history_delete_archives_a_completed_job() {
     assert!(!output.exists(), "the output folder Weaver made is removed");
     let row = server.db.get_job_history(901).unwrap().unwrap();
     assert!(row.archived_at.is_some());
-    assert_eq!(row.status, "complete");
+    assert_eq!(row.status, HistoryStatus::Complete);
     // The next poll, in either shape, leaves it out.
     for params in [serde_json::json!([]), serde_json::json!([false])] {
         let entries = rpc_result(server.app.clone(), "history", params).await;
@@ -5541,8 +5592,8 @@ async fn nzbget_history_delete_archives_a_completed_job() {
 #[tokio::test]
 async fn nzbget_history_delete_shows_like_weavers_own_archive() {
     let server = archive_server().await;
-    let through_facade = server.owned_output(951, "complete");
-    let through_weaver = server.owned_output(952, "complete");
+    let through_facade = server.owned_output(951, HistoryStatus::Complete);
+    let through_weaver = server.owned_output(952, HistoryStatus::Complete);
 
     assert_eq!(server.history_delete(&[951]).await, true);
     server
@@ -5591,7 +5642,7 @@ async fn nzbget_history_delete_archives_a_failed_job() {
         "the failed job's working folder is removed"
     );
     let row = server.db.get_job_history(911).unwrap().unwrap();
-    assert_eq!(row.status, "failed");
+    assert_eq!(row.status, HistoryStatus::Failed);
     let entries = rpc_result(server.app.clone(), "history", serde_json::json!([])).await;
     assert!(history_ids(&entries).is_empty());
     let entries = rpc_result(server.app.clone(), "history", serde_json::json!([true])).await;
@@ -5608,7 +5659,7 @@ async fn nzbget_history_delete_archives_a_failed_job() {
 #[tokio::test]
 async fn nzbget_history_delete_archives_a_job_whose_folder_is_already_gone() {
     let server = archive_server().await;
-    let output = server.owned_output(921, "complete");
+    let output = server.owned_output(921, HistoryStatus::Complete);
     std::fs::remove_dir_all(&output).unwrap();
     let neighbour = server.complete.join("tv").join("Someone.Elses.Release");
     std::fs::create_dir_all(&neighbour).unwrap();
@@ -5638,7 +5689,7 @@ async fn nzbget_history_delete_archives_a_job_whose_folder_is_already_gone() {
 #[tokio::test]
 async fn nzbget_history_delete_keeps_a_job_whose_parent_folder_is_gone() {
     let server = archive_server().await;
-    let output = server.owned_output(941, "complete");
+    let output = server.owned_output(941, HistoryStatus::Complete);
     std::fs::remove_dir_all(output.parent().unwrap()).unwrap();
 
     assert_eq!(server.history_delete(&[941]).await, true);
@@ -5667,12 +5718,12 @@ async fn nzbget_history_delete_keeps_a_job_whose_parent_folder_is_gone() {
 #[tokio::test]
 async fn nzbget_history_delete_archives_a_batch_in_one_operation() {
     let server = archive_server().await;
-    let completed = server.owned_output(931, "complete");
+    let completed = server.owned_output(931, HistoryStatus::Complete);
     let failed = server.failed_working_dir(932);
-    let gone = server.owned_output(933, "complete");
+    let gone = server.owned_output(933, HistoryStatus::Complete);
     std::fs::remove_dir_all(&gone).unwrap();
     // A folder with no Weaver marker is not Weaver's to remove.
-    let mut foreign = nzbget_history_row(934, "complete", 1_700_000_934, None);
+    let mut foreign = nzbget_history_row(934, HistoryStatus::Complete, 1_700_000_934, None);
     let foreign_dir = server.complete.join("tv").join(&foreign.name);
     std::fs::create_dir_all(&foreign_dir).unwrap();
     std::fs::write(foreign_dir.join("episode.mkv"), b"episode").unwrap();
@@ -5779,7 +5830,7 @@ async fn nzbget_history_reports_each_failure_cause_in_its_own_status_field() {
     for (id, kind, _, _, _) in cases {
         db.insert_job_history(&nzbget_history_row(
             id,
-            "failed",
+            HistoryStatus::Failed,
             1_700_000_000 + id as i64,
             None,
         ))
@@ -5826,8 +5877,13 @@ async fn nzbget_history_reports_a_partial_job_as_an_unpack_failure() {
     use weaver_server_core::history::HistoryFailureKind;
 
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(802, "partial", 1_700_000_802, None))
-        .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        802,
+        HistoryStatus::Partial,
+        1_700_000_802,
+        None,
+    ))
+    .unwrap();
     assert!(
         db.set_history_failure_kind(802, Some(HistoryFailureKind::Unpack))
             .unwrap()
@@ -5861,12 +5917,12 @@ async fn nzbget_history_reports_a_partial_job_as_an_unpack_failure() {
 #[tokio::test]
 async fn nzbget_history_reads_the_failure_cause_from_text_when_none_was_kept() {
     let db = Database::open_in_memory().unwrap();
-    let mut password = nzbget_history_row(711, "failed", 1_700_000_100, None);
+    let mut password = nzbget_history_row(711, HistoryStatus::Failed, 1_700_000_100, None);
     password.error_message = Some("set 'a': invalid password for encrypted archive".into());
     password.health = 1000;
     password.failed_bytes = 0;
     db.insert_job_history(&password).unwrap();
-    let mut repair = nzbget_history_row(712, "failed", 1_700_000_200, None);
+    let mut repair = nzbget_history_row(712, HistoryStatus::Failed, 1_700_000_200, None);
     repair.error_message = Some("par2 repair failed".into());
     repair.health = 1000;
     repair.failed_bytes = 0;
@@ -5898,10 +5954,20 @@ async fn nzbget_history_reports_a_job_removed_as_a_duplicate_as_dupe() {
     use weaver_server_core::history::HistoryFailureKind;
 
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(721, "cancelled", 1_700_000_100, None))
-        .unwrap();
-    db.insert_job_history(&nzbget_history_row(722, "cancelled", 1_700_000_200, None))
-        .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        721,
+        HistoryStatus::Cancelled,
+        1_700_000_100,
+        None,
+    ))
+    .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        722,
+        HistoryStatus::Cancelled,
+        1_700_000_200,
+        None,
+    ))
+    .unwrap();
     assert!(
         db.set_history_failure_kind(721, Some(HistoryFailureKind::Duplicate))
             .unwrap()
@@ -6406,7 +6472,7 @@ async fn nzbget_history_marks_are_kept_and_reported() {
     for id in [601, 602, 603] {
         db.insert_job_history(&nzbget_history_row(
             id,
-            "failed",
+            HistoryStatus::Failed,
             1_700_000_000 + id as i64,
             None,
         ))
@@ -6467,8 +6533,13 @@ async fn nzbget_history_marks_are_kept_and_reported() {
 #[tokio::test]
 async fn nzbget_history_rows_can_be_renamed_recategorised_and_reparameterised() {
     let db = Database::open_in_memory().unwrap();
-    db.insert_job_history(&nzbget_history_row(701, "complete", 1_700_000_000, None))
-        .unwrap();
+    db.insert_job_history(&nzbget_history_row(
+        701,
+        HistoryStatus::Complete,
+        1_700_000_000,
+        None,
+    ))
+    .unwrap();
     let handle = scheduler_handle_with_jobs_and_db(vec![], db.clone()).await;
     let app = nzbget_test_router(
         db.clone(),
@@ -6781,10 +6852,11 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
     ]);
     db.insert_job_history(&weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         job_id: 44,
         job_hash: None,
         name: "Locked.Release".into(),
-        status: "complete".into(),
+        status: HistoryStatus::Complete,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -6840,8 +6912,8 @@ async fn nzbget_listgroups_and_history_never_carry_a_job_password() {
 async fn nzbget_history_delete_queues_one_archive_for_the_whole_request() {
     let server = archive_server_with(false).await;
     let dirs = [
-        server.owned_output(941, "complete"),
-        server.owned_output(942, "complete"),
+        server.owned_output(941, HistoryStatus::Complete),
+        server.owned_output(942, HistoryStatus::Complete),
         server.failed_working_dir(943),
     ];
 
@@ -6876,8 +6948,8 @@ async fn nzbget_history_delete_queues_one_archive_for_the_whole_request() {
 #[tokio::test]
 async fn nzbget_history_delete_leaves_a_busy_entry_listed() {
     let server = archive_server_with(false).await;
-    let held = server.owned_output(971, "complete");
-    let free = server.owned_output(972, "complete");
+    let held = server.owned_output(971, HistoryStatus::Complete);
+    let free = server.owned_output(972, HistoryStatus::Complete);
     // Weaver's own archive holds 971 until the worker runs it.
     server
         .graphql("mutation { archiveHistory(ids: [971]) { __typename } }")

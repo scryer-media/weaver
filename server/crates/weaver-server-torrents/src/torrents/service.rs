@@ -4,6 +4,7 @@
 //! The torrent client: torrents become graph jobs fed by a session on their
 //! route, are read back as one state with its reason, and leave as history.
 
+use crate::jobs::wait_reason::WaitReason;
 #[cfg(any(test, feature = "test-support"))]
 use crate::persistence::sql_runtime::Commit;
 #[cfg(any(test, feature = "test-support"))]
@@ -2309,7 +2310,8 @@ pub fn report(view: TorrentView, status: JobStatus, now_ms: i64) -> JobReport {
         // by its key, a code the downloads list puts in words.
         wait_reason: view
             .detail
-            .or_else(|| view.stated.map(|stated| stated.key().to_owned())),
+            .map(WaitReason::TorrentDetail)
+            .or_else(|| view.stated.map(|stated| stated.wait().into())),
         created_at_ms: view.added_at_ms,
         metadata: metadata.unwrap_or(view.metadata),
         shortfall: None,

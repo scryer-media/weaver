@@ -3,10 +3,10 @@
 
 use super::harness::{Post, Scenario, par2_volumes_sliced};
 use super::recovery_audit::explicit_stream;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::{
     single_member_rar4_store_set_numbered, single_member_store_set,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 async fn broad_repair(rar4: bool, duplicate: bool) {
     let mut state = 29_u64;

@@ -4,6 +4,7 @@
 use super::{Consumer, NetworkRefusal, ProxyProfile, RoutingPolicy};
 use crate::database::NetDatabase;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_db::persistence::{
     encryption::{decrypt_value, seal_value},
@@ -193,7 +194,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_proxy", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteProxy, |tx| {
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;
                     for row in tx
@@ -313,7 +314,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         let policy = policy.clone();
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_proxy_route", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyRoute, |tx| {
                 let key = key.clone();
                 let policy = policy.clone();
                 Box::pin(async move {
@@ -362,7 +363,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         let store = self.borrow().datastore();
         let fingerprint = fingerprint.to_string();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "pin_proxy_host_key", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::PinProxyHostKey, |tx| {
                 let fingerprint = fingerprint.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -486,7 +487,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
         }
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_proxy_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyProfile, |tx| {
                 let mut sealed = sealed.clone();
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;

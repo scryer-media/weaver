@@ -6,10 +6,12 @@ use crate::settings::model::{
     TrackerCertificate, TrackerRule, TransportRule,
 };
 use weaver_server_base::security::StoredSwitch;
+use weaver_server_db::persistence::ReadLabel;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::encryption::{
-    EncryptionKey, decrypt_value, encrypt_value, is_encrypted,
+    EncryptionKey, decrypt_value, is_encrypted, seal_value,
 };
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
 
@@ -125,7 +127,7 @@ fn seal_archive_passwords(
     let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
     let json = serde_json::to_string(passwords.as_slice())
         .map_err(|error| StateError::Database(error.to_string()))?;
-    encrypt_value(key, &json).map(Some).map_err(|_| {
+    seal_value(key, &json).map(Some).map_err(|_| {
         StateError::Conflict("could not encrypt a tracker rule's archive passwords".into())
     })
 }
@@ -154,7 +156,7 @@ fn open_archive_passwords(
 // A rule's private key as it is kept: sealed with the database's key.
 fn seal_private_key(key: Option<&EncryptionKey>, pem: &str) -> Result<String, StateError> {
     let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-    encrypt_value(key, pem)
+    seal_value(key, pem)
         .map_err(|_| StateError::Conflict("could not encrypt the SSL private key".into()))
 }
 
@@ -426,7 +428,7 @@ fn read_rules<T: Send + 'static>(
     );
     let decode = std::sync::Arc::new(decode);
     db.run_sql_blocking_read(async move {
-        SqlRuntime::run_read_transaction(&store, "read_tracker_rules", |tx| {
+        SqlRuntime::run_read_transaction(&store, ReadLabel::ReadTrackerRules, |tx| {
             let sql = sql.clone();
             let decode = decode.clone();
             Box::pin(async move {
@@ -594,7 +596,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         let args = tracker_rule_args(rule, db.encryption_key())?;
         let rule = rule.clone();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertTrackerRule, |tx| {
                 let args = args.clone();
                 let mut rule = rule.clone();
                 Box::pin(async move {
@@ -614,7 +616,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         args.extend([SqlArg::I64(now_ms), SqlArg::I64(i64::from(rule.id))]);
         let (id, patterns) = (rule.id, rule.host_patterns.clone());
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateTrackerRule, |tx| {
                 let args = args.clone();
                 let patterns = patterns.clone();
                 Box::pin(async move {
@@ -646,7 +648,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         let db = self.borrow();
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteTrackerRule, |tx| {
                 Box::pin(async move {
                     let changed = tx
                         .execute(

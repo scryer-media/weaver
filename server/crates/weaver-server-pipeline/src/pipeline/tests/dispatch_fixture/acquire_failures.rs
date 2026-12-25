@@ -134,7 +134,10 @@ impl DispatchFixture {
     }
 
     pub fn wait_reason(&self, id: JobId) -> Option<&'static str> {
-        self.0.download_wait_by_job.get(&id).map(|wait| wait.reason)
+        self.0
+            .download_wait_by_job
+            .get(&id)
+            .map(|wait| wait.reason.as_str())
     }
 
     pub fn parked_works_with_deadlines(

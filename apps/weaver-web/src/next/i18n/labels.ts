@@ -42,9 +42,28 @@ export function unknownLabel(t: Translate, name: string): string {
   return `${t("next.networking.state.unknown")}: ${name}`;
 }
 
-/** Server health reports its state as a lowercase word; unknown ones pass through. */
-export function providerStateLabel(t: Translate, state: string): string {
-  const key = `next.provider.state.${state.toLowerCase()}`;
-  const label = t(key);
-  return label === key ? state.replace(/_/g, " ") : label;
+/** A value of the server's by its label; one this page has none for is told as unknown. */
+export function knownLabel(
+  t: Translate,
+  labels: Readonly<Record<string, string>>,
+  value: string,
+): string {
+  return Object.hasOwn(labels, value)
+    ? t(labels[value]!)
+    : unknownLabel(t, value);
+}
+
+/** How the pool holds a news server. */
+export type ProviderState =
+  "healthy" | "degraded" | "cooling_down" | "disabled";
+
+const PROVIDER_STATE_LABELS: Record<ProviderState, string> = {
+  healthy: "next.provider.state.healthy",
+  degraded: "next.provider.state.degraded",
+  cooling_down: "next.provider.state.cooling_down",
+  disabled: "next.provider.state.disabled",
+};
+
+export function providerStateLabel(t: Translate, state: ProviderState): string {
+  return knownLabel(t, PROVIDER_STATE_LABELS, state);
 }

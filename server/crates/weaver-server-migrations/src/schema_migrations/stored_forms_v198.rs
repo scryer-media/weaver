@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// Migration 197, upgrade step: stored values take the one form Weaver writes
+// Migration 198, upgrade step: stored values take the one form Weaver writes
 // and reads.
 //
 // An API key's scope `integration`, the column's first value, becomes
@@ -20,16 +20,16 @@
 // still holds them.
 //
 // A restore of an older bundle runs the same step. The keys and the values
-// are spelled out here as they stood at schema 197, so later changes to the
+// are spelled out here as they stood at schema 198, so later changes to the
 // code do not change what this step does.
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
 
-pub const HOOK_ID: &str = "one_form_per_stored_value_v197";
+pub const HOOK_ID: &str = "one_form_per_stored_value_v198";
 // The schema from which these values have one form. A backup taken below it
 // can carry the older ones.
-pub const SCHEMA_VERSION: i64 = 197;
+pub const SCHEMA_VERSION: i64 = 198;
 
 const SWITCHES: [&str; 4] = [
     "mcp_enabled",

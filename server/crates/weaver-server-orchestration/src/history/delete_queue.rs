@@ -214,13 +214,18 @@ mod tests {
     const DAY: i64 = 86_400;
     const NOW: i64 = 1_800_000_000;
 
-    fn row(job_id: u64, status: &str, completed_at: i64) -> crate::JobHistoryRow {
+    fn row(
+        job_id: u64,
+        status: crate::jobs::model::HistoryStatus,
+        completed_at: i64,
+    ) -> crate::JobHistoryRow {
         crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: format!("retention-{job_id}"),
-            status: status.to_string(),
+            status,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,
@@ -271,7 +276,8 @@ mod tests {
     #[tokio::test]
     async fn zero_days_reads_and_writes_nothing() {
         let db = Database::open_in_memory().unwrap();
-        db.insert_job_history(&row(1, "complete", 0)).unwrap();
+        db.insert_job_history(&row(1, crate::jobs::model::HistoryStatus::Complete, 0))
+            .unwrap();
         let closed = db.clone();
         closed.close().unwrap();
 
@@ -282,9 +288,14 @@ mod tests {
     #[tokio::test]
     async fn nothing_due_queues_nothing_and_rings_nothing() {
         let db = Database::open_in_memory().unwrap();
-        db.insert_job_history(&row(1, "complete", NOW - DAY + 1))
+        db.insert_job_history(&row(
+            1,
+            crate::jobs::model::HistoryStatus::Complete,
+            NOW - DAY + 1,
+        ))
+        .unwrap();
+        db.insert_job_history(&row(2, crate::jobs::model::HistoryStatus::Failed, NOW))
             .unwrap();
-        db.insert_job_history(&row(2, "failed", NOW)).unwrap();
 
         assert_eq!(db.prune_history_by_age(1, NOW).unwrap(), 0);
 
@@ -301,13 +312,13 @@ mod tests {
         // Two rows share the cutoff second, so the cursor's tie on job id is
         // crossed at a page boundary.
         for (job_id, status, completed_at) in [
-            (1, "complete", cutoff - 5 * DAY),
-            (2, "failed", cutoff - DAY),
-            (3, "cancelled", cutoff),
-            (4, "partial", cutoff),
-            (5, "complete", cutoff - 2 * DAY),
-            (6, "complete", cutoff + 1),
-            (7, "failed", NOW),
+            (1, HistoryStatus::Complete, cutoff - 5 * DAY),
+            (2, HistoryStatus::Failed, cutoff - DAY),
+            (3, HistoryStatus::Cancelled, cutoff),
+            (4, HistoryStatus::Partial, cutoff),
+            (5, HistoryStatus::Complete, cutoff - 2 * DAY),
+            (6, HistoryStatus::Complete, cutoff + 1),
+            (7, HistoryStatus::Failed, NOW),
         ] {
             db.insert_job_history(&row(job_id, status, completed_at))
                 .unwrap();
@@ -334,8 +345,12 @@ mod tests {
     async fn a_held_row_does_not_stall_the_pass() {
         let db = Database::open_in_memory().unwrap();
         for job_id in 1..=3 {
-            db.insert_job_history(&row(job_id, "complete", job_id as i64))
-                .unwrap();
+            db.insert_job_history(&row(
+                job_id,
+                crate::jobs::model::HistoryStatus::Complete,
+                job_id as i64,
+            ))
+            .unwrap();
         }
         db.insert_available_history_delete_operation(&[1], true)
             .unwrap()
@@ -354,7 +369,8 @@ mod tests {
     #[tokio::test]
     async fn a_refused_row_is_retried_without_a_new_operation() {
         let db = Database::open_in_memory().unwrap();
-        db.insert_job_history(&row(1, "complete", 1)).unwrap();
+        db.insert_job_history(&row(1, crate::jobs::model::HistoryStatus::Complete, 1))
+            .unwrap();
         let first = db.prune_history_by_age_paged(1, NOW, 10).unwrap();
         assert_eq!(first, 1);
         let operation = db.list_history_delete_operations(true).unwrap()[0].id;
@@ -385,7 +401,8 @@ mod tests {
         assert!(!woken(&db).await);
         assert_eq!(db.list_history_delete_operations(false).unwrap().len(), 1);
 
-        db.insert_job_history(&row(2, "complete", 2)).unwrap();
+        db.insert_job_history(&row(2, crate::jobs::model::HistoryStatus::Complete, 2))
+            .unwrap();
         assert_eq!(db.prune_history_by_age_paged(1, NOW, 10).unwrap(), 1);
         assert_eq!(queued_targets(&db), vec![(1, false), (2, false)]);
         assert_eq!(db.list_history_delete_operations(false).unwrap().len(), 2);
@@ -412,7 +429,8 @@ mod tests {
 
         // Retention's own operation, refused, then queued again: it keeps.
         let db = Database::open_in_memory().unwrap();
-        db.insert_job_history(&row(1, "complete", 1)).unwrap();
+        db.insert_job_history(&row(1, crate::jobs::model::HistoryStatus::Complete, 1))
+            .unwrap();
         assert_eq!(db.prune_history_by_age_paged(1, NOW, 10).unwrap(), 1);
         let retention = refuse(&db, 1);
         assert_eq!(
@@ -427,7 +445,8 @@ mod tests {
         // An operator's delete, refused, then queued again by a retention
         // pass: it still forgets.
         let db = Database::open_in_memory().unwrap();
-        db.insert_job_history(&row(3, "complete", 3)).unwrap();
+        db.insert_job_history(&row(3, crate::jobs::model::HistoryStatus::Complete, 3))
+            .unwrap();
         let operator = db
             .insert_history_delete_operation(&[3], false, false)
             .unwrap();
@@ -455,17 +474,17 @@ mod tests {
         let seed = || {
             let db = Database::open_in_memory().unwrap();
             for (job_id, status, completed_at) in [
-                (1, "complete", 50),
-                (2, "complete", 50),
-                (3, "complete", 50),
-                (4, "complete", 90),
-                (5, "complete", 10),
-                (6, "failed", 70),
-                (7, "failed", 70),
-                (8, "failed", 5),
-                (9, "partial", 30),
-                (10, "cancelled", 40),
-                (11, "cancelled", 40),
+                (1, HistoryStatus::Complete, 50),
+                (2, HistoryStatus::Complete, 50),
+                (3, HistoryStatus::Complete, 50),
+                (4, HistoryStatus::Complete, 90),
+                (5, HistoryStatus::Complete, 10),
+                (6, HistoryStatus::Failed, 70),
+                (7, HistoryStatus::Failed, 70),
+                (8, HistoryStatus::Failed, 5),
+                (9, HistoryStatus::Partial, 30),
+                (10, HistoryStatus::Cancelled, 40),
+                (11, HistoryStatus::Cancelled, 40),
             ] {
                 db.insert_job_history(&row(job_id, status, completed_at))
                     .unwrap();

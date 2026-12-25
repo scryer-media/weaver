@@ -25,6 +25,7 @@ use weaver_server_core::auth::{
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::operations::metrics::PipelineMetrics;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::model::{Config, SharedConfig};
@@ -160,24 +161,37 @@ fn drone_metadata(drone_id: &str) -> Vec<(String, String)> {
 
 fn nzbget_history_row(
     job_id: u64,
-    status: &str,
+    status: HistoryStatus,
     completed_at: i64,
     metadata: Option<Vec<(String, String)>>,
 ) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: format!("History.Release.{job_id}"),
-        status: status.to_string(),
-        error_message: (status == "failed").then(|| "article failures".to_string()),
+        status,
+        error_message: (status == HistoryStatus::Failed).then(|| "article failures".to_string()),
         total_bytes: 456,
-        downloaded_bytes: if status == "complete" { 456 } else { 100 },
+        downloaded_bytes: if status == HistoryStatus::Complete {
+            456
+        } else {
+            100
+        },
         optional_recovery_bytes: 0,
         optional_recovery_downloaded_bytes: 0,
-        failed_bytes: if status == "failed" { 356 } else { 0 },
-        health: if status == "failed" { 100 } else { 1000 },
+        failed_bytes: if status == HistoryStatus::Failed {
+            356
+        } else {
+            0
+        },
+        health: if status == HistoryStatus::Failed {
+            100
+        } else {
+            1000
+        },
         category: Some("tv".into()),
         output_dir: Some(format!("/downloads/tv/History.Release.{job_id}")),
         nzb_path: None,
@@ -430,6 +444,7 @@ fn nzbget_test_job(
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -452,6 +467,8 @@ fn nzbget_test_job(
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 2,
         completed_files: 1,
@@ -902,6 +919,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -920,6 +938,8 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 2,
         health: 999,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,

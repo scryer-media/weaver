@@ -3,6 +3,7 @@
 
 use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::servers::persistence::ServersPersistenceQueries;
 use chrono::NaiveDate;
 
@@ -753,21 +754,22 @@ fn retention_folds_old_days_into_one_row_per_consumer() {
 
 fn assert_finished_counts(db: &Database) {
     for (id, status, at) in [
-        (1, "complete", 1_000),
-        (2, "complete", 1_500),
-        (3, "partial", 1_600),
-        (4, "failed", 1_700),
-        (5, "cancelled", 1_800),
-        (6, "complete", 500),
-        (7, "failed", 3_000),
+        (1, HistoryStatus::Complete, 1_000),
+        (2, HistoryStatus::Complete, 1_500),
+        (3, HistoryStatus::Partial, 1_600),
+        (4, HistoryStatus::Failed, 1_700),
+        (5, HistoryStatus::Cancelled, 1_800),
+        (6, HistoryStatus::Complete, 500),
+        (7, HistoryStatus::Failed, 3_000),
     ] {
-        db.insert_stored_job_history(&crate::JobHistoryRow {
+        db.insert_job_history(&crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: id,
             job_hash: None,
             name: format!("job-{id}"),
-            status: status.to_string(),
+            status,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,
@@ -1086,7 +1088,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
     for (id, status, protocol, at, available, fetched, cause) in [
         (
             11,
-            "complete",
+            HistoryStatus::Complete,
             crate::jobs::Protocol::Nzb,
             101_000,
             100,
@@ -1095,7 +1097,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             12,
-            "partial",
+            HistoryStatus::Partial,
             crate::jobs::Protocol::Nzb,
             101_100,
             50,
@@ -1104,7 +1106,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             13,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_200,
             10,
@@ -1113,7 +1115,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             14,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_300,
             0,
@@ -1122,7 +1124,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             15,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_400,
             0,
@@ -1131,7 +1133,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             16,
-            "cancelled",
+            HistoryStatus::Cancelled,
             crate::jobs::Protocol::Nzb,
             101_500,
             70,
@@ -1140,7 +1142,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             17,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Torrent,
             101_600,
             0,
@@ -1149,7 +1151,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             18,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             105_000,
             1,
@@ -1159,11 +1161,12 @@ fn assert_recovery_and_failure_causes(db: &Database) {
     ] {
         db.insert_job_history(&crate::JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol,
             job_id: id,
             job_hash: None,
             name: format!("job-{id}"),
-            status: status.to_string(),
+            status,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

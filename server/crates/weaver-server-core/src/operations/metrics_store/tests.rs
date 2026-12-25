@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_db::persistence::WriteLabel;
 
 use crate::{DownloadState, JobId, PostState, RunState};
 use weaver_server_base::operations::metrics::Par3MetricsSnapshot;
@@ -9,7 +10,7 @@ use weaver_server_base::operations::metrics::Par3MetricsSnapshot;
 fn upsert_raw_point_for_test(db: &Database, point: RawMetricsHistoryPoint) {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test_upsert_raw_point", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let point = point.clone();
             Box::pin(async move { upsert_raw_point_tx(tx, point).await })
         })
@@ -25,7 +26,7 @@ fn upsert_rollup_point_for_test(
 ) {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test_upsert_rollup_point", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let point = point.clone();
             Box::pin(async move { upsert_rollup_point_tx(tx, tier, point).await })
         })
@@ -37,7 +38,7 @@ fn upsert_rollup_point_for_test(
 fn refresh_rollup_1h_bucket_for_test(db: &Database, recorded_at_epoch_sec: i64) {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test_refresh_rollup_1h_bucket", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move { refresh_rollup_1h_bucket_tx(tx, recorded_at_epoch_sec).await })
         })
         .await
@@ -48,7 +49,7 @@ fn refresh_rollup_1h_bucket_for_test(db: &Database, recorded_at_epoch_sec: i64) 
 fn prune_metrics_history_for_test(db: &Database, tier: MetricsHistoryTier, now_epoch_sec: i64) {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test_prune_metrics_history", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move { prune_metrics_history_tx(tx, tier, now_epoch_sec).await })
         })
         .await
@@ -273,6 +274,7 @@ fn job_info(job_id: u64, status: JobStatus) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -291,6 +293,8 @@ fn job_info(job_id: u64, status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,

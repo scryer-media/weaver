@@ -92,11 +92,30 @@ pub struct HistoryFilter {
 // its output folder, its protocol and when it was archived.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryOutput {
-    // None for a stored word that is no status.
-    pub status: Option<HistoryStatus>,
+    pub status: HistoryStatus,
     pub output_dir: Option<String>,
     pub protocol: weaver_server_jobs::jobs::model::Protocol,
     pub archived_at: Option<i64>,
+}
+
+// Who reads one history row, for the timing probe that counts each apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryRowReader {
+    ApiItem,
+    ApiEvents,
+    ApiIntegrationEvents,
+    QueueRestart,
+}
+
+impl HistoryRowReader {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiItem => "db.get_job_history.api_history_item",
+            Self::ApiEvents => "db.get_job_history.api_history_events",
+            Self::ApiIntegrationEvents => "db.get_job_history.api_history_integration_events",
+            Self::QueueRestart => "queue.restart.history",
+        }
+    }
 }
 
 // The columns of a history row that a history edit changes, and when it was

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::borrow::Borrow;
+use weaver_server_db::persistence::WriteLabel;
 
 use sqlx::{Postgres, QueryBuilder, Sqlite};
 use weaver_server_db::persistence::sql_runtime::{
@@ -139,7 +140,7 @@ pub async fn insert_job_events_sql(
 ) -> Result<(), StateError> {
     match datastore.engine() {
         SqlEngine::Sqlite => {
-            SqlRuntime::run_in_transaction(&datastore, "insert_job_events", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertJobEvents, |tx| {
                 let events = events.clone();
                 Box::pin(async move {
                     bulk_insert_job_events_tx(tx, &events).await?;

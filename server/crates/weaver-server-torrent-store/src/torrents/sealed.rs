@@ -11,8 +11,8 @@
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{
-    ENCRYPTED_BYTES_PREFIX, EncryptionKey, decrypt_bytes, decrypt_value, encrypt_bytes,
-    encrypt_value, is_encrypted, keyed_digest,
+    ENCRYPTED_BYTES_PREFIX, EncryptionKey, SealFault, decrypt_bytes, decrypt_value, encrypt_bytes,
+    is_encrypted, keyed_digest, seal_value,
 };
 
 use base64::Engine as _;
@@ -61,7 +61,7 @@ pub fn kept_key(key: Option<&EncryptionKey>) -> Result<&EncryptionKey, NoKeptKey
 
 // A tracker URL as it is stored: sealed, whatever it starts with.
 pub fn seal_url(key: Option<&EncryptionKey>, url: &str) -> Result<String, StateError> {
-    encrypt_value(kept_key(key)?, url).map_err(StateError::Database)
+    seal_value(kept_key(key)?, url).map_err(StateError::from)
 }
 
 // What says two stored tracker URLs are the same one: the URL's keyed
@@ -79,9 +79,8 @@ pub enum Unopened {
     NoApiKeyKey,
     #[error("no instance key to decrypt a metainfo")]
     NoMetainfoKey,
-    // The key does not decrypt it, in the cipher's words.
     #[error("{0}")]
-    Undecrypted(String),
+    Undecrypted(SealFault),
     #[error("a sealed metainfo is not text: {0}")]
     NotText(std::str::Utf8Error),
     #[error("a sealed metainfo does not decode: {0}")]
@@ -98,7 +97,7 @@ pub fn open_url(key: Option<&EncryptionKey>, stored: &str) -> Result<String, Uno
 
 // An indexer's API key as the store keeps it.
 pub fn seal_api_key(key: Option<&EncryptionKey>, api_key: &str) -> Result<String, StateError> {
-    encrypt_value(kept_key(key)?, api_key).map_err(StateError::Database)
+    seal_value(kept_key(key)?, api_key).map_err(StateError::from)
 }
 
 // A stored API key, opened: one that is not sealed was not stored by
@@ -114,7 +113,7 @@ pub fn is_sealed(stored: &[u8]) -> bool {
 
 // A metainfo as it is stored: sealed as bytes.
 pub fn seal_metainfo(key: Option<&EncryptionKey>, metainfo: &[u8]) -> Result<Vec<u8>, StateError> {
-    encrypt_bytes(kept_key(key)?, metainfo).map_err(StateError::Database)
+    Ok(encrypt_bytes(kept_key(key)?, metainfo)?)
 }
 
 // A stored metainfo, opened. One that does not open is an error its reader
@@ -186,7 +185,7 @@ mod tests {
             metainfo.len() + ENCRYPTED_BYTES_PREFIX.len() + 12 + 16
         );
         // One sealed as text before still opens.
-        let text = encrypt_value(&key, &STANDARD.encode(&metainfo))
+        let text = seal_value(&key, &STANDARD.encode(&metainfo))
             .unwrap()
             .into_bytes();
         assert!(is_sealed(&text));

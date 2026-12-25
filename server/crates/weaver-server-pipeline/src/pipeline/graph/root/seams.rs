@@ -23,7 +23,7 @@ use crate::pipeline::graph::engine::{Heard, Hears, Said};
 use crate::pipeline::graph::job::{GraphError, GraphJob, RootFile, Storage};
 use crate::pipeline::graph::limits;
 use crate::pipeline::post_health::GivenUp;
-use crate::pipeline::{DecodedChunk, Pipeline};
+use crate::pipeline::{DecodedChunk, Pipeline, SegmentTerminalState};
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 
 // The priority a window volume is raised to: ahead of every article at the
@@ -152,7 +152,9 @@ impl Pipeline {
         let moves = graph.sample();
         apply_moves(state, &moves);
         // The articles a run before a restart lost are given up as this
-        // run's are, each weighed as the post declares it.
+        // run's are, each weighed as the post declares it, and the ones its
+        // feed abandoned are abandoned still.
+        let verdict = self.post_probes.verdicts.get(&job_id);
         let given_up = self
             .given_up
             .entry(job_id)
@@ -163,9 +165,11 @@ impl Pipeline {
                 .files
                 .get(volume.0 as usize)
                 .is_some_and(|file| file.role.counts_toward_health());
+            let abandoned =
+                verdict.is_some_and(|verdict| verdict.abandoned_article(volume.0, ordinal));
             given_up.give_up(
                 segment(job_id, volume, ordinal),
-                None,
+                abandoned.then_some(SegmentTerminalState::Abandoned),
                 if counts { bytes } else { 0 },
             );
         }
@@ -173,7 +177,7 @@ impl Pipeline {
         // terminal edge keeps it during a run: a restored job that had lost
         // articles reports the failed bytes and health it reported before
         // the stop, not none.
-        state.failed_bytes = state.failed_bytes.max(given_up.bytes());
+        state.failed_bytes = state.failed_bytes.max(given_up.failed_bytes());
         // A job restored mid-phase takes up that phase's stage clock again.
         let reported = graph.reported_phase();
         self.released_remaining.remove(&job_id);

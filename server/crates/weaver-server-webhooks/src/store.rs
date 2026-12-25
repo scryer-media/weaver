@@ -5,6 +5,7 @@
 // edits it opens its secrets.
 
 use std::collections::{BTreeMap, HashMap};
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, seal_value};
@@ -444,7 +445,7 @@ pub(crate) fn add<D: PostprocDatabase>(
     let new = SealedWebhook::of(db.encryption_key(), checked)?;
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "add_webhook", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::AddWebhook, |tx| {
             let new = new.clone();
             Box::pin(async move {
                 lock_sequence_tx(tx).await?;
@@ -512,7 +513,7 @@ pub(crate) fn update<D: PostprocDatabase>(
     let edit = SealedWebhook::of(db.encryption_key(), checked)?;
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "update_webhook", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateWebhook, |tx| {
             let edit = edit.clone();
             Box::pin(async move {
                 lock_sequence_tx(tx).await?;
@@ -562,7 +563,7 @@ pub(crate) fn set_enabled<D: PostprocDatabase>(
 ) -> Result<(), StateError> {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "enable_webhook", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::EnableWebhook, |tx| {
             Box::pin(async move {
                 lock_sequence_tx(tx).await?;
                 let changed = tx
@@ -593,7 +594,7 @@ pub(crate) fn set_enabled<D: PostprocDatabase>(
 pub(crate) fn remove<D: PostprocDatabase>(db: &D, id: WebhookId) -> Result<(), StateError> {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "remove_webhook", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::RemoveWebhook, |tx| {
             Box::pin(async move {
                 lock_sequence_tx(tx).await?;
                 let removed = tx

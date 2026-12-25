@@ -761,13 +761,8 @@ fn rewrite_first_matching_prefix(path: &str, roots: &[PathRemap]) -> Option<Path
 }
 
 #[cfg(test)]
-use weaver_server_composition::operations::backup::job_info_from_history;
-
-#[cfg(test)]
 mod tests {
-    use super::{
-        PathRemap, job_info_from_history, rewrite_path_with_roots, stored_path_has_prefix,
-    };
+    use super::{PathRemap, rewrite_path_with_roots, stored_path_has_prefix};
     use std::path::PathBuf;
 
     #[test]
@@ -857,58 +852,16 @@ mod tests {
 
     #[test]
     fn history_snapshot_preserves_repairing_and_moving_status_shapes() {
-        let repairing = job_info_from_history(crate::JobHistoryRow {
-            output_share: None,
-            protocol: crate::jobs::Protocol::Nzb,
-            job_id: 1,
-            job_hash: None,
-            name: "repairing".into(),
-            status: "repairing".into(),
-            error_message: None,
-            total_bytes: 1,
-            downloaded_bytes: 1,
-            optional_recovery_bytes: 0,
-            optional_recovery_downloaded_bytes: 0,
-            failed_bytes: 0,
-            health: 1000,
-            category: None,
-            output_dir: None,
-            nzb_path: None,
-            created_at: 1,
-            completed_at: 2,
-            metadata: Default::default(),
-            server_attribution: None,
-            archived_at: None,
-        });
-        assert_eq!(repairing.status, crate::JobStatus::Repairing);
-        assert_eq!(repairing.download_state, crate::DownloadState::Complete);
-        assert_eq!(repairing.post_state, crate::PostState::Repairing);
-
-        let moving = job_info_from_history(crate::JobHistoryRow {
-            output_share: None,
-            protocol: crate::jobs::Protocol::Nzb,
-            job_id: 2,
-            job_hash: None,
-            name: "moving".into(),
-            status: "moving".into(),
-            error_message: None,
-            total_bytes: 1,
-            downloaded_bytes: 1,
-            optional_recovery_bytes: 0,
-            optional_recovery_downloaded_bytes: 0,
-            failed_bytes: 0,
-            health: 1000,
-            category: None,
-            output_dir: None,
-            nzb_path: None,
-            created_at: 1,
-            completed_at: 2,
-            metadata: Default::default(),
-            server_attribution: None,
-            archived_at: None,
-        });
-        assert_eq!(moving.status, crate::JobStatus::Moving);
-        assert_eq!(moving.download_state, crate::DownloadState::Complete);
-        assert_eq!(moving.post_state, crate::PostState::Finalizing);
+        for (status, post) in [
+            (crate::JobStatus::Repairing, crate::PostState::Repairing),
+            (crate::JobStatus::Moving, crate::PostState::Finalizing),
+        ] {
+            let word = status.persisted_status();
+            assert_eq!(crate::job_status_from_persisted_str(word, None), status);
+            let (download_state, post_state, _) =
+                crate::runtime_lanes_from_status_snapshot(&status);
+            assert_eq!(download_state, crate::DownloadState::Complete);
+            assert_eq!(post_state, post);
+        }
     }
 }

@@ -224,7 +224,7 @@ const PG_ASCII_UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const PG_ASCII_LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 
 // The expression `key` orders rows by. Each is the expression of its history
-// index in migration 86, or 87 for the name, character for character, so the
+// index in migration 86, 87 for the name or 198 for the state, character for character, so the
 // index serves it. The name is the full release name.
 fn history_order_expression(key: HistoryOrderKey, engine: SqlEngine) -> String {
     let fold = |column: &str| match engine {
@@ -239,15 +239,7 @@ fn history_order_expression(key: HistoryOrderKey, engine: SqlEngine) -> String {
         HistoryOrderKey::Health => "h.health".to_string(),
         HistoryOrderKey::Name => fold("h.release_name"),
         HistoryOrderKey::Category => fold("COALESCE(h.category, '')"),
-        HistoryOrderKey::State => {
-            let status = match engine {
-                SqlEngine::Sqlite => "LOWER(h.status)".to_string(),
-                SqlEngine::Postgres => {
-                    format!("translate(h.status, '{PG_ASCII_UPPER}', '{PG_ASCII_LOWER}')")
-                }
-            };
-            format!("(CASE {status} WHEN 'complete' THEN 0 WHEN 'paused' THEN 2 ELSE 1 END)")
-        }
+        HistoryOrderKey::State => "(CASE h.status WHEN 'complete' THEN 0 ELSE 1 END)".to_string(),
     }
 }
 

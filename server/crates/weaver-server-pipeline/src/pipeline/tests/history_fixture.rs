@@ -4,6 +4,7 @@
 use super::*;
 use crate::ArchiveHistoryResult;
 use crate::history::queries::HistoryQueries;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 
 pub const NOW: i64 = 1_800_000_000;
@@ -182,7 +183,7 @@ pub async fn marked_sweep_working_dir(
 
 pub fn history_row_finished_at(
     job_id: JobId,
-    status: &str,
+    status: crate::jobs::model::HistoryStatus,
     output_dir: PathBuf,
     completed_at: i64,
 ) -> crate::JobHistoryRow {
@@ -404,7 +405,7 @@ pub fn hold_database_writer(pipeline: &Pipeline) -> std::sync::mpsc::Sender<()> 
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     pipeline
         .db
-        .try_queue_write("test_hold_database_writer", move |_db| {
+        .try_queue_write(WriteLabel::Test, move |_db| {
             let _ = release_rx.recv();
             Ok(())
         })

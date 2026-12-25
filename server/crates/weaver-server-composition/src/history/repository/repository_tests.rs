@@ -5,6 +5,7 @@ use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
 use crate::history::timeline::HistoryTimelineQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use std::path::PathBuf;
 
@@ -15,11 +16,12 @@ use weaver_server_base::jobs::ids::JobId;
 fn sample_history() -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 1,
         job_hash: None,
         name: "test.nzb".to_string(),
-        status: "complete".to_string(),
+        status: HistoryStatus::Complete,
         error_message: None,
         total_bytes: 1_000_000,
         downloaded_bytes: 1_000_000,
@@ -103,7 +105,7 @@ fn upsert_preserves_persisted_nzb_bytes_when_update_omits_them() {
 
     let mut update = sample_history();
     update.name = "updated.nzb".to_string();
-    update.status = "failed".to_string();
+    update.status = HistoryStatus::Failed;
     update.error_message = Some("later metadata rewrite".to_string());
     update.nzb_path = None;
     db.insert_job_history(&update).unwrap();
@@ -121,12 +123,12 @@ fn filter_by_status() {
 
     let mut failed = sample_history();
     failed.job_id = 2;
-    failed.status = "failed".to_string();
+    failed.status = HistoryStatus::Failed;
     failed.error_message = Some("missing volumes".to_string());
     db.insert_job_history(&failed).unwrap();
 
     let filter = HistoryFilter {
-        statuses: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
+        statuses: Some(vec![HistoryStatus::Complete]),
         ..Default::default()
     };
     let entries = db.list_job_history(&filter).unwrap();
@@ -365,9 +367,9 @@ fn list_filters_by_multiple_statuses_category_ids_and_metadata() {
         let mut entry = sample_history();
         entry.job_id = i;
         entry.status = match i {
-            2 => "failed".to_string(),
-            3 => "cancelled".to_string(),
-            _ => "complete".to_string(),
+            2 => HistoryStatus::Failed,
+            3 => HistoryStatus::Cancelled,
+            _ => HistoryStatus::Complete,
         };
         entry.category = Some(if i.is_multiple_of(2) { "tv" } else { "movies" }.to_string());
         entry.metadata = [
@@ -380,10 +382,7 @@ fn list_filters_by_multiple_statuses_category_ids_and_metadata() {
 
     let entries = db
         .list_job_history(&HistoryFilter {
-            statuses: Some(vec![
-                crate::jobs::model::HistoryStatus::Failed,
-                crate::jobs::model::HistoryStatus::Cancelled,
-            ]),
+            statuses: Some(vec![HistoryStatus::Failed, HistoryStatus::Cancelled]),
             item_ids: Some(vec![2, 3, 4]),
             category: Some("tv".to_string()),
             metadata_has_key: Some("source".to_string()),
@@ -399,10 +398,7 @@ fn list_filters_by_multiple_statuses_category_ids_and_metadata() {
     assert_eq!(entries[0].job_id, 2);
     assert_eq!(
         db.count_job_history(&HistoryFilter {
-            statuses: Some(vec![
-                crate::jobs::model::HistoryStatus::Failed,
-                crate::jobs::model::HistoryStatus::Cancelled,
-            ]),
+            statuses: Some(vec![HistoryStatus::Failed, HistoryStatus::Cancelled,]),
             metadata_equals: Some(HistoryMetadataEquals {
                 key: "source".to_string(),
                 value: "scryer".to_string(),

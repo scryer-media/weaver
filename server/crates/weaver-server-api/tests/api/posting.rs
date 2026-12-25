@@ -4,12 +4,13 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use std::path::PathBuf;
+use weaver_server_core::persistence::WriteLabel;
 
 use async_graphql::Response;
 use serde_json::Value;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::posting::PostingService;
-use weaver_server_core::posting::store::{NewUploadJob, UploadKind};
+use weaver_server_core::posting::store::{NewUploadJob, PostingCode, UploadErrorCode, UploadKind};
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
 
@@ -225,7 +226,10 @@ async fn an_ended_job_shows_its_accepted_articles_and_real_totals() {
                         bytes: 500,
                         articles: 8,
                     }),
-                    error: Some(("POSTING_PART_FAILED".to_owned(), "refused".to_owned())),
+                    error: Some((
+                        UploadErrorCode::Unknown("POSTING_PART_FAILED".to_owned()),
+                        "refused".to_owned(),
+                    )),
                     failure: None,
                     nzb: None,
                 },
@@ -274,7 +278,7 @@ async fn a_failed_job_answers_its_reason_and_last_try() {
             settled_at: 1_700_000_001_000,
             counters: UploadCounters::default(),
             totals: None,
-            error: Some(("POSTING_POST_FAILED".to_owned(), "not delivered".to_owned())),
+            error: Some((PostingCode::PostFailed.into(), "not delivered".to_owned())),
             failure: Some(failure),
             nzb: None,
         };
@@ -710,7 +714,7 @@ async fn the_posting_switch_goes_back_off_when_its_routes_cannot_be_built() {
     assert!(harness.handle.proxy_runtime().is_some());
     // The route reload reads this table; without it the reload fails.
     let datastore = harness.db.datastore();
-    SqlRuntime::run_in_transaction(&datastore, "test.drop_egresses", |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
         Box::pin(async move { tx.execute("DROP TABLE egress_interfaces", &[]).await })
     })
     .await
@@ -1080,7 +1084,7 @@ async fn save_route(
     let key = consumer.key();
     let policy = serde_json::to_string(&policy).unwrap();
     let datastore = harness.db.datastore();
-    SqlRuntime::run_in_transaction(&datastore, "test.save_route", move |tx| {
+    SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, move |tx| {
         let key = key.clone();
         let policy = policy.clone();
         Box::pin(async move {

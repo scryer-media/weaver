@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicU64;
 
 use super::*;
-use crate::jobs::handle::DISK_SPACE_WAIT_REASON;
+use crate::jobs::wait_reason::WaitCode;
 use crate::torrents::service::disk_room::DiskHeld;
 use crate::torrents::status::Stated;
 use weaver_server_disk::operations::disk::{
@@ -227,8 +227,9 @@ async fn a_full_disk_holds_the_torrent_seeding_until_a_reading_shows_room() {
                 .state()
                 .get_job(disk.job_id)
                 .and_then(|job| job.download_wait_reason)
+                .map(|reason| reason.to_string())
         }),
-        Some(Some(DISK_SPACE_WAIT_REASON.to_owned()))
+        Some(Some(WaitCode::DiskSpace.as_str().to_owned()))
     );
     assert_eq!(ledger.promised_total(), 0, "its promise went back");
     assert!(ledger.waited_on());
@@ -406,9 +407,12 @@ async fn a_disk_too_small_for_a_torrent_says_so() {
                 .state()
                 .get_job(disk.job_id)
                 .and_then(|job| job.download_wait_reason)
+                .map(|reason| reason.to_string())
         }),
         Some(Some(
-            crate::jobs::handle::DISK_TOO_SMALL_WAIT_REASON.to_owned()
+            crate::jobs::wait_reason::WaitCode::DiskTooSmall
+                .as_str()
+                .to_owned()
         ))
     );
     service.stop().await;
@@ -2102,6 +2106,8 @@ async fn a_full_disk_leaves_the_selection_as_it_was() {
             .get_job(job_id)
             .unwrap()
             .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
             .as_deref(),
         Some("disk_full")
     );

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use serde::{Deserialize, Serialize};
@@ -1932,7 +1933,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
             {
                 return Ok(None);
             }
-            SqlRuntime::run_in_transaction(&datastore, "claim_script_event", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ClaimScriptEvent, |tx| {
                 let runtime = runtime.clone();
                 Box::pin(async move {
                 tx.execute("UPDATE script_output_state SET next_seq = next_seq WHERE singleton = 1", &[]).await?;
@@ -2008,7 +2009,7 @@ impl<D: PostprocDatabase> PostProcessingEventsAdmitQueueScriptEventsAtLocalQueri
         let datastore = self.datastore();
         let finished_run = run_id.to_string();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "finish_script_event", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::FinishScriptEvent, |tx| {
                 let run_id = finished_run.clone();
                 let error = error.clone();
                 Box::pin(async move {
@@ -2137,7 +2138,7 @@ impl<D: PostprocDatabase> PostProcessingEventsCancelEventScriptsQueries for D {
     fn recover_script_events(&self) -> Result<(), StateError> {
         let datastore = self.datastore();
         let seen = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "recover_script_events", |tx| Box::pin(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RecoverScriptEvents, |tx| Box::pin(async move {
                 // A script cut off is never run again. Any other call is owed
                 // until it is known to have been made.
                 tx.execute("UPDATE script_event_queue SET state = 'interrupted' WHERE handler = 'script' AND state = 'started'", &[]).await?;

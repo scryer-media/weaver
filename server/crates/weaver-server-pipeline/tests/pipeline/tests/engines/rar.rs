@@ -36,7 +36,6 @@ use super::rar_fixtures::store::{
 };
 use super::rar_fixtures::{delivered, posts, with_par2};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::scenarios::{
     HeaderCheck, encrypted_rar4_store_set, encrypted_store_set, header_encrypted_store_set,
 };
@@ -46,6 +45,7 @@ use crate::pipeline::tests::direct_store::{
 };
 use std::io::Write;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn xz(bytes: &[u8]) -> Vec<u8> {
     let props = lzma_turbo::LzmaEncProps::xz_preset(0, false).unwrap();

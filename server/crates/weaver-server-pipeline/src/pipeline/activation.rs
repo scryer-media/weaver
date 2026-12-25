@@ -28,6 +28,7 @@ use crate::pipeline::download::queue::DownloadQueue;
 use crate::pipeline::download::repeated::{ArticleCacheUnbuilt, RepeatedArticles};
 use crate::pipeline::graph::restore::{GraphRestore, GraphRestoreError, RestoreSeat, root_files};
 use crate::pipeline::held::HeldPart;
+use weaver_server_db::persistence::WriteLabel;
 
 // A point a move stops at, for a test, until the test opens it.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -343,18 +344,21 @@ async fn follow_working_dir(
     let moved_in_row = Arc::clone(&moved);
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     move_seams::before_row_write(&seam_root).await;
-    let recorded =
-        match db.try_queue_job_write_committed(job_id, "move_active_job_output_dir", move |db| {
+    let recorded = match db.try_queue_job_write_committed(
+        job_id,
+        WriteLabel::MoveActiveJobOutputDir,
+        move |db| {
             let took = db.move_active_job_output_dir(job_id, &from, &stored)?;
             moved_in_row.store(took, std::sync::atomic::Ordering::Release);
             Ok(())
-        }) {
-            Ok(committed) => committed
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|written| written.map_err(|error| error.to_string())),
-            Err(error) => Err(error.to_string()),
-        };
+        },
+    ) {
+        Ok(committed) => committed
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|written| written.map_err(|error| error.to_string())),
+        Err(error) => Err(error.to_string()),
+    };
     if let Err(error) = &recorded {
         warn!(job_id = job_id.0, dir = %dir.display(), %error, "could not record the job's new working directory; it keeps the one it has");
     }
@@ -478,12 +482,12 @@ impl Pipeline {
         // The read waits for every write already queued for the job, so a
         // checkpoint taken as the job paused is the one it reads back.
         let (written_tx, written_rx) = tokio::sync::oneshot::channel();
-        if let Err(error) = self
-            .db
-            .try_queue_job_write(job_id, "job_articles_read", move |_| {
-                let _ = written_tx.send(());
-                Ok(())
-            })
+        if let Err(error) =
+            self.db
+                .try_queue_job_write(job_id, WriteLabel::JobArticlesRead, move |_| {
+                    let _ = written_tx.send(());
+                    Ok(())
+                })
         {
             warn!(job_id = job_id.0, error = %error, "could not queue the job's article read behind its writes");
         }
@@ -754,7 +758,7 @@ impl Pipeline {
                         state.staging_dir = staging.clone();
                         if let Err(error) = self.db.try_queue_job_write(
                             job_id,
-                            "set_active_job_staging_dir",
+                            WriteLabel::SetActiveJobStagingDir,
                             move |db| db.set_active_job_staging_dir(job_id, staging.as_deref()),
                         ) {
                             warn!(job_id = job_id.0, error = %error, "could not record the job's staging directory");

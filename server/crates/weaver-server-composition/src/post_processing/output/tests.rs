@@ -10,6 +10,7 @@ use crate::post_processing::effects::PostProcessingEffectsQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
 use crate::rss::RssPersistenceQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 fn feed(db: &Database, id: u32) {
     db.insert_rss_feed(&crate::RssFeedRow {
@@ -43,10 +44,10 @@ fn active(db: &Database, id: u64) {
         created_at: 1,
         category: None,
         metadata: Vec::new(),
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Downloading,
+        download_state: crate::jobs::model::DownloadState::Downloading,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -167,7 +168,7 @@ async fn periodic_retention_removes_preexisting_orphan_groups() {
     .unwrap();
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "remove_feed_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move { tx.execute("DELETE FROM rss_feeds WHERE id = 1", &[]).await })
         })
         .await
@@ -646,11 +647,12 @@ fn named(event: ScriptEventLabel, script: &str) -> ScriptResult {
 fn history(db: &Database, job_id: u64, name: &str) {
     db.insert_job_history(&crate::JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: name.into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,

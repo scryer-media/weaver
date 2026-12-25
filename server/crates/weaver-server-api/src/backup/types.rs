@@ -19,7 +19,8 @@ pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::Statu
         | BackupServiceError::SchemaMismatch { .. }
         | BackupServiceError::MissingCategoryRemaps(_)
         | BackupServiceError::KeyIncompatible(_)
-        | BackupServiceError::Validation(_) => axum::http::StatusCode::BAD_REQUEST,
+        | BackupServiceError::Validation(_)
+        | BackupServiceError::Seal(_) => axum::http::StatusCode::BAD_REQUEST,
         BackupServiceError::Io(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

@@ -363,7 +363,7 @@ fn live_slot(job: &JobInfo, now: i64) -> Option<Slot<'_>> {
 }
 
 fn kept_slot<'a>(row: &'a JobHistoryRow, state: Option<&NzbgetHistoryState>) -> Option<Slot<'a>> {
-    let status = Past::of_ended(HistoryStatus::parse(&row.status)?)?;
+    let status = Past::of_ended(row.status)?;
     let kind = failure_kind_for(
         status == Past::Failed,
         state.and_then(|state| state.failure_kind),

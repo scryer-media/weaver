@@ -4,8 +4,8 @@
 use super::harness::{Scenario, kinds, run};
 use super::sevenz;
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use sevenz_turbo::{EncoderConfiguration, EncoderMethod};
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // Padding is the stream's business, and the delivered bytes are the truth:
 // nothing trims, guesses at or reflows them because of the way they were

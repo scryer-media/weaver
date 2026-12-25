@@ -120,6 +120,7 @@ pub fn state_only(job: &JobInfo) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         job_id: job.job_id,
         protocol: job.protocol,
         job_hash: None,
@@ -138,6 +139,8 @@ pub fn state_only(job: &JobInfo) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: job.failed_bytes,
         health: job.health,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: job.total_files,
         completed_files: job.completed_files,
@@ -183,11 +186,11 @@ impl JobView<'_> {
         self.state().download_state
     }
 
-    pub fn download_wait_reason(&self) -> Option<&str> {
+    pub fn download_wait_reason(&self) -> Option<&crate::jobs::wait_reason::WaitReason> {
         self.state()
             .download_wait_reason
-            .as_deref()
-            .or(self.job.download_wait_reason.as_deref())
+            .as_ref()
+            .or(self.job.download_wait_reason.as_ref())
     }
 
     pub fn download_retry_at_epoch_ms(&self) -> Option<f64> {
@@ -210,6 +213,7 @@ impl JobView<'_> {
         JobInfo {
             send_wait: job.send_wait,
             output_share: job.output_share.clone(),
+            failure: job.failure.clone(),
             job_id: job.job_id,
             protocol: job.protocol,
             job_hash: job.job_hash,
@@ -228,6 +232,8 @@ impl JobView<'_> {
             phase_progress: self.phase_progress().to_vec(),
             failed_bytes: job.failed_bytes,
             health: job.health,
+            critical_health: job.critical_health,
+            feed_stop: job.feed_stop.clone(),
             terminal_discards: Vec::new(),
             total_files: job.total_files,
             completed_files: job.completed_files,
@@ -242,7 +248,7 @@ impl JobView<'_> {
             output_dir: job.output_dir.clone(),
             server_attribution: Vec::new(),
             error: job.error.clone(),
-            download_wait_reason: self.download_wait_reason().map(str::to_owned),
+            download_wait_reason: self.download_wait_reason().cloned(),
             download_retry_at_epoch_ms: self.download_retry_at_epoch_ms(),
             // Kept on the row as the pipeline restates it: no read of its own.
             disk_need_bytes: job.disk_need_bytes,

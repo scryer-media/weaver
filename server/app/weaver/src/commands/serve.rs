@@ -1182,11 +1182,10 @@ mod restore_ticket_tests {
             first_view.iter().map(|job| job.job_id).collect::<Vec<_>>(),
             vec![JobId(42), JobId(7)]
         );
-        assert!(
-            first_view
-                .iter()
-                .all(|job| { job.download_wait_reason.as_deref() == Some("Restoring saved job") })
-        );
+        assert!(first_view.iter().all(|job| {
+            job.download_wait_reason
+                == Some(weaver_server_core::jobs::wait_reason::WaitCode::Restoring.into())
+        }));
         handle.pause_job(JobId(42)).await.unwrap();
         handle.cancel_job(JobId(7)).await.unwrap();
         // Still listed: a cancelled job leaves the queue only once its

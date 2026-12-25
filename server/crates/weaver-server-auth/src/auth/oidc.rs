@@ -5,6 +5,7 @@
 // client secret sealed with the instance key.
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::encryption::{
     decrypt_value, encrypt_secret_for_write, is_encrypted,
@@ -255,7 +256,7 @@ impl OidcProviderQueries for Database {
     fn delete_oidc_provider(&self, now: i64) -> Result<bool, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_oidc_provider", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteOidcProvider, |tx| {
                 Box::pin(async move {
                     let removed = tx
                         .execute("DELETE FROM oidc_provider WHERE id = 1", &[])

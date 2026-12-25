@@ -568,7 +568,7 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             R::SpeedTestLeaseRefused {
                 server: 2,
                 name: "Primary".into(),
-                reason: "its health tracker has it out of service".into(),
+                reason: weaver_server_base::operations::speed_test::LeaseRefusal::OutOfService,
             },
             "SPEED_TEST_LEASE_REFUSED",
             "server Primary cannot lend its connections: its health tracker has it out of service",

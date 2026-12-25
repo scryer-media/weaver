@@ -19,6 +19,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
@@ -531,28 +532,32 @@ impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
             let datastore = self.borrow().datastore();
             let now = epoch_seconds();
             let indexed = self.borrow().run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "index_stored_torrent_files", |tx| {
-                    let files = Arc::clone(&files);
-                    Box::pin(async move {
-                        let ids: Vec<i64> = files.iter().map(|(id, _)| *id).collect();
-                        let there = still_stored_tx(tx, &ids).await?;
-                        let rows: Vec<_> = files
-                            .iter()
-                            .filter(|(id, _)| there.contains_key(id))
-                            .map(|(id, rows)| (*id, rows))
-                            .collect();
-                        insert_tx(tx, &rows).await?;
-                        let titles: Vec<_> = rows
-                            .iter()
-                            .map(|(id, rows)| (*id, there[id].as_str(), rows.only()))
-                            .collect();
-                        super::title_key::write_tx(tx, &titles).await?;
-                        if let Some(place) = place {
-                            save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
-                        }
-                        Ok(rows.len() as u64)
-                    })
-                })
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    WriteLabel::IndexStoredTorrentFiles,
+                    |tx| {
+                        let files = Arc::clone(&files);
+                        Box::pin(async move {
+                            let ids: Vec<i64> = files.iter().map(|(id, _)| *id).collect();
+                            let there = still_stored_tx(tx, &ids).await?;
+                            let rows: Vec<_> = files
+                                .iter()
+                                .filter(|(id, _)| there.contains_key(id))
+                                .map(|(id, rows)| (*id, rows))
+                                .collect();
+                            insert_tx(tx, &rows).await?;
+                            let titles: Vec<_> = rows
+                                .iter()
+                                .map(|(id, rows)| (*id, there[id].as_str(), rows.only()))
+                                .collect();
+                            super::title_key::write_tx(tx, &titles).await?;
+                            if let Some(place) = place {
+                                save_place_tx(tx, BACKFILL_KEY, place, ended, now).await?;
+                            }
+                            Ok(rows.len() as u64)
+                        })
+                    },
+                )
                 .await
             })?;
             pass.indexed += indexed;

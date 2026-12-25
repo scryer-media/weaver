@@ -16,10 +16,10 @@ use super::harness::{
 };
 use super::rar::{delivered, posts, with_par2};
 use crate::history::failure_kind::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::obfuscate_volumes;
 use crate::pipeline::tests::direct_store::scenarios::{HeaderCheck, header_encrypted_store_set};
 use crate::pipeline::tests::rar5_fixture_bytes;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::member_check_bytes;
 
 const MIXED: &str = "rar5_multifile_lz.rar";

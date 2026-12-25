@@ -530,11 +530,12 @@ mod tests {
     fn history(job_id: u64) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id,
             job_hash: None,
             name: format!("job-{job_id}"),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
             error_message: None,
             total_bytes: 1,
             downloaded_bytes: 1,
@@ -1015,13 +1016,13 @@ mod tests {
         use weaver_server_core::bandwidth::PruneFiles;
         let db = Database::open_in_memory().unwrap();
         for (id, status) in [
-            (1, "complete"),
-            (2, "failed"),
-            (3, "cancelled"),
-            (4, "failed"),
+            (1, weaver_server_core::jobs::model::HistoryStatus::Complete),
+            (2, weaver_server_core::jobs::model::HistoryStatus::Failed),
+            (3, weaver_server_core::jobs::model::HistoryStatus::Cancelled),
+            (4, weaver_server_core::jobs::model::HistoryStatus::Failed),
         ] {
             let mut row = history(id);
-            row.status = status.into();
+            row.status = status;
             db.insert_job_history(&row).unwrap();
         }
         let notification = db.history_delete_notification();

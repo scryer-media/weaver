@@ -78,19 +78,18 @@ impl Pipeline {
                 return false;
             };
             let reason = self.stored_wait_reason(row, login_refusals);
-            let download_state = if reason.as_deref()
-                == Some(crate::pipeline::nzb_admission::NZB_SLOT_WAIT_REASON)
-            {
-                crate::DownloadState::Queued
-            } else {
-                crate::jobs::model::runtime_lanes_from_status_snapshot(status).0
-            };
+            let download_state =
+                if reason == Some(crate::jobs::wait_reason::WaitCode::NzbSlot.into()) {
+                    crate::DownloadState::Queued
+                } else {
+                    crate::jobs::model::runtime_lanes_from_status_snapshot(status).0
+                };
             let report = &row.report;
             let job = &report.job;
             job.status == *status
                 && job.error.as_deref() == error.as_deref()
                 && job.download_state == download_state
-                && job.download_wait_reason.as_deref() == reason.as_deref()
+                && job.download_wait_reason == reason
                 && job.download_retry_at_epoch_ms == retry_at
                 && job.send_wait == send_wait
                 && job.output_share == output_share
@@ -161,10 +160,10 @@ impl Pipeline {
                 row.report.moving = moving;
                 row.report.nzb_admitted = self.nzb_admitted.contains(&job_id);
                 let reason = self.stored_wait_reason(&row, login_refusals);
-                if reason.as_deref() == Some(crate::pipeline::nzb_admission::NZB_SLOT_WAIT_REASON) {
+                if reason == Some(crate::jobs::wait_reason::WaitCode::NzbSlot.into()) {
                     row.report.job.download_state = crate::DownloadState::Queued;
                 }
-                row.report.job.download_wait_reason = reason.map(std::borrow::Cow::into_owned);
+                row.report.job.download_wait_reason = reason;
                 row.report.download_active = download_active;
                 row.report.download_work_pending = download_work_pending;
                 row.report.observed_byte_at_ms = row
@@ -317,14 +316,14 @@ impl Pipeline {
         Some(JobInfo {
             send_wait: self.share_sends.wait_of(job_id),
             output_share: self.share_sends.output_of(job_id),
+            failure: self.share_sends.failure_of(job_id),
             job_id: state.job_id,
             protocol: crate::jobs::model::Protocol::Nzb,
             job_hash: Some(state.job_hash),
             name: state.spec.name.clone(),
             error: self.reported_error(state).map(std::borrow::Cow::into_owned),
             download_wait_reason: self
-                .dispatch_wait_reason(state.job_id, self.login_refusal_view())
-                .map(std::borrow::Cow::into_owned),
+                .dispatch_wait_reason(state.job_id, self.login_refusal_view()),
             download_retry_at_epoch_ms: download_wait.and_then(|wait| wait.retry_at_epoch_ms),
             status,
             download_state,
@@ -343,6 +342,8 @@ impl Pipeline {
             phase_progress: Vec::new(),
             failed_bytes: state.failed_bytes,
             health,
+            critical_health: self.critical_health(state),
+            feed_stop: self.post_probes.dead.get(&job_id).cloned(),
             terminal_discards: Vec::new(),
             total_files: self.blocked_restores.get(&state.job_id).map_or_else(
                 || state.total_file_count() as u32,

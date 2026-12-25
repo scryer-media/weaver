@@ -5067,4 +5067,63 @@ export const nextRo: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Răspunsurile serverului nu trec verificarea semnăturii",
   "next.shares.outcome.PROTOCOL_ERROR": "Serverul a încălcat protocolul SMB",
+  "next.shares.failure.SHARE_GONE":
+    "Categoria nu mai trimite către această partajare",
+  "next.shares.failure.NAME_INVALID": "Partajarea nu acceptă numele",
+  "next.shares.failure.VERIFY_FAILED":
+    "Fișierul de pe partajare diferă de cel al sarcinii",
+  "next.shares.failure.LOCAL_READ":
+    "Un fișier nu a putut fi citit pe calculatorul Weaver",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Serverul a dat un răspuns neașteptat",
+  "next.shares.failure.MISSING_ON_SHARE":
+    "Lipsește un fișier sau un dosar de pe partajare",
+  "next.shares.failure.ALREADY_EXISTS": "Alt fișier de pe partajare are numele",
+  "next.shares.failure.NOT_A_DIRECTORY":
+    "Pe partajare este un fișier în locul unui dosar",
+  "next.shares.failure.IS_A_DIRECTORY":
+    "Pe partajare este un dosar în locul unui fișier",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY":
+    "Un dosar de pe partajare nu este gol",
+  "next.shares.failure.LINKS_UNSUPPORTED":
+    "Serverul nu acceptă legături fizice",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Serverul nu acceptă copierea fișierelor",
+  "next.shares.failure.DIFFERENT_SHARE": "Căile sunt pe volume diferite",
+  "next.shares.failure.TOO_LARGE": "Fișierul este prea mare pentru server",
+  "next.shares.failure.RESUME_REFUSED": "Încărcarea nu poate fi reluată",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Poziția salvată a încărcării nu poate fi citită",
+  "next.shares.failure.IS_A_LINK":
+    "Pe partajare este o legătură în locul unui fișier",
+  "next.shares.failure.SHORT_WRITE":
+    "Serverul a scris mai puțin decât a primit",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Serverul nu acceptă scrierea forțată a fișierelor pe disc",
+  "next.shares.failure.SPARSE_UNSUPPORTED":
+    "Partajarea nu acceptă fișiere rarefiate",
+  "next.shares.failure.RESERVE_UNSUPPORTED":
+    "Serverul nu acceptă rezervarea de spațiu",
+  "next.refusal.NAME_TAKEN": "Numele este deja folosit.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Introduceți un nume.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Introduceți un server.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Introduceți doar numele sau adresa serverului.",
+  "next.refusal.SMB_SHARE_PORT_INVALID":
+    "Portul trebuie să fie între 1 și 65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Introduceți o partajare.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Numele partajării nu poate conține o bară oblică.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED":
+    "Introduceți un nume de utilizator.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Partajarea nu mai există.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Categoria {{category}} își trimite sarcinile către această partajare.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Parola nu a putut fi salvată.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Parola salvată nu a putut fi citită.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID":
+    "Dosarul de pe partajare nu este valid.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Alegeți o partajare salvată sau un server, nu ambele.",
 };

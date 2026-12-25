@@ -3,6 +3,7 @@
 
 use crate::history::timeline::HistoryTimelineQueries;
 use crate::jobs::JobsSupportFactsPersistenceQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use std::path::PathBuf;
@@ -61,10 +62,10 @@ fn active_job(id: u64) -> ActiveJob {
         created_at: 1_767_000_000,
         category: Some(SENTINEL.to_string()),
         metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Downloading,
+        download_state: crate::jobs::model::DownloadState::Downloading,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -125,11 +126,12 @@ fn history_report_carries_the_outcome_and_no_names() {
         JobId(7),
         &JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 7,
             job_hash: None,
             name: SENTINEL.to_string(),
-            status: "failed".to_string(),
+            status: HistoryStatus::Failed,
             error_message: Some(format!("PAR2 repair failed for {SENTINEL}.part1.rar")),
             total_bytes: 2_100,
             downloaded_bytes: 1_100,
@@ -178,6 +180,7 @@ fn live_info(id: u64) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(id),
         job_hash: None,
@@ -196,6 +199,8 @@ fn live_info(id: u64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: vec![TerminalDiscard {
             file_index: 1,
             filename: format!("{SENTINEL}.par2"),
@@ -214,7 +219,9 @@ fn live_info(id: u64) -> JobInfo {
         metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())].into(),
         output_dir: Some(format!("C:\\{SENTINEL}\\out")),
         error: None,
-        download_wait_reason: Some(SENTINEL.to_string()),
+        download_wait_reason: Some(crate::jobs::wait_reason::WaitReason::TorrentDetail(
+            SENTINEL.to_string(),
+        )),
         download_retry_at_epoch_ms: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -296,14 +303,15 @@ fn failure_messages_reduce_to_a_cause() {
     }
 }
 
-fn history_row(id: u64, status: &str) -> JobHistoryRow {
+fn history_row(id: u64, status: HistoryStatus) -> JobHistoryRow {
     JobHistoryRow {
         output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: id,
         job_hash: None,
         name: SENTINEL.to_string(),
-        status: status.to_string(),
+        status,
         error_message: None,
         total_bytes: 2_100,
         downloaded_bytes: 2_100,
@@ -352,7 +360,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
     );
 
     // Finished: the archive copies the column onto the history row.
-    db.archive_job(JobId(11), &history_row(11, "failed"))
+    db.archive_job(JobId(11), &history_row(11, HistoryStatus::Failed))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 11, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
@@ -391,7 +399,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
 fn a_job_without_facts_reports_no_demotion_or_gap_lines() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(12)).unwrap();
-    db.archive_job(JobId(12), &history_row(12, "complete"))
+    db.archive_job(JobId(12), &history_row(12, HistoryStatus::Complete))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 12, &ENVIRONMENT, NOW).unwrap();
     let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
@@ -424,7 +432,7 @@ fn a_hand_edited_row_cannot_carry_names_into_the_report() {
 fn a_cached_finished_job_reports_from_history() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(14)).unwrap();
-    db.archive_job(JobId(14), &history_row(14, "failed"))
+    db.archive_job(JobId(14), &history_row(14, HistoryStatus::Failed))
         .unwrap();
     let report =
         build_job_support_report(&db, Some(live_info(14)), None, 14, &ENVIRONMENT, NOW).unwrap();
@@ -552,7 +560,7 @@ fn a_torrent_file_and_its_magnet_report_without_names() {
 fn torrent_history_row(
     id: u64,
     hash: [u8; 20],
-    status: &str,
+    status: HistoryStatus,
     error: Option<&str>,
 ) -> JobHistoryRow {
     JobHistoryRow {
@@ -561,7 +569,7 @@ fn torrent_history_row(
         error_message: error.map(str::to_owned),
         output_dir: Some(format!("/srv/{SENTINEL}/out")),
         category: Some(SENTINEL.to_string()),
-        status: status.to_string(),
+        status,
         ..history_row(id, status)
     }
 }
@@ -577,7 +585,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         &torrent_history_row(
             21,
             hash,
-            "failed",
+            HistoryStatus::Failed,
             Some(&format!("tracker {SENTINEL} refused the announce")),
         ),
     )
@@ -615,7 +623,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         JobId(22),
         &JobHistoryRow {
             job_hash: None,
-            ..torrent_history_row(22, hash, "complete", None)
+            ..torrent_history_row(22, hash, HistoryStatus::Complete, None)
         },
     )
     .unwrap();
@@ -1108,7 +1116,7 @@ fn event_kind_counts_give_what_every_event_gives() {
             })
             .collect();
         db.insert_job_events(&events).unwrap();
-        let row = history_row(job_id, "complete");
+        let row = history_row(job_id, HistoryStatus::Complete);
         let mut every = JobSection::from_history(&row);
         every.apply_events(&db.get_job_events(job_id).unwrap());
         let mut counted = JobSection::from_history(&row);

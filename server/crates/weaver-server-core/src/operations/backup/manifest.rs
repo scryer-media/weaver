@@ -186,6 +186,9 @@ pub enum BackupServiceError {
     KeyIncompatible(String),
     #[error("validation failed: {0}")]
     Validation(String),
+    // The kept automatic backup password, which was not sealed or opened.
+    #[error("validation failed: {0}")]
+    Seal(crate::persistence::encryption::SealFault),
     #[error("I/O error: {0}")]
     Io(String),
 }

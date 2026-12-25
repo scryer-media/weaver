@@ -30,7 +30,6 @@ use super::sevenz::{SECRET, container, members as sevenz_members};
 use super::streams::{tar, xz};
 use super::zip::{archive as zip_archive, members as zip_members, stored as zip_stored};
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::scenarios::encrypted_store_set;
 use crate::pipeline::tests::direct_store::{
     obfuscate_volumes, protected_store_set, single_member_store_set,
@@ -39,6 +38,7 @@ use sevenz_turbo::encoder_options::Lzma2Options;
 use sevenz_turbo::{EncoderConfiguration, EncoderMethod};
 use weaver_graph::Why;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::caps::{
     FLOOR, assert_refused, limits, zeros_zstd,
 };

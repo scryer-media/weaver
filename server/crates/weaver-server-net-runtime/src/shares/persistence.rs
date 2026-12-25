@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::encryption::{
     EncryptionKey, decrypt_value, encrypt_secret_for_write,
@@ -288,7 +289,7 @@ impl SharesPersistenceQueries for SqlDatabase {
         let name = share.name.clone();
         let settings = setting_args(share);
         let saved: Result<u32, ShareInvalid> = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_smb_share", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertSmbShare, |tx| {
                 let name = name.clone();
                 let mut args = settings.clone();
                 let sealed = sealed.clone();
@@ -337,7 +338,7 @@ impl SharesPersistenceQueries for SqlDatabase {
         args.push(SqlArg::OptText(sealed));
         args.push(SqlArg::I64(id));
         let saved: Result<bool, ShareInvalid> = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_smb_share", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateSmbShare, |tx| {
                 let name = name.clone();
                 let args = args.clone();
                 Box::pin(async move {
@@ -367,7 +368,7 @@ impl SharesPersistenceQueries for SqlDatabase {
     fn delete_share(&self, id: u32) -> Result<bool, ShareStoreError> {
         let datastore = self.datastore();
         let deleted: Result<bool, String> = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_smb_share", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteSmbShare, |tx| {
                 Box::pin(async move {
                     crate::proxies::lock_network(tx).await?;
                     if let Some(row) = tx

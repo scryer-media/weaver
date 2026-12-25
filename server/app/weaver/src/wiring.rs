@@ -79,7 +79,7 @@ pub(crate) fn build_nntp_client(
     profile: &SystemProfile,
     policy_registry: &weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry,
     proxies: &weaver_server_core::proxies::ProxyRuntime,
-) -> Result<NntpClient, String> {
+) -> Result<NntpClient, weaver_server_core::runtime::reload::NntpRuntimeFault> {
     let total_connections: usize = config
         .servers
         .iter()

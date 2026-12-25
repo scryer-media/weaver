@@ -1039,9 +1039,13 @@ mod tests {
                 Some(9),
             ),
             (AddError::EndedFor(held), Reason::HeldByOtherHash, Some(9)),
-            (AddError::NoNetwork(String::new()), Reason::NoNetwork, None),
+            (AddError::NoNetwork(
+                    weaver_server_core::torrents::service::cause::NoNetworkCause::NeedsDht,
+                ), Reason::NoNetwork, None),
             (
-                AddError::Forbidden(String::new()),
+                AddError::Forbidden(
+                    weaver_server_core::torrents::service::cause::ForbiddenCause::OutsideSaveFolders,
+                ),
                 Reason::FolderNotAllowed,
                 None,
             ),

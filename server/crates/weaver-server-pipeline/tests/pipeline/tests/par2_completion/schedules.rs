@@ -10,11 +10,11 @@
 use std::collections::BTreeMap;
 
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::engines::harness::{
     ARTICLE, Outcome, Post, Scenario, par2_volumes, payload, run,
 };
 use crate::pipeline::tests::engines::restart::{Restarted, run_restarting};
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 mod decode_matrix_s_own;
 mod ignorable_furniture_inside_recovery;

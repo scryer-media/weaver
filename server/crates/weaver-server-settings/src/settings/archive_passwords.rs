@@ -2,8 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::io::Read;
+use weaver_server_db::persistence::WriteLabel;
 
-use weaver_server_db::persistence::encryption::{decrypt_value, encrypt_value, is_encrypted};
+use weaver_server_db::persistence::encryption::{decrypt_value, is_encrypted, seal_value};
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_db::persistence::{StateError, connection::Database, error::LoadError};
 use weaver_server_jobs::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
@@ -68,13 +69,13 @@ impl SettingsArchivePasswordsQueries for Database {
                 let key = self
                     .encryption_key()
                     .ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-                encrypt_value(key, &value)
+                seal_value(key, &value)
                     .map_err(|_| StateError::Conflict("could not encrypt archive passwords".into()))
             })
             .transpose()?;
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_archive_password_settings", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveArchivePasswordSettings, |tx| {
                 let sealed = sealed.clone();
                 let password_file = password_file.clone();
                 Box::pin(async move {

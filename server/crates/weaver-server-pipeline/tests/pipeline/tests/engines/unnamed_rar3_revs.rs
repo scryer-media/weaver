@@ -12,9 +12,9 @@
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, payload, run};
 use super::rar::posts;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::single_member_rar4_old_numbering_set_ending;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::archive_scenario_fixtures::rar_rev::{
     crc, rar3_rev,
 };

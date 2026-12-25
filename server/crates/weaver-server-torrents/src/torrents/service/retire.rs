@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::cause::InvalidCause;
-use super::checkpoints::LaneSave;
 use super::fault::Shared;
 use super::intake::Resolving;
 use super::live::Live;
@@ -14,9 +13,10 @@ use super::{
 use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::handle::JobInfo;
-use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus, job_status_from_persisted_str};
+use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus};
 use crate::jobs::report::JobReport;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::post_processing::facts::DeletionReason;
 use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::model::QueueEvent;
@@ -157,7 +157,7 @@ impl TorrentService {
         tee.stop().await;
         tee.stop_checkpoints();
         drop(
-            self.queue_save(job_id, LaneSave::CheckpointLetGo, move |db| {
+            self.queue_save(job_id, WriteLabel::TorrentCheckpointLetGo, move |db| {
                 db.forget_checkpoint_failure(job_id);
                 Ok(())
             }),
@@ -317,12 +317,12 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         let mut report = report(
             self.view(&settings, torrent, now),
-            job_status_from_persisted_str(status.as_str(), error.as_deref()),
+            status.status().job_status(error.as_deref()),
             now,
         );
         report.shortfall = error;
         let row = report.history_row(
-            status.as_str(),
+            status.status(),
             Some(hashes_of(&torrent.record).best().0.to_vec()),
             now,
         );
@@ -470,7 +470,7 @@ impl TorrentService {
     // waits for disk space, until the row is written.
     fn show_retiring(&self, job: &JobInfo) {
         let mut job = job.clone();
-        job.download_wait_reason = Some(crate::jobs::handle::DISK_SPACE_WAIT_REASON.to_owned());
+        job.download_wait_reason = Some(crate::jobs::wait_reason::WaitCode::DiskSpace.into());
         self.inner
             .retiring
             .lock()

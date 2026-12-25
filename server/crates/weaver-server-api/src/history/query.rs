@@ -8,6 +8,7 @@ use crate::refusal_code::RefusalCode;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use weaver_server_core::history::model::HistoryRowReader;
 use weaver_server_core::history::queries::HistoryQueries;
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
 use weaver_server_core::jobs::model::HistoryStatus;
@@ -85,7 +86,7 @@ impl HistoryQuery {
         let db = ctx.data::<Database>()?.clone();
         let row = spawn_blocking_with(
             move || {
-                let row = db.get_job_history_profiled(id, "db.get_job_history.api_history_item")?;
+                let row = db.get_job_history_profiled(id, HistoryRowReader::ApiItem)?;
                 let delete_states =
                     load_history_delete_states(&db, row.iter().map(|entry| entry.job_id))?;
                 let duplicate_summaries = load_duplicate_summaries_chunked(
@@ -214,7 +215,7 @@ impl HistoryQuery {
                 let history = if live_only {
                     None
                 } else {
-                    db.get_job_history_profiled(job_id, "db.get_job_history.api_history_events")?
+                    db.get_job_history_profiled(job_id, HistoryRowReader::ApiEvents)?
                 };
                 Ok::<_, weaver_server_core::StateError>((events, history))
             },
@@ -455,10 +456,7 @@ async fn load_job_detail_snapshot_with(
             let history = if live_only {
                 None
             } else {
-                db.get_job_history_profiled(
-                    job_id,
-                    "db.get_job_history.api_history_integration_events",
-                )?
+                db.get_job_history_profiled(job_id, HistoryRowReader::ApiIntegrationEvents)?
             };
             let delete_states =
                 load_history_delete_states(&db, history.iter().map(|row| row.job_id))?;
@@ -1307,10 +1305,7 @@ fn history_state_key(state: QueueItemState) -> &'static str {
 pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
     let metadata = std::sync::Arc::clone(&row.metadata);
     let error = row.error_message.clone();
-    let status = weaver_server_core::job_status_from_persisted_str(
-        &row.status,
-        row.error_message.as_deref(),
-    );
+    let status = row.status.job_status(row.error_message.as_deref());
     let (download_state, post_state, run_state) =
         weaver_server_core::runtime_lanes_from_status_snapshot(&status);
     let progress = if row.total_bytes == 0 {
@@ -1322,6 +1317,7 @@ pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
     JobInfo {
         send_wait: None,
         output_share: row.output_share.clone(),
+        failure: row.failure.clone(),
         job_id: JobId(row.job_id),
         protocol: row.protocol,
         job_hash: row.job_hash.as_ref().and_then(|value| {
@@ -1346,6 +1342,8 @@ pub(crate) fn job_info_from_history_row(row: &JobHistoryRow) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: row.failed_bytes,
         health: row.health,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -1379,15 +1377,16 @@ mod tests {
     use weaver_server_core::history::queries::HistoryQueries;
     use weaver_server_core::tags::TagsQueries;
 
-    fn history_row(job_id: u64, status: &str, completed_at: i64) -> JobHistoryRow {
+    fn history_row(job_id: u64, status: HistoryStatus, completed_at: i64) -> JobHistoryRow {
         JobHistoryRow {
             output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id,
             job_hash: None,
             name: format!("Release.{job_id}.1080p.WEB"),
-            status: status.to_string(),
-            error_message: (status != "complete").then(|| "boom".to_string()),
+            status,
+            error_message: (status != HistoryStatus::Complete).then(|| "boom".to_string()),
             total_bytes: 1_000 + job_id,
             downloaded_bytes: 1_000,
             optional_recovery_bytes: 0,
@@ -1409,16 +1408,16 @@ mod tests {
         // A mix that exercises every state bucket, `cancelled` and `partial`
         // among the failures.
         let rows = [
-            history_row(1, "complete", 1_000),
-            history_row(2, "failed", 1_100),
-            history_row(3, "complete", 1_200),
-            history_row(4, "cancelled", 1_300),
-            history_row(5, "partial", 1_400),
-            history_row(6, "complete", 1_500),
-            history_row(7, "failed", 1_600),
+            history_row(1, HistoryStatus::Complete, 1_000),
+            history_row(2, HistoryStatus::Failed, 1_100),
+            history_row(3, HistoryStatus::Complete, 1_200),
+            history_row(4, HistoryStatus::Cancelled, 1_300),
+            history_row(5, HistoryStatus::Partial, 1_400),
+            history_row(6, HistoryStatus::Complete, 1_500),
+            history_row(7, HistoryStatus::Failed, 1_600),
         ];
         for row in &rows {
-            db.insert_stored_job_history(row).unwrap();
+            db.insert_job_history(row).unwrap();
         }
     }
 
@@ -1488,11 +1487,11 @@ mod tests {
     fn a_finish_time_floor_keeps_only_rows_finished_since() {
         let db = Database::open_in_memory().unwrap();
         for row in [
-            history_row(1, "complete", 1_000),
-            history_row(2, "failed", 1_100),
-            history_row(3, "complete", 1_200),
+            history_row(1, HistoryStatus::Complete, 1_000),
+            history_row(2, HistoryStatus::Failed, 1_100),
+            history_row(3, HistoryStatus::Complete, 1_200),
         ] {
-            db.insert_stored_job_history(&row).unwrap();
+            db.insert_job_history(&row).unwrap();
         }
         let mut input = page_input(0, 25, None);
         input.completed_since_epoch_sec = Some(1_100);
@@ -1519,10 +1518,10 @@ mod tests {
     fn category_counts_survive_the_category_filter() {
         let db = Database::open_in_memory().unwrap();
         let mut rows = [
-            history_row(1, "complete", 1_000),
-            history_row(2, "complete", 1_100),
-            history_row(3, "failed", 1_200),
-            history_row(4, "complete", 1_300),
+            history_row(1, HistoryStatus::Complete, 1_000),
+            history_row(2, HistoryStatus::Complete, 1_100),
+            history_row(3, HistoryStatus::Failed, 1_200),
+            history_row(4, HistoryStatus::Complete, 1_300),
         ];
         rows[0].category = Some("anime".to_string());
         rows[1].category = Some("movie".to_string());
@@ -1563,11 +1562,11 @@ mod tests {
     fn protocol_filter_and_counts_match_the_reference_path() {
         let db = Database::open_in_memory().unwrap();
         let mut rows = [
-            history_row(1, "complete", 1_000),
-            history_row(2, "failed", 1_100),
-            history_row(3, "complete", 1_200),
-            history_row(4, "complete", 1_300),
-            history_row(5, "failed", 1_400),
+            history_row(1, HistoryStatus::Complete, 1_000),
+            history_row(2, HistoryStatus::Failed, 1_100),
+            history_row(3, HistoryStatus::Complete, 1_200),
+            history_row(4, HistoryStatus::Complete, 1_300),
+            history_row(5, HistoryStatus::Failed, 1_400),
         ];
         rows[1].protocol = weaver_server_core::Protocol::Torrent;
         rows[3].protocol = weaver_server_core::Protocol::Torrent;
@@ -1646,8 +1645,8 @@ mod tests {
     fn category_counts_follow_the_search() {
         let db = Database::open_in_memory().unwrap();
         let mut rows = [
-            history_row(1, "complete", 1_000),
-            history_row(2, "complete", 1_100),
+            history_row(1, HistoryStatus::Complete, 1_000),
+            history_row(2, HistoryStatus::Complete, 1_100),
         ];
         rows[0].category = Some("anime".to_string());
         rows[1].category = Some("movie".to_string());
@@ -1875,14 +1874,14 @@ mod tests {
     #[test]
     fn search_and_name_sort_use_the_full_release_name() {
         let db = Database::open_in_memory().unwrap();
-        let mut original = history_row(1, "complete", 1_000);
+        let mut original = history_row(1, HistoryStatus::Complete, 1_000);
         original.name = "The Movie".to_string();
         original.metadata = [(
             "weaver.original_title".to_string(),
             "Zeta.The.Movie.2024.2160p.WEB".to_string(),
         )]
         .into();
-        let mut renamed = history_row(2, "complete", 1_000);
+        let mut renamed = history_row(2, HistoryStatus::Complete, 1_000);
         renamed.name = "Zz Renamed".to_string();
         renamed.metadata = [
             (
@@ -1895,7 +1894,7 @@ mod tests {
             ),
         ]
         .into();
-        let mut plain = history_row(3, "complete", 1_000);
+        let mut plain = history_row(3, HistoryStatus::Complete, 1_000);
         plain.name = "Alpha.Plain.720p".to_string();
         for row in [&original, &renamed, &plain] {
             db.insert_job_history(row).unwrap();
@@ -1942,10 +1941,10 @@ mod tests {
     fn category_filter_unions_and_scopes_the_counts() {
         let db = Database::open_in_memory().unwrap();
         let mut rows = [
-            history_row(1, "complete", 1_000),
-            history_row(2, "failed", 1_100),
-            history_row(3, "complete", 1_200),
-            history_row(4, "complete", 1_300),
+            history_row(1, HistoryStatus::Complete, 1_000),
+            history_row(2, HistoryStatus::Failed, 1_100),
+            history_row(3, HistoryStatus::Complete, 1_200),
+            history_row(4, HistoryStatus::Complete, 1_300),
         ];
         rows[0].category = Some("movies".to_string());
         rows[1].category = Some("movies".to_string());
@@ -1987,7 +1986,13 @@ mod tests {
     // case, rows with no category or an empty one, and titles whose lowercase
     // form is outside ASCII.
     fn seed_varied(db: &Database) {
-        let statuses = ["complete", "failed", "partial", "cancelled", "complete"];
+        let statuses = [
+            weaver_server_core::jobs::model::HistoryStatus::Complete,
+            weaver_server_core::jobs::model::HistoryStatus::Failed,
+            weaver_server_core::jobs::model::HistoryStatus::Partial,
+            weaver_server_core::jobs::model::HistoryStatus::Cancelled,
+            weaver_server_core::jobs::model::HistoryStatus::Complete,
+        ];
         let categories = [
             None,
             Some(""),
@@ -2045,7 +2050,7 @@ mod tests {
             rows.push(row);
         }
         for row in &rows {
-            db.insert_stored_job_history(row).unwrap();
+            db.insert_job_history(row).unwrap();
         }
     }
 
@@ -2197,7 +2202,7 @@ mod tests {
         seed(&db);
         // Job 3 has a history row and is also resident in the scheduler in a
         // non-terminal status, the state a re-queued job passes through.
-        let row = history_row(3, "complete", 1_200);
+        let row = history_row(3, HistoryStatus::Complete, 1_200);
         let handle = scheduler_with_jobs(vec![resident_job(
             &row,
             weaver_server_core::JobStatus::Downloading,
@@ -2283,7 +2288,7 @@ mod tests {
     async fn a_cancelled_row_is_not_history_until_retirement() {
         let db = Database::open_in_memory().unwrap();
         seed(&db);
-        let row = history_row(3, "cancelled", 1_200);
+        let row = history_row(3, HistoryStatus::Cancelled, 1_200);
         let handle = scheduler_with_jobs(vec![resident_job(
             &row,
             weaver_server_core::JobStatus::Queued,
@@ -2309,7 +2314,11 @@ mod tests {
         seed(&db);
         // The normal case: the resident job has never been archived, so the
         // exclusion finds no overlap and the page is built exactly as before.
-        let unarchived = history_row(42, "downloading", 2_000);
+        let unarchived = history_row(
+            42,
+            weaver_server_core::jobs::model::HistoryStatus::Complete,
+            2_000,
+        );
         let handle = scheduler_with_jobs(vec![resident_job(
             &unarchived,
             weaver_server_core::JobStatus::Downloading,
@@ -2356,7 +2365,7 @@ mod tests {
     // than one kind, so the timeline has stages to build.
     fn seed_job_with_events(db: &Database, job_id: u64) {
         use weaver_server_core::history::timeline::HistoryTimelineQueries;
-        db.insert_job_history(&history_row(job_id, "complete", 5_000))
+        db.insert_job_history(&history_row(job_id, HistoryStatus::Complete, 5_000))
             .unwrap();
         let events = (0..(JOB_DETAIL_EVENT_WINDOW as i64 + 50))
             .map(|index| weaver_server_core::JobEvent {

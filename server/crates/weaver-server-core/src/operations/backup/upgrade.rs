@@ -253,7 +253,7 @@ pub(super) async fn prepare_upgrade_backup_for_target(
             .as_deref()
             .ok_or(BackupServiceError::PasswordRequired)?,
     )
-    .map_err(BackupServiceError::Validation)?;
+    .map_err(BackupServiceError::Seal)?;
     let source_version = previous.map(String::as_str).unwrap_or("unknown");
     let engine = if matches!(target, DatabaseTarget::PostgresUrl(_)) {
         "postgres"
@@ -328,7 +328,7 @@ mod tests {
     use super::super::stored::{BackupArtifactStatus, list_backups};
     use super::*;
     use crate::operations::recovery::credentials::StoredCredentialQueries;
-    use crate::persistence::encryption::{EncryptionKey, encrypt_value};
+    use crate::persistence::encryption::{EncryptionKey, seal_value};
     use crate::servers::persistence::ServersPersistenceQueries;
     use crate::settings::persistence::SettingsPersistenceQueries;
     use crate::settings::queries::SettingsQueries;
@@ -349,7 +349,7 @@ mod tests {
             &serde_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
-                encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
+                encrypted_key: Some(seal_value(&key, "upgrade password").unwrap()),
             })
             .unwrap(),
         )
@@ -477,7 +477,7 @@ mod tests {
             &serde_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
-                encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
+                encrypted_key: Some(seal_value(&key, "upgrade password").unwrap()),
             })
             .unwrap(),
         )
@@ -582,7 +582,7 @@ mod tests {
             &serde_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
-                encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
+                encrypted_key: Some(seal_value(&key, "upgrade password").unwrap()),
             })
             .unwrap(),
         )

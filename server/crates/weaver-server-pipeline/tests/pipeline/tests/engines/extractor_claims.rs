@@ -16,7 +16,7 @@ use weaver_graph::recovery::RepairOutcome;
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, par3_set, run};
 use super::rar_rev::lz_four;
 use super::{sevenz, sfv, zip};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::archive_scenario_fixtures::rar_rev::rar3_rev;
 use weaver_server_pipeline::pipeline::tests::engines::recovery_actor::{Heard, archive_first};
 use weaver_server_pipeline::pipeline::tests::engines::sevenz_fixtures::store::packed_end;

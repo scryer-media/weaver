@@ -4969,4 +4969,52 @@ export const nextFi: LocaleDictionary = {
   "next.shares.outcome.TAMPERED":
     "Palvelimen vastaukset eivät läpäise allekirjoituksen tarkistusta",
   "next.shares.outcome.PROTOCOL_ERROR": "Palvelin rikkoi SMB-protokollaa",
+  "next.shares.failure.SHARE_GONE": "Luokka ei enää lähetä tähän jakoon",
+  "next.shares.failure.NAME_INVALID": "Jako ei hyväksy nimeä",
+  "next.shares.failure.VERIFY_FAILED":
+    "Jaossa oleva tiedosto eroaa työn tiedostosta",
+  "next.shares.failure.LOCAL_READ":
+    "Tiedostoa ei voitu lukea Weaverin koneella",
+  "next.shares.failure.UNEXPECTED_STATUS":
+    "Palvelin antoi odottamattoman vastauksen",
+  "next.shares.failure.MISSING_ON_SHARE": "Jaosta puuttuu tiedosto tai kansio",
+  "next.shares.failure.ALREADY_EXISTS":
+    "Toisella jaon tiedostolla on sama nimi",
+  "next.shares.failure.NOT_A_DIRECTORY": "Jaossa on tiedosto kansion paikalla",
+  "next.shares.failure.IS_A_DIRECTORY": "Jaossa on kansio tiedoston paikalla",
+  "next.shares.failure.DIRECTORY_NOT_EMPTY": "Jaossa oleva kansio ei ole tyhjä",
+  "next.shares.failure.LINKS_UNSUPPORTED": "Palvelin ei tue kovia linkkejä",
+  "next.shares.failure.COPY_UNSUPPORTED":
+    "Palvelin ei tue tiedostojen kopiointia",
+  "next.shares.failure.DIFFERENT_SHARE": "Polut ovat eri taltioilla",
+  "next.shares.failure.TOO_LARGE": "Tiedosto on liian suuri palvelimelle",
+  "next.shares.failure.RESUME_REFUSED": "Lähetystä ei voi jatkaa",
+  "next.shares.failure.CHECKPOINT_UNREADABLE":
+    "Lähetyksen tallennettua kohtaa ei voi lukea",
+  "next.shares.failure.IS_A_LINK": "Jaossa on linkki tiedoston paikalla",
+  "next.shares.failure.SHORT_WRITE":
+    "Palvelin kirjoitti vähemmän kuin sille lähetettiin",
+  "next.shares.failure.FLUSH_UNSUPPORTED":
+    "Palvelin ei tue tiedostojen pakotettua levylle kirjoitusta",
+  "next.shares.failure.SPARSE_UNSUPPORTED": "Jako ei tue harvoja tiedostoja",
+  "next.shares.failure.RESERVE_UNSUPPORTED": "Palvelin ei tue tilan varaamista",
+  "next.refusal.NAME_TAKEN": "Nimi on jo käytössä.",
+  "next.refusal.SMB_SHARE_NAME_REQUIRED": "Anna nimi.",
+  "next.refusal.SMB_SHARE_HOST_REQUIRED": "Anna palvelin.",
+  "next.refusal.SMB_SHARE_HOST_INVALID":
+    "Anna pelkkä palvelimen nimi tai osoite.",
+  "next.refusal.SMB_SHARE_PORT_INVALID": "Portin on oltava välillä 1–65535.",
+  "next.refusal.SMB_SHARE_SHARE_REQUIRED": "Anna jako.",
+  "next.refusal.SMB_SHARE_SHARE_INVALID":
+    "Jaon nimessä ei voi olla vinoviivaa.",
+  "next.refusal.SMB_SHARE_USERNAME_REQUIRED": "Anna käyttäjänimi.",
+  "next.refusal.SMB_SHARE_NOT_FOUND": "Jakoa ei enää ole.",
+  "next.refusal.SMB_SHARE_IN_USE":
+    "Luokka {{category}} lähettää työnsä tähän jakoon.",
+  "next.refusal.SMB_SHARE_PASSWORD_NOT_SAVED": "Salasanaa ei voitu tallentaa.",
+  "next.refusal.SMB_SHARE_PASSWORD_UNREADABLE":
+    "Tallennettua salasanaa ei voitu lukea.",
+  "next.refusal.SMB_SHARE_FOLDER_INVALID": "Jaon kansio ei kelpaa.",
+  "next.refusal.SMB_SHARE_HOST_AMBIGUOUS":
+    "Valitse tallennettu jako tai palvelin, ei molempia.",
 };

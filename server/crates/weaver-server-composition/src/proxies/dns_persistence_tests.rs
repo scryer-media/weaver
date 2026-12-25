@@ -5,6 +5,7 @@ use super::*;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::proxies::{ListedServer, ListedWire, ProxySecrets, RouteLeg, RoutingPolicy};
 use crate::settings::repository::SettingsRepositoryQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
@@ -145,7 +146,7 @@ fn a_profile_in_use_names_every_stored_route_even_one_whose_key_cannot_be_read()
         .unwrap();
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "unreadable_route", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "INSERT INTO proxy_routes (consumer, policy, dns_profile_id) VALUES ({}, {}, {})",
@@ -607,7 +608,7 @@ fn store_profile(db: &Database, consumer: &str, profile: u32) {
     let datastore = db.datastore();
     let consumer = consumer.to_string();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "store_route_profile", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             let consumer = consumer.clone();
             Box::pin(async move {
                 tx.execute(

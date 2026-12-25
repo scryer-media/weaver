@@ -31,4 +31,4 @@ pub use setup::{
     resolve_database_paths,
 };
 pub use weaver_server_db::persistence::wal_checkpoint::WalCheckpointMetricsSnapshot;
-pub use weaver_server_db::persistence::write_label::WriteLabel;
+pub use weaver_server_db::persistence::write_label::{ReadLabel, WriteLabel};

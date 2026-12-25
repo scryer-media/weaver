@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use par2_rs::create::{BlockSizing, Par2Creator, Par2CreatorOptions, RecoveryAmount, VolumeScheme};
 
 use super::harness::{self, Post, Scenario};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::single_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use weaver_server_pipeline::pipeline::tests::engines::remaining_par2::{
     FRAME, META, drive_staged_short_footer,

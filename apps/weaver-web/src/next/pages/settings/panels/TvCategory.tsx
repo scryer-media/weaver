@@ -54,7 +54,7 @@ export function TvCategoryScreen({
   folder: string;
   onChange: (next: Partial<CategoryDestination>) => void;
   shares: readonly (Pick<SmbShare, "id" | "name"> &
-    Partial<Pick<SmbShare, "host" | "share">>)[];
+    Partial<Pick<SmbShare, "host" | "port" | "share">>)[];
   /** The rest of the category's settings. */
   sections: readonly EditorSection[];
   error: string | null;
@@ -123,9 +123,15 @@ export function TvCategoryScreen({
                   cells={[
                     [share.name, 3],
                     [
-                      share.host === undefined || share.share === undefined
+                      share.host === undefined ||
+                      share.port === undefined ||
+                      share.share === undefined
                         ? ""
-                        : sharePlace({ host: share.host, share: share.share }),
+                        : sharePlace({
+                            host: share.host,
+                            port: share.port,
+                            share: share.share,
+                          }),
                       2,
                     ],
                   ]}

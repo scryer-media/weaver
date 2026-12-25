@@ -14,7 +14,7 @@ use super::harness::{
     ARTICLE, Post, Scenario, par2_set, par2_volumes, payload, recovery_blocks, run,
 };
 use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // One file of eight articles under a set of `blocks` blocks in one volume:
 // the file, the index, then the volume.

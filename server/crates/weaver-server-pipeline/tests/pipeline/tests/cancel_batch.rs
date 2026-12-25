@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::JobStatus;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_pipeline::Pipeline;
 use weaver_server_pipeline::history::queries::HistoryQueries;
+use weaver_server_pipeline::jobs::model::HistoryStatus;
 use weaver_server_pipeline::jobs::queries::JobsQueries;
 use weaver_server_pipeline::pipeline::tests::{
     history_fixture::database, new_direct_pipeline, queue_fixture::*,
@@ -33,7 +35,7 @@ async fn cancel_batch_of_queued_jobs_archives_every_row() {
                 .unwrap()
                 .expect("archived")
                 .status,
-            "cancelled"
+            HistoryStatus::Cancelled
         );
     }
 }
@@ -52,14 +54,14 @@ async fn an_operator_cancel_is_recorded_as_cancelled_by_the_operator() {
         .get_job_history(job_id.0)
         .unwrap()
         .expect("archived");
-    assert_eq!(row.status, "cancelled");
+    assert_eq!(row.status, HistoryStatus::Cancelled);
     assert_eq!(
         row.error_message.as_deref(),
         Some(weaver_server_pipeline::jobs::model::OPERATOR_CANCELLED_ERROR)
     );
     assert_eq!(
         weaver_server_pipeline::jobs::model::job_status_from_persisted_str(
-            &row.status,
+            row.status.as_str(),
             row.error_message.as_deref()
         ),
         JobStatus::Failed {
@@ -104,7 +106,7 @@ async fn cancel_batch_refusal_of_one_id_leaves_the_rest_cancelled() {
                 .unwrap()
                 .expect("archived")
                 .status,
-            "cancelled"
+            HistoryStatus::Cancelled
         );
     }
 }
@@ -135,7 +137,7 @@ async fn cancel_event_follows_a_readable_history_row() {
     assert!(outcome.values().all(Result::is_ok));
     let seen = watcher.await.unwrap();
     for job_id in ids {
-        assert_eq!(seen[&job_id].as_deref(), Some("cancelled"));
+        assert_eq!(seen[&job_id], Some(HistoryStatus::Cancelled));
     }
 }
 
@@ -200,7 +202,7 @@ async fn fail_history_insert_for(pipeline: &Pipeline, job_id: JobId) {
     );
     weaver_server_composition::persistence::sql_runtime::SqlRuntime::run_in_transaction(
         &datastore,
-        "test_archive_fault",
+        WriteLabel::Test,
         |tx| {
             let sql = sql.clone();
             Box::pin(async move {
@@ -309,7 +311,7 @@ async fn cancel_batch_archive_failure_leaves_that_job_live_and_recoverable() {
                 .unwrap()
                 .expect("archived")
                 .status,
-            "cancelled"
+            HistoryStatus::Cancelled
         );
     }
     let mut announced = Vec::new();
@@ -325,7 +327,7 @@ async fn cancel_batch_archive_failure_leaves_that_job_live_and_recoverable() {
     let datastore = database(&pipeline).datastore();
     weaver_server_composition::persistence::sql_runtime::SqlRuntime::run_in_transaction(
         &datastore,
-        "test_archive_fault",
+        WriteLabel::Test,
         |tx| {
             Box::pin(async move {
                 tx.execute("DROP TRIGGER reject_cancel_archive", &[])
@@ -345,6 +347,6 @@ async fn cancel_batch_archive_failure_leaves_that_job_live_and_recoverable() {
             .unwrap()
             .expect("archived")
             .status,
-        "cancelled"
+        HistoryStatus::Cancelled
     );
 }

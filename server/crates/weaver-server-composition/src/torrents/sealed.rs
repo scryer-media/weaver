@@ -8,11 +8,12 @@
 
 use crate::StateError;
 use crate::persistence::encryption::{
-    ENCRYPTED_BYTES_PREFIX, EncryptionKey, decrypt_value, encrypt_value, is_encrypted,
+    ENCRYPTED_BYTES_PREFIX, EncryptionKey, decrypt_value, is_encrypted, seal_value,
 };
 use crate::rss::RssPersistenceInternalQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 pub use weaver_server_torrent_store::torrents::sealed::{
     is_sealed, open_metainfo, seal_metainfo, seal_url, url_key,
@@ -44,7 +45,7 @@ pub fn seal_rss_link_metadata(
     };
     for (name, value) in metadata.iter_mut() {
         if RSS_LINK_KEYS.contains(&name.as_str()) {
-            *value = encrypt_value(key, value).map_err(StateError::Database)?;
+            *value = seal_value(key, value).map_err(StateError::from)?;
         }
     }
     Ok(())
@@ -231,7 +232,7 @@ impl crate::Database {
                     continue;
                 }
                 sealed += page.len();
-                SqlRuntime::run_in_transaction(&datastore, "seal_torrent_metainfo", |tx| {
+                SqlRuntime::run_in_transaction(&datastore, WriteLabel::SealTorrentMetainfo, |tx| {
                     let page = page.clone();
                     Box::pin(async move {
                         crate::torrents::persistence::update_table_column_tx(
@@ -317,7 +318,7 @@ impl crate::Database {
                     continue;
                 }
                 sealed += keyed.len();
-                SqlRuntime::run_in_transaction(&datastore, "seal_torrent_trackers", |tx| {
+                SqlRuntime::run_in_transaction(&datastore, WriteLabel::SealTorrentTrackers, |tx| {
                     let keyed = keyed.clone();
                     Box::pin(async move {
                         let rows = crate::persistence::sql_runtime::max_rows_for_tx(tx, 5);
@@ -385,7 +386,7 @@ impl crate::Database {
                     let Some(&last) = page.last() else { break };
                     after = last;
                     let attributes = owners.attributes;
-                    SqlRuntime::run_in_transaction(&datastore, "strip_torrent_rss_links", |tx| {
+                    SqlRuntime::run_in_transaction(&datastore, WriteLabel::StripTorrentRssLinks, |tx| {
                         let page = page.clone();
                         Box::pin(async move {
                             let mut args: Vec<SqlArg> =
@@ -442,14 +443,14 @@ impl crate::Database {
                     sealed.push((
                         row.i64("job_id")?,
                         row.i64("position")?,
-                        encrypt_value(&key, &value)
-                            .map_err(|error| StateError::Database(error.to_string()))?,
+                        seal_value(&key, &value)
+                            .map_err(StateError::from)?,
                     ));
                 }
                 if sealed.is_empty() {
                     continue;
                 }
-                SqlRuntime::run_in_transaction(&datastore, "seal_queued_rss_links", |tx| {
+                SqlRuntime::run_in_transaction(&datastore, WriteLabel::SealQueuedRssLinks, |tx| {
                     let sealed = sealed.clone();
                     Box::pin(async move {
                         let per = crate::persistence::sql_runtime::max_rows_for_tx(tx, 5);

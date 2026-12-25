@@ -29,6 +29,7 @@ use weaver_graph::{Kind, MemberId, Namespace, NodeId, ObjectId, Tree};
 
 use super::job::GraphJob;
 use super::root::phase::RootPhase;
+use crate::jobs::feed_verdict::FeedStop;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::extraction::ExtractionFailure;
 
@@ -234,8 +235,8 @@ pub struct Failure {
 // Why a delivery is short, told apart by who ruled it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FailureCause {
-    // The feed gave the post up, in these words.
-    PostGivenUp(String),
+    // The feed gave the post up, for this.
+    PostGivenUp(FeedStop),
     // The job's extraction budget, or its content policy, refused it.
     Refused(ExtractionFailure),
     // These recovery sets could not rebuild what they found.
@@ -256,11 +257,11 @@ pub struct SetShort {
 }
 
 impl Failure {
-    // The feed gave the post up, in these words.
-    pub fn post_given_up(words: String) -> Self {
+    // The feed gave the post up, worded as the job's failure reason.
+    pub fn post_given_up(stop: &FeedStop) -> Self {
         Self {
             objects: Vec::new(),
-            cause: FailureCause::PostGivenUp(words),
+            cause: FailureCause::PostGivenUp(stop.clone()),
         }
     }
 
@@ -290,7 +291,7 @@ impl std::fmt::Display for Failure {
 impl std::fmt::Display for FailureCause {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::PostGivenUp(words) => formatter.write_str(words),
+            Self::PostGivenUp(stop) => stop.fmt(formatter),
             Self::Refused(refusal) => formatter.write_str(&refusal.job_failure_reason()),
             Self::Unrepairable(sets) => {
                 let kinds: BTreeSet<String> = sets.iter().map(|set| label(set.kind)).collect();

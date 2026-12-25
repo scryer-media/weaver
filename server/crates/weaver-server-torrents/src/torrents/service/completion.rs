@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::checkpoints::LaneSave;
 use super::file_work::Working;
 #[cfg(any(test, feature = "test-support"))]
 use super::locked;
@@ -15,6 +14,7 @@ use crate::StateError;
 use crate::jobs::JobId;
 use crate::jobs::model::JobStatus;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::pipeline::graph::status::{Delivery, Failure, Shortfall};
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::model::QueueEvent;
@@ -279,7 +279,7 @@ impl TorrentService {
         let ending = end.clone();
         #[cfg(any(test, feature = "test-support"))]
         let seams = Arc::clone(&self.inner.holds.seams);
-        self.queue_step(job_id, LaneSave::FinishUnpack, to, move |db| {
+        self.queue_step(job_id, WriteLabel::FinishTorrentUnpack, to, move |db| {
             #[cfg(any(test, feature = "test-support"))]
             if seams
                 .keep_fails
@@ -376,7 +376,7 @@ impl TorrentService {
             .to_string(),
         );
         let ending = end.clone();
-        self.queue_step(job_id, LaneSave::FinishUnpack, to, move |db| {
+        self.queue_step(job_id, WriteLabel::FinishTorrentUnpack, to, move |db| {
             db.finish_torrent_unpack(job_id, &[], &dropped, &[], &ending)
         });
         UnpackStep {
@@ -432,7 +432,7 @@ impl TorrentService {
         }
         let end = UnpackEnd::short(false, UnpackCause::NothingDelivered, why.to_string());
         let ending = end.clone();
-        self.queue_step(job_id, LaneSave::FinishUnpack, to, move |db| {
+        self.queue_step(job_id, WriteLabel::FinishTorrentUnpack, to, move |db| {
             db.finish_torrent_unpack(job_id, &[], &[], &[], &ending)
         });
         Placing::Recording(Box::new(UnpackStep {
@@ -929,7 +929,7 @@ impl TorrentService {
         if matches!(marks, Ok(true)) {
             #[cfg(any(test, feature = "test-support"))]
             let seams = Arc::clone(&self.inner.holds.seams);
-            self.queue_step(job_id, LaneSave::UnpackOver, to, move |db| {
+            self.queue_step(job_id, WriteLabel::TorrentUnpackOver, to, move |db| {
                 #[cfg(any(test, feature = "test-support"))]
                 if seams
                     .unpack_over_fails
@@ -954,14 +954,13 @@ impl TorrentService {
     pub(super) fn queue_step(
         &self,
         job_id: JobId,
-        label: LaneSave,
+        label: WriteLabel,
         to: &Landings,
         save: impl FnOnce(&Database) -> Result<(), StateError> + Send + 'static,
     ) {
         let write = answering(Answer::new(job_id, to), save);
-        let label = label.as_str();
         if let Err(error) = self.inner.db.try_queue_job_write(job_id, label, write) {
-            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, label, error = %error, "could not queue a torrent's save");
+            weaver_log_throttle::warn_throttled!(every = std::time::Duration::from_secs(60), per = job_id, job_id = job_id.0, label = label.as_str(), error = %error, "could not queue a torrent's save");
         }
     }
 

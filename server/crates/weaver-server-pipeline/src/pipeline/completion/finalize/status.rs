@@ -2,7 +2,11 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::jobs::model::PostState;
+use crate::jobs::model::RunState;
 use crate::jobs::persistence::JobsPersistenceQueries;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_jobs::jobs::error::ConflictCause;
 
 // Runtime row writes queued, for tests that pin how many a path makes. Each
 // test runs in its own process, so a count is the test's own.
@@ -20,35 +24,38 @@ pub(crate) static MOVING_ROW_REFUSED: std::sync::Mutex<
 pub(crate) static MOVING_ROWS_WRITTEN: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+use crate::jobs::model::ActiveStatus;
 pub(crate) use weaver_server_composition::jobs::control::ActiveRuntimeValues;
+
+// Whether a status change also writes the job's active row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeRow {
+    Written,
+    // The row keeps what it holds.
+    Kept,
+}
 
 impl Pipeline {
     #[cfg(all(feature = "pipeline-test-fixtures", not(test)))]
     pub(crate) fn status_enter_failpoint_for_transition(
-        old_post_state: crate::jobs::model::PostState,
-        old_run_state: crate::jobs::model::RunState,
-        new_post_state: crate::jobs::model::PostState,
-        new_run_state: crate::jobs::model::RunState,
+        old_post_state: PostState,
+        old_run_state: RunState,
+        new_post_state: PostState,
+        new_run_state: RunState,
     ) -> Option<&'static str> {
-        if old_run_state != new_run_state
-            && matches!(new_run_state, crate::jobs::model::RunState::Paused)
-        {
+        if old_run_state != new_run_state && matches!(new_run_state, RunState::Paused) {
             return Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_PAUSED);
         }
         if old_post_state == new_post_state {
             return None;
         }
         match new_post_state {
-            crate::jobs::model::PostState::Verifying => {
-                Some(Self::par2_verification_started_failpoint_name())
-            }
-            crate::jobs::model::PostState::Repairing => {
-                Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_REPAIRING)
-            }
-            crate::jobs::model::PostState::QueuedRepair => {
+            PostState::Verifying => Some(Self::par2_verification_started_failpoint_name()),
+            PostState::Repairing => Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_REPAIRING),
+            PostState::QueuedRepair => {
                 Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_QUEUED_REPAIR)
             }
-            crate::jobs::model::PostState::QueuedExtract => {
+            PostState::QueuedExtract => {
                 Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_QUEUED_EXTRACT)
             }
             _ => None,
@@ -87,7 +94,7 @@ impl Pipeline {
         let Some(state) = self.jobs.get(&job_id) else {
             return;
         };
-        if !matches!(state.run_state, crate::jobs::model::RunState::Paused) {
+        if !matches!(state.run_state, RunState::Paused) {
             return;
         }
         let resume_status = state
@@ -103,7 +110,7 @@ impl Pipeline {
         let resume_status = crate::jobs::model::derive_legacy_job_status(
             download_state,
             post_state,
-            crate::jobs::model::RunState::Active,
+            RunState::Active,
             None,
         );
         if matches!(
@@ -116,10 +123,10 @@ impl Pipeline {
         ) {
             return;
         }
-        values.status = Self::persist_active_status_for(&resume_status);
-        values.download_state = Some(download_state.as_str());
-        values.post_state = Some(post_state.as_str());
-        values.run_state = Some(crate::jobs::model::RunState::Active.as_str());
+        values.status = resume_status.active();
+        values.download_state = Some(download_state);
+        values.post_state = Some(post_state);
+        values.run_state = Some(RunState::Active);
         values.paused_resume_status = None;
         values.paused_resume_download_state = None;
         values.paused_resume_post_state = None;
@@ -137,9 +144,9 @@ impl Pipeline {
         RUNTIME_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let output_dir = output_dir
             .or_else(|| match values.status {
-                "moving" => self.reserved_complete_destinations.get(&job_id).cloned(),
+                ActiveStatus::Moving => self.reserved_complete_destinations.get(&job_id).cloned(),
                 // A restart sends from the folder the scripts left it in.
-                "sending" => self
+                ActiveStatus::Sending => self
                     .jobs
                     .get(&job_id)
                     .map(|state| state.working_dir.clone()),
@@ -148,7 +155,7 @@ impl Pipeline {
             .map(|dir| dir.to_string_lossy().into_owned());
         // The moving row keeps what the delivery ruled, in the same
         // statement: a restart from here on has no graph to ask.
-        let post_processing_outcome = (values.status == "moving")
+        let post_processing_outcome = (values.status == ActiveStatus::Moving)
             .then(|| {
                 self.fresh_post_processing_facts(
                     job_id,
@@ -173,17 +180,18 @@ impl Pipeline {
         // fire-and-forget task: two rapid runtime transitions for the same job
         // (last-write-wins columns: run_state / paused_resume_* / status) must
         // land in enqueue order, or a restored job could resume stale state.
-        match self
-            .db
-            .try_queue_job_write_committed(job_id, "set_active_job_runtime", move |db| {
+        match self.db.try_queue_job_write_committed(
+            job_id,
+            WriteLabel::SetActiveJobRuntime,
+            move |db| {
                 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                if status == Self::persist_active_status_for(&JobStatus::Moving)
+                if status == ActiveStatus::Moving
                     && let Some(refused) = MOVING_ROW_REFUSED.lock().unwrap().pop_front()
                 {
                     return Err(refused);
                 }
                 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
-                if status == Self::persist_active_status_for(&JobStatus::Moving) {
+                if status == ActiveStatus::Moving {
                     MOVING_ROWS_WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 db.set_active_job_runtime_at(
@@ -201,7 +209,8 @@ impl Pipeline {
                     paused_resume_download_state,
                     paused_resume_post_state,
                 )
-            }) {
+            },
+        ) {
             Ok(committed) => Some(committed),
             Err(error) => {
                 tracing::error!(
@@ -221,28 +230,23 @@ impl Pipeline {
             .as_ref()
             .map(crate::jobs::model::runtime_lanes_from_status_snapshot);
         Some(ActiveRuntimeValues {
-            status: Self::persist_active_status_for(&state.status),
-            download_state: Some(state.download_state.as_str()),
-            post_state: Some(state.post_state.as_str()),
-            run_state: Some(state.run_state.as_str()),
+            status: state.status.active(),
+            download_state: Some(state.download_state),
+            post_state: Some(state.post_state),
+            run_state: Some(state.run_state),
             error: match &state.status {
                 JobStatus::Failed { error } => Some(error.clone()),
                 _ => state.failure_error.as_ref().map(ToString::to_string),
             },
             queued_repair_at_epoch_ms: state.queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms: state.queued_extract_at_epoch_ms,
-            paused_resume_status: state
-                .paused_resume_status
-                .as_ref()
-                .map(Self::persist_active_status_for),
+            paused_resume_status: state.paused_resume_status.as_ref().map(JobStatus::active),
             paused_resume_download_state: state
                 .paused_resume_download_state
-                .map(|download_state| download_state.as_str())
-                .or_else(|| resume_lanes.map(|(download_state, _, _)| download_state.as_str())),
+                .or_else(|| resume_lanes.map(|(download_state, _, _)| download_state)),
             paused_resume_post_state: state
                 .paused_resume_post_state
-                .map(|post_state| post_state.as_str())
-                .or_else(|| resume_lanes.map(|(_, post_state, _)| post_state.as_str())),
+                .or_else(|| resume_lanes.map(|(_, post_state, _)| post_state)),
         })
     }
 
@@ -277,49 +281,23 @@ impl Pipeline {
             .retain(|queued| *queued != job_id);
     }
 
-    pub(crate) fn persist_active_status_for(status: &JobStatus) -> &'static str {
-        match status {
-            JobStatus::AwaitingQueueScripts => "awaiting_queue_scripts",
-            JobStatus::Queued => "queued",
-            JobStatus::Downloading => "downloading",
-            JobStatus::Checking => "checking",
-            JobStatus::Verifying => "verifying",
-            JobStatus::QueuedRepair => "queued_repair",
-            JobStatus::Repairing => "repairing",
-            JobStatus::QueuedExtract => "queued_extract",
-            JobStatus::Extracting => "extracting",
-            JobStatus::Moving => "moving",
-            JobStatus::Sending => "sending",
-            JobStatus::QueuedPostProcessing => "queued_post_processing",
-            JobStatus::PostProcessing => "post_processing",
-            JobStatus::Complete => "complete",
-            JobStatus::Partial => "partial",
-            JobStatus::Failed { .. } => "failed",
-            JobStatus::Paused => "paused",
-            JobStatus::FetchingMetadata => "fetching_metadata",
-            JobStatus::CheckingFiles => "checking_files",
-            JobStatus::Seeding => "seeding",
-            JobStatus::Stalled => "stalled",
-        }
-    }
-
     fn transition_runtime_snapshot(
         &mut self,
         job_id: JobId,
         new_status: JobStatus,
         new_download_state: crate::jobs::model::DownloadState,
-        new_post_state: crate::jobs::model::PostState,
-        new_run_state: crate::jobs::model::RunState,
-        persist_status: Option<&'static str>,
+        new_post_state: PostState,
+        new_run_state: RunState,
+        row: RuntimeRow,
     ) -> Option<tokio::sync::oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>>
     {
         // A moving row is the one durable mark that the delivery has begun:
         // a restart must resume the move into the recorded destination, never
         // fetch the job again.
         fn should_persist_runtime_to_db(
-            old_run_state: crate::jobs::model::RunState,
+            old_run_state: RunState,
             new_status: &JobStatus,
-            new_run_state: crate::jobs::model::RunState,
+            new_run_state: RunState,
         ) -> bool {
             matches!(
                 new_status,
@@ -331,39 +309,33 @@ impl Pipeline {
                     | JobStatus::Sending
             ) || matches!(
                 (old_run_state, new_run_state),
-                (
-                    crate::jobs::model::RunState::Paused,
-                    crate::jobs::model::RunState::Active
-                )
+                (RunState::Paused, RunState::Active)
             )
         }
 
         let failpoint_name = {
             let state = self.jobs.get(&job_id)?;
-            if state.run_state != new_run_state
-                && matches!(new_run_state, crate::jobs::model::RunState::Paused)
-            {
+            if state.run_state != new_run_state && matches!(new_run_state, RunState::Paused) {
                 Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_PAUSED)
             } else if state.post_state == new_post_state {
                 None
             } else {
                 match new_post_state {
-                    crate::jobs::model::PostState::Verifying => {
-                        Some(Self::par2_verification_started_failpoint_name())
-                    }
-                    crate::jobs::model::PostState::Repairing => {
+                    PostState::Verifying => Some(Self::par2_verification_started_failpoint_name()),
+                    PostState::Repairing => {
                         Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_REPAIRING)
                     }
-                    crate::jobs::model::PostState::QueuedRepair => {
+                    PostState::QueuedRepair => {
                         Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_QUEUED_REPAIR)
                     }
-                    crate::jobs::model::PostState::QueuedExtract => {
+                    PostState::QueuedExtract => {
                         Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_QUEUED_EXTRACT)
                     }
                     _ => None,
                 }
             }
         };
+        let status = new_status.persisted_status();
         let (transitioned, persisted_snapshot_changed, persist_runtime_to_db, moved, old_run_state) = {
             let state = self.jobs.get_mut(&job_id)?;
             let old_status = state.status.clone();
@@ -387,33 +359,32 @@ impl Pipeline {
             } else if !matches!(new_status, JobStatus::Failed { .. }) {
                 state.failure_error = None;
             }
-            state.queued_repair_at_epoch_ms =
-                if matches!(new_post_state, crate::jobs::model::PostState::QueuedRepair) {
-                    queued_repair_at.or(Some(now))
-                } else if matches!(new_run_state, crate::jobs::model::RunState::Paused)
-                    && matches!(
-                        state.paused_resume_post_state,
-                        Some(crate::jobs::model::PostState::QueuedRepair)
-                    )
-                {
-                    queued_repair_at
-                } else {
-                    None
-                };
-            state.queued_extract_at_epoch_ms =
-                if matches!(new_post_state, crate::jobs::model::PostState::QueuedExtract) {
-                    queued_extract_at.or(Some(now))
-                } else if matches!(new_run_state, crate::jobs::model::RunState::Paused)
-                    && matches!(
-                        state.paused_resume_post_state,
-                        Some(crate::jobs::model::PostState::QueuedExtract)
-                    )
-                {
-                    queued_extract_at
-                } else {
-                    None
-                };
-            if !matches!(new_run_state, crate::jobs::model::RunState::Paused) {
+            state.queued_repair_at_epoch_ms = if matches!(new_post_state, PostState::QueuedRepair) {
+                queued_repair_at.or(Some(now))
+            } else if matches!(new_run_state, RunState::Paused)
+                && matches!(
+                    state.paused_resume_post_state,
+                    Some(PostState::QueuedRepair)
+                )
+            {
+                queued_repair_at
+            } else {
+                None
+            };
+            state.queued_extract_at_epoch_ms = if matches!(new_post_state, PostState::QueuedExtract)
+            {
+                queued_extract_at.or(Some(now))
+            } else if matches!(new_run_state, RunState::Paused)
+                && matches!(
+                    state.paused_resume_post_state,
+                    Some(PostState::QueuedExtract)
+                )
+            {
+                queued_extract_at
+            } else {
+                None
+            };
+            if !matches!(new_run_state, RunState::Paused) {
                 state.paused_resume_status = None;
                 state.paused_resume_download_state = None;
                 state.paused_resume_post_state = None;
@@ -440,30 +411,28 @@ impl Pipeline {
             )
         };
 
-        let paused = matches!(new_run_state, crate::jobs::model::RunState::Paused);
-        if paused != matches!(old_run_state, crate::jobs::model::RunState::Paused) {
+        let paused = matches!(new_run_state, RunState::Paused);
+        if paused != matches!(old_run_state, RunState::Paused) {
             self.hold_extraction_clock(job_id);
         }
 
         self.metrics.post_state_moved(moved.0, moved.1);
         let mut committed = None;
-        if let Some(persist_status) = persist_status {
+        if row == RuntimeRow::Written {
             let changed_label = if persisted_snapshot_changed {
                 "changed"
             } else {
                 "unchanged"
             };
             weaver_server_base::runtime::perf_probe::record_owned(
-                format!(
-                    "pipeline.persist_active_runtime.requested.{changed_label}.{persist_status}"
-                ),
+                format!("pipeline.persist_active_runtime.requested.{changed_label}.{status}"),
                 std::time::Duration::from_nanos(1),
             );
             if persist_runtime_to_db {
                 committed = self.persist_active_runtime_at(job_id, None);
             } else {
                 weaver_server_base::runtime::perf_probe::record_owned(
-                    format!("pipeline.persist_active_runtime.skipped.transient.{persist_status}"),
+                    format!("pipeline.persist_active_runtime.skipped.transient.{status}"),
                     std::time::Duration::ZERO,
                 );
             }
@@ -489,8 +458,7 @@ impl Pipeline {
                 state.delivered = verdict;
             }
         }
-        let persisted = status.persisted_status();
-        self.transition_postprocessing_status(job_id, status, Some(persisted));
+        self.transition_postprocessing_status(job_id, status, RuntimeRow::Written);
     }
 
     // The job rules on what it delivered: its graph while it has one, else
@@ -514,12 +482,12 @@ impl Pipeline {
                 ),
                 None => return Err(crate::SchedulerError::JobNotFound(job_id)),
             };
-        if matches!(previous_run_state, crate::jobs::model::RunState::Paused) {
+        if matches!(previous_run_state, RunState::Paused) {
             return Ok(());
         }
         if self.awaiting_queue_script_barrier(job_id) {
             return Err(crate::SchedulerError::Conflict(
-                "the download is complete and waiting for queue scripts".into(),
+                ConflictCause::AwaitingQueueScripts,
             ));
         }
         let pauseable_download_lane = matches!(
@@ -527,23 +495,19 @@ impl Pipeline {
             crate::jobs::model::DownloadState::Queued
                 | crate::jobs::model::DownloadState::Downloading
         );
-        let extracting_with_download_work = matches!(
-            previous_post_state,
-            crate::jobs::model::PostState::Extracting
-        ) && self
-            .job_has_pending_download_pipeline_work(job_id);
+        let extracting_with_download_work = matches!(previous_post_state, PostState::Extracting)
+            && self.job_has_pending_download_pipeline_work(job_id);
         let sending = previous_status == JobStatus::Sending;
         if !(pauseable_download_lane || extracting_with_download_work || sending) {
-            return Err(crate::SchedulerError::Conflict(format!(
-                "pause is only supported in queued or downloading states (current: {:?})",
-                previous_status
-            )));
+            return Err(crate::SchedulerError::Conflict(
+                ConflictCause::PausePastDownload(previous_status),
+            ));
         }
 
         let resume_status = crate::jobs::model::derive_legacy_job_status(
             previous_download_state,
             previous_post_state,
-            crate::jobs::model::RunState::Active,
+            RunState::Active,
             None,
         );
         if let Some(state) = self.jobs.get_mut(&job_id) {
@@ -552,7 +516,7 @@ impl Pipeline {
             state.paused_resume_post_state = Some(previous_post_state);
         }
         self.remove_pending_completion_check(job_id);
-        self.transition_postprocessing_status(job_id, JobStatus::Paused, Some("paused"));
+        self.transition_postprocessing_status(job_id, JobStatus::Paused, RuntimeRow::Written);
         if sending {
             self.pause_share_send(job_id);
             return Ok(());
@@ -567,7 +531,7 @@ impl Pipeline {
     pub fn resume_job_runtime(&mut self, job_id: JobId) -> Result<(), crate::SchedulerError> {
         if self.blocked_restores.contains_key(&job_id) {
             return Err(crate::SchedulerError::Conflict(
-                "placement recovery must succeed before resume".into(),
+                ConflictCause::PlacementUnrecovered,
             ));
         }
         // A job held for a full disk is judged by its disk as any start is:
@@ -576,9 +540,10 @@ impl Pipeline {
         // is judged by the wake at the end, once it is active again.
         if self.held_for_full_disk(job_id) {
             self.full_disk_resumed(job_id);
-            let paused = self.jobs.get(&job_id).is_some_and(|state| {
-                matches!(state.run_state, crate::jobs::model::RunState::Paused)
-            });
+            let paused = self
+                .jobs
+                .get(&job_id)
+                .is_some_and(|state| matches!(state.run_state, RunState::Paused));
             if !paused {
                 self.wake_full_disk();
             }
@@ -586,7 +551,7 @@ impl Pipeline {
         let (resume_status, resume_download_state, resume_post_state) =
             match self.jobs.get_mut(&job_id) {
                 Some(state) => {
-                    if !matches!(state.run_state, crate::jobs::model::RunState::Paused) {
+                    if !matches!(state.run_state, RunState::Paused) {
                         return Ok(());
                     }
                     let resume_status = state
@@ -606,7 +571,7 @@ impl Pipeline {
                     let resume_status = crate::jobs::model::derive_legacy_job_status(
                         resume_download_state,
                         resume_post_state,
-                        crate::jobs::model::RunState::Active,
+                        RunState::Active,
                         None,
                     );
                     (resume_status, resume_download_state, resume_post_state)
@@ -624,7 +589,6 @@ impl Pipeline {
         ) {
             return Ok(());
         }
-        let persist_status = Self::persist_active_status_for(&resume_status);
         if let Some(graph) = self
             .graph_jobs
             .get(&job_id)
@@ -637,8 +601,8 @@ impl Pipeline {
             resume_status.clone(),
             resume_download_state,
             resume_post_state,
-            crate::jobs::model::RunState::Active,
-            Some(persist_status),
+            RunState::Active,
+            RuntimeRow::Written,
         );
         if resume_status == JobStatus::Sending {
             self.resume_share_send(job_id);
@@ -659,7 +623,7 @@ impl Pipeline {
         &mut self,
         job_id: JobId,
         new_status: JobStatus,
-        persist_status: Option<&'static str>,
+        row: RuntimeRow,
     ) -> Option<tokio::sync::oneshot::Receiver<Result<(), crate::persistence::error::WriteFailed>>>
     {
         let (new_download_state, new_post_state, new_run_state) =
@@ -670,7 +634,7 @@ impl Pipeline {
             new_download_state,
             new_post_state,
             new_run_state,
-            persist_status,
+            row,
         )
     }
 }
@@ -681,9 +645,10 @@ impl Pipeline {
     // by hand, by schedule or for a speed test.
     pub(crate) fn hold_extraction_clock(&mut self, job_id: JobId) {
         let paused = self.shared_state.is_paused()
-            || self.jobs.get(&job_id).is_some_and(|state| {
-                matches!(state.run_state, crate::jobs::model::RunState::Paused)
-            });
+            || self
+                .jobs
+                .get(&job_id)
+                .is_some_and(|state| matches!(state.run_state, RunState::Paused));
         if let Some(graph) = match self.graph_jobs.get_mut(&job_id) {
             Some(graph) => Some(graph),
             None => self.retiring_graph_jobs.get_mut(&job_id),

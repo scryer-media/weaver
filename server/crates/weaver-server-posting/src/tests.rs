@@ -1265,7 +1265,7 @@ async fn no_server_holds_and_remove_takes_state_and_tags() {
 
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::NoServer.as_str())
     );
     assert_eq!(
@@ -2651,7 +2651,7 @@ async fn a_failed_resume_deletes_the_staging() {
     service.resume(job.id).await.unwrap();
     let row = wait_status(&service, job.id, UploadStatus::Failed).await;
     assert_eq!(
-        row.error_code.as_deref(),
+        row.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::InputChanged.as_str())
     );
     assert!(!crate::files::staging_dir(&instance.intermediate(), job.id).exists());
@@ -2967,7 +2967,7 @@ async fn a_failed_save_pauses_the_job_and_keeps_its_staging() {
     let paused = row(&service, job.id).await.unwrap();
     assert_eq!(paused.status, UploadStatus::Paused);
     assert_eq!(
-        paused.error_code.as_deref(),
+        paused.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::SaveFailed.as_str())
     );
     assert!(staging.join("show.par2").exists());
@@ -3129,7 +3129,7 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
         let row = wait_for(&service, id, |row| row.status.settled()).await;
         assert_eq!(row.status, UploadStatus::Failed);
         assert_eq!(
-            row.error_code.as_deref(),
+            row.error_code.as_ref().map(|code| code.as_str()),
             Some(PostingCode::StateUnreadable.as_str())
         );
     }
@@ -3185,7 +3185,7 @@ async fn a_cancel_after_the_pick_is_not_overwritten_as_unreadable() {
     let row = wait_for(&service, queued, |row| row.status.settled()).await;
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(
-        row.error_code.as_deref(),
+        row.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::StateUnreadable.as_str())
     );
     service.shutdown().await;
@@ -3254,7 +3254,7 @@ async fn an_unreadable_checkpoint_fails_its_job_with_its_staging_deleted() {
     let row = wait_for(&service, id, |row| row.status.settled()).await;
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(
-        row.error_code.as_deref(),
+        row.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::StateUnreadable.as_str())
     );
     for name in &names {
@@ -3327,7 +3327,7 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
     let job = service.create(request(root.path(), &files)).await.unwrap();
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::NoServer.as_str())
     );
 
@@ -3722,7 +3722,7 @@ async fn posting_turned_off_on_the_only_server_holds_until_allowed() {
     let held = wait_held_for_servers(&service, job.id).await;
     assert_eq!(held.status, UploadStatus::Held);
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::NoServer.as_str())
     );
     assert!(held.settled_at.is_none());
@@ -3946,7 +3946,7 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
     assert_eq!(server.post_commands(), 3);
     assert!(server.posted().is_empty());
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::NotPermitted.as_str())
     );
     let failure = held.failure.expect("a held job keeps its last refusal");
@@ -4055,7 +4055,7 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
     assert_eq!(failed.status, UploadStatus::Failed);
     assert_eq!(failed.counters.posted_articles, 23);
     assert_eq!(
-        failed.error_code.as_deref(),
+        failed.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::PostFailed.as_str())
     );
     assert_eq!(
@@ -4134,7 +4134,7 @@ async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
     let held = row(&service, job.id).await.unwrap();
     assert_eq!(held.status, UploadStatus::Held);
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::ServerRefused.as_str())
     );
     assert_eq!(
@@ -4605,7 +4605,7 @@ async fn a_job_whose_chosen_server_may_not_post_holds_until_it_may() {
         .unwrap();
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::NoServer.as_str())
     );
     assert_eq!(held.servers, vec![SERVER_B]);
@@ -4974,7 +4974,7 @@ async fn a_job_whose_chosen_server_is_gone_holds() {
     let service = PostingService::start(instance.db.clone(), env, true).await;
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::NoServer.as_str())
     );
     assert_eq!(held.servers, vec![SERVER_B]);
@@ -5039,7 +5039,7 @@ async fn a_chosen_server_barred_mid_job_holds_the_job_until_allowed() {
     let held = wait_held_for_servers(&service, job.id).await;
     assert_eq!(held.status, UploadStatus::Held);
     assert_eq!(
-        held.error_code.as_deref(),
+        held.error_code.as_ref().map(|code| code.as_str()),
         Some(PostingCode::NoServer.as_str())
     );
     assert_eq!(held.servers, vec![SERVER_B]);

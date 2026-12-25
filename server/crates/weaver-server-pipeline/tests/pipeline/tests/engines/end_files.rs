@@ -18,8 +18,8 @@ use ::zip::write::SimpleFileOptions;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, noise, run, try_run};
 use super::streams::bzip2;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const SECRET: &str = "beacon-lantern-secret";
