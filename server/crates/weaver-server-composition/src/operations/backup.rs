@@ -505,6 +505,10 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
                             );
                         }
                         "json" | "jsonb" => {
+                            #[cfg_attr(
+                                dylint_lib = "direct_json",
+                                allow(direct_json, reason = "a negative zero is kept")
+                            )]
                             let value = row
                                 .try_get::<Option<String>, _>(column.name.as_str())
                                 .map_err(db_err)?

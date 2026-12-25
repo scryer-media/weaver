@@ -633,6 +633,10 @@ async fn parse_backup_upload(
             "complete_dir" => {
                 complete_dir = Some(read_text_field_limited(field, &mut metadata_limiter).await?);
             }
+            #[cfg_attr(
+                dylint_lib = "direct_json",
+                allow(direct_json, reason = "the caller is told serde_json's error")
+            )]
             "category_remaps" => {
                 let raw = read_text_field_limited(field, &mut metadata_limiter).await?;
                 category_remaps = serde_json::from_str(&raw)

@@ -640,6 +640,10 @@ impl EventMessage<'_> {
 
     // The message sent where no template is saved: every fact but the
     // names of the files.
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a negative zero is kept")
+    )]
     pub fn default_body(&self) -> Result<String, serde_json::Error> {
         let mut facts = self.facts.0.clone();
         facts.remove(FILES);

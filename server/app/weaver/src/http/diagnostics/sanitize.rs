@@ -1695,6 +1695,10 @@ impl StandIns {
     }
 
     fn sanitize_json(&self, data: &[u8]) -> Result<Vec<u8>, String> {
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "the caller is told serde_json's error")
+        )]
         let mut value: Value = serde_json::from_slice(data).map_err(|error| {
             self.sanitize_str(&format!(
                 "left out because it could not be read for sanitizing: {error}"
