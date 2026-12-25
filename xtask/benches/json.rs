@@ -556,6 +556,19 @@ macro_rules! write_row {
     }};
 }
 
+// Written as text, as a column takes it.
+macro_rules! text_row {
+    ($rows:expr, $name:literal, $held:expr) => {{
+        let held = $held;
+        write_row!($rows, $name, held);
+        $rows.row(
+            concat!($name, "/write_text"),
+            || serde_json::to_string(black_box(held)).unwrap(),
+            || weaver_json::to_string(black_box(held)).unwrap(),
+        );
+    }};
+}
+
 // A document built in place and written, as a handler answers.
 macro_rules! built_row {
     ($rows:expr, $name:literal, $document:ident) => {
@@ -656,7 +669,7 @@ fn typed(rows: &Rows) {
 
 // What the store keeps in a column.
 fn stored(rows: &Rows) {
-    write_row!(
+    text_row!(
         rows,
         "event_subject",
         &Subject {
@@ -665,7 +678,7 @@ fn stored(rows: &Rows) {
             volume_index: Some(6),
         }
     );
-    write_row!(
+    text_row!(
         rows,
         "history_payload",
         &Removal {
@@ -674,15 +687,15 @@ fn stored(rows: &Rows) {
             keep_duplicate_identity: false,
         }
     );
-    write_row!(rows, "history_summary", &summary());
-    write_row!(
+    text_row!(rows, "history_summary", &summary());
+    text_row!(
         rows,
         "string_list",
         &["192.0.2.0/24", "198.51.100.0/24", "2001:db8::/32"]
             .map(String::from)
             .to_vec()
     );
-    write_row!(
+    text_row!(
         rows,
         "string_pairs",
         &[
@@ -694,7 +707,7 @@ fn stored(rows: &Rows) {
         ]
         .to_vec()
     );
-    write_row!(rows, "one_string", "/weaver/base \"path\"");
+    text_row!(rows, "one_string", "/weaver/base \"path\"");
 }
 
 fn values(rows: &Rows) {
