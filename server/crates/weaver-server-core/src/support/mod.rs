@@ -855,6 +855,7 @@ impl JobSection {
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused

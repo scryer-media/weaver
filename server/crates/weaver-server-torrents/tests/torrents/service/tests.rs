@@ -1073,13 +1073,19 @@ async fn heard_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpSt
     (stream, String::from_utf8_lossy_owned(request))
 }
 
-// The torrent's trackers once its session's announce table says `done`.
+// The torrent's trackers once its session's announce table says `done`. A
+// torrent just put in its session has no table until the check of its files
+// ends and it runs, so one that has none yet is waited for.
 async fn trackers_once(
     service: &TorrentService,
     job_id: JobId,
     done: impl Fn(&[TrackerAnnounce]) -> bool,
 ) -> Vec<TorrentTracker> {
-    let table = handle_of(service, job_id).await.tracker_status().unwrap();
+    let handle = handle_of(service, job_id).await;
+    if handle.tracker_status().is_none() {
+        handle.wait_until_initialized().await.unwrap();
+    }
+    let table = handle.tracker_status().unwrap();
     table
         .subscribe()
         .wait_for(|announces| done(announces))

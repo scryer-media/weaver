@@ -1057,17 +1057,32 @@ pub enum MoveToCompleteFailure {
     // had no room for an entry. The job waits for room there.
     // `needs` is what the entries whose copy found no room still have to
     // deliver: what is left of each in the working directory, which is what
-    // the move writes when it goes on. `again` are the names in the
+    // the move writes when it goes on; none when nothing of them was copied
+    // or what is left could not be measured. `again` are the names in the
     // destination those copies were writing: a copy removes what it wrote as
-    // it fails, but not on every mount, so the move replaces them.
+    // it fails, but not on every mount, so the move settles what is there.
     OutOfSpace {
         path: Location,
         why: Box<MoveNoRoom>,
-        needs: u64,
+        needs: Option<u64>,
         again: Vec<Location>,
         // An entry was refused by a quota, not by the disk.
         quota: bool,
     },
+}
+
+impl MoveToCompleteFailure {
+    // Whether a job whose move ended so may end with the part of its
+    // delivery that moved. What is unsafe or was not scanned is not
+    // delivered, and a job that waits for room is still to move the rest.
+    pub(super) const fn may_end_in_part(&self) -> bool {
+        match self {
+            Self::Operational(_) | Self::NameRefused(_) | Self::Unread(_) => true,
+            Self::Security(_) | Self::Unscanned(_) | Self::RowFull(_) | Self::OutOfSpace { .. } => {
+                false
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for MoveToCompleteFailure {
@@ -1096,6 +1111,17 @@ pub struct MoveToCompleteDone {
     pub(super) job_id: JobId,
     pub(super) dest: Location,
     pub result: Result<MoveToCompleteResult, MoveToCompleteFailure>,
+    // What a move that failed delivered all the same, when a file of it is
+    // one someone can use.
+    pub(super) part: Option<PartDelivered>,
+}
+
+pub struct PartDelivered {
+    // The whole files of the delivery that are not in the destination, by
+    // the names it gave them.
+    pub(super) missing: HashSet<String>,
+    // The folders that still hold what did not move.
+    pub(super) left_in: Vec<Location>,
 }
 
 pub enum TerminalPostProcessingEvent {
@@ -2558,6 +2584,9 @@ pub struct Pipeline {
     // history row is written: the files it left not whole are listed under
     // the names they have.
     pub(super) delivery_renames: HashMap<JobId, Vec<crate::ingest::FileRename>>,
+    // The whole files a job's failed final move did not deliver, by their
+    // names in the delivery, kept until its history row is written.
+    pub(super) undelivered: HashMap<JobId, HashSet<String>>,
     // Shared state for control plane reads (API handlers read without channel round-trip).
     pub shared_state: SharedPipelineState,
     // SQLite database for durable history.

@@ -1392,6 +1392,35 @@ async fn a_destination_that_does_not_take_a_name_is_told_from_other_failures() {
     }
 }
 
+// A whole copy whose name the destination does not take fails with what
+// making a file of that name was answered, not with the refused link, which
+// a filesystem without links answers whatever the name.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_copy_not_given_its_name_tells_what_making_the_name_answered() {
+    let refused = |errno| Refusal {
+        cause: RefusalCause::Failed,
+        errno: Some(errno),
+    };
+    let link = || std::io::Error::from_raw_os_error(libc::EPERM);
+    let why = StepsRefused {
+        link: Some(refused(libc::EPERM)),
+        ..StepsRefused::default()
+    };
+    assert_eq!(
+        name_not_given(why, link()).raw_os_error(),
+        Some(libc::EPERM)
+    );
+    let why = StepsRefused {
+        reserved_rename: Some(refused(libc::EINVAL)),
+        ..why
+    };
+    assert_eq!(
+        name_not_given(why, link()).raw_os_error(),
+        Some(libc::EINVAL)
+    );
+}
+
 // The job says its destination refused a name, and which entry had it.
 #[test]
 fn a_refused_name_is_its_own_failure_cause() {
@@ -1520,15 +1549,18 @@ async fn a_part_moved_directory_needs_room_for_what_is_left_of_it() {
     std::fs::write(dir.join("two.bin"), vec![2u8; 200]).unwrap();
     std::fs::write(dir.join("extras").join("three.bin"), vec![3u8; 50]).unwrap();
     let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
-    assert_eq!(left_to_copy(&at(&dir), &full).await, 950);
+    assert_eq!(left_to_copy(&at(&dir), &full).await.unwrap(), 950);
 
     // The first file moved before the disk filled.
     std::fs::remove_file(dir.join("one.bin")).unwrap();
-    assert_eq!(left_to_copy(&at(&dir), &full).await, 250);
-    assert_eq!(left_to_copy(&at(dir.join("two.bin")), &full).await, 200);
+    assert_eq!(left_to_copy(&at(&dir), &full).await.unwrap(), 250);
+    assert_eq!(
+        left_to_copy(&at(dir.join("two.bin")), &full).await.unwrap(),
+        200
+    );
 
     let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-    assert_eq!(left_to_copy(&at(&dir), &denied).await, 0);
+    assert_eq!(left_to_copy(&at(&dir), &denied).await.unwrap(), 0);
 }
 
 // A mount that refuses every call a file is placed by: only a copy can
@@ -1879,6 +1911,127 @@ fn a_delivery_copy_that_fails_removes_only_the_file_it_created() {
     assert_eq!(std::fs::read(&src).unwrap(), payload);
     drop((renames, other));
     writers.wait_ended(&volume);
+}
+
+// The names in `folder`, sorted.
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+// A copy takes the file's name in the destination only once it holds every
+// byte. One stopped dead part way, as a kill stops it, leaves what it wrote
+// under a name of its own, and the copy made again delivers the whole file
+// and leaves nothing of the first behind.
+#[test]
+fn a_delivery_copy_takes_the_name_whole_and_clears_the_one_a_kill_left() {
+    let temp = tempfile::tempdir().unwrap();
+    let (src, complete) = (
+        temp.path().join("lantern.mkv"),
+        temp.path().join("complete"),
+    );
+    std::fs::create_dir(&complete).unwrap();
+    let dst = complete.join("lantern.mkv");
+    let payload: Vec<u8> = (0..2 * 1024 * 1024 + 3).map(|n| (n % 251) as u8).collect();
+    std::fs::write(&src, &payload).unwrap();
+
+    let killed = std::panic::catch_unwind(|| {
+        move_path_by_copy(&at(&src), &at(&dst), &mut |_| panic!("killed part way"))
+    });
+    assert!(killed.is_err());
+    assert!(!dst.exists(), "a part of the file took its name");
+    assert_eq!(names_in(&complete).len(), 1, "what the copy wrote is left");
+
+    let mut copied = 0;
+    move_path_by_copy(&at(&src), &at(&dst), &mut |bytes| {
+        assert!(
+            !dst.exists(),
+            "the name was taken before the copy was whole"
+        );
+        copied += bytes;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(copied, payload.len() as u64, "each byte is written once");
+    assert_eq!(std::fs::read(&dst).unwrap(), payload);
+    assert_eq!(names_in(&complete), ["lantern.mkv"]);
+    assert!(!src.exists());
+}
+
+// A file that takes the name while the copy is written is not replaced: it
+// stays, the source stays, and the copy goes.
+#[test]
+fn a_delivery_copy_never_replaces_a_file_that_took_its_name_meanwhile() {
+    let temp = tempfile::tempdir().unwrap();
+    let (src, complete) = (
+        temp.path().join("lantern.mkv"),
+        temp.path().join("complete"),
+    );
+    std::fs::create_dir(&complete).unwrap();
+    let dst = complete.join("lantern.mkv");
+    std::fs::write(&src, b"the job's file").unwrap();
+
+    let error = move_path_by_copy(&at(&src), &at(&dst), &mut |_| {
+        std::fs::write(&dst, b"somebody else's")
+    })
+    .unwrap_err();
+
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"somebody else's");
+    assert_eq!(std::fs::read(&src).unwrap(), b"the job's file");
+    assert_eq!(names_in(&complete), ["lantern.mkv"]);
+}
+
+// On a share a copy is flushed before it takes its name. One whose server
+// gives no flush, or refuses it for a copy made read-only, is delivered
+// without one: whole, under its own name, and once.
+#[test]
+fn a_delivery_copy_onto_a_share_is_flushed_where_the_server_can() {
+    use weaver_server_disk::store::test_shares::TestShare;
+    use weaver_server_disk::store::{NamePolicy, ShareError, SharePath};
+
+    let share = TestShare::installed(1 << 20);
+    let temp = tempfile::tempdir().unwrap();
+    let body = b"the job's file";
+    for (name, flushes, read_only) in [
+        ("flushed.mkv", true, false),
+        ("unflushed.mkv", false, false),
+        ("shut.mkv", true, true),
+    ] {
+        let src = temp.path().join(name);
+        std::fs::write(&src, body).unwrap();
+        let mut permissions = std::fs::metadata(&src).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        std::fs::set_permissions(&src, permissions).unwrap();
+        if !flushes {
+            share.memory().fail_next_flush(ShareError::FlushUnsupported);
+        }
+
+        move_path_by_copy(&at(&src), &share.root().join(name), &mut |_| Ok(())).unwrap();
+
+        assert!(!src.exists(), "{name}");
+        let on_the_disk = if flushes && !read_only {
+            body.len() as u64
+        } else {
+            0
+        };
+        let placed = SharePath::parse(name, NamePolicy::Refuse).unwrap();
+        assert_eq!(
+            share.memory().durable_bytes(&placed),
+            Some(on_the_disk),
+            "{name}"
+        );
+    }
+    let held = share.everything();
+    assert_eq!(
+        held.keys().collect::<Vec<_>>(),
+        ["flushed.mkv", "shut.mkv", "unflushed.mkv"]
+    );
+    assert!(held.values().all(|bytes| bytes.as_deref() == Some(body)));
 }
 
 // A job's two delivery folders, each holding two files, and its claim.

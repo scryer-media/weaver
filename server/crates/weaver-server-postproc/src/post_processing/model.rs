@@ -1363,6 +1363,14 @@ pub struct DeliveredVerdict {
     pub unpacked: bool,
 }
 
+impl DeliveredVerdict {
+    // Whether the final move left the delivery short. Nothing the job's
+    // graph says of it stands then: it ruled before the files moved.
+    pub fn ruled_by_the_move(&self) -> bool {
+        self.partial && self.shortfall_stage == PipelineFailureStage::Move
+    }
+}
+
 impl PostProcessingFacts {
     // The failure the job is finished with after its scripts, when its
     // download failed.

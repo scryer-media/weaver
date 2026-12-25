@@ -687,10 +687,7 @@ pub async fn recover_server_state_with(
                 &root,
                 &referenced_intermediate_dirs,
                 &live_jobs,
-                |unclaimed| {
-                    db.listed_history_dirs(unclaimed)
-                        .map_err(std::io::Error::other)
-                },
+                |unclaimed| history_kept_dirs(&db, unclaimed).map_err(std::io::Error::other),
             )
         })
         .await
@@ -863,6 +860,25 @@ fn cleanup_unreferenced_intermediate_dirs(
     })
 }
 
+// Which of the unclaimed directories their owners' history rows keep: one
+// the row lists, and the working directory of a job whose final move failed
+// with part of the delivery moved, which still holds the rest.
+fn history_kept_dirs(
+    db: &Database,
+    unclaimed: &[(weaver_server_base::jobs::ids::JobId, Location)],
+) -> Result<HashSet<Location>, crate::StateError> {
+    let mut kept = db.listed_history_dirs(unclaimed)?;
+    let owners: Vec<_> = unclaimed.iter().map(|(owner, _)| *owner).collect();
+    let short = db.jobs_with_files_left(&owners)?;
+    kept.extend(
+        unclaimed
+            .iter()
+            .filter(|(owner, _)| short.contains(owner))
+            .map(|(_, dir)| dir.clone()),
+    );
+    Ok(kept)
+}
+
 // As `cleanup_unreferenced_intermediate_dirs`, leaving too each unclaimed
 // directory its owner's history row lists (`listed`, asked once for every
 // unclaimed directory): a torrent's kept unpacking folder, which its row
@@ -893,7 +909,7 @@ mod tests {
     use super::recover_server_state;
     use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
     use crate::history::queries::HistoryQueries;
-    use crate::jobs::job_failure::JobFailure;
+    use crate::jobs::job_failure::{JobFailure, JobFailureCode};
     use crate::jobs::model::{ActiveStatus, DownloadState, HistoryStatus, PostState, RunState};
     use crate::jobs::outline_persistence::JobsOutlinePersistenceInternalQueries;
     use crate::jobs::persistence::JobsPersistenceInternalQueries;
@@ -1123,6 +1139,76 @@ mod tests {
         assert_eq!(removed, 1);
         assert!(live.join("lantern.vol00+01.par2/held").exists());
         assert!(!finished.exists());
+    }
+
+    // A job whose final move failed with part of the delivery moved names the
+    // folder that part is in: the working directory with the rest is the
+    // only place it is, and a start leaves it. One of a job short for what
+    // never came holds nothing of the delivery, and goes.
+    #[test]
+    fn startup_cleanup_leaves_what_a_failed_final_move_did_not_deliver() {
+        let temp = TempDir::new().unwrap();
+        let intermediate_dir = temp.path().join("intermediate");
+        let db = Database::open_in_memory().unwrap();
+        let mut dirs = Vec::new();
+        for (id, status, cause) in [
+            (6, HistoryStatus::Partial, Some(JobFailureCode::MoveFailed)),
+            (
+                7,
+                HistoryStatus::Partial,
+                Some(JobFailureCode::MissingArticles),
+            ),
+            (8, HistoryStatus::Complete, None),
+        ] {
+            let dir = intermediate_dir.join(format!("lantern {id}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("shore.mkv"), b"left").unwrap();
+            crate::jobs::working_dir::mark_weaver_owned_working_dir(
+                &Location::local(&intermediate_dir),
+                &Location::local(&dir),
+                JobId(id),
+            )
+            .unwrap();
+            db.insert_job_history(&JobHistoryRow {
+                output_share: None,
+                failure: None,
+                protocol: crate::jobs::Protocol::Nzb,
+                job_id: id,
+                job_hash: None,
+                name: format!("lantern {id}"),
+                status,
+                failure_cause: cause.map(Into::into),
+                error_message: None,
+                total_bytes: 10,
+                downloaded_bytes: 10,
+                optional_recovery_bytes: 0,
+                optional_recovery_downloaded_bytes: 0,
+                failed_bytes: 0,
+                health: 1000,
+                category: None,
+                output_dir: Some(temp.path().join("complete").display().to_string()),
+                nzb_path: None,
+                created_at: 1_700_000_000,
+                completed_at: 1_700_000_100,
+                metadata: Default::default(),
+                server_attribution: None,
+                archived_at: None,
+            })
+            .unwrap();
+            dirs.push(dir);
+        }
+
+        let removed = super::cleanup_unlisted_intermediate_dirs(
+            &Location::local(&intermediate_dir),
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            |unclaimed| super::history_kept_dirs(&db, unclaimed).map_err(std::io::Error::other),
+        )
+        .unwrap();
+
+        assert_eq!(removed, 2);
+        assert!(dirs[0].join("shore.mkv").exists());
+        assert!(!dirs[1].exists() && !dirs[2].exists());
     }
 
     // A directory with neither a marker nor a row is never Weaver's to take,

@@ -12,13 +12,21 @@ use crate::operations::{DiskSpace, StorageCapacity, StorageRoot};
 use crate::pipeline::Pipeline;
 use crate::pipeline::completion::finalize::{
     CLAIM_FULL, COPY_ACROSS, DESTINATION_ROOM, FIXTURE_BOOKED_HOOKS, MOVING_ROW_REFUSED,
-    MOVING_ROWS_WRITTEN, PARTIAL_STAYS,
+    MOVING_ROWS_WRITTEN, NO_ROOM_ONCE, PARTIAL_STAYS,
 };
 use crate::pipeline::full_disk::Stage;
 use crate::post_processing::model::{PipelineOutcome, PostProcessingFacts};
 
 pub fn destination_room(room: Option<u32>) {
     *DESTINATION_ROOM.lock().unwrap() = room;
+}
+
+// The copy of each of `sources` finds no room, once.
+pub fn no_room_once(sources: impl IntoIterator<Item = PathBuf>) {
+    NO_ROOM_ONCE
+        .lock()
+        .unwrap()
+        .extend(sources.into_iter().map(Location::local));
 }
 
 pub fn claim_full(full: bool) {
@@ -228,6 +236,15 @@ pub async fn admit_split_move(
 // A rename between a test's devices that differ is copied.
 pub fn copy_across(across: bool) {
     COPY_ACROSS.store(across, Ordering::Release);
+}
+
+// The complete folder is on a disk of its own from here: what the move still
+// has to deliver is copied there.
+pub fn deliver_across_devices(pipeline: &Pipeline) {
+    use weaver_server_disk::runtime::fs::test_devices::assign;
+    assign(&pipeline.intermediate_dir, 1);
+    assign(&pipeline.complete_dir, 2);
+    COPY_ACROSS.store(true, Ordering::Release);
 }
 
 // Once the job's move has booked its copy on the complete folder's disk,

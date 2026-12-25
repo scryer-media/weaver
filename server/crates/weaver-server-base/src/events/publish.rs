@@ -86,6 +86,7 @@ pub fn pipeline_job_id(event: &PipelineEvent) -> Option<u64> {
         | PipelineEvent::StagedDeliveryLeft { job_id, .. }
         | PipelineEvent::MoveToCompleteStarted { job_id }
         | PipelineEvent::MoveToCompleteFinished { job_id }
+        | PipelineEvent::MoveToCompleteFailed { job_id, .. }
         | PipelineEvent::PhaseProgressUpdated { job_id } => Some(job_id.0),
         PipelineEvent::FileClassified { file_id, .. }
         | PipelineEvent::VerificationStarted { file_id }

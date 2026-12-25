@@ -57,6 +57,7 @@ pub(crate) const TIMELINE_EVENT_KINDS: &[EventKind] = &[
     EventKind::ExtractionFailed,
     EventKind::MoveToCompleteStarted,
     EventKind::MoveToCompleteFinished,
+    EventKind::MoveToCompleteFailed,
 ];
 
 pub(crate) fn build_job_timeline(
@@ -128,6 +129,7 @@ pub(crate) fn build_job_timeline(
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -307,6 +309,7 @@ fn events_for_current_attempt(
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -430,6 +433,7 @@ fn collect_verify_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
             | EventKind::SfvMismatch
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -532,6 +536,7 @@ fn collect_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -639,6 +644,7 @@ fn collect_finalizing_download_spans(events: &[StoredJobEvent]) -> Vec<JobTimeli
             | EventKind::SfvMismatch
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -752,6 +758,7 @@ fn collect_pause_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan> {
             | EventKind::SfvMismatch
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -788,7 +795,9 @@ fn close_open_job_span(
 fn stage_boundary_state(kind: EventKind) -> Option<TimelineSpanState> {
     match kind {
         EventKind::JobCreated | EventKind::JobCompleted => Some(TimelineSpanState::Complete),
-        EventKind::JobFailed | EventKind::JobCancelled => Some(TimelineSpanState::Failed),
+        EventKind::JobFailed | EventKind::JobCancelled | EventKind::MoveToCompleteFailed => {
+            Some(TimelineSpanState::Failed)
+        }
         EventKind::JobPaused
         | EventKind::JobResumed
         | EventKind::DownloadStarted
@@ -901,6 +910,7 @@ fn collect_interruption_spans(events: &[StoredJobEvent]) -> Vec<JobTimelineSpan>
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -1119,6 +1129,7 @@ fn build_extraction_groups(
             | EventKind::StagedDeliveryLeft
             | EventKind::MoveToCompleteStarted
             | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
             | EventKind::SegmentRetryScheduled
             | EventKind::SegmentFailedPermanent
             | EventKind::GlobalPaused
@@ -1254,6 +1265,7 @@ fn extraction_stage_boundary_state(kind: EventKind) -> Option<TimelineSpanState>
         | EventKind::SfvMismatch
         | EventKind::StagedDeliveryLeft
         | EventKind::MoveToCompleteFinished
+        | EventKind::MoveToCompleteFailed
         | EventKind::SegmentRetryScheduled
         | EventKind::SegmentFailedPermanent
         | EventKind::GlobalPaused
@@ -1309,6 +1321,7 @@ fn extraction_boundary_state(kind: EventKind) -> Option<TimelineSpanState> {
         | EventKind::StagedDeliveryLeft
         | EventKind::MoveToCompleteStarted
         | EventKind::MoveToCompleteFinished
+        | EventKind::MoveToCompleteFailed
         | EventKind::SegmentRetryScheduled
         | EventKind::SegmentFailedPermanent
         | EventKind::GlobalPaused

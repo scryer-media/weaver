@@ -305,6 +305,12 @@ pub struct Delivered {
     pub crc32: Option<u32>,
 }
 
+// A whole file of this name is a file someone can use: a type people open,
+// and not one that exists to make something else.
+pub fn usable_output(name: &str) -> bool {
+    known_type(name)
+}
+
 impl Delivery {
     // `payload` picks the root members that are the post's files,
     // `furniture` the names of those files that are side files, such as a
@@ -391,7 +397,7 @@ impl Delivery {
         if !self.whole.is_empty() && !short && failure.is_none_or(Failure::from_feed) {
             return JobStatus::Complete;
         }
-        if self.whole.iter().any(|name| known_type(name)) {
+        if self.whole.iter().any(|name| usable_output(name)) {
             return JobStatus::Partial;
         }
         let why = match failure {

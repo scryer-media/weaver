@@ -1689,7 +1689,11 @@ impl Sessions {
         let peers = self.config().max_peers_total as usize;
         let mappings = PortMappings::default();
         let held_open = self.routes.opening(plan);
-        let built = self.build(plan, opener, peers, &mappings).await;
+        // On the heap: a build holds its options and every step of opening a
+        // route, and each caller that may open one would hold all of it. A
+        // route's session is built once, never for a torrent that finds it
+        // open.
+        let built = Box::pin(self.build(plan, opener, peers, &mappings)).await;
         drop(held_open);
         let mut slots = self.slots.lock().await;
         // The slot may have changed while the session was built: torrents

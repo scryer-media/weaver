@@ -12,8 +12,28 @@ use crate::runtime::file_cache;
 #[cfg(unix)]
 use crate::store::Owner;
 use crate::store::{
-    Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, LocationRef, OpenMode,
+    Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, LocationRef, OpenMode, Synced,
 };
+
+// The bytes of a whole `copy` are on the disk before it takes the name of
+// what it stands for, where the filesystem or the share can say so. One that
+// cannot is placed all the same.
+pub fn sync_copy(copy: &Location) -> io::Result<Synced> {
+    match Disk::local().sync_blocking(copy) {
+        // A share whose server gives no flush.
+        Err(error) if error.cause() == Cause::Unsupported => Ok(Synced::Unconfirmed),
+        // Windows and a share sync only through a handle that may write,
+        // which a copy that took a read-only mode from its source does not
+        // give.
+        Err(error)
+            if error.cause() == Cause::Permission
+                && (cfg!(windows) || copy.share_key().is_some()) =>
+        {
+            Ok(Synced::Unconfirmed)
+        }
+        synced => Ok(synced?),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryFingerprint {
@@ -279,7 +299,7 @@ impl JobMoves {
         })?;
         let over = || {
             // The bytes of the copy are on the disk.
-            disk.sync_blocking(&copy)?.noted(&copy);
+            sync_copy(&copy)?.noted(&copy);
             go_on()?;
             if let Some(mode) = disk.stat_blocking(src)?.permissions {
                 let kept = disk.set_permissions_blocking(&copy, mode);
@@ -1484,6 +1504,57 @@ mod tests {
         std::fs::write(there(0), b"left").unwrap();
         sweep_move_copies(7, &folder);
         assert!(!there(0).exists() && !there(1).exists());
+    }
+
+    // On a share a copy put over a file is flushed first. One whose server
+    // gives no flush, or refuses it for a copy made read-only, is placed
+    // without one, whole, and no copy is left beside it.
+    #[test]
+    fn a_copy_put_over_a_file_on_a_share_is_flushed_where_the_server_can() {
+        use crate::store::test_shares::TestShare;
+        use crate::store::{NamePolicy, ShareError, SharePath};
+
+        let share = TestShare::installed(1 << 20);
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"the new bytes";
+        for (name, flushes, read_only) in [
+            ("flushed.mkv", true, false),
+            ("unflushed.mkv", false, false),
+            ("shut.mkv", true, true),
+        ] {
+            let src = dir.path().join(name);
+            std::fs::write(&src, body).unwrap();
+            let mut permissions = std::fs::metadata(&src).unwrap().permissions();
+            permissions.set_readonly(read_only);
+            std::fs::set_permissions(&src, permissions).unwrap();
+            let dst = share.root().join(name);
+            Disk::local().write_blocking(&dst, b"old").unwrap();
+            if !flushes {
+                share.memory().fail_next_flush(ShareError::FlushUnsupported);
+            }
+
+            JobMoves::of(7)
+                .copy_over(&Location::local(&src), &dst, || Ok(()), || {})
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+
+            let on_the_disk = if flushes && !read_only {
+                body.len() as u64
+            } else {
+                0
+            };
+            let placed = SharePath::parse(name, NamePolicy::Refuse).unwrap();
+            assert_eq!(
+                share.memory().durable_bytes(&placed),
+                Some(on_the_disk),
+                "{name}"
+            );
+        }
+        let held = share.everything();
+        assert_eq!(
+            held.keys().collect::<Vec<_>>(),
+            ["flushed.mkv", "shut.mkv", "unflushed.mkv"]
+        );
+        assert!(held.values().all(|bytes| bytes.as_deref() == Some(body)));
     }
 
     #[test]

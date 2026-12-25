@@ -41,7 +41,7 @@ pub use claims::Claim;
 pub use claims::Delivered;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use claims::Described;
-pub use claims::{Delivery, Unarrived};
+pub use claims::{Delivery, Unarrived, usable_output};
 pub use seams::{Posted, Shortfall, delivery_of};
 pub(in crate::pipeline) use seams::{advance, recovery_volume};
 pub use slots::RepairSlots;

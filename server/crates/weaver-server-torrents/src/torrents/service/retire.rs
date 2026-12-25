@@ -67,6 +67,12 @@ impl TorrentService {
 
     // The torrent cannot go on: it leaves as a failed job and its data stays.
     pub async fn fail(&self, job_id: JobId, cause: FailCause) {
+        // On the heap: retiring a torrent holds all of it, and so would every
+        // step that may fail one. A torrent fails once.
+        Box::pin(self.retire_failed(job_id, cause)).await;
+    }
+
+    async fn retire_failed(&self, job_id: JobId, cause: FailCause) {
         let torrent = {
             let mut live = self.live_for_edit(&[job_id]).await;
             // One whose removal has begun is the removal's to retire: a

@@ -117,6 +117,7 @@ pub(super) const HISTORY_STAGE_KINDS: &[EventKind] = &[
     EventKind::ExtractionFailed,
     EventKind::MoveToCompleteStarted,
     EventKind::MoveToCompleteFinished,
+    EventKind::MoveToCompleteFailed,
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -178,7 +179,10 @@ pub(super) fn history_timings(bounds: Option<&Vec<(EventKind, i64, i64)>>) -> Hi
     );
     let move_sec = span(
         &[EventKind::MoveToCompleteStarted],
-        &[EventKind::MoveToCompleteFinished],
+        &[
+            EventKind::MoveToCompleteFinished,
+            EventKind::MoveToCompleteFailed,
+        ],
     );
     HistoryTimings {
         download_sec,

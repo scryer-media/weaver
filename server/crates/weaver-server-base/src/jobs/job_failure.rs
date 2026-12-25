@@ -238,6 +238,51 @@ impl JobFailureCode {
             | Self::Unclassified => false,
         }
     }
+
+    // Whether a job that ended in part for this may have files of its
+    // delivery left where the final move found them.
+    pub const fn leaves_undelivered(self) -> bool {
+        match self {
+            Self::OutOfMemory
+            | Self::DiskFull
+            | Self::DiskError
+            | Self::MoveFailed
+            | Self::NameRefused
+            | Self::StoreUnavailable
+            | Self::Internal => true,
+            Self::OperatorCancelled
+            | Self::Cancelled
+            | Self::RemovedAsDuplicate
+            | Self::ScriptMarkedBad
+            | Self::Unrecorded
+            | Self::Shutdown
+            | Self::MissingArticles
+            | Self::ServersUnavailable
+            | Self::CorruptArticles
+            | Self::RepairFailed
+            | Self::PasswordRequired
+            | Self::ArchiveUnreadable
+            | Self::FilesDamaged
+            | Self::ExtractionLimit
+            | Self::ExtractionDeadline
+            | Self::MemoryLimit
+            | Self::UnwantedContent
+            | Self::UnsafeDelivery
+            | Self::ShareSendFailed
+            | Self::NzbUnreadable
+            | Self::ScriptsFailed
+            | Self::TorrentFailed
+            | Self::TorrentMetadataMissing
+            | Self::TorrentInvalid
+            | Self::TorrentConflict
+            | Self::TorrentFolderUnusable
+            | Self::TorrentTrackerFailed
+            | Self::TorrentNoRoute
+            | Self::TorrentSessionFailed
+            | Self::SecretUnreadable
+            | Self::Unclassified => false,
+        }
+    }
 }
 
 impl JobFailure {

@@ -339,8 +339,6 @@ pub enum MoveNotResumed {
     SourceUnread(io::Error),
     #[error("neither the working directory nor the destination {0} survived the restart")]
     BothGone(Location),
-    #[error("the destination {0} of an interrupted move is gone")]
-    DestinationGone(Location),
     #[error("could not make the destination {path} again: {source}")]
     DestinationNotRemade { path: Location, source: io::Error },
 }
@@ -351,7 +349,7 @@ impl MoveNotResumed {
             Self::SourceUnread(source) | Self::DestinationNotRemade { source, .. } => {
                 JobFailure::of_move_io(source, self)
             }
-            Self::BothGone(_) | Self::DestinationGone(_) => JobFailure::move_failed(self),
+            Self::BothGone(_) => JobFailure::move_failed(self),
         }
     }
 }

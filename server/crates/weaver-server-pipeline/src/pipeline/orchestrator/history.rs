@@ -30,6 +30,7 @@ impl Pipeline {
         self.share_sends.forget(job_id);
         self.reserved_complete_destinations.remove(&job_id);
         self.delivery_renames.remove(&job_id);
+        self.undelivered.remove(&job_id);
         self.active_download_passes.remove(&job_id);
         self.jobs_finalizing_download.remove(&job_id);
         self.active_download_connections_by_job.remove(&job_id);
@@ -306,7 +307,7 @@ impl Pipeline {
                                 .delivery_renames
                                 .get(&job_id)
                                 .map_or(&[][..], Vec::as_slice);
-                            whole_output_files(&delivery, renames)
+                            whole_output_files(&delivery, renames, self.undelivered.get(&job_id))
                         }),
                 )
             });
@@ -445,17 +446,20 @@ fn final_names(renames: &[crate::ingest::FileRename]) -> impl Fn(&str) -> String
 }
 
 // The files a delivery left whole in its output, under the names `renames`
-// gave them.
+// gave them. `undelivered` are those a failed move did not put there.
 fn whole_output_files(
     delivery: &crate::pipeline::graph::status::Delivery,
     renames: &[crate::ingest::FileRename],
+    undelivered: Option<&HashSet<String>>,
 ) -> DeliveredFiles {
     let final_name = final_names(renames);
     DeliveredFiles::of(
         delivery
             .files
             .iter()
-            .filter(|file| file.whole)
+            .filter(|file| {
+                file.whole && undelivered.is_none_or(|missing| !missing.contains(&file.name))
+            })
             .map(|file| final_name(&file.name)),
     )
 }
@@ -566,8 +570,17 @@ mod incomplete_output_files_tests {
             full_name: String::new(),
         }];
         assert_eq!(
-            whole_output_files(&delivery, &renames),
+            whole_output_files(&delivery, &renames, None),
             DeliveredFiles::of(["sub/first.bin".to_string(), "renamed.bin".to_string()])
+        );
+        // A file a failed move left behind is not in the output.
+        assert_eq!(
+            whole_output_files(
+                &delivery,
+                &renames,
+                Some(&std::collections::HashSet::from(["sub\\first.bin".into()]))
+            ),
+            DeliveredFiles::of(["renamed.bin".to_string()])
         );
     }
 }

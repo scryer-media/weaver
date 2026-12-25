@@ -4014,6 +4014,7 @@ fn log_entry_kind(kind: &StoredEventKind) -> &'static str {
         | EventKind::StagedDeliveryLeft
         | EventKind::MoveToCompleteStarted
         | EventKind::MoveToCompleteFinished
+        | EventKind::MoveToCompleteFailed
         | EventKind::SegmentRetryScheduled
         | EventKind::GlobalPaused
         | EventKind::GlobalResumed
