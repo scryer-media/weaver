@@ -42,9 +42,11 @@ pub(crate) fn below(random: &Random, n: NonZeroU32) -> Result<u32, RandomFailed>
         let mut bytes = [0; 4];
         fill(random, &mut bytes)?;
         let drawn = u64::from(u32::from_be_bytes(bytes));
-        if drawn < width * n {
-            // Below `n`, which is a `u32`.
-            return Ok((drawn / width) as u32);
+        // Below `n`, which is a `u32`.
+        if drawn < width * n
+            && let Ok(drawn) = u32::try_from(drawn / width)
+        {
+            return Ok(drawn);
         }
     }
 }

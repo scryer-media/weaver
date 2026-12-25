@@ -92,7 +92,11 @@ impl QueryPort {
     pub(crate) fn drawn(random: &Random) -> Result<Self, RandomFailed> {
         let drawn = super::draw::below(random, Self::PORTS_DRAWN.into())?;
         // Below a `u16`, and the last port drawn is under 65535.
-        Ok(Self(Self::FIRST_DRAWN + drawn as u16))
+        u16::try_from(drawn)
+            .ok()
+            .and_then(|drawn| Self::FIRST_DRAWN.checked_add(drawn))
+            .map(Self)
+            .ok_or(RandomFailed)
     }
 
     pub(crate) const fn get(self) -> u16 {

@@ -430,10 +430,9 @@ fn packet_ring_finds_the_earliest_deadline_under_ack_expiry_and_slot_reuse() {
     let mut random = 0x8f91_2b5d_u32;
     for number in 0..16_384u32 {
         random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        for old in [number.checked_sub(256), number.checked_sub(random >> 24)] {
-            if let Some(old) = old {
-                sender.take(old);
-            }
+        let olds = [number.checked_sub(256), number.checked_sub(random >> 24)];
+        for old in olds.into_iter().flatten() {
+            sender.take(old);
         }
         let due = start + Duration::from_millis(u64::from((random >> 8) & 31));
         sender.queued[0].push_back(Box::new(Piece {

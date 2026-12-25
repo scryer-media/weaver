@@ -1313,10 +1313,8 @@ impl SendWindow {
             };
             let phase = sent.phase;
             let lost = sent.mark == Mark::Lost;
-            if lost {
-                if phase == Phase::InFlight {
-                    self.unlink(FAST, seq);
-                }
+            if lost && phase == Phase::InFlight {
+                self.unlink(FAST, seq);
             }
             match phase {
                 // A packet found lost has left the transmit order.
