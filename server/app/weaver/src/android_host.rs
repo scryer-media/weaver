@@ -363,7 +363,7 @@ enum AppLine {
 
 impl AppLine {
     fn parse(line: &[u8]) -> Option<Self> {
-        match serde_json::from_slice(line).ok()? {
+        match weaver_json::from_slice(line).ok()? {
             Incoming::Network { interfaces } => {
                 Some(Self::Network(NetworkReport::from_raw(interfaces)))
             }

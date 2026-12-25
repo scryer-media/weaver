@@ -278,13 +278,13 @@ pub(crate) fn parse_page_message(text: &str) -> Option<PageMessage> {
     if text.len() > MAX_PAGE_MESSAGE_BYTES {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let value: weaver_json::Value = weaver_json::from_str(text).ok()?;
     let object = value.as_object()?;
     match object.get("type")?.as_str()? {
         "ready" => Some(PageMessage::Ready),
         "makeDefault" => match object.get("torrents")? {
-            serde_json::Value::Bool(true) => Some(PageMessage::MakeDefaultAll),
-            serde_json::Value::Bool(false) => Some(PageMessage::MakeDefaultUsenet),
+            weaver_json::Value::Bool(true) => Some(PageMessage::MakeDefaultAll),
+            weaver_json::Value::Bool(false) => Some(PageMessage::MakeDefaultUsenet),
             _ => None,
         },
         _ => None,

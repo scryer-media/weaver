@@ -549,7 +549,7 @@ async fn import_one(
     let asked = asked.ok_or(ImportError::BadRequest)?;
     let resume = resume.ok_or(ImportError::BadRequest)?;
     let asked: ImportRequest =
-        serde_json::from_slice(&asked).map_err(|_| ImportError::BadRequest)?;
+        weaver_json::from_slice(&asked).map_err(|_| ImportError::BadRequest)?;
     let map = PathMap::read(asked.path_map).map_err(|_| ImportError::BadRequest)?;
     let save_paths = asked.save_paths.map(SavePaths::read).transpose()?;
     // A caller that goes away does not free the slot of work still under way.

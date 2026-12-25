@@ -1746,7 +1746,7 @@ impl StandIns {
         if value.len() >= 2
             && value.starts_with('"')
             && value.ends_with('"')
-            && let Ok(inner) = serde_json::from_str::<String>(value)
+            && let Ok(inner) = weaver_json::from_str::<String>(value)
         {
             let resolved = self
                 .resolve_field(&inner, kind)
@@ -1755,7 +1755,7 @@ impl StandIns {
         }
         if value.starts_with('[')
             && value.ends_with(']')
-            && let Ok(items) = serde_json::from_str::<Vec<String>>(value)
+            && let Ok(items) = weaver_json::from_str::<Vec<String>>(value)
         {
             let items: Vec<String> = items
                 .iter()
@@ -2024,7 +2024,7 @@ impl StandIns {
         if !line.trim_start().starts_with('{') {
             return None;
         }
-        serde_json::from_str::<serde::de::IgnoredAny>(line).ok()?;
+        weaver_json::from_str::<serde::de::IgnoredAny>(line).ok()?;
         let bytes = line.as_bytes();
         let mut out = String::with_capacity(line.len());
         let mut copied = 0;
@@ -2043,7 +2043,7 @@ impl StandIns {
                 }
                 b'"' => {
                     let end = json_string_end(bytes, index)?;
-                    let text: String = serde_json::from_str(&line[index..end]).ok()?;
+                    let text: String = weaver_json::from_str(&line[index..end]).ok()?;
                     let mut next = end;
                     while next < bytes.len() && bytes[next].is_ascii_whitespace() {
                         next += 1;
