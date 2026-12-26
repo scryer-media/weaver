@@ -87,7 +87,7 @@ fn save_dns(id: Option<u64>, servers: &str) -> String {
 }
 
 // The saved list's id, and the list as it came back.
-fn saved_dns(result: &async_graphql::Response) -> (u64, serde_json::Value) {
+fn saved_dns(result: &graphql_turbo::Response) -> (u64, serde_json::Value) {
     assert_no_errors(result);
     let data = response_data(result);
     (
@@ -109,7 +109,7 @@ async fn a_wireguard_proxys_dns_servers_are_kept_by_an_update_without_them() {
     }}) {{ id dnsServers }} }}"#
         )
     };
-    let saved = |result: &async_graphql::Response| {
+    let saved = |result: &graphql_turbo::Response| {
         assert_no_errors(result);
         let data = response_data(result);
         (
@@ -263,7 +263,7 @@ async fn dns_servers_come_back_as_they_were_given() {
 #[tokio::test]
 async fn a_dns_server_list_no_resolver_could_use_is_refused() {
     let h = harness().await;
-    let refused = |result: &async_graphql::Response| {
+    let refused = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         serde_json::to_value(&result.errors[0]).unwrap()["extensions"]["code"]
             .as_str()
@@ -444,7 +444,7 @@ async fn a_wireguard_proxy_keeps_nat_pmp_or_a_forwarded_port() {
     }}) {{ natpmp forwardedPort }} }}"#
         )
     };
-    let saved = |result: &async_graphql::Response| {
+    let saved = |result: &graphql_turbo::Response| {
         assert_no_errors(result);
         let data = response_data(result);
         (
@@ -585,7 +585,7 @@ async fn a_proxy_test_answers_with_a_code() {
     ) {{ leg egressId carrierIds proxyId success code message params failingProxyId }} }}"#
         )
     };
-    let refused = |result: &async_graphql::Response| {
+    let refused = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         serde_json::to_value(&result.errors[0]).unwrap()["extensions"]["code"].clone()
     };
@@ -685,7 +685,7 @@ async fn a_test_says_how_its_host_was_resolved() {
     );
     assert_eq!(resolution["connectedAddress"], serde_json::Value::Null);
     assert_eq!(resolution["error"], serde_json::Value::Null);
-    let sdl = weaver_server_api::export_schema_sdl();
+    let sdl = weaver_server_api::export_schema_sdl().unwrap();
     let codes = sdl
         .split("enum LookupErrorCode {")
         .nth(1)
@@ -871,7 +871,7 @@ async fn a_test_says_the_wire_and_trust_of_its_dns_servers() {
         validated["error"],
         serde_json::json!({ "code": "DNSSEC_UNAVAILABLE" })
     );
-    let sdl = weaver_server_api::export_schema_sdl();
+    let sdl = weaver_server_api::export_schema_sdl().unwrap();
     let outcomes = sdl
         .split("enum LookupTrust {")
         .nth(1)
@@ -892,7 +892,7 @@ async fn a_test_refuses_a_route_its_save_would_refuse_before_dialling() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         (
@@ -980,7 +980,7 @@ async fn a_dns_server_test_refuses_a_route_its_save_would_refuse_before_dialling
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         (
@@ -1434,7 +1434,7 @@ async fn a_posting_route_is_saved_read_back_kept_cleared_and_deleted() {
 #[tokio::test]
 async fn a_proxy_selects_a_proxy_name_profile_for_its_own_address() {
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         (
@@ -1462,7 +1462,7 @@ async fn a_proxy_selects_a_proxy_name_profile_for_its_own_address() {
         code(&h.execute(&profile("")).await).0,
         "DNS_PROFILE_KIND_REQUIRED"
     );
-    let saved = |result: &async_graphql::Response| {
+    let saved = |result: &graphql_turbo::Response| {
         assert_no_errors(result);
         let data = response_data(result);
         assert!(data["saveDnsProfile"]["kind"].is_string());
@@ -1677,7 +1677,7 @@ async fn dns_profiles_of_one_kind_are_system_then_that_kind() {
 #[tokio::test]
 async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         error["extensions"]["code"].as_str().unwrap().to_owned()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{ErrorExtensions, resolver_utils::enum_value};
+use graphql_turbo::{ErrorExtensions, resolver_utils::enum_value};
 use weaver_server_import::ImportError;
 use weaver_server_import::path_map::PathMapError;
 
@@ -93,7 +93,7 @@ impl From<PathMapError> for ClientConfigError {
     }
 }
 
-impl From<ClientConfigError> for async_graphql::Error {
+impl From<ClientConfigError> for graphql_turbo::Error {
     fn from(error: ClientConfigError) -> Self {
         let refused = graphql_error(RefusalCode::ClientConfig(error.code()), error.message());
         match error {

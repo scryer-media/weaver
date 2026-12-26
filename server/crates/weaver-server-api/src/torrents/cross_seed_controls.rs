@@ -4,7 +4,7 @@
 // What the operator left out of cross-seeding, and a search for cross-seeds
 // asked for now.
 
-use async_graphql::{Context, Enum, ErrorExtensions, InputObject, Object, Result, SimpleObject};
+use graphql_turbo::{Context, Enum, ErrorExtensions, InputObject, Object, Result, SimpleObject};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::rss::SearchNow;
@@ -24,7 +24,7 @@ crate::wire_word::wire_words! {
     }
 }
 
-fn refusal(fault: ExclusionFault) -> async_graphql::Error {
+fn refusal(fault: ExclusionFault) -> graphql_turbo::Error {
     let reason = match fault {
         ExclusionFault::TooMany => ExclusionReason::TooMany,
         ExclusionFault::UnknownCategory => ExclusionReason::CategoryUnknown,

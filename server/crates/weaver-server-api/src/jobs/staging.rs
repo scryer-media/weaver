@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use weaver_server_db::persistence::store_fault::StoreTask;
 
-use async_graphql::UploadValue;
+use graphql_turbo::UploadValue;
 use weaver_nzb::Nzb;
 
 use crate::auth::CallerIdentity;
@@ -464,7 +464,7 @@ pub(crate) fn is_upload_too_large(error: &Error) -> bool {
 // An upload refused, worded as it stands: past its size limit it is too
 // large, a failure to keep it or a pipeline answer keeps its own code, and
 // anything else is bad input.
-pub(crate) fn upload_refusal(error: SubmitNzbError) -> async_graphql::Error {
+pub(crate) fn upload_refusal(error: SubmitNzbError) -> graphql_turbo::Error {
     let code = match &error {
         SubmitNzbError::Upload(io) if is_upload_too_large(io) => RefusalCode::UploadTooLarge,
         SubmitNzbError::Save(_) => RefusalCode::Internal,
@@ -527,7 +527,7 @@ pub(crate) fn normalize_uploaded_nzb_reader(
     let limits = RuntimeSecurityConfig::from_env_or_default_for_tests();
     let named = detect_upload_encoding(&upload);
     let source = LimitedReader::new(
-        upload.into_read(),
+        Cursor::new(upload.content),
         limits.nzb_upload_limit_bytes,
         "NZB upload",
     );
@@ -709,12 +709,8 @@ mod tests {
 
     use lzma_turbo::{LzmaEncProps, XzWriter};
 
-    fn code_of(error: &async_graphql::Error) -> Option<async_graphql::Value> {
-        error
-            .extensions
-            .as_ref()
-            .and_then(|ext| ext.get("code"))
-            .cloned()
+    fn code_of(error: &graphql_turbo::Error) -> Option<graphql_turbo::Value> {
+        error.extensions().get("code").cloned()
     }
 
     // An upload past its limit is too large; a failure to keep it is a fault;
@@ -727,7 +723,7 @@ mod tests {
         assert_eq!(refused.message, message);
         assert_eq!(
             code_of(&refused),
-            Some(async_graphql::Value::from("UPLOAD_TOO_LARGE"))
+            Some(graphql_turbo::Value::from("UPLOAD_TOO_LARGE"))
         );
 
         let cases = [
@@ -750,7 +746,7 @@ mod tests {
             let message = error.to_string();
             let refused = upload_refusal(error);
             assert_eq!(refused.message, message);
-            assert_eq!(code_of(&refused), Some(async_graphql::Value::from(code)));
+            assert_eq!(code_of(&refused), Some(graphql_turbo::Value::from(code)));
         }
     }
 

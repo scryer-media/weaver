@@ -376,14 +376,14 @@ fn submission_attributes_are_bounded_whole() {
     );
     // The refusal carries the bound as `reason` beside `INVALID_INPUT`.
     let error = submit_metadata_refusal(SubmitMetadataError::Limit(AttributeLimit::Count));
-    let extensions = error.extensions.expect("extensions");
+    let extensions = error.extensions();
     assert_eq!(
         extensions.get("code"),
-        Some(&async_graphql::Value::from("INVALID_INPUT"))
+        Some(&graphql_turbo::Value::from("INVALID_INPUT"))
     );
     assert_eq!(
         extensions.get("reason"),
-        Some(&async_graphql::Value::from("ATTRIBUTE_COUNT"))
+        Some(&graphql_turbo::Value::from("ATTRIBUTE_COUNT"))
     );
 }
 
@@ -702,7 +702,7 @@ fn a_loss_past_recovery_raises_attention_with_no_stop() {
 #[tokio::test]
 async fn attention_answers_its_released_codes() {
     struct Query(QueueAttention);
-    #[async_graphql::Object]
+    #[graphql_turbo::Object]
     impl Query {
         async fn attention(&self) -> &QueueAttention {
             &self.0
@@ -716,22 +716,23 @@ async fn attention_answers_its_released_codes() {
         (AttentionCode::AwaitingRepair, "AWAITING_REPAIR"),
         (AttentionCode::UnhealthyArticles, "UNHEALTHY_ARTICLES"),
     ] {
-        let schema = async_graphql::Schema::new(
+        let schema = graphql_turbo::Schema::new(
             Query(QueueAttention {
                 code,
                 message: "words".to_string(),
                 lost_bytes: None,
             }),
-            async_graphql::EmptyMutation,
-            async_graphql::EmptySubscription,
-        );
+            graphql_turbo::EmptyMutation,
+            graphql_turbo::EmptySubscription,
+        )
+        .unwrap();
         let answer = schema
             .execute("{ attention { code message lostBytes } }")
             .await
             .into_result()
             .unwrap();
         assert_eq!(
-            answer.data.into_json().unwrap(),
+            serde_json::to_value(&answer.data).unwrap(),
             serde_json::json!({
                 "attention": { "code": word, "message": "words", "lostBytes": null }
             })

@@ -14,7 +14,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
-use async_graphql::{Request, Response, UploadValue, Variables};
+use graphql_turbo::{Request, Response, UploadValue, Variables};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
@@ -165,21 +165,21 @@ impl Rig {
             .data(CallerScope::Local)
             .data(CallerIdentity::Local([7; 32]))
             .data(self.torrents.clone())
-            .variables(Variables::from_json(variables));
+            .variables(serde_json::from_value::<Variables>(variables).unwrap());
         if let Some((name, bytes)) = upload {
             let path = if query.contains("stageNzbUpload") {
                 "variables.input.nzbUpload"
             } else {
                 "variables.input.upload"
             };
-            request.set_upload(
+            assert!(request.set_upload(
                 path,
                 UploadValue {
                     filename: name.to_owned(),
                     content_type: None,
                     content: bytes.to_vec().into(),
                 },
-            );
+            ));
         }
         self.harness.schema.execute(request).await
     }
@@ -201,7 +201,7 @@ impl Rig {
 
 fn code(response: &Response) -> Option<String> {
     let error = response.errors.first()?;
-    let extensions = serde_json::to_value(&error.extensions).ok()?;
+    let extensions = serde_json::to_value(error.extensions()).ok()?;
     extensions
         .get("code")
         .and_then(Value::as_str)

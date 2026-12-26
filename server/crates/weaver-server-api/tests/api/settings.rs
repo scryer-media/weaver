@@ -213,11 +213,8 @@ async fn web_appearance_requires_admin_for_reads_and_writes() {
             let response = h.execute_as(operation, scope).await;
             assert_eq!(response.errors.len(), 1);
             assert_eq!(
-                response.errors[0]
-                    .extensions
-                    .as_ref()
-                    .and_then(|extensions| extensions.get("code")),
-                Some(&async_graphql::Value::String("FORBIDDEN".into()))
+                response.errors[0].extensions().get("code"),
+                Some(&graphql_turbo::Value::String("FORBIDDEN".into()))
             );
         }
     }
@@ -1987,13 +1984,13 @@ async fn the_incomplete_folder_is_saved_globally_and_per_category() {
 }
 
 // A request on a server started with `WEAVER_TORRENTS` turned off.
-fn without_torrents(query: &str) -> async_graphql::Request {
+fn without_torrents(query: &str) -> graphql_turbo::Request {
     local_request(query).data(weaver_server_core::torrents::TorrentAvailability::UNAVAILABLE)
 }
 
-fn error_code(response: &async_graphql::Response) -> Option<String> {
+fn error_code(response: &graphql_turbo::Response) -> Option<String> {
     let error = response.errors.first()?;
-    serde_json::to_value(&error.extensions)
+    serde_json::to_value(error.extensions())
         .ok()?
         .get("code")
         .and_then(serde_json::Value::as_str)

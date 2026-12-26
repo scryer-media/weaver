@@ -98,7 +98,7 @@ impl SystemMutation {
 // can act on (an ineligible install, a stale notice) must not read as a bug.
 fn map_application_upgrade_error(
     error: weaver_server_core::application_upgrade::ApplicationUpgradeError,
-) -> async_graphql::Error {
+) -> graphql_turbo::Error {
     use weaver_server_core::application_upgrade::ApplicationUpgradeError;
     let message = error.to_string();
     match error {
@@ -108,7 +108,7 @@ fn map_application_upgrade_error(
     }
 }
 
-fn map_create_directory_error(error: CreateDirectoryError) -> async_graphql::Error {
+fn map_create_directory_error(error: CreateDirectoryError) -> graphql_turbo::Error {
     let code = match &error {
         CreateDirectoryError::NameEmpty
         | CreateDirectoryError::NameDots

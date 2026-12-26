@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject};
+use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject};
 use weaver_server_core::categories::{CategoryConfig, category_writes};
 use weaver_server_core::jobs::share_send::SendWait;
 use weaver_server_core::persistence::error::{Refusal, StateError};

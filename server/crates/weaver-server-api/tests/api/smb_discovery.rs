@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use async_graphql::{Request, Response};
+use graphql_turbo::{Request, Response};
 use serde_json::json;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::proxies::{

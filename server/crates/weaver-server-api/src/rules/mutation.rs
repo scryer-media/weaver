@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use weaver_server_rules::{NewSource, RuleLimits};
 use weaver_server_rules_store::{JobId, Revision, RuleId};
 

@@ -780,7 +780,7 @@ mod tests {
                 format!("multipart/form-data; boundary={boundary}"),
             )
             .body(Body::from_stream(
-                async_graphql::futures_util::stream::iter(chunks),
+                graphql_turbo::futures_util::stream::iter(chunks),
             ))
             .unwrap();
         let multipart = Multipart::from_request(request, &()).await.unwrap();

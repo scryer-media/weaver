@@ -8,7 +8,7 @@ mod support;
 
 use std::sync::Arc;
 
-use async_graphql::Response;
+use graphql_turbo::Response;
 use serde_json::{Value, json};
 use support::{CLIENT_ID, CLIENT_SECRET, DISCOVERY, EcKey, Idp, Method, Reply, SUBJECT};
 use weaver_server_api::auth::CallerIdentity;
@@ -73,7 +73,10 @@ impl Api {
             .unwrap();
         }
         let request = local_request(query)
-            .variables(async_graphql::Variables::from_json(json!({"input": input})))
+            .variables(
+                serde_json::from_value::<graphql_turbo::Variables>(json!({"input": input}))
+                    .unwrap(),
+            )
             .data(self.service.clone())
             .data(CallerScope::Admin)
             .data(CallerIdentity::Jwt(hash));
@@ -94,7 +97,7 @@ impl Api {
         let query = "mutation($input: OidcProviderInput!) { testOidcProvider(input: $input) { ok step code } }";
         let answer = self.run(query, input, SignInMethod::Password).await;
         assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-        answer.data.into_json().unwrap()["testOidcProvider"].clone()
+        serde_json::to_value(&answer.data).unwrap()["testOidcProvider"].clone()
     }
 
     fn input(&self) -> Value {
@@ -106,9 +109,9 @@ impl Api {
 }
 
 fn code(response: &Response) -> String {
-    let extensions = response.errors[0].extensions.as_ref().unwrap();
+    let extensions = response.errors[0].extensions();
     match extensions.get("code") {
-        Some(async_graphql::Value::String(code)) => code.clone(),
+        Some(graphql_turbo::Value::String(code)) => code.clone(),
         other => panic!("{other:?}"),
     }
 }
@@ -120,7 +123,7 @@ async fn the_provider_is_saved_shown_and_removed_without_its_secret() {
     let password = SignInMethod::Password;
     let empty = api.run(&query, Value::Null, password.clone()).await;
     assert_eq!(
-        empty.data.into_json().unwrap(),
+        serde_json::to_value(&empty.data).unwrap(),
         json!({"oidcSettings": {"provider": null}})
     );
 
@@ -135,11 +138,14 @@ async fn the_provider_is_saved_shown_and_removed_without_its_secret() {
     }});
     assert!(saved.errors.is_empty(), "{:?}", saved.errors);
     assert_eq!(
-        saved.data.into_json().unwrap()["saveOidcProvider"],
+        serde_json::to_value(&saved.data).unwrap()["saveOidcProvider"],
         expected
     );
     let shown = api.run(&query, Value::Null, password.clone()).await;
-    assert_eq!(shown.data.into_json().unwrap()["oidcSettings"], expected);
+    assert_eq!(
+        serde_json::to_value(&shown.data).unwrap()["oidcSettings"],
+        expected
+    );
 
     // Left out, the secret stays.
     input.as_object_mut().unwrap().remove("clientSecret");
@@ -156,7 +162,7 @@ async fn the_provider_is_saved_shown_and_removed_without_its_secret() {
         )
         .await;
     assert_eq!(
-        link.data.into_json().unwrap()["startOidcSubjectLink"],
+        serde_json::to_value(&link.data).unwrap()["startOidcSubjectLink"],
         "/auth/oidc/start?link=1"
     );
     for removed in [true, false] {
@@ -168,7 +174,7 @@ async fn the_provider_is_saved_shown_and_removed_without_its_secret() {
             )
             .await;
         assert_eq!(
-            answer.data.into_json().unwrap()["deleteOidcProvider"],
+            serde_json::to_value(&answer.data).unwrap()["deleteOidcProvider"],
             removed
         );
     }
@@ -209,8 +215,8 @@ async fn a_refused_save_names_its_code_and_step() {
     let refused = api.save(insecure, SignInMethod::Password).await;
     assert_eq!(code(&refused), "OIDC_ISSUER_INVALID");
     assert_eq!(
-        refused.errors[0].extensions.as_ref().unwrap().get("step"),
-        Some(&async_graphql::Value::Enum(async_graphql::Name::new(
+        refused.errors[0].extensions().get("step"),
+        Some(&graphql_turbo::Value::Enum(graphql_turbo::Name::new(
             "SETTINGS"
         )))
     );

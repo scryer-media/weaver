@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::tags::TagsQueries;

@@ -231,7 +231,7 @@ async fn the_extension_list_saves_on_its_own_and_leaves_the_script_settings_alon
 async fn the_unwanted_extension_action_round_trips_and_is_kept_by_the_other_saves() {
     let harness = TestHarness::new().await;
     let read = "{ postProcessingSettings { unwantedExtensionAction } }";
-    let action = |response: &async_graphql::Response| {
+    let action = |response: &graphql_turbo::Response| {
         response_data(response)["postProcessingSettings"]["unwantedExtensionAction"].clone()
     };
 
@@ -767,13 +767,9 @@ async fn an_update_replaces_what_is_saved_and_may_keep_naming_a_script_that_has_
     assert_eq!(instances(&harness).await, vec![updated.clone()]);
 }
 
-fn error_code(response: &async_graphql::Response) -> String {
-    match response.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"))
-    {
-        Some(async_graphql::Value::String(code)) => code.clone(),
+fn error_code(response: &graphql_turbo::Response) -> String {
+    match response.errors[0].extensions().get("code") {
+        Some(graphql_turbo::Value::String(code)) => code.clone(),
         other => panic!("no error code: {other:?}"),
     }
 }
@@ -1006,7 +1002,7 @@ fn plain(name: &str, value: &str) -> Value {
 
 // Every secret value in these tests starts `hunter`, and anything sealed
 // starts `enc:v1:`; a response carries neither.
-fn carries_no_secret(response: &async_graphql::Response) {
+fn carries_no_secret(response: &graphql_turbo::Response) {
     let text = format!("{response:?}");
     assert!(
         !text.contains("hunter") && !text.contains("enc:v1:"),
@@ -1134,7 +1130,7 @@ async fn an_input_may_be_a_secret_of_the_instances_own_and_is_never_read_back() 
             response
         }
     };
-    let saved = |response: async_graphql::Response| {
+    let saved = |response: graphql_turbo::Response| {
         assert_no_errors(&response);
         response_data(&response)["updateScriptInstance"]["inputs"].clone()
     };
@@ -1371,7 +1367,7 @@ async fn a_script_runs_token_may_not_create_change_or_delete_a_secret() {
         let response = harness
             .schema
             .execute(
-                async_graphql::Request::new(mutation.as_str())
+                graphql_turbo::Request::new(mutation.as_str())
                     .data(CallerScope::ScriptRun)
                     .data(weaver_server_api::auth::CallerIdentity::ScriptRun(
                         "run-1".into(),
@@ -1421,7 +1417,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
         let response = harness
             .schema
             .execute(
-                async_graphql::Request::new(mutation.as_str())
+                graphql_turbo::Request::new(mutation.as_str())
                     .data(CallerScope::Admin)
                     .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
             )
@@ -1435,7 +1431,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
     let added = harness
         .schema
         .execute(
-            async_graphql::Request::new(create.as_str())
+            graphql_turbo::Request::new(create.as_str())
                 .data(CallerScope::Admin)
                 .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
         )
@@ -1449,7 +1445,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
     let listed = harness
         .schema
         .execute(
-            async_graphql::Request::new("{ secrets { name } }")
+            graphql_turbo::Request::new("{ secrets { name } }")
                 .data(CallerScope::Admin)
                 .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
         )

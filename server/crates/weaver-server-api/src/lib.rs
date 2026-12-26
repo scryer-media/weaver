@@ -90,6 +90,7 @@ pub use categories::types::*;
 pub use context::{
     SchemaContext, SystemRuntimeContext, WeaverSchema, build_schema, export_schema_sdl,
 };
+pub use graphql_turbo::SchemaError;
 pub use history::types::*;
 pub use jobs::release_display::release_display_names;
 pub use jobs::scheduled_resume::{ScheduledResumeCoordinator, ScheduledResumeError};

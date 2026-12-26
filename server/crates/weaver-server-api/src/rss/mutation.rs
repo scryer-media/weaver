@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use regex::Regex;
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
@@ -438,7 +438,7 @@ fn merge_optional_string(existing: Option<String>, incoming: Option<String>) -> 
 
 // A feed preview or sync that failed, worded as it stands: a feed that is
 // not there, one that could not be fetched or read, or routes mid-reload.
-fn rss_service_error(error: crate::rss::RssServiceError) -> async_graphql::Error {
+fn rss_service_error(error: crate::rss::RssServiceError) -> graphql_turbo::Error {
     use crate::rss::RssServiceError;
     match error {
         RssServiceError::FeedNotFound(_) => not_found(error.to_string()),
@@ -478,8 +478,8 @@ mod tests {
             let refused = rss_service_error(error);
             assert_eq!(refused.message, message);
             assert_eq!(
-                refused.extensions.as_ref().and_then(|ext| ext.get("code")),
-                Some(&async_graphql::Value::from(code))
+                refused.extensions().get("code"),
+                Some(&graphql_turbo::Value::from(code))
             );
         }
     }
@@ -502,8 +502,8 @@ mod tests {
                 .map(|at| (format!("key{at}"), "v".to_string()))
                 .collect::<Vec<_>>()
         };
-        let reason = |error: async_graphql::Error| {
-            let extensions = error.extensions.expect("extensions");
+        let reason = |error: graphql_turbo::Error| {
+            let extensions = error.extensions();
             (
                 extensions.get("code").cloned(),
                 extensions.get("reason").cloned(),
@@ -514,8 +514,8 @@ mod tests {
         assert_eq!(
             reason(check_template_input(&[], Some(&inputs(MAX_ATTRIBUTES + 1))).unwrap_err()),
             (
-                Some(async_graphql::Value::from("INVALID_INPUT")),
-                Some(async_graphql::Value::from("ATTRIBUTE_COUNT"))
+                Some(graphql_turbo::Value::from("INVALID_INPUT")),
+                Some(graphql_turbo::Value::from("ATTRIBUTE_COUNT"))
             )
         );
         let stored = pairs(MAX_ATTRIBUTES + 2);
@@ -529,9 +529,7 @@ mod tests {
     // name it already has is not refused for it.
     #[test]
     fn an_rss_feed_name_is_bounded() {
-        let code = |error: async_graphql::Error| {
-            error.extensions.expect("extensions").get("code").cloned()
-        };
+        let code = |error: graphql_turbo::Error| error.extensions().get("code").cloned();
         let fits = "n".repeat(MAX_RSS_FEED_NAME_BYTES);
         let long = "n".repeat(MAX_RSS_FEED_NAME_BYTES + 1);
         let longer = "m".repeat(MAX_RSS_FEED_NAME_BYTES + 1);
@@ -540,17 +538,17 @@ mod tests {
         assert!(check_feed_name(&fits, None).is_ok());
         assert_eq!(
             code(check_feed_name(&long, None).unwrap_err()),
-            Some(async_graphql::Value::from("INVALID_INPUT"))
+            Some(graphql_turbo::Value::from("INVALID_INPUT"))
         );
         // Update: kept, changed to a long name, shortened.
         assert!(check_feed_name(&long, Some(&long)).is_ok());
         assert_eq!(
             code(check_feed_name(&longer, Some(&long)).unwrap_err()),
-            Some(async_graphql::Value::from("INVALID_INPUT"))
+            Some(graphql_turbo::Value::from("INVALID_INPUT"))
         );
         assert_eq!(
             code(check_feed_name(&long, Some("Short")).unwrap_err()),
-            Some(async_graphql::Value::from("INVALID_INPUT"))
+            Some(graphql_turbo::Value::from("INVALID_INPUT"))
         );
         assert!(check_feed_name(&fits, Some(&long)).is_ok());
     }

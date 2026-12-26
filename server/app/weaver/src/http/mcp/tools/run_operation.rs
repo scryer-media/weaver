@@ -112,9 +112,11 @@ fn run(context: ToolContext, mut arguments: Arguments, expected: OperationKind) 
             return Ok(refused);
         }
         let mut request =
-            async_graphql::Request::new(operation.text).operation_name(operation.name.as_str());
+            graphql_turbo::Request::new(operation.text).operation_name(operation.name.as_str());
         if let Some(variables) = variables {
-            request = request.variables(async_graphql::Variables::from_json(variables));
+            let variables = serde_json::from_value::<graphql_turbo::Variables>(variables)
+                .map_err(|_| invalid_argument("variables", "cannot be read"))?;
+            request = request.variables(variables);
         }
         let (value, failed) = graphql_value(execute(&context, request).await);
         Ok(capped(value, failed, context.result_max_bytes, expected))

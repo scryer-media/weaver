@@ -12,7 +12,7 @@ pub use query::PostingQuery;
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
-use async_graphql::{Context, ErrorExtensions, Result};
+use graphql_turbo::{Context, ErrorExtensions, Result};
 use weaver_server_core::categories::model::CategoryConfig;
 use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
 use weaver_server_core::posting::{PostingRefusalCode, store::PostingCode};
@@ -59,7 +59,7 @@ fn existing<'a>(ctx: &'a Context<'_>) -> Result<&'a PostingService> {
     })
 }
 
-fn posting_error(error: PostingError) -> async_graphql::Error {
+fn posting_error(error: PostingError) -> graphql_turbo::Error {
     let refused = error.servers_refused();
     let graphql = match error.code() {
         Some(code) => graphql_error(RefusalCode::Posting(code), error.to_string()),
@@ -146,7 +146,7 @@ enum PlacementRefusal {
 }
 
 impl PlacementRefusal {
-    fn error(&self) -> async_graphql::Error {
+    fn error(&self) -> graphql_turbo::Error {
         match self {
             Self::NotAllowed => graphql_error(RefusalCode::Forbidden, self.to_string()),
             Self::BaseDirNotPlain
@@ -336,7 +336,7 @@ fn existing_creator<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentCreateService
     })
 }
 
-fn torrent_error(error: TorrentCreateError) -> async_graphql::Error {
+fn torrent_error(error: TorrentCreateError) -> graphql_turbo::Error {
     match error.code() {
         Some(code) => graphql_error(RefusalCode::Torrent(code), error.to_string()),
         None => graphql_error(RefusalCode::Internal, error.to_string()),
@@ -396,7 +396,7 @@ impl SourceRefusal {
     }
 }
 
-impl From<SourceRefusal> for async_graphql::Error {
+impl From<SourceRefusal> for graphql_turbo::Error {
     fn from(refusal: SourceRefusal) -> Self {
         graphql_error(refusal.code(), refusal.message())
     }
@@ -600,8 +600,8 @@ impl I2pOnlyRefusal {
         }
     }
 
-    fn into_graphql(self) -> async_graphql::Error {
-        use async_graphql::ErrorExtensions;
+    fn into_graphql(self) -> graphql_turbo::Error {
+        use graphql_turbo::ErrorExtensions;
         let message = match self {
             Self::Trackers => "Specify only I2P trackers over HTTP or UDP, with no web seeds.",
             Self::Https => "HTTPS trackers on I2P are not supported; use HTTP or UDP.",
@@ -799,20 +799,20 @@ fn i2p_creation_needs_datagrams_for_a_udp_tracker() {
     assert_eq!(i2p_carried(udp, (true, false)), Err(NoDatagrams));
     assert_eq!(i2p_carried(udp, (true, true)), Ok(()));
     let refused = I2pOnlyRefusal::NoDatagrams.into_graphql();
-    let extensions = refused.extensions.as_ref().unwrap();
+    let extensions = refused.extensions();
     assert_eq!(
         extensions.get("code"),
-        Some(&async_graphql::Value::from("INVALID_INPUT"))
+        Some(&graphql_turbo::Value::from("INVALID_INPUT"))
     );
     assert_eq!(
         extensions.get("reason"),
-        Some(&async_graphql::Value::from("I2P_UDP_UNSUPPORTED"))
+        Some(&graphql_turbo::Value::from("I2P_UDP_UNSUPPORTED"))
     );
 }
 
 #[tokio::test]
 async fn i2p_creation_needs_the_torrent_route_to_end_in_i2p() {
-    use async_graphql::{EmptyMutation, EmptySubscription, Schema};
+    use graphql_turbo::{EmptyMutation, EmptySubscription, Schema};
     use weaver_server_core::settings::model::{TrackerRule, TrackerRules};
     use weaver_server_core::settings::repository::SettingsRepositoryQueries;
     use weaver_server_core::settings::service::SettingsServiceQueries;
@@ -844,11 +844,12 @@ async fn i2p_creation_needs_the_torrent_route_to_end_in_i2p() {
         .data(CallerScope::Admin)
         .data(shared)
         .data(db.clone())
-        .finish();
+        .finish()
+        .unwrap();
     let available = || async {
         let answer = schema.execute("{i2pTorrentAvailable}").await;
         assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-        answer.data.into_json().unwrap()["i2pTorrentAvailable"]
+        serde_json::to_value(&answer.data).unwrap()["i2pTorrentAvailable"]
             .as_bool()
             .unwrap()
     };

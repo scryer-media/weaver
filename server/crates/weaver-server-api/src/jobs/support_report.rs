@@ -6,8 +6,8 @@
 
 use std::io::Read;
 
-use async_graphql::{Context, InputObject, Result, SimpleObject, Upload};
 use base64::Engine;
+use graphql_turbo::{Context, InputObject, Result, SimpleObject, Upload};
 use weaver_server_core::support::{
     ReportEnvironment, SupportReportError, analyze_magnet_with_service, analyze_nzb_bytes,
     analyze_torrent_bytes_with_service, job_support_report, now_epoch_secs,
@@ -59,7 +59,7 @@ pub struct AnalyzeTorrentInput {
 // The largest .torrent file the analyzer reads.
 const MAX_TORRENT_BYTES: u64 = 64 * 1024 * 1024;
 
-fn report_error(error: SupportReportError) -> async_graphql::Error {
+fn report_error(error: SupportReportError) -> graphql_turbo::Error {
     match error {
         SupportReportError::NotFound(_) => graphql_error(RefusalCode::NotFound, error.to_string()),
         SupportReportError::NzbUnavailable(_) => {
@@ -215,12 +215,12 @@ pub(crate) async fn resolve_analyze_torrent(
 }
 
 enum TorrentSource {
-    Upload(async_graphql::UploadValue),
+    Upload(graphql_turbo::UploadValue),
     Bytes(Vec<u8>),
     Magnet(String),
 }
 
 enum Source {
-    Upload(async_graphql::UploadValue),
+    Upload(graphql_turbo::UploadValue),
     Inline(Vec<u8>),
 }

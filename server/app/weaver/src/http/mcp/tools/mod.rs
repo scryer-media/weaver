@@ -214,8 +214,8 @@ pub(super) fn invalid_argument(argument: &'static str, problem: &str) -> ErrorDa
 // `/graphql` gives an API-key caller.
 pub(super) async fn execute(
     context: &ToolContext,
-    request: async_graphql::Request,
-) -> async_graphql::Response {
+    request: graphql_turbo::Request,
+) -> graphql_turbo::Response {
     let request = request
         .data(context.caller.scope)
         .data(CallerIdentity::ApiKey(context.caller.key))

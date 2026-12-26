@@ -15,7 +15,11 @@ import {
   QUEUE_TOTALS_QUERY,
   QUEUE_TOTALS_SUBSCRIPTION,
 } from "@/graphql/queries";
-import { isSocketDown, useGraphqlConnectionState } from "@/graphql/client";
+import {
+  isSocketDown,
+  needsPolling,
+  useGraphqlConnectionState,
+} from "@/graphql/client";
 import { useReconnectPolling } from "@/lib/hooks/use-reconnect-polling";
 import {
   normalizeJobData,
@@ -75,7 +79,8 @@ export interface LiveQueue {
 
 /**
  * A query kept live: the subscription's pushes, the query's answer when one is
- * asked for since, and the poll's while the socket is down.
+ * asked for since, and the poll's while the socket is down or a subscription
+ * waits to be opened again.
  *
  * Each push is tagged with the variables it answers, by value: a new object
  * holding the same variables asks the same question, and urql keeps the same
@@ -91,6 +96,7 @@ function useLiveRead<Data, Variables extends AnyVariables>(
   const client = useClient();
   const connection = useGraphqlConnectionState();
   const disconnected = isSocketDown(connection.status);
+  const polling = needsPolling(connection);
   const key = useMemo(() => stringifyVariables(variables), [variables]);
   const tag = useCallback(
     (_previous: unknown, data: Data) => ({ data, key }),
@@ -104,7 +110,7 @@ function useLiveRead<Data, Variables extends AnyVariables>(
   const pushed = tagged?.key === key ? tagged.data : undefined;
   const [polled, setPolled] = useState<{ data: Data; key: string }>();
   useReconnectPolling<Data, Variables>({
-    enabled: disconnected,
+    enabled: polling,
     query,
     variables,
     onData: (data) => setPolled({ data, key }),
@@ -129,12 +135,12 @@ function useLiveRead<Data, Variables extends AnyVariables>(
   }, [client, key, pushed, query, variables]);
 
   useEffect(() => {
-    if (!disconnected) setPolled(undefined);
-  }, [disconnected]);
+    if (!polling) setPolled(undefined);
+  }, [polling]);
 
   let data = pushed;
   if (asked && asked.after === pushed && asked.key === key) data = asked.data;
-  if (disconnected && polled && polled.key === key) data = polled.data;
+  if (polling && polled && polled.key === key) data = polled.data;
   const stale = data === undefined && tagged !== undefined;
   if (stale) data = tagged.data;
   return { data, stale, error: pushError?.message ?? null, refresh };

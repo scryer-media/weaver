@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use async_graphql::Response;
+use graphql_turbo::Response;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::script_runtimes::{
     Arch, Archive, FetchError, Libc, Platform, Runtime, ScriptRuntimes, Source,
@@ -68,12 +68,9 @@ fn service(h: &TestHarness) -> &ScriptRuntimes {
 
 fn code(response: &Response) -> String {
     let error = response.errors.first().expect("a refusal");
-    let code = error
-        .extensions
-        .as_ref()
-        .and_then(|given| given.get("code"));
+    let code = error.extensions().get("code");
     match code {
-        Some(async_graphql::Value::String(code)) => code.clone(),
+        Some(graphql_turbo::Value::String(code)) => code.clone(),
         other => panic!("not a code: {other:?}"),
     }
 }

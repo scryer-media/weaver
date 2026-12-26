@@ -12,8 +12,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use async_graphql::{Request, UploadValue, Variables};
 use base64::Engine;
+use graphql_turbo::{Request, UploadValue, Variables};
 use serde_json::json;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::{ActiveJob, JobHistoryRow, JobId};
@@ -173,12 +173,8 @@ async fn unknown_job_reports_not_found() {
         )
         .await;
     assert_has_errors(&response);
-    let code = response.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"))
-        .cloned();
-    assert_eq!(code, Some(async_graphql::Value::from("NOT_FOUND")));
+    let code = response.errors[0].extensions().get("code").cloned();
+    assert_eq!(code, Some(graphql_turbo::Value::from("NOT_FOUND")));
 }
 
 #[tokio::test]
@@ -213,17 +209,17 @@ async fn analyze_accepts_an_upload_and_refuses_two_sources() {
     )
     .data(CallerScope::Read)
     .data(CallerIdentity::Local([9; 32]))
-    .variables(Variables::from_json(
-        json!({ "input": { "nzbUpload": null } }),
-    ));
-    request.set_upload(
+    .variables(
+        serde_json::from_value::<Variables>(json!({ "input": { "nzbUpload": null } })).unwrap(),
+    );
+    assert!(request.set_upload(
         "variables.input.nzbUpload",
         UploadValue {
             filename: format!("{SENTINEL}.nzb"),
             content_type: Some("application/x-nzb".to_string()),
             content: sentinel_nzb().into_bytes().into(),
         },
-    );
+    ));
     let response = h.schema.execute(request).await;
     assert_no_errors(&response);
     assert_redacted(&response_data(&response)["analyzeNzb"]);
@@ -335,17 +331,17 @@ async fn analyze_torrent_accepts_an_upload_and_refuses_two_sources() {
     )
     .data(CallerScope::Read)
     .data(CallerIdentity::Local([9; 32]))
-    .variables(Variables::from_json(
+    .variables(serde_json::from_value::<Variables>(
         json!({ "input": { "source": { "metainfoUpload": null } } }),
-    ));
-    request.set_upload(
+    ).unwrap());
+    assert!(request.set_upload(
         "variables.input.source.metainfoUpload",
         UploadValue {
             filename: format!("{SENTINEL}.torrent"),
             content_type: Some("application/x-bittorrent".to_string()),
             content: metainfo.into(),
         },
-    );
+    ));
     let response = h.schema.execute(request).await;
     assert_no_errors(&response);
     assert_redacted(&response_data(&response)["analyzeTorrent"]);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Result, Subscription};
+use graphql_turbo::{Context, Result, Subscription};
 use tokio_stream::Stream;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::torrents::service::updates::{Follow, FollowError, MAX_FOLLOWED};
@@ -119,7 +119,7 @@ impl TorrentsSubscription {
     }
 }
 
-fn follow_error(error: FollowError) -> async_graphql::Error {
+fn follow_error(error: FollowError) -> graphql_turbo::Error {
     match error {
         FollowError::NotReady(why) => super::not_ready(why),
         FollowError::TooMany(_) => invalid_input(error.to_string()),

@@ -4,7 +4,11 @@
 use std::sync::{Arc, RwLock};
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 
-use async_graphql::{Schema, SchemaBuilder};
+use graphql_turbo::extensions::{Extension, ExtensionContext, ExtensionFactory, NextValidation};
+use graphql_turbo::{
+    BoxFuture, ErrorCode, IntWidth, Schema, SchemaBuilder, SchemaError, ServerError,
+    ValidationResult,
+};
 use weaver_nntp::pool::NntpPool;
 use weaver_server_core::Database;
 use weaver_server_core::auth::ApiKeyCache;
@@ -27,10 +31,48 @@ pub struct SystemRuntimeContext {
     pub started_at: std::time::Instant,
 }
 
+// The released answer for a document the schema refuses is a message with no
+// code, and released Scryer clients tell an older schema by that. Every other
+// code is sent as it is.
+struct UncodedRefusedDocuments;
+
+impl ExtensionFactory for UncodedRefusedDocuments {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for UncodedRefusedDocuments {
+    fn validation<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async move {
+            next.run(ctx).await.map_err(|mut errors| {
+                for error in &mut errors {
+                    if matches!(error.code, Some(ErrorCode::ValidationFailed)) {
+                        error.code = None;
+                    }
+                }
+                errors
+            })
+        })
+    }
+
+    // So no field pays for a hook that does nothing.
+    fn has_resolve(&self) -> bool {
+        false
+    }
+}
+
 pub fn apply_graphql_query_guards<Query, Mutation, Subscription>(
     builder: SchemaBuilder<Query, Mutation, Subscription>,
 ) -> SchemaBuilder<Query, Mutation, Subscription> {
+    // An `Int` holds 64 bits: byte counts and ids are released as `Int`.
     let builder = builder
+        .int_width(IntWidth::Bits64)
+        .extension(UncodedRefusedDocuments)
         .limit_complexity(GRAPHQL_MAX_COMPLEXITY)
         .limit_depth(GRAPHQL_MAX_DEPTH);
 
@@ -111,16 +153,16 @@ pub struct SchemaContext {
 // Render the GraphQL SDL for the public API without constructing any runtime
 // state. The release gate exports this into `api/graphql/schema.graphql` and
 // diffs it against the previous release, so it must stay free of database,
-// scheduler, or network dependencies. The query guards applied in
-// [`build_schema`] only bound complexity/depth and introspection, none of
-// which change the emitted SDL.
-pub fn export_schema_sdl() -> String {
-    let sdl = Schema::build(
+// scheduler, or network dependencies. It takes the query guards that
+// [`build_schema`] takes, whose width of `Int` the check of the schema's
+// defaults goes by.
+pub fn export_schema_sdl() -> Result<String, SchemaError> {
+    let sdl = apply_graphql_query_guards(Schema::build(
         QueryRoot::default(),
         MutationRoot::default(),
         SubscriptionRoot::default(),
-    )
-    .finish()
+    ))
+    .finish()?
     .sdl();
     let had_trailing_newline = sdl.ends_with('\n');
     let mut normalized = sdl
@@ -131,10 +173,10 @@ pub fn export_schema_sdl() -> String {
     if had_trailing_newline {
         normalized.push('\n');
     }
-    normalized
+    Ok(normalized)
 }
 
-pub fn build_schema(context: SchemaContext) -> WeaverSchema {
+pub fn build_schema(context: SchemaContext) -> Result<WeaverSchema, SchemaError> {
     let backup = crate::BackupService::new(
         context.handle.clone(),
         context.config.clone(),
@@ -148,7 +190,7 @@ pub fn build_schema(context: SchemaContext) -> WeaverSchema {
 pub fn build_schema_with_backup(
     context: SchemaContext,
     backup: crate::BackupService,
-) -> WeaverSchema {
+) -> Result<WeaverSchema, SchemaError> {
     let replay = QueueEventReplay::default();
     replay.spawn_producer(context.handle.clone(), context.config.clone());
     let history_delete_manager = crate::history::delete_ops::HistoryDeleteManager::new(

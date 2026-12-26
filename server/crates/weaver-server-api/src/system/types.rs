@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{ComplexObject, Context, Enum, InputObject, SimpleObject};
+use graphql_turbo::{ComplexObject, Context, Enum, InputObject, SimpleObject};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use weaver_server_core::operations::{
@@ -1361,11 +1361,16 @@ pub enum DatabaseEngineGql {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 pub enum DecoderTierGql {
+    #[graphql(name = "AVX_512_VBMI_2")]
     Avx512Vbmi2,
+    #[graphql(name = "AVX_2")]
     Avx2,
     Avx,
+    #[graphql(name = "SSE_41")]
     Sse41,
+    #[graphql(name = "SSSE_3")]
     Ssse3,
+    #[graphql(name = "SSE_2")]
     Sse2,
     Neon,
     Scalar,
@@ -1510,7 +1515,7 @@ impl SystemInfo {
     async fn volumes(
         &self,
         ctx: &Context<'_>,
-    ) -> async_graphql::Result<Vec<StorageVolumeWriteRate>> {
+    ) -> graphql_turbo::Result<Vec<StorageVolumeWriteRate>> {
         let storage = ctx
             .data::<weaver_server_core::SharedPipelineState>()?
             .storage_capacity();
@@ -1767,7 +1772,6 @@ impl ServerHealth {
         if let Some(leg) = self
             .legs(ctx)
             .await
-            .unwrap_or_default()
             .into_iter()
             .find(|leg| leg.path.kind == crate::networking::LegPathKind::Direct)
         {

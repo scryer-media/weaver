@@ -4,7 +4,7 @@
 /**
  * Client-side mirror of the server's in-application upgrade types.
  *
- * Field names are the camelCase form async-graphql emits, so a selection set
+ * Field names are the camelCase form graphql-turbo emits, so a selection set
  * can be assigned to these types directly.
  */
 export type ApplicationUpgradeRunStatus = "RUNNING" | "COMPLETED" | "FAILED";

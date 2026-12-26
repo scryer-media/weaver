@@ -7,8 +7,8 @@ use weaver_server_core::servers::queries::ServersQueries;
 use weaver_server_core::servers::tls_diagnostics::ServersTlsDiagnosticsQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
 
-use async_graphql::{Context, Object, Result};
 use base64::Engine;
+use graphql_turbo::{Context, Object, Result};
 use tracing::info;
 
 use crate::auth::{AdminGuard, graphql_error, invalid_input};
@@ -967,7 +967,7 @@ async fn validate_server_before_save(
 // A save refused because its probe failed. The certificate naming another
 // host is its own code, so a form can offer that certificate for review
 // without reading the sentence.
-fn probe_failed_error(result: &ServerConnectivityResult) -> async_graphql::Error {
+fn probe_failed_error(result: &ServerConnectivityResult) -> graphql_turbo::Error {
     let code = if result.certificate_names_another_host() {
         RefusalCode::TlsNameMismatch
     } else {
@@ -1108,8 +1108,8 @@ mod tests {
         ServerInput {
             route: None,
             routing: None,
-            posting_routing: async_graphql::MaybeUndefined::Undefined,
-            posting_route: async_graphql::MaybeUndefined::Undefined,
+            posting_routing: graphql_turbo::MaybeUndefined::Undefined,
+            posting_route: graphql_turbo::MaybeUndefined::Undefined,
             host: "news.example.com".to_string(),
             port: 119,
             tls: false,
@@ -1268,7 +1268,7 @@ mod tests {
     fn a_failed_save_probe_names_its_cause_by_code() {
         let code_and_message = |result: &ServerConnectivityResult| {
             let error = probe_failed_error(result).into_server_error(Default::default());
-            let extensions = serde_json::to_value(&error.extensions).unwrap();
+            let extensions = serde_json::to_value(error.extensions()).unwrap();
             (
                 extensions["code"].as_str().unwrap().to_string(),
                 error.message,

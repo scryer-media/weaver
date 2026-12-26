@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use async_graphql::{InputObject, SimpleObject};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use graphql_turbo::{InputObject, SimpleObject};
 use weaver_i2p_router::names::BASE64 as DESTINATION;
 use weaver_i2p_router::{SourceId, UnixSeconds, names};
 
@@ -19,7 +19,7 @@ pub(super) struct I2pBootstrap {
 
 struct I2pSigner(store::SignerView);
 
-fn missing_field() -> async_graphql::Error {
+fn missing_field() -> graphql_turbo::Error {
     crate::auth::internal_error("Missing I2P signer field")
 }
 
@@ -169,8 +169,8 @@ pub(super) fn canonical(name: &str) -> Result<String> {
 }
 
 /// `INVALID_INPUT`, with the refusal under `reason`.
-fn refused(refusal: store::NameRefusal) -> async_graphql::Error {
-    use async_graphql::ErrorExtensions;
+fn refused(refusal: store::NameRefusal) -> graphql_turbo::Error {
+    use graphql_turbo::ErrorExtensions;
     let (message, reason) = match refusal {
         store::NameRefusal::Name => ("Enter a local .i2p name.", I2pReason::NameInvalid),
         store::NameRefusal::Destination => {

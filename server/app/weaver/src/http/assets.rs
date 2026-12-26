@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use async_graphql::InputType;
 use axum::extract::{ConnectInfo, Extension};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use graphql_turbo::resolver_utils::EnumType;
 use rust_embed::Embed;
 use std::net::SocketAddr;
 use weaver_server_api::settings::appearance::{AppearanceStore, WebAppearance};
@@ -56,11 +56,9 @@ fn rewrite_index_html(raw: &[u8], entry: &SpaEntry<'_>) -> Vec<u8> {
     // Every attribute comes from a closed GraphQL enum.
     let attributes = format!(
         "data-palette=\"{}\" data-mode=\"{}\" data-accent=\"{}\"",
-        appearance.palette.to_value(),
-        appearance.mode.to_value(),
-        appearance
-            .accent
-            .map_or_default(|accent| accent.to_value().to_string()),
+        appearance.palette.name(),
+        appearance.mode.name(),
+        appearance.accent.map_or_default(|accent| accent.name()),
     );
     let html = String::from_utf8_lossy(raw).replacen("data-appearance-root", &attributes, 1);
     let html = if base_url.is_empty() {

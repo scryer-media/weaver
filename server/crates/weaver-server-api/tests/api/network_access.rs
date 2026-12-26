@@ -9,8 +9,8 @@ use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use async_graphql::Request;
 use axum::http::{HeaderMap, HeaderValue};
+use graphql_turbo::Request;
 use weaver_server_api::auth::types::NetworkRequestSecurityContext;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::security::{
@@ -108,13 +108,8 @@ async fn invalid_or_duplicate_draft_returns_a_structured_error_without_partial_r
         .await;
     assert_has_errors(&response);
     assert_eq!(
-        response.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("code")
-            .unwrap(),
-        &async_graphql::Value::String("DUPLICATE_TRUSTED_NETWORK".into())
+        response.errors[0].extensions().get("code").unwrap(),
+        &graphql_turbo::Value::String("DUPLICATE_TRUSTED_NETWORK".into())
     );
     let data = response_data(&response);
     assert!(data["previewNetworkAccess"].is_null());
@@ -131,13 +126,8 @@ async fn invalid_or_duplicate_draft_returns_a_structured_error_without_partial_r
         .await;
     assert_has_errors(&response);
     assert_eq!(
-        response.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("code")
-            .unwrap(),
-        &async_graphql::Value::String("INVALID_TRUSTED_NETWORKS".into())
+        response.errors[0].extensions().get("code").unwrap(),
+        &graphql_turbo::Value::String("INVALID_TRUSTED_NETWORKS".into())
     );
 
     let response = harness
@@ -152,13 +142,8 @@ async fn invalid_or_duplicate_draft_returns_a_structured_error_without_partial_r
         .await;
     assert_has_errors(&response);
     assert_eq!(
-        response.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("code")
-            .unwrap(),
-        &async_graphql::Value::String("INVALID_BIND_ADDRESS".into())
+        response.errors[0].extensions().get("code").unwrap(),
+        &graphql_turbo::Value::String("INVALID_BIND_ADDRESS".into())
     );
 }
 
@@ -220,13 +205,8 @@ async fn network_queries_remain_admin_only() {
         let response = harness.execute_as(document, CallerScope::Read).await;
         assert_has_errors(&response);
         assert_eq!(
-            response.errors[0]
-                .extensions
-                .as_ref()
-                .unwrap()
-                .get("code")
-                .unwrap(),
-            &async_graphql::Value::String("FORBIDDEN".into())
+            response.errors[0].extensions().get("code").unwrap(),
+            &graphql_turbo::Value::String("FORBIDDEN".into())
         );
     }
 }
@@ -295,13 +275,8 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
         .await;
     assert_has_errors(&denied);
     assert_eq!(
-        denied.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("code")
-            .unwrap(),
-        &async_graphql::Value::String("REAUTH_REQUIRED".into())
+        denied.errors[0].extensions().get("code").unwrap(),
+        &graphql_turbo::Value::String("REAUTH_REQUIRED".into())
     );
 
     for scope in [CallerScope::Read, CallerScope::Control] {
@@ -315,13 +290,8 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
             .await;
         assert_has_errors(&denied);
         assert_eq!(
-            denied.errors[0]
-                .extensions
-                .as_ref()
-                .unwrap()
-                .get("code")
-                .unwrap(),
-            &async_graphql::Value::String("FORBIDDEN".into())
+            denied.errors[0].extensions().get("code").unwrap(),
+            &graphql_turbo::Value::String("FORBIDDEN".into())
         );
     }
 
@@ -374,12 +344,7 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
         .await;
     assert_has_errors(&legacy);
     assert_eq!(
-        legacy.errors[0]
-            .extensions
-            .as_ref()
-            .unwrap()
-            .get("code")
-            .unwrap(),
-        &async_graphql::Value::String("AUTHENTICATED_NETWORK_ACCESS".into())
+        legacy.errors[0].extensions().get("code").unwrap(),
+        &graphql_turbo::Value::String("AUTHENTICATED_NETWORK_ACCESS".into())
     );
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::mem::take;
 use std::path::{Path, PathBuf};
 
-use async_graphql::{Context, Guard, MaybeUndefined, Result};
+use graphql_turbo::{Context, Guard, MaybeUndefined, Result};
 use weaver_server_core::Database;
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft, ScriptInstanceError,
@@ -160,7 +160,7 @@ async fn save_folders(
     let (saved, folders) = spawn_blocking_with(
         move || {
             saved.mark(&db, &mut folders)?;
-            Ok::<_, async_graphql::Error>((saved, folders))
+            Ok::<_, graphql_turbo::Error>((saved, folders))
         },
         |error| error,
     )
@@ -216,7 +216,7 @@ async fn save_scripts_folder(
 ) -> Result<()> {
     let folder = PathBuf::from(&path);
     let folder = spawn_blocking_with(
-        move || Ok::<_, async_graphql::Error>(normalize_script_directory(&folder).ok()),
+        move || Ok::<_, graphql_turbo::Error>(normalize_script_directory(&folder).ok()),
         |error| error,
     )
     .await?;
@@ -359,7 +359,7 @@ async fn save_schedules(ctx: &Context<'_>, read: &mut ReadConfig) -> Result<Impo
                 &saved,
                 &mut result,
             )?;
-            Ok::<_, async_graphql::Error>((scripts, names, result))
+            Ok::<_, graphql_turbo::Error>((scripts, names, result))
         },
         |error| error,
     )
@@ -694,7 +694,7 @@ fn seeding_input(policy: SeedingPolicy) -> SeedingPolicyInput {
     }
 }
 
-fn leaf_input<T, U: async_graphql::InputType + From<T>>(leaf: Leaf<T>) -> LeafInput<U> {
+fn leaf_input<T, U: graphql_turbo::InputType + From<T>>(leaf: Leaf<T>) -> LeafInput<U> {
     let (state, value) = match leaf {
         Leaf::Inherit => (LeafStateGql::Inherit, None),
         Leaf::Off => (LeafStateGql::Off, None),

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use async_graphql::{Request, Response, Value};
+use graphql_turbo::{Request, Response, Value};
 use serde_json::json;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::categories::ShareDestination;
@@ -32,10 +32,7 @@ const FIELDS: &str = "id name host port share username domain hasPassword requir
 
 fn assert_code(response: &Response, code: &str) {
     let error = response.errors.first().expect("an error");
-    let answered = error
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"));
+    let answered = error.extensions().get("code");
     assert_eq!(
         answered,
         Some(&Value::String(code.to_string())),

@@ -723,7 +723,7 @@ pub(crate) async fn run(
             webhooks: Some(Arc::new(webhooks)),
         },
         backup.clone(),
-    );
+    )?;
 
     let metrics_exporter = http::PrometheusMetricsExporter::new(
         handle.clone(),

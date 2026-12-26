@@ -214,7 +214,7 @@ async fn only_a_key_that_may_control_announces() {
 async fn a_body_is_refused_with_a_code() {
     let served = Served::new().await;
     let unread = || {
-        Body::from_stream(async_graphql::futures_util::stream::poll_fn(
+        Body::from_stream(graphql_turbo::futures_util::stream::poll_fn(
             |_| -> std::task::Poll<Option<Result<Vec<u8>, std::io::Error>>> {
                 panic!("the body was read")
             },
@@ -230,7 +230,7 @@ async fn a_body_is_refused_with_a_code() {
         (status, code(&body).as_str()),
         (StatusCode::PAYLOAD_TOO_LARGE, "UPLOAD_TOO_LARGE")
     );
-    let streamed = async_graphql::futures_util::stream::iter([
+    let streamed = graphql_turbo::futures_util::stream::iter([
         Ok::<_, std::io::Error>(vec![b' '; MAX_ANNOUNCE_BODY_BYTES]),
         Ok(release().to_string().into_bytes()),
     ]);

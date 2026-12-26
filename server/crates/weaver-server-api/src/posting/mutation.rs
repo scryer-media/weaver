@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use weaver_server_core::posting::PostingService;
 use weaver_server_core::posting::{PostingRefusalCode, store::PostingCode};
 
-use async_graphql::Upload;
+use graphql_turbo::Upload;
 use weaver_server_core::MAX_TORRENT_FILE_BYTES;
 
 use super::types::{
@@ -149,8 +149,7 @@ impl PostingMutation {
         let bytes = tokio::task::spawn_blocking(move || {
             use std::io::Read;
             let mut bytes = Vec::new();
-            upload
-                .into_read()
+            std::io::Cursor::new(upload.content)
                 .take(MAX_TORRENT_FILE_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)
                 .map(|_| bytes)

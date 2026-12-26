@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{InputObject, MaybeUndefined, SimpleObject};
+use graphql_turbo::{InputObject, MaybeUndefined, SimpleObject};
 
 use crate::refusal_code::RefusalCode;
 use crate::settings::types::{
@@ -122,7 +122,7 @@ impl CategoryInput {
         &self,
         name: &str,
         current: Option<&weaver_server_core::categories::CategoryConfig>,
-    ) -> async_graphql::Result<CategoryTorrentFields> {
+    ) -> graphql_turbo::Result<CategoryTorrentFields> {
         let seeding = match self.seeding {
             MaybeUndefined::Undefined => current.and_then(|category| category.seeding),
             MaybeUndefined::Null => None,

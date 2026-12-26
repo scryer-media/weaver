@@ -10,7 +10,7 @@ use std::time::Duration;
 use weaver_server_core::history::delete_queue::HistoryDeleteQueueQueries;
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 
-use async_graphql::Result;
+use graphql_turbo::Result;
 use tokio::sync::Notify;
 
 use crate::auth::graphql_error;
@@ -500,7 +500,7 @@ fn dedupe_ids(ids: &[u64]) -> Vec<u64> {
     ordered
 }
 
-fn map_insert_error(error: HistoryDeleteOperationInsertError) -> async_graphql::Error {
+fn map_insert_error(error: HistoryDeleteOperationInsertError) -> graphql_turbo::Error {
     match error {
         HistoryDeleteOperationInsertError::EmptyTargets => {
             graphql_error(RefusalCode::InvalidInput, error.to_string())

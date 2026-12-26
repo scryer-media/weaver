@@ -319,10 +319,10 @@ async fn storage_queries_answer_configured_folders_from_the_cache() {
     // The roots' readings stay current however slowly the test runs.
     storage.stop_clock_for_test();
 
-    let mut variables = async_graphql::Variables::default();
+    let mut variables = graphql_turbo::Variables::default();
     variables.insert(
-        async_graphql::Name::new("path"),
-        async_graphql::Value::String(complete_dir.display().to_string()),
+        graphql_turbo::Name::new("path"),
+        graphql_turbo::Value::String(complete_dir.display().to_string()),
     );
     let looks = disk_looks_for_test();
     let usage = h
@@ -532,10 +532,10 @@ async fn a_configured_folder_not_made_yet_answers_as_before() {
         "{row}"
     );
 
-    let mut variables = async_graphql::Variables::default();
+    let mut variables = graphql_turbo::Variables::default();
     variables.insert(
-        async_graphql::Name::new("path"),
-        async_graphql::Value::String(missing.display().to_string()),
+        graphql_turbo::Name::new("path"),
+        graphql_turbo::Value::String(missing.display().to_string()),
     );
     let picked = h
         .execute_with_variables(
@@ -563,10 +563,10 @@ async fn path_storage_reports_the_disk_a_missing_folder_would_be_created_on() {
     std::fs::create_dir_all(&data_dir).unwrap();
     let missing = data_dir.join("not-yet").join("complete");
 
-    let mut variables = async_graphql::Variables::default();
+    let mut variables = graphql_turbo::Variables::default();
     variables.insert(
-        async_graphql::Name::new("path"),
-        async_graphql::Value::String(missing.display().to_string()),
+        graphql_turbo::Name::new("path"),
+        graphql_turbo::Value::String(missing.display().to_string()),
     );
     let response = h
         .execute_with_variables(

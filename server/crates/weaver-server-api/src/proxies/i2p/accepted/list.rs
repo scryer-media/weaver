@@ -196,7 +196,7 @@ struct I2pListNameChange {
 
 /// `KEPT_EDITED` and `KEPT_REMOVED` are the operator's: the list does not
 /// change them.
-#[derive(Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[derive(Clone, Copy, PartialEq, Eq, graphql_turbo::Enum)]
 #[graphql(name = "I2pListNameChangeKind")]
 enum I2pListNameChangeKind {
     Add,
@@ -584,9 +584,9 @@ mod tests {
             let error = Parsed::parse(&doc.to_string(), UnixSeconds(5))
                 .err()
                 .expect("refused");
-            let extensions = error.extensions.expect("extensions");
+            let extensions = error.extensions();
             let text = |key| match extensions.get(key) {
-                Some(async_graphql::Value::String(text)) => text.clone(),
+                Some(graphql_turbo::Value::String(text)) => text.clone(),
                 other => panic!("{key}: {other:?}"),
             };
             (text("code"), text("reason"))

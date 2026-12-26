@@ -154,7 +154,7 @@ impl Server {
         let oauth_server = OauthServer::with_parts(Box::new(SetClock(Arc::clone(&now))), random);
         let pairing =
             PairingService::with_parts(Box::new(SetClock(Arc::clone(&now))), pairing_random);
-        let schema: weaver_server_api::WeaverSchema = async_graphql::Schema::build(
+        let schema: weaver_server_api::WeaverSchema = graphql_turbo::Schema::build(
             weaver_server_api::QueryRoot::default(),
             weaver_server_api::MutationRoot::default(),
             weaver_server_api::SubscriptionRoot::default(),
@@ -165,7 +165,8 @@ impl Server {
         .data(oauth_server.clone())
         .data(ApiKeyCache::default())
         .data(pairing.clone())
-        .finish();
+        .finish()
+        .unwrap();
         let session_token = SessionToken(Arc::new(PROCESS_SESSION.to_owned()));
         let request_auth = RequestAuthContext {
             db: db.clone(),

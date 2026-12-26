@@ -10,7 +10,7 @@ use super::types::{
     AutoBackupSettingsGql, AutoBackupSettingsInputGql, BackupSettingsGql, backup_error,
 };
 use crate::auth::FreshAdminGuard;
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 
 #[derive(Default)]
 pub struct BackupMutation;

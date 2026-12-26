@@ -8,7 +8,7 @@ pub use crate::schema::rules_query as query;
 
 use std::sync::Arc;
 
-use async_graphql::{Context, Error, ErrorExtensions, Result};
+use graphql_turbo::{Context, Error, ErrorExtensions, Result};
 use weaver_rules::builder::EncodeError;
 use weaver_server_rules::RulesError;
 use weaver_server_rules_jobs::Rules;
@@ -85,7 +85,7 @@ fn moved(code: RuleErrorCode, message: String, given: u32, found: u32) -> Error 
     refused(code, message).extend_with(|_, extensions| {
         extensions.set(
             "params",
-            async_graphql::value!({ "given": given, "found": found }),
+            graphql_turbo::value!({ "given": given, "found": found }),
         );
     })
 }

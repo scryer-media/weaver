@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::parser::types::OperationType;
-use async_graphql::{Context, Error, ErrorExtensions, Guard, Result};
+use graphql_turbo::parser::types::OperationType;
+use graphql_turbo::{Context, Error, ErrorExtensions, Guard, Result};
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
 
@@ -25,7 +25,7 @@ crate::selected_field::selected_fields! {
 // the details of the one job the run is about. The unguarded `scriptRun`
 // field separately checks the live run and scopes its callbacks.
 fn script_run_verdict(ctx: &Context<'_>) -> Result<()> {
-    let allowed = ctx.query_env.operation.node.ty == OperationType::Query
+    let allowed = ctx.query_env.prepared.operation.node.ty == OperationType::Query
         && match ScriptRunQuery::named(ctx.field().name()) {
             Some(ScriptRunQuery::QueueItems | ScriptRunQuery::HistoryItems) => true,
             Some(
@@ -60,7 +60,7 @@ fn asks_for_own_job(ctx: &Context<'_>) -> bool {
             .into_iter()
             .find(|(name, _)| name.as_str() == "jobId")
             .and_then(|(_, value)| match value {
-                async_graphql::Value::Number(number) => number.as_u64(),
+                graphql_turbo::Value::Number(number) => number.as_u64(),
                 _ => None,
             })
     });

@@ -6,7 +6,7 @@
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use async_graphql::Value;
+use graphql_turbo::Value;
 
 #[tokio::test]
 async fn set_speed_limit() {
@@ -189,9 +189,8 @@ async fn update_jobs_canonicalizes_aliases_and_rejects_unsafe_categories() {
     assert_has_errors(&rejected);
     assert_eq!(
         rejected.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
                 Value::String(code) => Some(code.as_str()),
                 _ => None,
@@ -377,10 +376,7 @@ async fn set_bandwidth_keeps_a_split_left_out_and_clears_one_set_to_null() {
             .await;
         assert_has_errors(&resp);
         assert_eq!(
-            resp.errors[0]
-                .extensions
-                .as_ref()
-                .and_then(|e| e.get("code")),
+            resp.errors[0].extensions().get("code"),
             Some(&Value::from("BANDWIDTH_SPLIT_RANGE"))
         );
     }
@@ -541,11 +537,7 @@ async fn batch_refuses_too_many_ids_and_an_ambiguous_target() {
         .await;
     assert_has_errors(&resp);
     assert_eq!(
-        resp.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
-            .cloned(),
+        resp.errors[0].extensions().get("code").cloned(),
         Some(Value::from("BATCH_TOO_LARGE"))
     );
 
@@ -568,12 +560,8 @@ async fn batch_refuses_too_many_ids_and_an_ambiguous_target() {
     assert_eq!(response_data(&resp)["cancelQueueItems"]["matched"], 600);
 }
 
-fn error_extension(resp: &async_graphql::Response, key: &str) -> Option<Value> {
-    resp.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get(key))
-        .cloned()
+fn error_extension(resp: &graphql_turbo::Response, key: &str) -> Option<Value> {
+    resp.errors[0].extensions().get(key).cloned()
 }
 
 #[tokio::test]

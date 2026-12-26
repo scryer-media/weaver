@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use tracing::info;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
@@ -668,7 +668,7 @@ impl AuthMutation {
         ctx: &Context<'_>,
         ceremony: String,
         #[graphql(desc = "The browser's public key credential, bytes in base64url.")]
-        credential: async_graphql::Json<serde_json::Value>,
+        credential: graphql_turbo::Json<graphql_turbo::Value>,
         name: String,
     ) -> Result<Passkey> {
         passkeys::finish_registration(ctx, ceremony, credential.0, name).await

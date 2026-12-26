@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 
-use async_graphql::{Enum, InputObject, SimpleObject, Upload};
 use base64::Engine;
 use chrono::{DateTime, Utc};
+use graphql_turbo::{Enum, InputObject, SimpleObject, Upload};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::history::attributes::set_apart;
 use weaver_server_core::jobs::duplicate::DuplicateJobSnapshot;
@@ -62,7 +62,7 @@ pub struct HideRssLinks;
 // for an admin, nothing for anyone else. `link` is the job's stored pairs
 // (`rss_link_pairs`); the core owner decides.
 pub(crate) fn rss_link_for_caller(
-    ctx: &async_graphql::Context<'_>,
+    ctx: &graphql_turbo::Context<'_>,
     link: &[(String, String)],
 ) -> Vec<(String, String)> {
     if link.is_empty() || ctx.data_opt::<HideRssLinks>().is_some() {
@@ -80,7 +80,7 @@ pub(crate) fn rss_link_for_caller(
 // A job's public attributes, then its RSS link and id as this request's
 // caller is shown them.
 pub(crate) fn attributes_for_caller(
-    ctx: &async_graphql::Context<'_>,
+    ctx: &graphql_turbo::Context<'_>,
     attributes: &[Attribute],
     link: &[(String, String)],
 ) -> Vec<Attribute> {
@@ -719,7 +719,7 @@ pub(crate) fn reported_category(category: Option<&str>, automatic: bool) -> Opti
     reported_category(category.map(Into::into), placed).map(Into::into)
 }
 
-#[async_graphql::ComplexObject]
+#[graphql_turbo::ComplexObject]
 impl QueueItem {
     /// The job's torrent as the torrent list's rows show it; null for an
     /// NZB job, for a torrent whose row is not yet published, and while the
@@ -728,8 +728,8 @@ impl QueueItem {
     /// `torrent(id)`, and asking for them here is refused.
     async fn torrent(
         &self,
-        ctx: &async_graphql::Context<'_>,
-    ) -> async_graphql::Result<Option<crate::torrents::types::TorrentGql>> {
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<Option<crate::torrents::types::TorrentGql>> {
         if self.protocol != ProtocolGql::Torrent {
             return Ok(None);
         }
@@ -737,7 +737,7 @@ impl QueueItem {
     }
     /// The job's attributes. An RSS job's item link and id are among them
     /// for an admin only.
-    async fn attributes(&self, ctx: &async_graphql::Context<'_>) -> Vec<Attribute> {
+    async fn attributes(&self, ctx: &graphql_turbo::Context<'_>) -> Vec<Attribute> {
         attributes_for_caller(ctx, &self.attributes, &self.rss_link)
     }
 
@@ -756,7 +756,7 @@ impl QueueItem {
     }
 
     /// The job's tags, in tag order.
-    async fn tags(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<Vec<String>> {
+    async fn tags(&self, ctx: &graphql_turbo::Context<'_>) -> graphql_turbo::Result<Vec<String>> {
         crate::tags::tags_of(ctx, self.id).await
     }
 
@@ -766,8 +766,8 @@ impl QueueItem {
     /// all its rows.
     async fn disk_write(
         &self,
-        ctx: &async_graphql::Context<'_>,
-    ) -> async_graphql::Result<Option<QueueDiskWrite>> {
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<Option<QueueDiskWrite>> {
         if let Some(attached) = &self.disk_write {
             return Ok(attached.clone());
         }
@@ -811,11 +811,11 @@ pub struct GlobalQueueState {
     pub download_block: DownloadBlock,
 }
 
-#[async_graphql::ComplexObject]
+#[graphql_turbo::ComplexObject]
 impl GlobalQueueState {
     /// When a timed pause resumes downloads on its own, in epoch milliseconds.
     /// Null when no resume is scheduled.
-    async fn resume_at_epoch_ms(&self, ctx: &async_graphql::Context<'_>) -> Option<u64> {
+    async fn resume_at_epoch_ms(&self, ctx: &graphql_turbo::Context<'_>) -> Option<u64> {
         let coordinator = ctx.data_opt::<crate::ScheduledResumeCoordinator>()?;
         match coordinator.resume_at().await {
             0 => None,
@@ -824,7 +824,7 @@ impl GlobalQueueState {
     }
 
     /// The paused classes whose pause lifts by itself, and when.
-    async fn class_resumes(&self, ctx: &async_graphql::Context<'_>) -> Vec<ClassResume> {
+    async fn class_resumes(&self, ctx: &graphql_turbo::Context<'_>) -> Vec<ClassResume> {
         let Some(coordinator) = ctx.data_opt::<crate::ScheduledResumeCoordinator>() else {
             return Vec::new();
         };
@@ -1752,7 +1752,7 @@ pub struct Job {
     pub created_at: Option<f64>,
 }
 
-#[async_graphql::ComplexObject]
+#[graphql_turbo::ComplexObject]
 impl Job {
     /// The category it is reported in to an app that watches one: the one
     /// it is stored in, and for an automatic cross-seed that one with
@@ -1770,7 +1770,7 @@ impl Job {
 
     /// The job's metadata. An RSS job's item link and id are in it for an
     /// admin only.
-    async fn metadata(&self, ctx: &async_graphql::Context<'_>) -> Vec<MetadataEntry> {
+    async fn metadata(&self, ctx: &graphql_turbo::Context<'_>) -> Vec<MetadataEntry> {
         let mut shown = self.metadata.clone();
         shown.extend(
             rss_link_for_caller(ctx, &self.rss_link)
@@ -1781,7 +1781,7 @@ impl Job {
     }
 
     /// The job's tags, in tag order.
-    async fn tags(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<Vec<String>> {
+    async fn tags(&self, ctx: &graphql_turbo::Context<'_>) -> graphql_turbo::Result<Vec<String>> {
         crate::tags::tags_of(ctx, self.id).await
     }
 }
@@ -2001,7 +2001,7 @@ pub use weaver_server_core::jobs::model::PRIORITY_ATTRIBUTE_KEY;
 pub use weaver_server_core::ingest::SubmitMetadataError;
 
 // Refused attributes: `INVALID_INPUT`; a bound also says which in `reason`.
-pub fn submit_metadata_refusal(error: SubmitMetadataError) -> async_graphql::Error {
+pub fn submit_metadata_refusal(error: SubmitMetadataError) -> graphql_turbo::Error {
     match error {
         SubmitMetadataError::ReservedKey | SubmitMetadataError::Priority(_) => {
             crate::auth::graphql_error(RefusalCode::InvalidInput, error.to_string())
@@ -2014,8 +2014,8 @@ pub fn submit_metadata_refusal(error: SubmitMetadataError) -> async_graphql::Err
 // `reason`.
 pub fn attribute_limit_error(
     limit: weaver_server_core::history::attributes::AttributeLimit,
-) -> async_graphql::Error {
-    use async_graphql::ErrorExtensions;
+) -> graphql_turbo::Error {
+    use graphql_turbo::ErrorExtensions;
     crate::auth::graphql_error(RefusalCode::InvalidInput, limit.to_string())
         .extend_with(|_, extensions| extensions.set("reason", limit.reason().as_str()))
 }

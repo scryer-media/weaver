@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use weaver_server_core::persistence::WriteLabel;
 
-use async_graphql::Response;
+use graphql_turbo::Response;
 use serde_json::Value;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::posting::PostingService;
@@ -16,7 +16,7 @@ use crate::common::{TestHarness, assert_no_errors, response_data};
 
 fn code(response: &Response) -> Option<String> {
     let error = response.errors.first()?;
-    let extensions = serde_json::to_value(&error.extensions).ok()?;
+    let extensions = serde_json::to_value(error.extensions()).ok()?;
     extensions
         .get("code")
         .and_then(Value::as_str)
@@ -1006,23 +1006,26 @@ async fn a_trackers_copy_follows_the_callers_folders() {
 }
 
 async fn add_tracker_copy(harness: &TestHarness, id: u64, scope: CallerScope) -> Response {
-    let mut request = async_graphql::Request::new(
+    let mut request = graphql_turbo::Request::new(
         "mutation Add($id: Int!, $torrent: Upload!) {
             addTrackerTorrent(id: $id, torrent: $torrent) { outcome }
         }",
     )
     .data(scope)
-    .variables(async_graphql::Variables::from_json(
-        serde_json::json!({ "id": id, "torrent": null }),
-    ));
-    request.set_upload(
+    .variables(
+        serde_json::from_value::<graphql_turbo::Variables>(
+            serde_json::json!({ "id": id, "torrent": null }),
+        )
+        .unwrap(),
+    );
+    assert!(request.set_upload(
         "variables.torrent",
-        async_graphql::UploadValue {
+        graphql_turbo::UploadValue {
             filename: "copy.torrent".to_owned(),
             content_type: None,
             content: b"de".to_vec().into(),
         },
-    );
+    ));
     harness.schema.execute(request).await
 }
 
@@ -1382,7 +1385,7 @@ async fn posting_servers_are_read_only_when_asked_for_and_once_a_page() {
 // An extension of the first error, as the MCP endpoint hands it on.
 fn extension(response: &Response, key: &str) -> Value {
     let error = response.errors.first().expect("an error");
-    serde_json::to_value(&error.extensions).unwrap()[key].clone()
+    serde_json::to_value(error.extensions()).unwrap()[key].clone()
 }
 
 fn choosing_plan(base: &std::path::Path, extra: &str) -> String {
@@ -1723,7 +1726,7 @@ async fn a_profiles_servers_are_kept_and_taken_by_its_jobs() {
 async fn posting_is_not_turned_on_without_uploads() {
     let harness = TestHarness::new_with_posting(false).await;
     let ask = |query: &str| {
-        async_graphql::Request::new(query)
+        graphql_turbo::Request::new(query)
             .data(CallerScope::Local)
             .data(weaver_server_core::posting::UploadActivity::new(false))
     };
@@ -1758,7 +1761,7 @@ async fn posting_is_not_turned_on_without_uploads() {
 
 fn reason(response: &Response) -> Option<String> {
     let error = response.errors.first()?;
-    let extensions = serde_json::to_value(&error.extensions).ok()?;
+    let extensions = serde_json::to_value(error.extensions()).ok()?;
     extensions
         .get("reason")
         .and_then(Value::as_str)

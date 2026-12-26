@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::Response;
+use graphql_turbo::Response;
 use serde_json::{Value, json};
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::posting::store::{NewUploadJob, UploadKind};
@@ -17,7 +17,7 @@ const TAG_USENET: &str = r#"{ model: {
 
 fn extensions(response: &Response) -> Value {
     let error = response.errors.first().expect("an error");
-    serde_json::to_value(&error.extensions).unwrap()
+    serde_json::to_value(error.extensions()).unwrap()
 }
 
 fn code(response: &Response) -> String {
@@ -358,7 +358,7 @@ async fn a_refused_rule_says_why() {
             format!("{{ model: {{ join: ANY, conditions: [], outputs: [{{ name: {name} }}] }} }}");
         let response = harness.execute(&check(&source)).await;
         assert_eq!(response.errors.len(), 1, "{name}");
-        assert_eq!(response.data, async_graphql::Value::Null, "{name}");
+        assert_eq!(response.data, graphql_turbo::Value::Null, "{name}");
     }
     let none = ask(&harness, "{ rules { id } }").await;
     assert_eq!(none["rules"], json!([]));

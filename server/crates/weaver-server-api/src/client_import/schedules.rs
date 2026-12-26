@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use async_graphql::Result;
+use graphql_turbo::Result;
 use weaver_server_core::Database;
 use weaver_server_core::bandwidth::{
     PruneFiles, QuotaTarget, ScheduleAction, ScheduleEntry, SpeedLimitChange, SpeedTarget, Weekday,

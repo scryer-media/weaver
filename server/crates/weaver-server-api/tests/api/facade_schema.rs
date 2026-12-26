@@ -4,7 +4,7 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::TestHarness;
-use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
 use serde_json::Value;
 use weaver_server_api::context::{
     GRAPHQL_MAX_COMPLEXITY, GRAPHQL_MAX_DEPTH, apply_graphql_query_guards, export_schema_sdl,
@@ -23,9 +23,18 @@ impl DeepQuery {
     }
 }
 
+// The server starts with this schema, so what is wrong with it fails here with
+// its text.
+#[test]
+fn the_production_schema_builds() {
+    if let Err(error) = export_schema_sdl() {
+        panic!("{error}");
+    }
+}
+
 #[test]
 fn exported_schema_has_no_trailing_whitespace() {
-    for (index, line) in export_schema_sdl().lines().enumerate() {
+    for (index, line) in export_schema_sdl().unwrap().lines().enumerate() {
         assert_eq!(
             line,
             line.trim_end(),
@@ -43,7 +52,7 @@ fn exported_schema_has_no_trailing_whitespace() {
 // which is a number and so can hold none.
 #[test]
 fn no_output_field_returns_a_password() {
-    let sdl = export_schema_sdl();
+    let sdl = export_schema_sdl().unwrap();
     let mut output = false;
     // The type whose fields are read.
     let mut owner = String::new();
@@ -116,7 +125,7 @@ fn no_output_field_returns_a_password() {
 #[test]
 fn script_declarations_do_not_replace_the_queue_subscription_event_type() {
     // The runtime deliberately disables introspection; inspect the public SDL.
-    let sdl = export_schema_sdl();
+    let sdl = export_schema_sdl().unwrap();
     assert!(sdl.contains("type QueueEvent {\n\tcursor: String!"));
     assert!(sdl.contains("enum ScriptQueueEvent {"));
     assert!(!sdl.contains("enum QueueEvent {"));
@@ -227,7 +236,9 @@ async fn public_facade_schema_exposes_core_surface() {
 #[tokio::test]
 async fn submit_nzb_input_exposes_password_candidates() {
     assert!(
-        export_schema_sdl().contains("passwordCandidates: [String!]"),
+        export_schema_sdl()
+            .unwrap()
+            .contains("passwordCandidates: [String!]"),
         "SubmitNzbInput should accept a passwordCandidates list"
     );
 
@@ -236,14 +247,15 @@ async fn submit_nzb_input_exposes_password_candidates() {
         weaver_server_api::MutationRoot::default(),
         weaver_server_api::SubscriptionRoot::default(),
     )
-    .finish();
+    .finish()
+    .unwrap();
     let resp = schema
         .execute(
             "query PasswordCapabilities { __type(name: \"SubmitNzbInput\") { inputFields { name } } }",
         )
         .await;
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
-    let data = resp.data.into_json().unwrap();
+    let data = serde_json::to_value(&resp.data).unwrap();
     let fields: Vec<&str> = data["__type"]["inputFields"]
         .as_array()
         .unwrap()
@@ -262,12 +274,9 @@ async fn graphql_introspection_queries_are_disabled() {
         .execute("{ __schema { queryType { name } mutationType { name } } }")
         .await;
 
-    assert!(
-        resp.errors.is_empty(),
-        "async-graphql disables schema introspection by returning null, got {:?}",
-        resp.errors
-    );
-    let data = resp.data.into_json().unwrap();
+    let codes: Vec<_> = resp.errors.iter().map(|error| error.sent_code()).collect();
+    assert_eq!(codes, [Some("INTROSPECTION_DISABLED")]);
+    let data = serde_json::to_value(&resp.data).unwrap();
     assert_eq!(data["__schema"], Value::Null);
 }
 
@@ -295,7 +304,8 @@ async fn graphql_query_complexity_is_limited() {
 async fn graphql_query_depth_is_limited() {
     let schema =
         apply_graphql_query_guards(Schema::build(DeepQuery, EmptyMutation, EmptySubscription))
-            .finish();
+            .finish()
+            .unwrap();
     let mut selection = "value".to_string();
     for _ in 0..=GRAPHQL_MAX_DEPTH {
         selection = format!("child {{ {selection} }}");
@@ -326,7 +336,8 @@ async fn a_bulk_action_group_fits_the_complexity_limit() {
         weaver_server_api::MutationRoot::default(),
         weaver_server_api::SubscriptionRoot::default(),
     ))
-    .finish();
+    .finish()
+    .unwrap();
     let variables = (0..WEB_ALIASED_GROUP_SIZE)
         .map(|index| format!("$id{index}: Int!"))
         .collect::<Vec<_>>()

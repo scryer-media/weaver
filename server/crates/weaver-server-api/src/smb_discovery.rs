@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject};
+use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject};
 use weaver_server_core::SchedulerHandle;
 use weaver_server_core::proxies::Consumer;
 use weaver_server_core::shares::discovery::{

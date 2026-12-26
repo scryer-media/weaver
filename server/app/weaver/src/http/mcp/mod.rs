@@ -204,7 +204,7 @@ pub(super) async fn read_body(
     body: Body,
     limit: usize,
 ) -> Result<axum::body::Bytes, BodyRefusal> {
-    use async_graphql::futures_util::StreamExt as _;
+    use graphql_turbo::futures_util::StreamExt as _;
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())

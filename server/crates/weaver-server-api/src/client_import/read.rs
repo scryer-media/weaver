@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::Path;
 
-use async_graphql::Result;
 use base64::Engine as _;
+use graphql_turbo::Result;
 use weaver_server_core::settings::TorrentLimit;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_import::path_map::{PathMap, PathPair, SourcePath};

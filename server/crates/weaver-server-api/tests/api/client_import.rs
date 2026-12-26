@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use async_graphql::{Response, Variables};
 use base64::Engine as _;
+use graphql_turbo::{Response, Variables};
 use serde_json::{Value, json};
 use weaver_server_api::auth::CallerScope;
 use weaver_server_api::client_import::HomeFolder;
@@ -56,7 +56,7 @@ async fn execute(
 ) -> Response {
     let request = local_request(query)
         .data(HomeFolder::new(home.map(Path::to_path_buf)))
-        .variables(Variables::from_json(variables));
+        .variables(serde_json::from_value::<Variables>(variables).unwrap());
     harness.schema.execute(request).await
 }
 
@@ -112,7 +112,7 @@ fn extension(response: &Response, name: &str) -> Value {
     let [error] = response.errors.as_slice() else {
         panic!("one error, not {:?}", response.errors);
     };
-    let extensions = serde_json::to_value(error.extensions.as_ref().unwrap()).unwrap();
+    let extensions = serde_json::to_value(error.extensions()).unwrap();
     extensions[name].clone()
 }
 

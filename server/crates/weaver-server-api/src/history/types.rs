@@ -3,8 +3,8 @@
 
 use crate::observability::{spawn_blocking_with, state_error};
 
-use async_graphql::{ComplexObject, Enum, InputObject, SimpleObject};
 use chrono::{DateTime, Utc};
+use graphql_turbo::{ComplexObject, Enum, InputObject, SimpleObject};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::history::timeline::HistoryTimelineQueries;
 use weaver_server_core::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
@@ -100,7 +100,7 @@ pub struct HistoryItem {
 impl HistoryItem {
     /// The job's attributes. An RSS job's item link and id are among them
     /// for an admin only.
-    async fn attributes(&self, ctx: &async_graphql::Context<'_>) -> Vec<Attribute> {
+    async fn attributes(&self, ctx: &graphql_turbo::Context<'_>) -> Vec<Attribute> {
         crate::jobs::types::attributes_for_caller(ctx, &self.attributes, &self.rss_link)
     }
 
@@ -119,7 +119,7 @@ impl HistoryItem {
     }
 
     /// The job's tags, in tag order.
-    async fn tags(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<Vec<String>> {
+    async fn tags(&self, ctx: &graphql_turbo::Context<'_>) -> graphql_turbo::Result<Vec<String>> {
         crate::tags::tags_of(ctx, self.id).await
     }
 
@@ -464,13 +464,13 @@ pub struct JobDetailSnapshot {
     pub(crate) job_id: u64,
 }
 
-#[async_graphql::ComplexObject]
+#[graphql_turbo::ComplexObject]
 impl JobDetailSnapshot {
     /// How many events the job has in all, however many `jobEvents` holds.
     async fn job_event_count(
         &self,
-        ctx: &async_graphql::Context<'_>,
-    ) -> async_graphql::Result<u64> {
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<u64> {
         let db = ctx.data::<weaver_server_core::Database>()?.clone();
         let job_id = self.job_id;
         spawn_blocking_with(move || db.count_job_events(job_id), state_error).await
@@ -481,8 +481,8 @@ impl JobDetailSnapshot {
     /// Weaver kept it.
     async fn download_summary(
         &self,
-        ctx: &async_graphql::Context<'_>,
-    ) -> async_graphql::Result<Option<crate::history::download_summary::DownloadSummary>> {
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<Option<crate::history::download_summary::DownloadSummary>> {
         if self.history_item.is_none() {
             return Ok(None);
         }

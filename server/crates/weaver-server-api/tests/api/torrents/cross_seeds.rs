@@ -38,7 +38,7 @@ async fn restarted(rig: Rig, torrent: TorrentConfig) -> Rig {
 
 fn data(response: Response) -> Value {
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    response.data.into_json().unwrap()
+    serde_json::to_value(&response.data).unwrap()
 }
 
 async fn add(rig: &Rig, metainfo: &str) -> u64 {

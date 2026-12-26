@@ -14,10 +14,10 @@ const FULL: &str = "id name enabled events method address route { kind feedId } 
     bodyTemplate headers { name hasValue } username hasPassword hasSigningSecret";
 const ROW: &str = "id name enabled destination events lastDelivery { outcome httpStatus at }";
 
-fn error_code(response: &async_graphql::Response) -> Option<String> {
-    let code = response.errors.first()?.extensions.as_ref()?.get("code")?;
+fn error_code(response: &graphql_turbo::Response) -> Option<String> {
+    let code = response.errors.first()?.extensions().get("code")?;
     match code {
-        async_graphql::Value::String(code) => Some(code.clone()),
+        graphql_turbo::Value::String(code) => Some(code.clone()),
         _ => None,
     }
 }

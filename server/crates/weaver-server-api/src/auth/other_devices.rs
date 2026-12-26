@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Enum, Error, Result, SimpleObject};
+use graphql_turbo::{Context, Enum, Error, Result, SimpleObject};
 use weaver_server_core::Database;
 use weaver_server_core::auth::pairing::{Pairing, PairingErrorCode, PairingService};
 use weaver_server_core::auth::{

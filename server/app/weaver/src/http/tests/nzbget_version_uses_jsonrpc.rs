@@ -5272,21 +5272,22 @@ async fn nzbget_history_delete_keeps_the_row_on_weavers_history_listings() {
     .await;
     assert_eq!(hidden, true);
 
-    let schema = async_graphql::Schema::build(
+    let schema = graphql_turbo::Schema::build(
         weaver_server_api::QueryRoot::default(),
         weaver_server_api::MutationRoot::default(),
         weaver_server_api::SubscriptionRoot::default(),
     )
     .data(db.clone())
     .data(handle)
-    .finish();
+    .finish()
+    .unwrap();
     let query = |text: &str| {
-        let request = async_graphql::Request::new(text).data(CallerScope::Local);
+        let request = graphql_turbo::Request::new(text).data(CallerScope::Local);
         let schema = schema.clone();
         async move {
             let response = schema.execute(request).await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            response.data.into_json().unwrap()
+            serde_json::to_value(&response.data).unwrap()
         }
     };
     let ids = |items: &serde_json::Value| {
@@ -5502,7 +5503,8 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
         rules: None,
         oidc_sign_in: None,
         webhooks: None,
-    });
+    })
+    .unwrap();
     let app = nzbget_test_router(
         db.clone(),
         queue,
@@ -5582,8 +5584,8 @@ impl ArchiveServer {
         job_id: u64,
         done: impl Fn(&serde_json::Value) -> bool,
     ) -> serde_json::Value {
-        use async_graphql::futures_util::StreamExt;
-        let request = async_graphql::Request::new(format!(
+        use graphql_turbo::futures_util::StreamExt;
+        let request = graphql_turbo::Request::new(format!(
             "subscription {{ jobDetailUpdates(jobId: {job_id}) {{ historyItem {{ archivedAt \
              deleteOperation {{ state action archiveOutcome }} }} }} }}"
         ))
@@ -5592,7 +5594,8 @@ impl ArchiveServer {
         loop {
             let next = stream.next().await.expect("the stream stays open");
             assert!(next.errors.is_empty(), "{:?}", next.errors);
-            let item = next.data.into_json().unwrap()["jobDetailUpdates"]["historyItem"].take();
+            let item =
+                serde_json::to_value(&next.data).unwrap()["jobDetailUpdates"]["historyItem"].take();
             if done(&item) {
                 return item;
             }
@@ -5626,10 +5629,10 @@ impl ArchiveServer {
     async fn graphql(&self, query: &str) -> serde_json::Value {
         let response = self
             .schema
-            .execute(async_graphql::Request::new(query).data(CallerScope::Local))
+            .execute(graphql_turbo::Request::new(query).data(CallerScope::Local))
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()
+        serde_json::to_value(&response.data).unwrap()
     }
 }
 

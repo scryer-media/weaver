@@ -23,8 +23,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use async_graphql::parser::types::{BaseType, TypeKind, TypeSystemDefinition};
-use async_graphql::{Request, Value as GqlValue};
+use graphql_turbo::parser::types::{BaseType, TypeKind, TypeSystemDefinition};
+use graphql_turbo::{Request, Value as GqlValue};
 use weaver_server_api::WeaverSchema;
 use weaver_server_api::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
@@ -61,13 +61,15 @@ fn named_type(base: &BaseType) -> String {
 // Why the served schema has no shape to select from.
 #[derive(Debug)]
 pub(super) enum ShapeFault {
-    Unparsed(async_graphql::parser::Error),
+    Unbuilt(weaver_server_api::SchemaError),
+    Unparsed(graphql_turbo::parser::Error),
     NoQueryType(String),
 }
 
 impl std::fmt::Display for ShapeFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unbuilt(error) => write!(f, "could not build the schema: {error}"),
             Self::Unparsed(error) => write!(f, "could not parse the schema: {error}"),
             Self::NoQueryType(name) => write!(f, "the schema declares no `{name}` type"),
         }
@@ -111,12 +113,15 @@ impl SchemaShape {
     pub(super) fn current() -> Result<&'static Self, &'static ShapeFault> {
         static SHAPE: OnceLock<Result<SchemaShape, ShapeFault>> = OnceLock::new();
         SHAPE
-            .get_or_init(|| Self::from_sdl(&weaver_server_api::export_schema_sdl()))
+            .get_or_init(|| {
+                let sdl = weaver_server_api::export_schema_sdl().map_err(ShapeFault::Unbuilt)?;
+                Self::from_sdl(&sdl)
+            })
             .as_ref()
     }
 
     fn from_sdl(sdl: &str) -> Result<Self, ShapeFault> {
-        let document = async_graphql::parser::parse_schema(sdl).map_err(ShapeFault::Unparsed)?;
+        let document = graphql_turbo::parser::parse_schema(sdl).map_err(ShapeFault::Unparsed)?;
 
         let mut objects = HashMap::new();
         let mut query_type = "Query".to_string();
@@ -271,7 +276,7 @@ pub(super) fn field_count(query: &str) -> usize {
 
 // Runs one root field and returns its value plus any field-level errors.
 //
-// Field-level errors do not discard the read: async-graphql still returns the
+// Field-level errors do not discard the read: the library still returns the
 // data it resolved, and the errors are handed back so the caller can record
 // them beside a mostly-complete payload.
 pub(super) async fn run_root_field(

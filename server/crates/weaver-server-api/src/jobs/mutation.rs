@@ -9,8 +9,8 @@ use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdm
 use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 
-use async_graphql::{Context, Object, Result, UploadValue};
 use base64::Engine;
+use graphql_turbo::{Context, Object, Result, UploadValue};
 
 use crate::auth::{CallerIdentity, ControlGuard, ReadGuard, graphql_error};
 use crate::history::types::{
@@ -1220,7 +1220,7 @@ impl JobsMutation {
     }
 }
 
-fn scheduler_graphql_error(error: SchedulerError) -> async_graphql::Error {
+fn scheduler_graphql_error(error: SchedulerError) -> graphql_turbo::Error {
     match error {
         SchedulerError::JobNotFound(job_id) => {
             graphql_error(RefusalCode::NotFound, format!("job {job_id} not found"))
@@ -2030,7 +2030,7 @@ fn goes_to_class(ctx: &Context<'_>, kind: &Kind) -> Result<bool> {
 
 /// The GraphQL error of an add a class refused: the one mapping of every
 /// refusal to its code.
-pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> async_graphql::Error {
+pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> graphql_turbo::Error {
     let code = match refusal.reason {
         RefusalReason::Invalid => RefusalCode::InvalidInput,
         RefusalReason::Refused

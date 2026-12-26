@@ -26,18 +26,18 @@ macro_rules! selected_fields {
             // What `selection`, one of the type, asks of the field.
             pub(crate) fn within<'a>(
                 self,
-                selection: &async_graphql::Lookahead<'a>,
-            ) -> async_graphql::Lookahead<'a> {
+                selection: &graphql_turbo::Lookahead<'a>,
+            ) -> graphql_turbo::Lookahead<'a> {
                 selection.field(self.name())
             }
 
             // Whether `selection`, one of the type, asks for the field.
-            pub(crate) fn asked(self, selection: &async_graphql::Lookahead<'_>) -> bool {
+            pub(crate) fn asked(self, selection: &graphql_turbo::Lookahead<'_>) -> bool {
                 selection.field(self.name()).exists()
             }
 
             // Whether `selection` asks for any of the fields here.
-            pub(crate) fn any_asked(selection: &async_graphql::Lookahead<'_>) -> bool {
+            pub(crate) fn any_asked(selection: &graphql_turbo::Lookahead<'_>) -> bool {
                 Self::ALL.iter().any(|field| field.asked(selection))
             }
 
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn a_selected_field_is_named_as_the_schema_names_it() {
-        let sdl = crate::context::export_schema_sdl();
+        let sdl = crate::context::export_schema_sdl().unwrap();
         let named = |type_name: &str, names: Vec<&str>| {
             let (_, fields) = sdl
                 .split_once(&format!("\ntype {type_name} {{"))

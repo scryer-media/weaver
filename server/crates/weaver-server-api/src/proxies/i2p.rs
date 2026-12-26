@@ -21,7 +21,7 @@ use accepted::{
     I2pBootstrap, I2pBootstrapInput, I2pNameInput, I2pNamesPage,
     list::{I2pListPreview, Parsed},
 };
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
 use signed_list::I2pFetchedList;
 use status::I2pRouterStatus;
@@ -40,7 +40,7 @@ use weaver_server_core::proxies::{
 use weaver_server_db::persistence::i2p as store;
 
 // A store fault or a list's I/O error: either way the storage did not answer.
-fn unavailable<E>(_: E) -> async_graphql::Error {
+fn unavailable<E>(_: E) -> graphql_turbo::Error {
     graphql_error(
         RefusalCode::I2pStorage,
         "I2P router storage is unavailable.",
@@ -49,7 +49,7 @@ fn unavailable<E>(_: E) -> async_graphql::Error {
 
 // A refusal the validator names by its code is reported under that code,
 // and a path that does not fit the built-in router by its cause.
-fn rejected(refusal: I2pSettingsRefusal) -> async_graphql::Error {
+fn rejected(refusal: I2pSettingsRefusal) -> graphql_turbo::Error {
     match refusal {
         I2pSettingsRefusal::Refused(refusal) => refusal_error(refusal),
         I2pSettingsRefusal::Mismatch(mismatch) => route_mismatch(mismatch),
@@ -102,8 +102,8 @@ impl From<I2pRouteMismatch> for I2pReason {
 
 /// `INVALID_INPUT` for a path that does not fit the built-in router, with
 /// its cause under `reason`.
-fn route_mismatch(cause: I2pRouteMismatch) -> async_graphql::Error {
-    use async_graphql::ErrorExtensions;
+fn route_mismatch(cause: I2pRouteMismatch) -> graphql_turbo::Error {
+    use graphql_turbo::ErrorExtensions;
     let message = match cause {
         I2pRouteMismatch::NoPath => "No saved route ends in an enabled built-in I2P proxy.",
         I2pRouteMismatch::PathsDiffer => {
@@ -171,8 +171,8 @@ impl Busy {
         }
     }
 
-    fn into_graphql(self) -> async_graphql::Error {
-        use async_graphql::ErrorExtensions;
+    fn into_graphql(self) -> graphql_turbo::Error {
+        use graphql_turbo::ErrorExtensions;
         let message = match self {
             Self::ChangeInProgress => "An I2P router change is still in progress.",
             Self::Stopping => "I2P router runtime is stopping.",

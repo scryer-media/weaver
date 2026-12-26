@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
-use async_graphql::{Enum, InputObject, MaybeUndefined, SimpleObject};
+use graphql_turbo::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use std::{net::SocketAddr, time::Duration};
 use store::{Reachability, Settings};
 use weaver_i2p_router::{Family, RouteKey, relay};
@@ -336,10 +336,10 @@ mod tests {
     }
 
     // The reason a caller decides on, read off the error's extensions.
-    fn refusal(error: &async_graphql::Error) -> (String, String) {
-        let extensions = error.extensions.as_ref().expect("extensions");
+    fn refusal(error: &graphql_turbo::Error) -> (String, String) {
+        let extensions = error.extensions();
         let text = |key| match extensions.get(key) {
-            Some(async_graphql::Value::String(text)) => text.clone(),
+            Some(graphql_turbo::Value::String(text)) => text.clone(),
             other => panic!("{key}: {other:?}"),
         };
         (text("code"), text("reason"))

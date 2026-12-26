@@ -35,7 +35,8 @@ fn admin() -> Admin {
         runtime.clone(),
     ))
     .data(CallerScope::Admin)
-    .finish();
+    .finish()
+    .unwrap();
     Admin {
         schema,
         runtime,
@@ -49,12 +50,12 @@ async fn settle(runtime: &ProxyRuntime) {
     drop(runtime.network.lock_i2p_mutations().await.unwrap());
 }
 
-fn code(response: &async_graphql::Response) -> Option<&async_graphql::Value> {
-    response.errors.first()?.extensions.as_ref()?.get("code")
+fn code(response: &graphql_turbo::Response) -> Option<&graphql_turbo::Value> {
+    response.errors.first()?.extensions().get("code")
 }
 
-fn reason(response: &async_graphql::Response) -> Option<&async_graphql::Value> {
-    response.errors.first()?.extensions.as_ref()?.get("reason")
+fn reason(response: &graphql_turbo::Response) -> Option<&graphql_turbo::Value> {
+    response.errors.first()?.extensions().get("reason")
 }
 
 // The status fields a page reads after a change.
@@ -65,7 +66,7 @@ async fn pending(
         .execute("{i2pRouterStatus {changePending state reason}}")
         .await;
     assert!(read.errors.is_empty(), "{:?}", read.errors);
-    read.data.into_json().unwrap()["i2pRouterStatus"].clone()
+    serde_json::to_value(&read.data).unwrap()["i2pRouterStatus"].clone()
 }
 
 #[tokio::test]
@@ -74,7 +75,7 @@ async fn no_signed_list_is_held_before_one_is_fetched() {
     let read = schema.execute("{i2pSignedList {release json}}").await;
     assert!(read.errors.is_empty(), "{:?}", read.errors);
     assert_eq!(
-        read.data.into_json().unwrap()["i2pSignedList"],
+        serde_json::to_value(&read.data).unwrap()["i2pSignedList"],
         serde_json::Value::Null
     );
 }
@@ -87,7 +88,7 @@ async fn resource_limits_distinguish_omitted_pinned_and_automatic_values() {
     let query = "{i2pRouterSettings {autoMemory autoTcp memoryMib tcpMaxLinks profile {memoryMib tcpMaxLinks workers}}}";
     let first = schema.execute(query).await;
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let data = first.data.into_json().unwrap();
+    let data = serde_json::to_value(&first.data).unwrap();
     let saved = &data["i2pRouterSettings"];
     assert_eq!(saved["autoMemory"], true);
     assert_eq!(saved["autoTcp"], true);
@@ -104,7 +105,7 @@ async fn resource_limits_distinguish_omitted_pinned_and_automatic_values() {
         settle(&runtime).await;
         let read = schema.execute(query).await;
         assert!(read.errors.is_empty(), "{:?}", read.errors);
-        let data = read.data.into_json().unwrap();
+        let data = serde_json::to_value(&read.data).unwrap();
         let row = &data["i2pRouterSettings"];
         assert_eq!(row["autoTcp"], !pinned);
         if pinned {
@@ -235,13 +236,13 @@ async fn a_change_answers_before_its_refresh_and_a_second_change_conflicts() {
         let refused = schema.execute(second).await;
         assert_eq!(
             code(&refused),
-            Some(&async_graphql::Value::from("CONFLICT")),
+            Some(&graphql_turbo::Value::from("CONFLICT")),
             "{second} {:?}",
             refused.errors
         );
         assert_eq!(
             reason(&refused),
-            Some(&async_graphql::Value::from("I2P_CHANGE_IN_PROGRESS")),
+            Some(&graphql_turbo::Value::from("I2P_CHANGE_IN_PROGRESS")),
             "{second} {:?}",
             refused.errors
         );
@@ -299,13 +300,13 @@ async fn a_change_during_shutdown_is_refused_as_stopping() {
         let refused = schema.execute(change).await;
         assert_eq!(
             code(&refused),
-            Some(&async_graphql::Value::from("CONFLICT")),
+            Some(&graphql_turbo::Value::from("CONFLICT")),
             "{change} {:?}",
             refused.errors
         );
         assert_eq!(
             reason(&refused),
-            Some(&async_graphql::Value::from("I2P_STOPPING")),
+            Some(&graphql_turbo::Value::from("I2P_STOPPING")),
             "{change} {:?}",
             refused.errors
         );
@@ -379,7 +380,7 @@ async fn a_reset_is_pending_while_it_runs_and_reports_a_failed_clear() {
 // built-in list labels keeps its operator; a new URL has none.
 #[tokio::test]
 async fn an_edited_list_keeps_the_operators_of_the_sources_it_keeps() {
-    use async_graphql::{Request, Variables};
+    use graphql_turbo::{Request, Variables};
     use serde_json::{Value, json};
     use weaver_server_core::i2p_starter::PROPOSED;
 
@@ -426,18 +427,20 @@ async fn an_edited_list_keeps_the_operators_of_the_sources_it_keeps() {
             let text = doc.to_string();
             let preview = schema
                 .execute(
-                    Request::new("query($t:String!){previewI2pList(json:$t){sha256}}")
-                        .variables(Variables::from_json(json!({ "t": text }))),
+                    Request::new("query($t:String!){previewI2pList(json:$t){sha256}}").variables(
+                        serde_json::from_value::<Variables>(json!({ "t": text })).unwrap(),
+                    ),
                 )
                 .await;
             assert!(preview.errors.is_empty(), "{:?}", preview.errors);
-            let hash = preview.data.into_json().unwrap()["previewI2pList"]["sha256"].clone();
+            let hash =
+                serde_json::to_value(&preview.data).unwrap()["previewI2pList"]["sha256"].clone();
             let saved = schema
                 .execute(
                     Request::new(
                         "mutation($t:String!,$h:String!){acceptI2pList(json:$t,sha256:$h,trusted:true)}",
                     )
-                    .variables(Variables::from_json(json!({ "t": text, "h": hash }))),
+                    .variables(serde_json::from_value::<Variables>(json!({ "t": text, "h": hash })).unwrap()),
                 )
                 .await;
             assert!(saved.errors.is_empty(), "{:?}", saved.errors);

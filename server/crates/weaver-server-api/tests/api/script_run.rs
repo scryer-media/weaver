@@ -6,7 +6,7 @@
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
-use async_graphql::{Request, Response};
+use graphql_turbo::{Request, Response};
 use serde_json::json;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::post_processing::callbacks::{

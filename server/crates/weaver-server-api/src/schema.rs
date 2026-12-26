@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use async_graphql::{
+use graphql_turbo::{
     Context, MergedObject, MergedSubscription, Object, Result, SimpleObject, Subscription,
 };
 use tokio_stream::{Stream, StreamExt};

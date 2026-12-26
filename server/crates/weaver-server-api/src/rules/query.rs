@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use graphql_turbo::{Context, Object, Result};
 use weaver_server_rules::RulesError;
 use weaver_server_rules_store::{
     ActionFilter, ActionId, JobId, MAX_PAGE, RuleId, RuleRow, RulesStoreError,
@@ -185,13 +185,13 @@ fn full(rows: usize, limit: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use async_graphql::{EmptyMutation, EmptySubscription, Schema};
+    use graphql_turbo::{EmptyMutation, EmptySubscription, Schema};
 
     use super::*;
 
     #[test]
     fn a_standing_field_is_named_as_the_schema_names_it() {
-        let schema = Schema::new(RulesQuery, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(RulesQuery, EmptyMutation, EmptySubscription).unwrap();
         let sdl = schema.sdl();
         let (_, rule) = sdl.split_once("type Rule {").expect("the type");
         let (rule, _) = rule.split_once("\n}").expect("its end");

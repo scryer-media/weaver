@@ -6,7 +6,7 @@ pub use weaver_server_core::operations::{BackupInspectResult, BackupManifest, Ba
 use super::BackupService;
 use super::types::{AutoBackupSettingsGql, BackupInfoGql, BackupSettingsGql, backup_error};
 use crate::auth::AdminGuard;
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 
 #[derive(Default)]
 pub struct BackupQuery;

@@ -7,10 +7,10 @@
 
 use std::collections::BTreeMap;
 
-use async_graphql::{
+use chrono::{DateTime, Utc};
+use graphql_turbo::{
     Context, Enum, ErrorExtensions, InputObject, MaybeUndefined, Object, Result, SimpleObject,
 };
-use chrono::{DateTime, Utc};
 use weaver_server_core::Database;
 use weaver_server_core::proxies::{Consumer, LegPath, ProxiesPersistenceQueries};
 use weaver_server_core::rss::SearchSourceFault;
@@ -232,7 +232,7 @@ impl From<TemplateFault> for SearchSourceReason {
 }
 
 impl SearchSourceReason {
-    fn refusal(self) -> async_graphql::Error {
+    fn refusal(self) -> graphql_turbo::Error {
         let message = match self {
             Self::NameInvalid => {
                 format!("a search source's name has 1 to {MAX_NAME_CHARS} characters")
@@ -487,7 +487,7 @@ impl CrossSeedSearchSourceTestGql {
     }
 }
 
-fn gone() -> async_graphql::Error {
+fn gone() -> graphql_turbo::Error {
     not_found("there is no such search source")
 }
 

@@ -10,7 +10,7 @@ use weaver_server_core::settings::service::{
     SETTINGS_MUTATION_GUARD, SettingsEdit, SettingsServiceQueries,
 };
 
-use async_graphql::{Context, MaybeUndefined, Object, Result};
+use graphql_turbo::{Context, MaybeUndefined, Object, Result};
 
 use crate::auth::{AdminGuard, graphql_error, invalid_input};
 use crate::observability::{
@@ -1014,7 +1014,7 @@ enum ImportRefused {
 // A tracker rule not saved, worded as it stands: a locked field or a host
 // another rule covers is a conflict, a name in use is taken, and an id of no
 // rule is not found.
-fn tracker_rule_refusal(refusal: TrackerRuleRefusal) -> async_graphql::Error {
+fn tracker_rule_refusal(refusal: TrackerRuleRefusal) -> graphql_turbo::Error {
     let code = match &refusal {
         TrackerRuleRefusal::Locked(_) | TrackerRuleRefusal::Covered { .. } => RefusalCode::Conflict,
         TrackerRuleRefusal::NameTaken(_) => RefusalCode::NameTaken,
@@ -1407,8 +1407,8 @@ mod tests {
             let refused = tracker_rule_refusal(refusal);
             assert_eq!(refused.message, message);
             assert_eq!(
-                refused.extensions.as_ref().and_then(|ext| ext.get("code")),
-                Some(&async_graphql::Value::from(code))
+                refused.extensions().get("code"),
+                Some(&graphql_turbo::Value::from(code))
             );
         }
     }

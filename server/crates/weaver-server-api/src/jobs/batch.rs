@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use async_graphql::ErrorExtensions;
+use graphql_turbo::ErrorExtensions;
 use weaver_server_core::tags::TagSnapshot;
 use weaver_server_core::{JobId, JobUpdate, SchedulerError, SchedulerHandle, SharedPipelineState};
 
@@ -39,7 +39,7 @@ pub(crate) fn resolve_target(
     state: &SharedPipelineState,
     target: &QueueBatchTarget,
     tags: Option<&TagSnapshot>,
-) -> async_graphql::Result<Vec<JobId>> {
+) -> graphql_turbo::Result<Vec<JobId>> {
     match (&target.ids, &target.selection) {
         (Some(ids), None) => {
             if target.expected_matched.is_some() {

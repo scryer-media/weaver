@@ -15,7 +15,7 @@ mod schedules;
 mod script_names;
 mod types;
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 
 use crate::auth::AdminGuard;
 pub use errors::ClientConfigCode;

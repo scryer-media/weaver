@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use async_graphql::{Context, Enum, InputObject, MaybeUndefined, Object, Result, SimpleObject};
+use graphql_turbo::{Context, Enum, InputObject, MaybeUndefined, Object, Result, SimpleObject};
 use weaver_server_core::webhooks::{
     ContentType, DeliveryCause, DeliveryOutcome, DeliveryState, FactKind, HeaderEdit,
     LoggedDelivery, Method, Preview, QueueEvent, SecretEdit, StoredSecret, TemplateField,

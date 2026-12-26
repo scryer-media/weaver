@@ -6,8 +6,12 @@ import { Client, fetchExchange, subscriptionExchange } from "urql";
 import {
   type Client as GraphqlWsClient,
   createClient as createWSClient,
+  type ExecutionResult,
+  type Sink,
+  type SubscribePayload,
 } from "graphql-ws";
-import { createVisibleInterval } from "../next/data/timers.ts";
+import { browserTimers, createVisibleInterval } from "../next/data/timers.ts";
+import { followSubscription } from "./resubscribe.ts";
 import { canRetrySessionRequest } from "./session-request.ts";
 
 const graphqlUrl = "graphql";
@@ -49,7 +53,23 @@ interface GraphqlConnectionSnapshot {
   lastConnectedAt: number | null;
   closeCode: number | null;
   closeReason: string | null;
+  /** Subscriptions the server ended that wait to be opened again. */
+  resubscribing: number;
+  /** How many times one was opened again. */
+  resubscriptions: number;
 }
+
+/**
+ * Whether live data is polled: while the socket is down, and while a
+ * subscription the server ended waits to be opened again.
+ */
+export function needsPolling(
+  snapshot: Pick<GraphqlConnectionSnapshot, "status" | "resubscribing">,
+): boolean {
+  return isSocketDown(snapshot.status) || snapshot.resubscribing > 0;
+}
+
+type SubscriptionSink = Sink<ExecutionResult>;
 
 const connectionListeners = new Set<() => void>();
 const graphqlClientListeners = new Set<() => void>();
@@ -67,6 +87,8 @@ let connectionSnapshot: GraphqlConnectionSnapshot = {
   lastConnectedAt: null,
   closeCode: null,
   closeReason: null,
+  resubscribing: 0,
+  resubscriptions: 0,
 };
 
 let pongTimeoutId: number | null = null;
@@ -114,7 +136,9 @@ function updateConnectionSnapshot(
     nextSnapshot.disconnectedAt !== connectionSnapshot.disconnectedAt ||
     nextSnapshot.lastConnectedAt !== connectionSnapshot.lastConnectedAt ||
     nextSnapshot.closeCode !== connectionSnapshot.closeCode ||
-    nextSnapshot.closeReason !== connectionSnapshot.closeReason;
+    nextSnapshot.closeReason !== connectionSnapshot.closeReason ||
+    nextSnapshot.resubscribing !== connectionSnapshot.resubscribing ||
+    nextSnapshot.resubscriptions !== connectionSnapshot.resubscriptions;
 
   if (!hasChanged) {
     return;
@@ -248,6 +272,41 @@ export async function fetchWithSessionRetry(
   return response;
 }
 
+/**
+ * Opens a subscription on a transport and keeps it: one the server ends is
+ * opened again, until the page stops it or the transport is replaced.
+ */
+function subscribeOn(
+  { transportId, wsClient }: Omit<GraphqlClientResources, "client">,
+  request: SubscribePayload,
+  sink: SubscriptionSink,
+): () => void {
+  return followSubscription({
+    open: (each) => wsClient.subscribe(request, each),
+    sink,
+    current: () => isCurrentTransport(transportId),
+    waiting: (waiting) =>
+      updateConnectionSnapshot((current) => ({
+        ...current,
+        resubscribing: current.resubscribing + (waiting ? 1 : -1),
+      })),
+    reopened: () =>
+      updateConnectionSnapshot((current) => ({
+        ...current,
+        resubscriptions: current.resubscriptions + 1,
+      })),
+    timers: browserTimers,
+  });
+}
+
+/** Subscribes on the page's current transport, outside the query client. */
+export function subscribeGraphql(
+  request: SubscribePayload,
+  sink: SubscriptionSink,
+): () => void {
+  return subscribeOn(currentResources, request, sink);
+}
+
 function createGraphqlClientResources(): GraphqlClientResources {
   const transportId = ++nextTransportId;
   const wsClient = createTrackedWsClient(transportId);
@@ -267,7 +326,11 @@ function createGraphqlClientResources(): GraphqlClientResources {
             const input = { ...request, query: request.query || "" };
             return {
               subscribe(sink) {
-                const unsubscribe = wsClient.subscribe(input, sink);
+                const unsubscribe = subscribeOn(
+                  { transportId, wsClient },
+                  input,
+                  sink,
+                );
                 return { unsubscribe };
               },
             };

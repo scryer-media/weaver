@@ -9,8 +9,8 @@ use weaver_server_core::jobs::queries::JobsQueries;
 use std::io::Write;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use async_graphql::{Request, UploadValue, Value, Variables};
 use base64::Engine;
+use graphql_turbo::{Request, UploadValue, Value, Variables};
 use serde_json::json;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_api::encode_event_cursor;
@@ -34,7 +34,7 @@ fn minimal_nzb(name: &str) -> String {
 fn submit_upload(
     h: &TestHarness,
     upload: UploadValue,
-) -> impl std::future::Future<Output = async_graphql::Response> + '_ {
+) -> impl std::future::Future<Output = graphql_turbo::Response> + '_ {
     let mut request = Request::new(
         r#"
         mutation Submit($input: SubmitNzbInput!) {
@@ -50,12 +50,15 @@ fn submit_upload(
     )
     .data(CallerScope::Local)
     .data(local_identity(7))
-    .variables(Variables::from_json(json!({
-        "input": {
-            "nzbUpload": null
-        }
-    })));
-    request.set_upload("variables.input.nzbUpload", upload);
+    .variables(
+        serde_json::from_value::<Variables>(json!({
+            "input": {
+                "nzbUpload": null
+            }
+        }))
+        .unwrap(),
+    );
+    assert!(request.set_upload("variables.input.nzbUpload", upload));
     h.schema.execute(request)
 }
 
@@ -67,7 +70,7 @@ fn stage_upload(
     h: &TestHarness,
     upload: UploadValue,
     identity: CallerIdentity,
-) -> impl std::future::Future<Output = async_graphql::Response> + '_ {
+) -> impl std::future::Future<Output = graphql_turbo::Response> + '_ {
     let mut request = Request::new(
         r#"
         mutation Stage($input: StageNzbUploadInput!) {
@@ -85,12 +88,15 @@ fn stage_upload(
     )
     .data(CallerScope::Local)
     .data(identity)
-    .variables(Variables::from_json(json!({
-        "input": {
-            "nzbUpload": null
-        }
-    })));
-    request.set_upload("variables.input.nzbUpload", upload);
+    .variables(
+        serde_json::from_value::<Variables>(json!({
+            "input": {
+                "nzbUpload": null
+            }
+        }))
+        .unwrap(),
+    );
+    assert!(request.set_upload("variables.input.nzbUpload", upload));
     h.schema.execute(request)
 }
 
@@ -98,7 +104,7 @@ fn submit_staged(
     h: &TestHarness,
     identity: CallerIdentity,
     staged_upload_ids: Vec<String>,
-) -> impl std::future::Future<Output = async_graphql::Response> + '_ {
+) -> impl std::future::Future<Output = graphql_turbo::Response> + '_ {
     let request = Request::new(
         r#"
         mutation Submit($input: SubmitStagedNzbsInput!) {
@@ -125,18 +131,21 @@ fn submit_staged(
     )
     .data(CallerScope::Local)
     .data(identity)
-    .variables(Variables::from_json(json!({
-        "input": {
-            "stagedUploadIds": staged_upload_ids,
-            "password": "secret123",
-            "category": "movies",
-            "clientRequestId": "req-staged-123",
-            "attributes": [
-                { "key": "priority", "value": "HIGH" },
-                { "key": "source", "value": "staged-test" }
-            ]
-        }
-    })));
+    .variables(
+        serde_json::from_value::<Variables>(json!({
+            "input": {
+                "stagedUploadIds": staged_upload_ids,
+                "password": "secret123",
+                "category": "movies",
+                "clientRequestId": "req-staged-123",
+                "attributes": [
+                    { "key": "priority", "value": "HIGH" },
+                    { "key": "source", "value": "staged-test" }
+                ]
+            }
+        }))
+        .unwrap(),
+    );
     h.schema.execute(request)
 }
 
@@ -144,7 +153,7 @@ fn discard_staged(
     h: &TestHarness,
     identity: CallerIdentity,
     ids: Vec<String>,
-) -> impl std::future::Future<Output = async_graphql::Response> + '_ {
+) -> impl std::future::Future<Output = graphql_turbo::Response> + '_ {
     let request = Request::new(
         r#"
         mutation Discard($ids: [String!]!) {
@@ -154,7 +163,7 @@ fn discard_staged(
     )
     .data(CallerScope::Local)
     .data(identity)
-    .variables(Variables::from_json(json!({ "ids": ids })));
+    .variables(serde_json::from_value::<Variables>(json!({ "ids": ids })).unwrap());
     h.schema.execute(request)
 }
 
@@ -320,7 +329,7 @@ fn stage_archive_upload(
     h: &TestHarness,
     upload: UploadValue,
     identity: CallerIdentity,
-) -> impl std::future::Future<Output = async_graphql::Response> + '_ {
+) -> impl std::future::Future<Output = graphql_turbo::Response> + '_ {
     let mut request = Request::new(
         r#"
         mutation StageArchive($input: StageNzbUploadInput!) {
@@ -342,10 +351,10 @@ fn stage_archive_upload(
     )
     .data(CallerScope::Local)
     .data(identity)
-    .variables(Variables::from_json(
-        json!({ "input": { "nzbUpload": null } }),
-    ));
-    request.set_upload("variables.input.nzbUpload", upload);
+    .variables(
+        serde_json::from_value::<Variables>(json!({ "input": { "nzbUpload": null } })).unwrap(),
+    );
+    assert!(request.set_upload("variables.input.nzbUpload", upload));
     h.schema.execute(request)
 }
 
@@ -700,9 +709,8 @@ async fn submit_rejects_unsafe_category_as_invalid_input() {
     assert_has_errors(&response);
     assert_eq!(
         response.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
                 Value::String(code) => Some(code.as_str()),
                 _ => None,
@@ -897,12 +905,9 @@ async fn pause_queue_item_not_found_uses_not_found_error_code() {
         .await;
 
     assert_has_errors(&resp);
-    let code = resp.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"));
+    let code = resp.errors[0].extensions().get("code");
     assert!(
-        matches!(code, Some(async_graphql::Value::String(value)) if value.as_str() == "NOT_FOUND")
+        matches!(code, Some(graphql_turbo::Value::String(value)) if value.as_str() == "NOT_FOUND")
     );
 }
 
@@ -1555,7 +1560,7 @@ async fn submit_nzb_existing_dir_enforces_path_and_scope() {
     // Admin/Local caller can submit with any existing directory.
     let ok = h.execute(&submit_with_dir(&outside_str)).await;
     assert_no_errors(&ok);
-    let data = ok.data.into_json().unwrap();
+    let data = serde_json::to_value(&ok.data).unwrap();
     assert_eq!(data["submitNzb"]["accepted"], true);
 
     // A symlink inside the configured complete folder pointing outside must

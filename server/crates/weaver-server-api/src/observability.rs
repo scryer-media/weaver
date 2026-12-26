@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use async_graphql::{Context, Error, ErrorExtensions};
+use graphql_turbo::{Context, Error, ErrorExtensions};
 use tracing::warn;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Refusal, SharedPipelineState, StateError};
@@ -107,7 +107,7 @@ pub(crate) fn refusal_error(refusal: impl Into<Refusal>) -> Error {
     Error::new(refusal.message).extend_with(|_, extensions| {
         extensions.set("code", refusal.code.as_str());
         if !refusal.params.is_empty()
-            && let Ok(params) = async_graphql::to_value(&refusal.params)
+            && let Ok(params) = graphql_turbo::to_value(&refusal.params)
         {
             extensions.set("params", params);
         }
@@ -356,8 +356,8 @@ mod tests {
         let old: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(text, old.to_string());
         assert_eq!(
-            async_graphql::to_value(&params).unwrap(),
-            async_graphql::Value::from_json(old).unwrap()
+            graphql_turbo::to_value(&params).unwrap(),
+            serde_json::from_value::<graphql_turbo::Value>(old).unwrap()
         );
     }
 

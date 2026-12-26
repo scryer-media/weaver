@@ -3,8 +3,8 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use async_graphql::{Context, Object, Result};
 use base64::Engine;
+use graphql_turbo::{Context, Object, Result};
 use weaver_server_core::ingest::Kind;
 use weaver_server_core::jobs::class::AddRefusal;
 use weaver_server_core::jobs::ids::JobId;
@@ -36,7 +36,7 @@ crate::selected_field::selected_fields! {
     }
 }
 
-pub(super) fn action_error(error: ActionError) -> async_graphql::Error {
+pub(super) fn action_error(error: ActionError) -> graphql_turbo::Error {
     let (code, message) = action_refusal(&error);
     graphql_error(code, message)
 }
@@ -737,7 +737,7 @@ async fn same_request(
 }
 
 // A refused add's GraphQL error, under the one mapping of refusals to codes.
-pub(super) fn add_error(error: AddError) -> async_graphql::Error {
+pub(super) fn add_error(error: AddError) -> graphql_turbo::Error {
     crate::jobs::mutation::add_refusal_error(
         weaver_server_core::jobs::Protocol::Torrent,
         AddRefusal::from(error),
@@ -850,9 +850,8 @@ mod tests {
             .map(|error| {
                 let error = action_error(error);
                 let code = error
-                    .extensions
-                    .as_ref()
-                    .and_then(|ext| ext.get("code"))
+                    .extensions()
+                    .get("code")
                     .map(|code| code.to_string().trim_matches('"').to_owned())
                     .unwrap();
                 (code, error.message)

@@ -9,7 +9,7 @@ use std::sync::{
 };
 use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 
-use async_graphql::{Request, Response, Variables};
+use graphql_turbo::{Request, Response, Variables};
 use serde_json::Value;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -539,7 +539,7 @@ impl TestHarness {
             rules: rules.as_ref().map(|rules| Arc::clone(rules.rules())),
             oidc_sign_in: Some(oidc_sign_in),
             webhooks: Some(webhooks),
-        });
+        }).unwrap();
 
         Self {
             schema,
@@ -639,7 +639,7 @@ impl TestHarness {
 
         let resp = self.execute(&query).await;
         assert_no_errors(&resp);
-        let data = resp.data.into_json().unwrap();
+        let data = serde_json::to_value(&resp.data).unwrap();
         assert!(data["submitNzb"]["accepted"].as_bool().unwrap_or(false));
         data["submitNzb"]["item"]["id"]
             .as_u64()
@@ -666,7 +666,7 @@ pub fn assert_has_errors(response: &Response) {
 
 // Extract the `data` field from a response as JSON.
 pub fn response_data(response: &Response) -> Value {
-    response.data.clone().into_json().unwrap()
+    serde_json::to_value(&response.data).unwrap()
 }
 
 pub fn local_request(query: impl Into<String>) -> Request {
