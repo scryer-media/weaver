@@ -6,7 +6,7 @@
 use super::unavailable;
 use crate::auth::{graphql_error, invalid_input};
 use crate::refusal_code::RefusalCode;
-use async_graphql::SimpleObject;
+use graphql_turbo::SimpleObject;
 use weaver_server_core::i2p_starter::{Failure, Verified};
 
 /// A signed starter list whose signature holds. Nothing in it is trusted yet.
@@ -28,7 +28,7 @@ impl From<&Verified> for I2pFetchedList {
     }
 }
 
-pub(super) fn refused(failure: Failure) -> async_graphql::Error {
+pub(super) fn refused(failure: Failure) -> graphql_turbo::Error {
     match failure {
         Failure::Unreachable => graphql_error(
             RefusalCode::I2pListFetch,
@@ -58,7 +58,7 @@ pub(super) fn refused(failure: Failure) -> async_graphql::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_graphql::Value;
+    use graphql_turbo::Value;
 
     #[test]
     fn every_failure_has_its_code() {
@@ -73,7 +73,7 @@ mod tests {
         ] {
             let error = refused(failure);
             assert_eq!(
-                error.extensions.as_ref().and_then(|e| e.get("code")),
+                error.extensions().get("code"),
                 Some(&Value::from(code)),
                 "{failure:?}"
             );

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{ComplexObject, Enum, SimpleObject};
+use graphql_turbo::{ComplexObject, Enum, SimpleObject};
 use weaver_i2p_router::{
     budget::Class,
     driver::{Diagnostics, IssueReason, Reason, State},
@@ -342,7 +342,7 @@ impl I2pRouterCounters {
 #[cfg(test)]
 mod tests {
     use super::I2pRouterStatus;
-    use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+    use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
     use weaver_i2p_router::driver::{Error, State};
 
     struct Failed;
@@ -357,10 +357,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_random_source_is_served_as_blocked_with_its_own_reason() {
-        let schema = Schema::new(Failed, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Failed, EmptyMutation, EmptySubscription).unwrap();
         let result = schema.execute("{i2pRouterStatus {state reason}}").await;
         assert!(result.errors.is_empty(), "{:?}", result.errors);
-        let status = &result.data.into_json().unwrap()["i2pRouterStatus"];
+        let status = &serde_json::to_value(&result.data).unwrap()["i2pRouterStatus"];
         assert_eq!(status["state"], "BLOCKED");
         assert_eq!(status["reason"], "RANDOM_UNAVAILABLE");
     }

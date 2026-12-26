@@ -46,7 +46,7 @@ fn bind_env_pinned() -> RuntimeSecurityConfig {
     security
 }
 
-fn error_messages(response: &async_graphql::Response) -> String {
+fn error_messages(response: &graphql_turbo::Response) -> String {
     response
         .errors
         .iter()

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use async_graphql::{Context, Result};
+use graphql_turbo::{Context, Result};
 use weaver_server_core::Database;
 use weaver_server_core::bandwidth::ScheduleEntry;
 use weaver_server_core::post_processing::instances::{

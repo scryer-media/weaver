@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use chrono::{DateTime, TimeZone, Utc};
+use graphql_turbo::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use weaver_server_core::post_processing::confinement::{Confinement, UnconfinedCause};
 use weaver_server_core::post_processing::instances::{
     InstanceInputDraft, InstanceTrigger, ScriptInstance, ScriptInstanceDraft,

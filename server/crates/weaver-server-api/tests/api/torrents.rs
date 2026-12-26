@@ -18,8 +18,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::common::TestHarness;
-use async_graphql::{Request, Response};
 use base64::Engine;
+use graphql_turbo::{Request, Response};
 use serde_json::Value;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_api::networking::ResolvedBy as ResolvedByGql;
@@ -255,7 +255,7 @@ fn submit(metainfo: &str, extra: &str) -> String {
 
 fn code(response: &Response) -> Option<String> {
     let error = response.errors.first()?;
-    let extensions = serde_json::to_value(&error.extensions).ok()?;
+    let extensions = serde_json::to_value(error.extensions()).ok()?;
     extensions
         .get("code")
         .and_then(Value::as_str)
@@ -279,7 +279,7 @@ async fn a_torrents_attributes_past_a_bound_refuse_it() {
         ))
         .await;
     let error = response.errors.first().expect("an error");
-    let extensions = serde_json::to_value(&error.extensions).unwrap();
+    let extensions = serde_json::to_value(error.extensions()).unwrap();
     assert_eq!(
         (extensions.get("code"), extensions.get("reason")),
         (
@@ -289,7 +289,7 @@ async fn a_torrents_attributes_past_a_bound_refuse_it() {
     );
     let listed = rig.execute("{ torrents { items { id } } }").await;
     assert_eq!(
-        listed.data.into_json().unwrap()["torrents"]["items"],
+        serde_json::to_value(&listed.data).unwrap()["torrents"]["items"],
         serde_json::json!([])
     );
 }
@@ -301,7 +301,7 @@ async fn a_metainfo_is_added_and_read_back() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     let torrent = &data["submitTorrent"]["torrent"];
     assert_eq!(torrent["name"], "one.mkv");
     assert_eq!(torrent["totalBytes"], 3000);
@@ -315,7 +315,7 @@ async fn a_metainfo_is_added_and_read_back() {
         ))
         .await;
     assert!(listed.errors.is_empty(), "{:?}", listed.errors);
-    let listed = listed.data.into_json().unwrap();
+    let listed = serde_json::to_value(&listed.data).unwrap();
     assert_eq!(listed["torrents"]["items"][0]["id"], id);
     assert_eq!(listed["torrent"]["infohashV1"].as_str().unwrap().len(), 40);
 }
@@ -324,7 +324,7 @@ async fn a_metainfo_is_added_and_read_back() {
 // arm, never two or none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_torrent_is_submitted_from_one_source_arm() {
-    use async_graphql::{UploadValue, Variables};
+    use graphql_turbo::{UploadValue, Variables};
 
     let rig = rig().await;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -336,20 +336,20 @@ async fn a_torrent_is_submitted_from_one_source_arm() {
     .data(CallerScope::Local)
     .data(CallerIdentity::Local([7; 32]))
     .data(rig.torrents.clone())
-    .variables(Variables::from_json(
+    .variables(serde_json::from_value::<Variables>(
         serde_json::json!({ "input": { "source": { "metainfoUpload": null } } }),
-    ));
-    request.set_upload(
+    ).unwrap());
+    assert!(request.set_upload(
         "variables.input.source.metainfoUpload",
         UploadValue {
             filename: "uploaded.torrent".to_owned(),
             content_type: Some("application/x-bittorrent".to_owned()),
             content: bytes.into(),
         },
-    );
+    ));
     let response = rig.harness.schema.execute(request).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let added = response.data.into_json().unwrap()["submitTorrent"]["torrent"].clone();
+    let added = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"].clone();
     assert_eq!(added["name"], "uploaded.mkv");
     assert_eq!(added["totalBytes"], 3000);
 
@@ -360,17 +360,17 @@ async fn a_torrent_is_submitted_from_one_source_arm() {
     .data(CallerScope::Local)
     .data(CallerIdentity::Local([7; 32]))
     .data(rig.torrents.clone())
-    .variables(Variables::from_json(
+    .variables(serde_json::from_value::<Variables>(
         serde_json::json!({ "input": { "source": { "metainfoUpload": null } } }),
-    ));
-    request.set_upload(
+    ).unwrap());
+    assert!(request.set_upload(
         "variables.input.source.metainfoUpload",
         UploadValue {
             filename: "notes.nzb".to_owned(),
             content_type: None,
             content: b"<?xml version=\"1.0\"?><nzb></nzb>".to_vec().into(),
         },
-    );
+    ));
     let refused = rig.harness.schema.execute(request).await;
     assert!(!refused.errors.is_empty());
 
@@ -388,7 +388,7 @@ async fn a_torrent_is_submitted_from_one_source_arm() {
     // Neither refused source added a torrent.
     let listed = rig.execute("{ torrents { items { name } } }").await;
     assert_eq!(
-        listed.data.into_json().unwrap()["torrents"]["items"],
+        serde_json::to_value(&listed.data).unwrap()["torrents"]["items"],
         serde_json::json!([{ "name": "uploaded.mkv" }])
     );
 }
@@ -403,7 +403,7 @@ async fn a_torrents_files_page_by_first_and_an_offset_cursor() {
         .execute(&submit(&metainfo_of_files("folder", 5), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let files = |arguments: String| {
@@ -415,7 +415,7 @@ async fn a_torrents_files_page_by_first_and_an_offset_cursor() {
                 ))
                 .await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            response.data.into_json().unwrap()["torrent"]["files"].clone()
+            serde_json::to_value(&response.data).unwrap()["torrent"]["files"].clone()
         }
     };
     let every = files(String::new()).await;
@@ -479,7 +479,7 @@ async fn torrent_updates_read_only_what_the_subscription_selects() {
         .execute(&submit(&metainfo_of_files("folder", 3), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let replaced = rig
@@ -531,7 +531,7 @@ async fn torrent_updates_read_only_what_the_subscription_selects() {
                 .await
                 .expect("a push");
             assert!(next.errors.is_empty(), "{:?}", next.errors);
-            next.data.into_json().unwrap()["torrentUpdates"].clone()
+            serde_json::to_value(&next.data).unwrap()["torrentUpdates"].clone()
         }
     };
     let own = push("id name state").await;
@@ -542,7 +542,7 @@ async fn torrent_updates_read_only_what_the_subscription_selects() {
         .execute(&format!("{{ torrent(id: {id}) {{ {whole} }} }}"))
         .await;
     assert!(read.errors.is_empty(), "{:?}", read.errors);
-    assert_eq!(pushed, read.data.into_json().unwrap()["torrent"]);
+    assert_eq!(pushed, serde_json::to_value(&read.data).unwrap()["torrent"]);
     assert_eq!(pushed["files"]["totalCount"], 3);
     assert_eq!(pushed["trackers"][0]["url"], "udp://b.invalid:80");
     let paged = push("files(first: 2) { items { index } totalCount }").await;
@@ -563,7 +563,7 @@ async fn torrent_file_updates_give_a_page_of_the_files() {
         .execute(&submit(&metainfo_of_files("folder", 4), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let follow = |arguments: String| {
@@ -580,13 +580,16 @@ async fn torrent_file_updates_give_a_page_of_the_files() {
         .await
         .expect("a page");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let page = first.data.into_json().unwrap()["torrentFileUpdates"].clone();
+    let page = serde_json::to_value(&first.data).unwrap()["torrentFileUpdates"].clone();
     let read = rig
         .execute(&format!(
             "{{ torrent(id: {id}) {{ files(first: 2) {{ items {{ path }} totalCount nextCursor }} }} }}"
         ))
         .await;
-    assert_eq!(page, read.data.into_json().unwrap()["torrent"]["files"]);
+    assert_eq!(
+        page,
+        serde_json::to_value(&read.data).unwrap()["torrent"]["files"]
+    );
     assert_eq!(page["totalCount"], 4);
     assert!(page["nextCursor"].is_string());
 
@@ -610,7 +613,7 @@ async fn a_list_refuses_the_fields_read_on_one_torrent() {
         .execute(&submit(&metainfo("listed.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     for (field, selection) in [
@@ -668,7 +671,7 @@ async fn one_torrent_reads_only_what_the_query_selects() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let replaced = rig
@@ -717,7 +720,7 @@ async fn one_torrent_reads_only_what_the_query_selects() {
         async move {
             let response = rig.execute(&query).await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            response.data.into_json().unwrap()["torrent"].clone()
+            serde_json::to_value(&response.data).unwrap()["torrent"].clone()
         }
     };
     let own = read(format!("{{ torrent(id: {id}) {{ id state name }} }}")).await;
@@ -757,7 +760,7 @@ async fn one_torrent_reads_only_what_the_query_selects() {
     // saves in its folder.
     let response = rig.execute("{ torrents { items { savePath } } }").await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let listed = response.data.into_json().unwrap();
+    let listed = serde_json::to_value(&response.data).unwrap();
     assert_eq!(listed["torrents"]["items"][0]["savePath"], full["savePath"]);
 }
 
@@ -771,7 +774,7 @@ async fn a_new_torrent_is_accepted() {
         .execute(&submit(&bytes, r#"clientRequestId: "req-1""#))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let result = response.data.into_json().unwrap()["submitTorrent"].clone();
+    let result = serde_json::to_value(&response.data).unwrap()["submitTorrent"].clone();
     assert_eq!(result["status"], "ACCEPTED");
     assert_eq!(result["accepted"], true);
     assert_eq!(result["clientRequestId"], "req-1");
@@ -789,7 +792,7 @@ async fn a_replay_of_the_same_request_answers_the_torrent_unchanged() {
         .execute(&submit(&bytes, r#"clientRequestId: "req-1" forced: false"#))
         .await;
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let id = first.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&first.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let settings = |id: u64| {
@@ -797,7 +800,7 @@ async fn a_replay_of_the_same_request_answers_the_torrent_unchanged() {
             "{{ torrent(id: {id}) {{ forced paused: state uploadLimitBps seedingPolicy {{ ratioGoal }} }} }}"
         )
     };
-    let before = rig.execute(&settings(id)).await.data.into_json().unwrap();
+    let before = serde_json::to_value(&rig.execute(&settings(id)).await.data).unwrap();
 
     let again = rig
         .execute(&submit(
@@ -807,13 +810,13 @@ async fn a_replay_of_the_same_request_answers_the_torrent_unchanged() {
         ))
         .await;
     assert!(again.errors.is_empty(), "{:?}", again.errors);
-    let result = again.data.into_json().unwrap()["submitTorrent"].clone();
+    let result = serde_json::to_value(&again.data).unwrap()["submitTorrent"].clone();
     assert_eq!(result["status"], "IDEMPOTENT_REPLAY");
     assert_eq!(result["accepted"], true);
     assert_eq!(result["clientRequestId"], " req-1 ");
     assert_eq!(result["torrent"]["id"], id);
     assert_eq!(
-        rig.execute(&settings(id)).await.data.into_json().unwrap(),
+        serde_json::to_value(&rig.execute(&settings(id)).await.data).unwrap(),
         before
     );
 }
@@ -829,7 +832,7 @@ async fn a_duplicate_is_answered_and_not_accepted() {
         .execute(&submit(&bytes, r#"clientRequestId: "req-1""#))
         .await;
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let id = first.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"].clone();
+    let id = serde_json::to_value(&first.data).unwrap()["submitTorrent"]["torrent"]["id"].clone();
     for extra in [
         r#"clientRequestId: "req-2""#,
         "",
@@ -837,7 +840,7 @@ async fn a_duplicate_is_answered_and_not_accepted() {
     ] {
         let again = rig.execute(&submit(&bytes, extra)).await;
         assert!(again.errors.is_empty(), "{extra}: {:?}", again.errors);
-        let result = again.data.into_json().unwrap()["submitTorrent"].clone();
+        let result = serde_json::to_value(&again.data).unwrap()["submitTorrent"].clone();
         assert_eq!(result["status"], "DUPLICATE", "{extra}");
         assert_eq!(result["accepted"], false, "{extra}");
         assert_eq!(result["torrent"]["id"], id, "{extra}");
@@ -848,7 +851,7 @@ async fn a_duplicate_is_answered_and_not_accepted() {
     let again = rig
         .execute(&submit(&other, r#"clientRequestId: "req-3""#))
         .await;
-    let result = again.data.into_json().unwrap()["submitTorrent"].clone();
+    let result = serde_json::to_value(&again.data).unwrap()["submitTorrent"].clone();
     assert_eq!(result["status"], "DUPLICATE");
     assert_eq!(result["clientRequestId"], "req-3");
 }
@@ -867,7 +870,7 @@ async fn a_magnet_is_added_without_a_network() {
     // route opens.
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert!(
-        response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
             .as_u64()
             .is_some()
     );
@@ -878,7 +881,7 @@ async fn a_magnet_is_added_without_a_network() {
 // bound is added.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_magnet_past_the_text_bound_is_refused() {
-    use async_graphql::{UploadValue, Variables};
+    use graphql_turbo::{UploadValue, Variables};
     use weaver_server_core::ingest::classify::SUBMISSION_TEXT_LIMIT_BYTES;
 
     let link = |hash: &str, bytes: usize| {
@@ -894,18 +897,18 @@ async fn a_magnet_past_the_text_bound_is_refused() {
         .data(CallerScope::Local)
         .data(CallerIdentity::Local([7; 32]))
         .data(rig.torrents.clone())
-        .variables(Variables::from_json(
+        .variables(serde_json::from_value::<Variables>(
             serde_json::json!({ "input": { "source": source } }),
-        ));
+        ).unwrap());
         if let Some(content) = upload {
-            request.set_upload(
+            assert!(request.set_upload(
                 "variables.input.source.metainfoUpload",
                 UploadValue {
                     filename: "link.magnet".to_owned(),
                     content_type: None,
                     content: content.into(),
                 },
-            );
+            ));
         }
         rig.harness.schema.execute(request)
     };
@@ -935,7 +938,7 @@ async fn a_magnet_past_the_text_bound_is_refused() {
     assert!(taken.errors.is_empty(), "{:?}", taken.errors);
     let listed = rig.execute("{ torrents { items { id } } }").await;
     assert_eq!(
-        listed.data.into_json().unwrap()["torrents"]["items"]
+        serde_json::to_value(&listed.data).unwrap()["torrents"]["items"]
             .as_array()
             .map(Vec::len),
         Some(1)
@@ -958,12 +961,12 @@ async fn an_unwanted_extension_is_left_out_not_refused() {
         .execute(&submit(&metainfo("disc.iso", 2000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let listed = rig.execute("{ torrents { items { id } } }").await;
     assert_eq!(
-        listed.data.into_json().unwrap()["torrents"]["items"],
+        serde_json::to_value(&listed.data).unwrap()["torrents"]["items"],
         serde_json::json!([{ "id": id }])
     );
 }
@@ -978,7 +981,7 @@ async fn removing_a_private_torrent_short_of_its_goal_is_never_refused() {
         ))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     // The page names what is left before it asks; the server takes the
@@ -988,14 +991,17 @@ async fn removing_a_private_torrent_short_of_its_goal_is_never_refused() {
         .await;
     assert!(left.errors.is_empty(), "{:?}", left.errors);
     assert_eq!(
-        left.data.into_json().unwrap()["torrent"]["seedingGoalLeft"],
+        serde_json::to_value(&left.data).unwrap()["torrent"]["seedingGoalLeft"],
         "ratio 0.00 of 1.00"
     );
     let removed = rig
         .execute(&format!("mutation {{ removeTorrent(id: {id}) }}"))
         .await;
     assert!(removed.errors.is_empty(), "{:?}", removed.errors);
-    assert_eq!(removed.data.into_json().unwrap()["removeTorrent"], id);
+    assert_eq!(
+        serde_json::to_value(&removed.data).unwrap()["removeTorrent"],
+        id
+    );
     let history = rig.harness.db.get_job_history(id).unwrap().unwrap();
     assert_eq!(
         history.status,
@@ -1004,7 +1010,10 @@ async fn removing_a_private_torrent_short_of_its_goal_is_never_refused() {
     let gone = rig
         .execute(&format!("{{ torrent(id: {id}) {{ id }} }}"))
         .await;
-    assert_eq!(gone.data.into_json().unwrap()["torrent"], Value::Null);
+    assert_eq!(
+        serde_json::to_value(&gone.data).unwrap()["torrent"],
+        Value::Null
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1038,7 +1047,7 @@ async fn the_torrent_surface_says_when_torrents_are_off() {
     let response = rig.execute("{ torrentRoutes { reason } }").await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap()["torrentRoutes"],
+        serde_json::to_value(&response.data).unwrap()["torrentRoutes"],
         serde_json::json!([
             { "reason": "TORRENTS_DISABLED" }
         ])
@@ -1054,12 +1063,12 @@ async fn the_queue_names_a_torrents_phase() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let queue = rig.execute("{ queueItems { id state } }").await;
     assert!(queue.errors.is_empty(), "{:?}", queue.errors);
-    let queue = queue.data.into_json().unwrap();
+    let queue = serde_json::to_value(&queue.data).unwrap();
     let item = queue["queueItems"]
         .as_array()
         .unwrap()
@@ -1112,7 +1121,7 @@ async fn a_torrent_reads_its_leechers_file_progress_and_seeding_policy() {
     let read = |query: String| async move {
         let response = rig.execute(&query).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()
+        serde_json::to_value(&response.data).unwrap()
     };
     let id = |data: &Value| data["submitTorrent"]["torrent"]["id"].as_u64().unwrap();
     let detail = |id: u64| format!("{{ torrent(id: {id}) {{ {DETAIL} }} }}");
@@ -1176,13 +1185,13 @@ async fn the_queue_events_carry_a_torrent() {
 
     let rig = rig().await;
     rig.torrents.publish_to(rig.harness.handle.clone());
-    let cursor = rig
-        .harness
-        .execute_as("query { latestQueueCursor }", CallerScope::Read)
-        .await
-        .data
-        .into_json()
-        .unwrap()["latestQueueCursor"]
+    let cursor = serde_json::to_value(
+        &rig.harness
+            .execute_as("query { latestQueueCursor }", CallerScope::Read)
+            .await
+            .data,
+    )
+    .unwrap()["latestQueueCursor"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1196,7 +1205,7 @@ async fn the_queue_events_carry_a_torrent() {
     let mut next = async |id: u64| loop {
         let response = events.next().await.expect("the queue's events stay open");
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let event = response.data.into_json().unwrap()["queueEvents"].clone();
+        let event = serde_json::to_value(&response.data).unwrap()["queueEvents"].clone();
         if event["itemId"].as_u64() == Some(id) && event["kind"] != "ITEM_PROGRESS" {
             return (
                 event["kind"].as_str().unwrap().to_owned(),
@@ -1209,7 +1218,7 @@ async fn the_queue_events_carry_a_torrent() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     assert_eq!(next(id).await, ("ITEM_CREATED".into(), "STALLED".into()));
@@ -1244,7 +1253,7 @@ async fn pausing_every_torrent_is_one_hold_apart_from_the_queues() {
     let state = "{ globalQueueState { isPaused pausedClasses } }";
     let read = |response: Response| {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let data = response.data.into_json().unwrap();
+        let data = serde_json::to_value(&response.data).unwrap();
         (
             data["globalQueueState"]["isPaused"].as_bool().unwrap(),
             data["globalQueueState"]["pausedClasses"] == serde_json::json!(["TORRENT"]),
@@ -1318,7 +1327,7 @@ async fn a_timed_pause_of_every_torrent_lifts_by_itself() {
     let state = "{ globalQueueState { resumeAtEpochMs classResumes { class resumeAtEpochMs } } }";
     let response = harness.execute(state).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     assert!(data["globalQueueState"]["resumeAtEpochMs"].is_null());
     assert_eq!(
         data["globalQueueState"]["classResumes"],
@@ -1333,7 +1342,7 @@ async fn a_timed_pause_of_every_torrent_lifts_by_itself() {
     let response = harness.execute(state).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap()["globalQueueState"]["classResumes"],
+        serde_json::to_value(&response.data).unwrap()["globalQueueState"]["classResumes"],
         serde_json::json!([])
     );
     assert_eq!(
@@ -1459,7 +1468,7 @@ async fn live_metrics_carry_what_every_torrent_downloads_and_uploads() {
     let none = rig.execute(RATES).await;
     assert!(none.errors.is_empty(), "{:?}", none.errors);
     assert_eq!(
-        none.data.into_json().unwrap()["torrentRates"],
+        serde_json::to_value(&none.data).unwrap()["torrentRates"],
         serde_json::json!({ "downloadBps": 0, "uploadBps": 0 })
     );
 
@@ -1467,7 +1476,7 @@ async fn live_metrics_carry_what_every_torrent_downloads_and_uploads() {
         .execute(&submit(&metainfo("rates.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
 
@@ -1495,7 +1504,10 @@ async fn live_metrics_carry_what_every_torrent_downloads_and_uploads() {
 
     let read = rig.execute(RATES).await;
     assert!(read.errors.is_empty(), "{:?}", read.errors);
-    assert_eq!(read.data.into_json().unwrap()["torrentRates"], sums);
+    assert_eq!(
+        serde_json::to_value(&read.data).unwrap()["torrentRates"],
+        sums
+    );
 
     let request = Request::new(
         "subscription { systemMetricsUpdates { metrics { currentDownloadSpeed } torrentRates { downloadBps uploadBps } } }",
@@ -1506,7 +1518,7 @@ async fn live_metrics_carry_what_every_torrent_downloads_and_uploads() {
     let mut updates = rig.harness.schema.execute_stream(request);
     let first = updates.next().await.expect("the updates stay open");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let pushed = first.data.into_json().unwrap()["systemMetricsUpdates"].clone();
+    let pushed = serde_json::to_value(&first.data).unwrap()["systemMetricsUpdates"].clone();
     assert_eq!(pushed["torrentRates"], sums);
     assert_eq!(pushed["metrics"]["currentDownloadSpeed"], 0);
 }
@@ -1524,7 +1536,7 @@ async fn torrent_updates_push_one_torrent_until_it_is_gone() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
 
@@ -1538,7 +1550,7 @@ async fn torrent_updates_push_one_torrent_until_it_is_gone() {
     let mut push = async || {
         let next = updates.next().await?;
         assert!(next.errors.is_empty(), "{:?}", next.errors);
-        Some(next.data.into_json().unwrap()["torrentUpdates"].clone())
+        Some(serde_json::to_value(&next.data).unwrap()["torrentUpdates"].clone())
     };
     let first = push().await.expect("the updates stay open");
     assert_eq!(first["id"], id);
@@ -1572,7 +1584,7 @@ async fn torrent_updates_push_one_torrent_until_it_is_gone() {
     let applied = rig.execute(&category("tv")).await;
     assert!(applied.errors.is_empty(), "{:?}", applied.errors);
     assert_eq!(
-        applied.data.into_json().unwrap()["setQueueItemsCategory"]["applied"],
+        serde_json::to_value(&applied.data).unwrap()["setQueueItemsCategory"]["applied"],
         1
     );
     while push().await.expect("the updates stay open")["category"] != "tv" {}
@@ -1580,7 +1592,7 @@ async fn torrent_updates_push_one_torrent_until_it_is_gone() {
     let cleared = rig.execute(&category("")).await;
     assert!(cleared.errors.is_empty(), "{:?}", cleared.errors);
     assert_eq!(
-        cleared.data.into_json().unwrap()["setQueueItemsCategory"]["applied"],
+        serde_json::to_value(&cleared.data).unwrap()["setQueueItemsCategory"]["applied"],
         1
     );
     while !push().await.expect("the updates stay open")["category"].is_null() {}
@@ -1608,7 +1620,7 @@ async fn torrents_page_by_first_and_an_offset_cursor() {
         async move {
             let response = rig.execute(&query).await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            response.data.into_json().unwrap()["torrents"]["items"]
+            serde_json::to_value(&response.data).unwrap()["torrents"]["items"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -1639,11 +1651,8 @@ async fn torrents_page_by_first_and_an_offset_cursor() {
         .execute("{ torrents(after: \"not-a-cursor\") { nextCursor } }")
         .await;
     assert_eq!(
-        invalid.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|ext| ext.get("code")),
-        Some(&async_graphql::Value::String("CURSOR_INVALID".to_owned()))
+        invalid.errors[0].extensions().get("code"),
+        Some(&graphql_turbo::Value::String("CURSOR_INVALID".to_owned()))
     );
 }
 
@@ -1662,7 +1671,7 @@ async fn a_tracker_rule_keeps_the_client_its_torrents_name_themselves_as() {
 
     let response = rig.execute(&save("", "QBITTORRENT")).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let saved = response.data.into_json().unwrap();
+    let saved = serde_json::to_value(&response.data).unwrap();
     assert_eq!(saved["saveTrackerRule"][0]["client"], "QBITTORRENT");
     let id = saved["saveTrackerRule"][0]["id"].as_u64().unwrap();
 
@@ -1674,7 +1683,7 @@ async fn a_tracker_rule_keeps_the_client_its_torrents_name_themselves_as() {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let response = rig.execute("{ trackerRules { id client } }").await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let rules = response.data.into_json().unwrap();
+        let rules = serde_json::to_value(&response.data).unwrap();
         assert_eq!(
             rules["trackerRules"],
             serde_json::json!([{ "id": id, "client": read }])
@@ -1714,7 +1723,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
         ))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let saved = response.data.into_json().unwrap();
+    let saved = serde_json::to_value(&response.data).unwrap();
     let id = saved["saveTrackerRule"][0]["id"].as_u64().unwrap();
     assert_eq!(
         saved["saveTrackerRule"][0],
@@ -1757,7 +1766,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
             .execute(&format!("{{ trackerRules {{ {fields} }} }}"))
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let rules = response.data.into_json().unwrap();
+        let rules = serde_json::to_value(&response.data).unwrap();
         assert_eq!(rules["trackerRules"], serde_json::json!([read]));
     }
 
@@ -1795,7 +1804,7 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
         ))
         .await;
     assert!(broadened.errors.is_empty(), "{:?}", broadened.errors);
-    let saved = broadened.data.into_json().unwrap();
+    let saved = serde_json::to_value(&broadened.data).unwrap();
     assert_eq!(saved["saveTrackerRule"][0]["peerTcp"], false);
     assert_eq!(saved["saveTrackerRule"][0]["peerUtp"], true);
     let response = rig.execute(&save(&format!("id: {id},"), "")).await;
@@ -1803,7 +1812,10 @@ async fn a_tracker_rule_keeps_its_torrents_peer_terms() {
     let response = rig
         .execute(&format!("{{ trackerRules {{ {fields} }} }}"))
         .await;
-    assert_eq!(response.data.into_json().unwrap()["trackerRules"], kept);
+    assert_eq!(
+        serde_json::to_value(&response.data).unwrap()["trackerRules"],
+        kept
+    );
 }
 
 // A tracker rule keeps the certificate its SSL torrents present: read back
@@ -1840,7 +1852,7 @@ async fn a_tracker_rule_keeps_its_ssl_certificate() {
     let issued = issue("user-1");
     let response = rig.execute(&save("", &ssl(&issued))).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let saved = response.data.into_json().unwrap();
+    let saved = serde_json::to_value(&response.data).unwrap();
     let id = saved["saveTrackerRule"][0]["id"].as_u64().unwrap();
     let held = serde_json::json!({
         "id": id, "hasSsl": true, "sslSubject": "CN=user-1",
@@ -1871,7 +1883,7 @@ async fn a_tracker_rule_keeps_its_ssl_certificate() {
             .execute(&format!("{{ trackerRules {{ {fields} }} }}"))
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let rules = response.data.into_json().unwrap();
+        let rules = serde_json::to_value(&response.data).unwrap();
         assert_eq!(rules["trackerRules"], serde_json::json!([read]));
     }
 }
@@ -1891,7 +1903,7 @@ async fn a_tracker_rule_keeps_whether_its_torrents_route_themselves() {
 
     let response = rig.execute(&save("", ", torrentRoute: true")).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let saved = response.data.into_json().unwrap();
+    let saved = serde_json::to_value(&response.data).unwrap();
     assert_eq!(saved["saveTrackerRule"][0]["torrentRoute"], true);
     let id = saved["saveTrackerRule"][0]["id"].as_u64().unwrap();
 
@@ -1904,7 +1916,7 @@ async fn a_tracker_rule_keeps_whether_its_torrents_route_themselves() {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let response = rig.execute("{ trackerRules { id torrentRoute } }").await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let rules = response.data.into_json().unwrap();
+        let rules = serde_json::to_value(&response.data).unwrap();
         assert_eq!(
             rules["trackerRules"],
             serde_json::json!([{ "id": id, "torrentRoute": read }])
@@ -1922,7 +1934,7 @@ async fn a_tracker_rule_sets_the_goals_of_the_torrents_announcing_to_its_hosts()
     let read = |query: String| async move {
         let response = rig.execute(&query).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()
+        serde_json::to_value(&response.data).unwrap()
     };
     let rule = |id: &str, name: &str, pattern: &str| {
         format!(
@@ -2002,7 +2014,7 @@ async fn a_tracker_rule_sets_the_goals_of_the_torrents_announcing_to_its_hosts()
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap()["torrent"]["trackerRuleName"],
+        serde_json::to_value(&response.data).unwrap()["torrent"]["trackerRuleName"],
         "Example"
     );
     // No schedule pause is in force, so none is left seeding through one.
@@ -2036,7 +2048,7 @@ async fn the_rules_in_force_are_the_ones_each_save_leaves() {
     let read = |query: String| async move {
         let response = rig.execute(&query).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()
+        serde_json::to_value(&response.data).unwrap()
     };
     let rule = |id: &str, ratio: u32, route: bool| {
         format!(
@@ -2082,7 +2094,7 @@ async fn a_torrents_peers_are_listed_and_a_ban_is_kept() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
 
@@ -2094,7 +2106,7 @@ async fn a_torrents_peers_are_listed_and_a_ban_is_kept() {
         .await;
     assert!(listed.errors.is_empty(), "{:?}", listed.errors);
     assert_eq!(
-        listed.data.into_json().unwrap()["torrent"]["peerConnections"],
+        serde_json::to_value(&listed.data).unwrap()["torrent"]["peerConnections"],
         Value::Array(Vec::new())
     );
 
@@ -2129,7 +2141,10 @@ async fn a_torrents_peers_are_listed_and_a_ban_is_kept() {
         .execute("{ torrent(id: 999999) { peerConnections { address } } }")
         .await;
     assert!(unknown.errors.is_empty(), "{:?}", unknown.errors);
-    assert_eq!(unknown.data.into_json().unwrap()["torrent"], Value::Null);
+    assert_eq!(
+        serde_json::to_value(&unknown.data).unwrap()["torrent"],
+        Value::Null
+    );
 }
 
 // A ban that would hold more than MAX_OPERATOR_BANS addresses the operator
@@ -2144,7 +2159,7 @@ async fn a_ban_past_the_operators_bound_is_invalid_input() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let job_id = weaver_server_core::jobs::ids::JobId(id);
@@ -2186,7 +2201,7 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let limits = |torrent: &Value| {
@@ -2202,7 +2217,7 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
             ))
             .await;
         assert!(read.errors.is_empty(), "{:?}", read.errors);
-        limits(&read.data.into_json().unwrap()["torrent"])
+        limits(&serde_json::to_value(&read.data).unwrap()["torrent"])
     };
     assert_eq!(read().await, (Value::Null, Value::Null));
 
@@ -2227,7 +2242,7 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
             .await;
         assert!(set.errors.is_empty(), "{:?}", set.errors);
         assert_eq!(
-            limits(&set.data.into_json().unwrap()["setTorrentRateLimits"]),
+            limits(&serde_json::to_value(&set.data).unwrap()["setTorrentRateLimits"]),
             want,
             "{limits_set}"
         );
@@ -2244,7 +2259,7 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
         (Some(4096), None)
     );
 
-    // Past the largest stored value, as `setBandwidth` refuses it.
+    // Past the largest stored value, each mutation refuses it by its own code.
     let bandwidth = rig
         .execute("mutation { setBandwidth(input: { downloadBps: 9223372036854775808 }) { downloadBps } }")
         .await;
@@ -2253,9 +2268,11 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
             "mutation {{ setTorrentRateLimits(id: {id}, downloadBps: 9223372036854775808) {{ id }} }}"
         ))
         .await;
-    assert!(!bandwidth.errors.is_empty());
-    assert!(!oversize.errors.is_empty());
-    assert_eq!(code(&oversize), code(&bandwidth));
+    assert_eq!(
+        code(&bandwidth).as_deref(),
+        Some("BANDWIDTH_LIMIT_TOO_LARGE")
+    );
+    assert_eq!(code(&oversize).as_deref(), Some("INVALID_INPUT"));
     assert_eq!(read().await, (Value::from(4096), Value::Null));
 
     let unknown = rig
@@ -2273,7 +2290,7 @@ async fn file_levels_and_picking_toggles_round_trip() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let read = |id: u64| {
@@ -2281,7 +2298,7 @@ async fn file_levels_and_picking_toggles_round_trip() {
             "{{ torrent(id: {id}) {{ sequential firstLastPieceFirst superSeeding files {{ items {{ selected priority }} }} }} }}"
         )
     };
-    let before = rig.execute(&read(id)).await.data.into_json().unwrap();
+    let before = serde_json::to_value(&rig.execute(&read(id)).await.data).unwrap();
     assert_eq!(before["torrent"]["files"]["items"][0]["priority"], "NORMAL");
     assert_eq!(before["torrent"]["sequential"], false);
     assert_eq!(before["torrent"]["firstLastPieceFirst"], false);
@@ -2332,9 +2349,13 @@ async fn file_levels_and_picking_toggles_round_trip() {
     ] {
         let response = rig.execute(&mutation).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        assert_eq!(response.data.into_json().unwrap()[field], want, "{field}");
+        assert_eq!(
+            serde_json::to_value(&response.data).unwrap()[field],
+            want,
+            "{field}"
+        );
     }
-    let after = rig.execute(&read(id)).await.data.into_json().unwrap();
+    let after = serde_json::to_value(&rig.execute(&read(id)).await.data).unwrap();
     assert_eq!(after["torrent"]["files"]["items"][0]["priority"], "IGNORED");
     assert_eq!(after["torrent"]["files"]["items"][0]["selected"], false);
     assert_eq!(after["torrent"]["sequential"], true);
@@ -2355,7 +2376,7 @@ async fn file_levels_and_picking_toggles_round_trip() {
         .execute("mutation { setTorrentSuperSeeding(id: 999999, superSeeding: true) { id } }")
         .await;
     assert_eq!(code(&unknown).as_deref(), Some("NOT_FOUND"));
-    let after = rig.execute(&read(id)).await.data.into_json().unwrap();
+    let after = serde_json::to_value(&rig.execute(&read(id)).await.data).unwrap();
     assert_eq!(after["torrent"]["superSeeding"], true);
 
     let out_of_range = rig
@@ -2383,7 +2404,7 @@ async fn a_torrents_trackers_are_listed_and_edited() {
     let announcing = base64::engine::general_purpose::STANDARD.encode(announcing);
     let response = rig.execute(&submit(&announcing, "")).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let run = |query: String| {
@@ -2391,7 +2412,7 @@ async fn a_torrents_trackers_are_listed_and_edited() {
         async move {
             let response = rig.execute(&query).await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            response.data.into_json().unwrap()
+            serde_json::to_value(&response.data).unwrap()
         }
     };
     let listed = || {
@@ -2510,7 +2531,7 @@ async fn a_read_key_sees_no_trackers_passkey() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let added = rig
@@ -2531,7 +2552,7 @@ async fn a_read_key_sees_no_trackers_passkey() {
                 )
                 .await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            let data = response.data.into_json().unwrap();
+            let data = serde_json::to_value(&response.data).unwrap();
             [
                 data["torrents"]["items"][0]["trackers"][0]["url"]
                     .as_str()
@@ -2581,7 +2602,7 @@ async fn the_torrent_routes_are_listed_with_their_scopes_and_reasons() {
         )
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["saveTrackerRule"][0]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["saveTrackerRule"][0]["id"]
         .as_u64()
         .unwrap();
 
@@ -2596,7 +2617,7 @@ async fn the_torrent_routes_are_listed_with_their_scopes_and_reasons() {
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let key = RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct);
     assert_eq!(
-        response.data.into_json().unwrap()["torrentRoutes"],
+        serde_json::to_value(&response.data).unwrap()["torrentRoutes"],
         serde_json::json!([{
             "key": key.as_str(),
             "scopes": [
@@ -2933,7 +2954,7 @@ async fn the_routes_and_trackers_say_who_resolves_their_names() {
         )
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let rule = response.data.into_json().unwrap()["saveTrackerRule"][0]["id"]
+    let rule = serde_json::to_value(&response.data).unwrap()["saveTrackerRule"][0]["id"]
         .as_u64()
         .unwrap();
     // The ladder's route has its exit proxy answer names.
@@ -2979,7 +3000,7 @@ async fn the_routes_and_trackers_say_who_resolves_their_names() {
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap()["torrentRoutes"],
+        serde_json::to_value(&response.data).unwrap()["torrentRoutes"],
         serde_json::json!([
             { "scopes": [{ "scope": "DEFAULT" }], "resolvedBy": "HOST" },
             { "scopes": [{ "scope": "TRACKER_RULE" }], "resolvedBy": "PROXY" },
@@ -2992,7 +3013,7 @@ async fn the_routes_and_trackers_say_who_resolves_their_names() {
     ] {
         let response = rig.execute(&submit(&announcing(name, announce), "")).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
             .as_u64()
             .unwrap();
         let response = rig
@@ -3002,7 +3023,7 @@ async fn the_routes_and_trackers_say_who_resolves_their_names() {
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         assert_eq!(
-            response.data.into_json().unwrap()["torrent"]["trackers"],
+            serde_json::to_value(&response.data).unwrap()["torrent"]["trackers"],
             serde_json::json!([{ "url": announce, "resolvedBy": by }])
         );
     }
@@ -3022,7 +3043,8 @@ async fn a_held_torrent_carries_its_routes_reason_code() {
         ))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let submitted = response.data.into_json().unwrap()["submitTorrent"]["torrent"].clone();
+    let submitted =
+        serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"].clone();
     let id = submitted["id"].as_u64().unwrap();
     let held = serde_json::json!({
         "id": id, "state": "STALLED", "stateDetail": "offline", "routeReason": "LEG_DOWN"
@@ -3036,7 +3058,7 @@ async fn a_held_torrent_carries_its_routes_reason_code() {
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap(),
+        serde_json::to_value(&response.data).unwrap(),
         serde_json::json!({ "torrents": { "items": [held.clone()] }, "torrent": held })
     );
 }
@@ -3048,7 +3070,7 @@ async fn a_held_torrent_has_a_support_report_without_its_name() {
         .execute(&submit(&metainfo("zqxsentinel.mkv", 3000, true), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let response = rig
@@ -3058,7 +3080,7 @@ async fn a_held_torrent_has_a_support_report_without_its_name() {
         )
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     let text = data["jobSupportReport"]["text"].as_str().unwrap();
     let json = data["jobSupportReport"]["json"].as_str().unwrap();
     assert!(!text.contains("zqxsentinel"), "{text}");
@@ -3145,7 +3167,7 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
 
     let response = rig.execute(&preview_query(&file)).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let preview = response.data.into_json().unwrap()["previewTrackerFile"].clone();
+    let preview = serde_json::to_value(&response.data).unwrap()["previewTrackerFile"].clone();
     responses.push(preview.to_string());
     let fingerprint = preview["fingerprint"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -3166,7 +3188,7 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
     // A preview keeps nothing.
     let response = rig.execute("{ trackerRules { id } }").await;
     assert_eq!(
-        response.data.into_json().unwrap()["trackerRules"],
+        serde_json::to_value(&response.data).unwrap()["trackerRules"],
         serde_json::json!([])
     );
 
@@ -3179,7 +3201,7 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
 
     let response = rig.execute(&apply_query(&file, &fingerprint)).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let rules = response.data.into_json().unwrap()["applyTrackerFile"].clone();
+    let rules = serde_json::to_value(&response.data).unwrap()["applyTrackerFile"].clone();
     responses.push(rules.to_string());
     let id = rules[0]["id"].as_u64().unwrap();
     assert_eq!(
@@ -3197,7 +3219,7 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
     let again = rig.execute(&apply_query(&file, &fingerprint)).await;
     assert_eq!(again.errors[0].message, "stale preview");
     let response = rig.execute(&preview_query(&file)).await;
-    let preview = response.data.into_json().unwrap()["previewTrackerFile"].clone();
+    let preview = serde_json::to_value(&response.data).unwrap()["previewTrackerFile"].clone();
     responses.push(preview.to_string());
     assert_eq!(preview["ruleId"], id);
     assert_eq!(preview["changes"][0]["old"], "false");
@@ -3238,7 +3260,7 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
         ))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let rules = response.data.into_json().unwrap()["unbindTrackerRule"].clone();
+    let rules = serde_json::to_value(&response.data).unwrap()["unbindTrackerRule"].clone();
     responses.push(rules.to_string());
     assert_eq!(
         rules,
@@ -3261,7 +3283,7 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
     for (clear, count) in [(false, 1), (true, 0)] {
         let response = rig.execute(&save(clear)).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let rules = response.data.into_json().unwrap()["saveTrackerRule"].clone();
+        let rules = serde_json::to_value(&response.data).unwrap()["saveTrackerRule"].clone();
         responses.push(rules.to_string());
         assert_eq!(
             rules,
@@ -3326,7 +3348,7 @@ async fn the_torrents_list_pages_with_a_default_and_a_most() {
     }
     let ids = |response: Response| -> Vec<u64> {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()["torrents"]["items"]
+        serde_json::to_value(&response.data).unwrap()["torrents"]["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -3404,7 +3426,7 @@ async fn the_torrent_page_walks_the_list_by_its_next_cursor() {
     assert_eq!(every.len(), 5);
     let data = |response: Response| -> Value {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()
+        serde_json::to_value(&response.data).unwrap()
     };
 
     for (category, want) in [("", 5), ("category: \"tv\",", 3)] {
@@ -3493,7 +3515,7 @@ async fn torrent_updates_follow_the_torrents_named() {
     let mut updates = subscribe(format!("ids: {named:?}"));
     let first = updates.next().await.expect("the updates stay open");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let first = first.data.into_json().unwrap()["torrentRowUpdates"].clone();
+    let first = serde_json::to_value(&first.data).unwrap()["torrentRowUpdates"].clone();
     assert_eq!(first["fullUpdate"], true);
     assert_eq!(
         first["torrents"],
@@ -3524,7 +3546,7 @@ async fn the_updates_of_a_page_wait_for_the_load() {
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         ids.push(
-            response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+            serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
                 .as_u64()
                 .unwrap(),
         );
@@ -3565,7 +3587,7 @@ async fn the_updates_of_a_page_wait_for_the_load() {
     let paged = rig.execute("{ torrents(first: 2) { items { id } } }").await;
     assert!(paged.errors.is_empty(), "{:?}", paged.errors);
     assert_eq!(
-        paged.data.into_json().unwrap()["torrents"]["items"],
+        serde_json::to_value(&paged.data).unwrap()["torrents"]["items"],
         serde_json::json!([{ "id": ids[0] }, { "id": ids[1] }])
     );
     let updates = |of: &str| {
@@ -3590,7 +3612,7 @@ async fn the_updates_of_a_page_wait_for_the_load() {
         .expect("an answer");
     assert!(one.errors.is_empty(), "{:?}", one.errors);
     assert_eq!(
-        one.data.into_json().unwrap()["torrentUpdates"],
+        serde_json::to_value(&one.data).unwrap()["torrentUpdates"],
         serde_json::json!({ "id": ids[2] })
     );
 
@@ -3599,7 +3621,7 @@ async fn the_updates_of_a_page_wait_for_the_load() {
     let every = updates(&page).next().await.expect("an answer");
     assert!(every.errors.is_empty(), "{:?}", every.errors);
     assert_eq!(
-        every.data.into_json().unwrap()["torrentRowUpdates"]["torrents"]
+        serde_json::to_value(&every.data).unwrap()["torrentRowUpdates"]["torrents"]
             .as_array()
             .unwrap()
             .len(),
@@ -3645,7 +3667,7 @@ async fn a_control_key_moves_a_torrent_only_under_the_save_folders() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(added.errors.is_empty(), "{:?}", added.errors);
-    let id = added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&added.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let rig = &rig;
@@ -3703,7 +3725,7 @@ async fn a_location_given_while_downloading_is_the_save_path_and_moves_nothing()
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(added.errors.is_empty(), "{:?}", added.errors);
-    let id = added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&added.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let job_id = weaver_server_core::jobs::ids::JobId(id);
@@ -3731,7 +3753,7 @@ async fn a_location_given_while_downloading_is_the_save_path_and_moves_nothing()
     let moved = set(elsewhere.to_string_lossy().into_owned()).await;
     assert!(moved.errors.is_empty(), "{:?}", moved.errors);
     assert_eq!(
-        moved.data.into_json().unwrap()["setTorrentLocation"]["savePath"].as_str(),
+        serde_json::to_value(&moved.data).unwrap()["setTorrentLocation"]["savePath"].as_str(),
         elsewhere.to_str()
     );
     let after = rig.harness.db.get_torrent(job_id).unwrap().unwrap();
@@ -3750,7 +3772,7 @@ async fn a_torrent_its_files_and_folders_are_renamed_and_refused_by_code() {
         .execute(&submit(&metainfo_of_files("Pack", 2), ""))
         .await;
     assert!(added.errors.is_empty(), "{:?}", added.errors);
-    let id = added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&added.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let read = || async {
@@ -3760,7 +3782,7 @@ async fn a_torrent_its_files_and_folders_are_renamed_and_refused_by_code() {
             ))
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()["torrent"].clone()
+        serde_json::to_value(&response.data).unwrap()["torrent"].clone()
     };
     let before = read().await;
     assert_eq!(before["name"], "Pack");
@@ -3777,7 +3799,7 @@ async fn a_torrent_its_files_and_folders_are_renamed_and_refused_by_code() {
         .await;
     assert!(renamed.errors.is_empty(), "{:?}", renamed.errors);
     assert_eq!(
-        renamed.data.into_json().unwrap()["renameTorrent"],
+        serde_json::to_value(&renamed.data).unwrap()["renameTorrent"],
         serde_json::json!({ "name": "My pack for now", "originalName": "Pack" })
     );
     let empty = rig
@@ -3795,7 +3817,7 @@ async fn a_torrent_its_files_and_folders_are_renamed_and_refused_by_code() {
     let moved = rig.execute(&file(0, "Sub/a.bin")).await;
     assert!(moved.errors.is_empty(), "{:?}", moved.errors);
     assert_eq!(
-        moved.data.into_json().unwrap()["renameTorrentFile"]["files"]["items"][0],
+        serde_json::to_value(&moved.data).unwrap()["renameTorrentFile"]["files"]["items"][0],
         serde_json::json!({ "path": "Sub/a.bin", "originalPath": "f0.bin" })
     );
     for (path, want) in [
@@ -3819,7 +3841,7 @@ async fn a_torrent_its_files_and_folders_are_renamed_and_refused_by_code() {
     let moved = rig.execute(&folder("Sub", "Other/Deeper")).await;
     assert!(moved.errors.is_empty(), "{:?}", moved.errors);
     assert_eq!(
-        moved.data.into_json().unwrap()["renameTorrentFolder"]["files"]["items"],
+        serde_json::to_value(&moved.data).unwrap()["renameTorrentFolder"]["files"]["items"],
         serde_json::json!([{ "path": "Other/Deeper/a.bin" }, { "path": "f1.bin" }])
     );
     let missing = rig.execute(&folder("Sub", "Else")).await;
@@ -3843,7 +3865,7 @@ async fn a_torrent_its_files_and_folders_are_renamed_and_refused_by_code() {
         .await;
     assert!(back.errors.is_empty(), "{:?}", back.errors);
     assert_eq!(
-        back.data.into_json().unwrap()["renameTorrent"],
+        serde_json::to_value(&back.data).unwrap()["renameTorrent"],
         serde_json::json!({ "name": "Pack", "originalName": "Pack" })
     );
 
@@ -3866,7 +3888,7 @@ async fn a_torrents_root_folder_is_renamed_where_it_is() {
     let submitted = |metainfo: String| async move {
         let added = rig.execute(&submit(&metainfo, "")).await;
         assert!(added.errors.is_empty(), "{:?}", added.errors);
-        added.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+        serde_json::to_value(&added.data).unwrap()["submitTorrent"]["torrent"]["id"]
             .as_u64()
             .unwrap()
     };
@@ -3889,7 +3911,7 @@ async fn a_torrents_root_folder_is_renamed_where_it_is() {
             .execute(&format!("{{ torrent(id: {id}) {{ rootFolder }} }}"))
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()["torrent"]["rootFolder"].clone()
+        serde_json::to_value(&response.data).unwrap()["torrent"]["rootFolder"].clone()
     };
     assert_eq!(folder(single).await, Value::Null);
     let before = dir(pack).await;
@@ -3903,7 +3925,7 @@ async fn a_torrents_root_folder_is_renamed_where_it_is() {
     assert_eq!(after, before.parent().unwrap().join("Pack 2"));
     assert_eq!(folder(pack).await, "Pack 2");
     assert_eq!(
-        renamed.data.into_json().unwrap()["renameTorrentRootFolder"]["name"],
+        serde_json::to_value(&renamed.data).unwrap()["renameTorrentRootFolder"]["name"],
         "Pack"
     );
 
@@ -3928,7 +3950,7 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
         let response = rig.execute(&submit(&metainfo(name, 3000, false), "")).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         ids.push(
-            response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+            serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
                 .as_u64()
                 .unwrap(),
         );
@@ -3961,7 +3983,7 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
     ] {
         let response = rig.execute(&batch(&mutation)).await;
         assert!(response.errors.is_empty(), "{field}: {:?}", response.errors);
-        let got = response.data.into_json().unwrap()[field].clone();
+        let got = serde_json::to_value(&response.data).unwrap()[field].clone();
         assert_eq!(
             got,
             serde_json::json!({ "matched": 2, "applied": 2, "refused": [] }),
@@ -3976,7 +3998,7 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
             .await;
         assert!(read.errors.is_empty(), "{:?}", read.errors);
         assert_eq!(
-            read.data.into_json().unwrap()["torrent"],
+            serde_json::to_value(&read.data).unwrap()["torrent"],
             serde_json::json!({
                 "forced": true,
                 "uploadLimitBps": 1000,
@@ -3992,7 +4014,7 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
         .execute(&batch(&format!("recheckTorrents(ids: [999999, {one}])")))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let got = &response.data.into_json().unwrap()["recheckTorrents"];
+    let got = &serde_json::to_value(&response.data).unwrap()["recheckTorrents"];
     assert_eq!(got["refused"][0]["id"], 999999);
     assert_eq!(got["refused"][0]["code"], "NOT_FOUND");
 
@@ -4011,12 +4033,12 @@ async fn the_torrent_batches_act_on_each_id_and_refuse_the_unknown() {
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap()["removeTorrents"],
+        serde_json::to_value(&response.data).unwrap()["removeTorrents"],
         serde_json::json!({ "matched": 2, "applied": 2, "refused": [] })
     );
     let left = rig.execute("{ torrents { items { id } } }").await;
     assert_eq!(
-        left.data.into_json().unwrap()["torrents"]["items"],
+        serde_json::to_value(&left.data).unwrap()["torrents"]["items"],
         serde_json::json!([])
     );
 }
@@ -4040,7 +4062,7 @@ async fn a_queue_items_torrent_is_read_once_per_list_and_only_when_asked() {
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         ids.push(
-            response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+            serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
                 .as_u64()
                 .unwrap(),
         );
@@ -4053,7 +4075,7 @@ async fn a_queue_items_torrent_is_read_once_per_list_and_only_when_asked() {
         .await;
     assert!(plain.errors.is_empty(), "{:?}", plain.errors);
     assert_eq!(reads(), before);
-    let plain = plain.data.into_json().unwrap();
+    let plain = serde_json::to_value(&plain.data).unwrap();
     for (id, name) in ids.iter().zip(["one.mkv", "two.mkv"]) {
         let item = plain["queueItems"]
             .as_array()
@@ -4075,7 +4097,7 @@ async fn a_queue_items_torrent_is_read_once_per_list_and_only_when_asked() {
         .await;
     assert!(linked.errors.is_empty(), "{:?}", linked.errors);
     assert_eq!(reads(), before + 1);
-    let linked = linked.data.into_json().unwrap();
+    let linked = serde_json::to_value(&linked.data).unwrap();
     for (id, name) in ids.iter().zip(["one.mkv", "two.mkv"]) {
         let item = linked["queueItems"]
             .as_array()
@@ -4099,7 +4121,7 @@ async fn a_queue_items_torrent_is_read_once_per_list_and_only_when_asked() {
     assert!(one.errors.is_empty(), "{:?}", one.errors);
     assert_eq!(reads(), before + 1);
     assert_eq!(
-        one.data.into_json().unwrap()["queueItem"]["torrent"]["name"],
+        serde_json::to_value(&one.data).unwrap()["queueItem"]["torrent"]["name"],
         "one.mkv"
     );
 
@@ -4143,7 +4165,7 @@ async fn a_magnet_link_holds_what_the_key_may_read() {
         .execute(&submit(&announcing_metainfo("one.mkv", tracker), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     rig.torrents
@@ -4153,12 +4175,12 @@ async fn a_magnet_link_holds_what_the_key_may_read() {
         )
         .await
         .unwrap();
-    let hash = rig
-        .execute(&format!("{{ torrent(id: {id}) {{ infohashV1 }} }}"))
-        .await
-        .data
-        .into_json()
-        .unwrap()["torrent"]["infohashV1"]
+    let hash = serde_json::to_value(
+        &rig.execute(&format!("{{ torrent(id: {id}) {{ infohashV1 }} }}"))
+            .await
+            .data,
+    )
+    .unwrap()["torrent"]["infohashV1"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -4169,7 +4191,7 @@ async fn a_magnet_link_holds_what_the_key_may_read() {
                 .execute_as_key(&format!("{{ torrent(id: {id}) {{ magnetLink }} }}"), scope)
                 .await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            response.data.into_json().unwrap()["torrent"]["magnetLink"]
+            serde_json::to_value(&response.data).unwrap()["torrent"]["magnetLink"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -4198,7 +4220,7 @@ async fn web_seeds_are_changed_by_control_and_shown_whole_to_admin() {
         .execute(&submit(&metainfo("one.mkv", 3000, false), ""))
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
-    let id = response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+    let id = serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
         .as_u64()
         .unwrap();
     let run = |query: String, scope| {
@@ -4211,7 +4233,7 @@ async fn web_seeds_are_changed_by_control_and_shown_whole_to_admin() {
             let response = run(format!("{{ torrent(id: {id}) {{ webSeeds }} }}"), scope).await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
             serde_json::from_value::<Vec<String>>(
-                response.data.into_json().unwrap()["torrent"]["webSeeds"].clone(),
+                serde_json::to_value(&response.data).unwrap()["torrent"]["webSeeds"].clone(),
             )
             .unwrap()
         }
@@ -4228,7 +4250,7 @@ async fn web_seeds_are_changed_by_control_and_shown_whole_to_admin() {
     assert!(added.errors.is_empty(), "{:?}", added.errors);
     // The answer is read for the caller: a Control key sees no secret.
     assert_eq!(
-        added.data.into_json().unwrap()["addTorrentWebSeeds"]["webSeeds"],
+        serde_json::to_value(&added.data).unwrap()["addTorrentWebSeeds"]["webSeeds"],
         serde_json::json!(["https://seed.invalid/one.mkv", PLAIN])
     );
     assert_eq!(listed(CallerScope::Admin).await, [SECRET, PLAIN]);
@@ -4283,7 +4305,7 @@ async fn web_seeds_are_changed_by_control_and_shown_whole_to_admin() {
     .await;
     assert!(removed.errors.is_empty(), "{:?}", removed.errors);
     assert_eq!(
-        removed.data.into_json().unwrap()["removeTorrentWebSeeds"]["webSeeds"],
+        serde_json::to_value(&removed.data).unwrap()["removeTorrentWebSeeds"]["webSeeds"],
         serde_json::json!([OTHER])
     );
     for query in [
@@ -4311,7 +4333,7 @@ async fn a_page_of_magnet_links_is_one_load() {
         let response = rig.execute(&submit(&metainfo(name, 3000, false), "")).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         ids.push(
-            response.data.into_json().unwrap()["submitTorrent"]["torrent"]["id"]
+            serde_json::to_value(&response.data).unwrap()["submitTorrent"]["torrent"]["id"]
                 .as_u64()
                 .unwrap(),
         );
@@ -4329,7 +4351,7 @@ async fn a_page_of_magnet_links_is_one_load() {
         .await;
     assert!(page.errors.is_empty(), "{:?}", page.errors);
     assert_eq!(loads(), before + 1);
-    let page = page.data.into_json().unwrap();
+    let page = serde_json::to_value(&page.data).unwrap();
     let items = page["torrents"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
     for item in items {
@@ -4347,7 +4369,7 @@ async fn a_page_of_magnet_links_is_one_load() {
         .await;
     assert!(queue.errors.is_empty(), "{:?}", queue.errors);
     assert_eq!(loads(), before + 1);
-    let queue = queue.data.into_json().unwrap();
+    let queue = serde_json::to_value(&queue.data).unwrap();
     let links: Vec<&str> = queue["queueItems"]
         .as_array()
         .unwrap()

@@ -16,7 +16,7 @@
 // `WEAVER_ACCESS_MODE`). It chose them knowingly and never had anything to
 // upgrade from, so it is not told.
 
-use async_graphql::SimpleObject;
+use graphql_turbo::SimpleObject;
 use weaver_server_core::Database;
 use weaver_server_core::auth::LoginAuthCache;
 use weaver_server_core::runtime::environment::detect_runtime_environment;
@@ -85,7 +85,7 @@ pub(crate) async fn status(
     db: &Database,
     security: &RuntimeSecurityConfig,
     auth_cache: &LoginAuthCache,
-) -> async_graphql::Result<SecurityUpgradeNotice> {
+) -> graphql_turbo::Result<SecurityUpgradeNotice> {
     let legacy_access = !security.authenticated_access_mode();
     let (generation, stored) = if legacy_access {
         let db = db.clone();
@@ -112,7 +112,7 @@ pub(crate) async fn status(
 pub(crate) async fn dismiss(
     db: &Database,
     auth_cache: &LoginAuthCache,
-) -> async_graphql::Result<SecurityUpgradeNotice> {
+) -> graphql_turbo::Result<SecurityUpgradeNotice> {
     let db = db.clone();
     spawn_blocking_db("settings.security_upgrade_notice.write", move || {
         db.set_setting(

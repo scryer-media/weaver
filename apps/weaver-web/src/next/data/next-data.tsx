@@ -18,6 +18,7 @@ import { useQuery, useSubscription } from "urql";
 import type { DocumentNode } from "graphql";
 import {
   isSocketDown,
+  needsPolling,
   useGraphqlConnectionState,
   type GraphqlConnectionStatus,
 } from "@/graphql/client";
@@ -544,7 +545,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     LiveMetricsSnapshot | undefined
   >();
   const reconnectPolling = useReconnectPolling<LiveMetricsSnapshot>({
-    enabled: socketDown,
+    enabled: needsPolling(connectionState),
     query: LIVE_METRICS_QUERY,
     onData: setPolledMetrics,
   });

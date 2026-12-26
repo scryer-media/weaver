@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Data, Executor, futures_util::StreamExt};
 use axum::extract::{
     ConnectInfo, Extension, WebSocketUpgrade,
     ws::{CloseFrame, Message, WebSocket},
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
+use graphql_turbo::http::{
+    ClientMessage, MultipartOptions, RequestOptions, WebSocketProtocols, WsMessage,
+};
+use graphql_turbo::{Data, Executor, ParseRequestError, Value, futures_util::StreamExt, value};
 use std::{net::SocketAddr, str::FromStr, time::Duration};
 use tokio::sync::watch;
 use weaver_server_core::security::HttpAuthority;
@@ -110,7 +113,7 @@ impl Drop for SubscriptionPlace {
 
 // Whether `request` runs a subscription. A request that does not parse, or
 // does not name one operation, is left to the schema to refuse.
-fn starts_subscription(request: &mut async_graphql::Request) -> bool {
+fn starts_subscription(request: &mut graphql_turbo::Request) -> bool {
     let name = request.operation_name.clone();
     let Ok(document) = request.parsed_query() else {
         return false;
@@ -125,7 +128,7 @@ fn starts_subscription(request: &mut async_graphql::Request) -> bool {
         },
     };
     operation.is_some_and(|(_, operation)| {
-        operation.node.ty == async_graphql::parser::types::OperationType::Subscription
+        operation.node.ty == graphql_turbo::parser::types::OperationType::Subscription
     })
 }
 
@@ -134,12 +137,13 @@ fn starts_subscription(request: &mut async_graphql::Request) -> bool {
 fn admit_operation(
     live: &std::sync::Arc<std::sync::Mutex<LiveSubscriptions>>,
     id: &str,
-    request: &mut async_graphql::Request,
+    request: &mut graphql_turbo::Request,
 ) -> bool {
     let subscription = starts_subscription(request);
     let mut state = lock(live);
     if !subscription {
-        // A query under a live id replaces that subscription's stream.
+        // In the older protocol a query under a live id replaces that
+        // subscription's stream. In the newer one it closes the socket.
         state.ids.remove(id);
         return true;
     }
@@ -158,17 +162,19 @@ fn admit_operation(
 }
 
 // The protocol's `error` message refusing operation `id`.
-fn too_many_subscriptions(protocol: async_graphql::http::WebSocketProtocols, id: &str) -> String {
-    let error = serde_json::json!({
-        "message": format!(
+fn too_many_subscriptions(protocol: WebSocketProtocols, id: &str) -> String {
+    let error = value!({
+        "message": (format!(
             "Too many live subscriptions on this connection (limit {MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET})"
-        ),
+        )),
     });
     let payload = match protocol {
-        async_graphql::http::WebSocketProtocols::GraphQLWS => serde_json::json!([error]),
-        async_graphql::http::WebSocketProtocols::SubscriptionsTransportWS => error,
+        WebSocketProtocols::GraphQLWS => value!([error]),
+        WebSocketProtocols::SubscriptionsTransportWS => error,
     };
-    serde_json::json!({ "type": "error", "id": id, "payload": payload }).to_string()
+    let mut message = Vec::new();
+    value!({ "type": "error", "id": id, "payload": payload }).write_json(&mut message);
+    String::from_utf8_lossy(&message).into_owned()
 }
 
 #[derive(Clone)]
@@ -189,8 +195,8 @@ impl WebSocketAuthorization {
         request_auth: &super::RequestAuthContext,
         peer: Option<SocketAddr>,
         headers: &HeaderMap,
-        payload: &serde_json::Value,
-    ) -> Result<Self, async_graphql::Error> {
+        payload: Option<&Value>,
+    ) -> Result<Self, graphql_turbo::Error> {
         let credential = if let Some(key) = connection_init_api_key(payload)? {
             // Credentials sent in connection_init are machine credentials.
             // Remove upgrade credentials so the payload cannot accidentally
@@ -201,21 +207,20 @@ impl WebSocketAuthorization {
             api_headers.insert(
                 header::AUTHORIZATION,
                 HeaderValue::from_str(&format!("Bearer {key}"))
-                    .map_err(|_| async_graphql::Error::new("Invalid authorization"))?,
+                    .map_err(|_| graphql_turbo::Error::new("Invalid authorization"))?,
             );
             WebSocketCredential::ApiKey(api_headers)
         } else {
             let mut browser_headers = headers.clone();
             if request_auth.security.authenticated_access_mode() {
-                let csrf = payload
-                    .get("csrf")
-                    .and_then(|value| value.as_str())
+                let csrf = init_field(payload, "csrf")
+                    .and_then(text)
                     .filter(|value| !value.is_empty())
-                    .ok_or_else(|| async_graphql::Error::new("CSRF token required"))?;
+                    .ok_or_else(|| graphql_turbo::Error::new("CSRF token required"))?;
                 browser_headers.insert(
                     "x-weaver-csrf",
                     HeaderValue::from_str(csrf)
-                        .map_err(|_| async_graphql::Error::new("Invalid CSRF token"))?,
+                        .map_err(|_| graphql_turbo::Error::new("Invalid CSRF token"))?,
                 );
             }
             WebSocketCredential::Browser(browser_headers)
@@ -223,7 +228,7 @@ impl WebSocketAuthorization {
 
         let caller = Self::resolve(request_auth, peer, &credential)
             .await
-            .map_err(|_| async_graphql::Error::new("Browser session rejected"))?;
+            .map_err(|_| graphql_turbo::Error::new("Browser session rejected"))?;
         Ok(Self {
             credential,
             scope: caller.scope,
@@ -294,32 +299,44 @@ impl WebSocketAuthorization {
     }
 }
 
-fn connection_init_api_key(
-    payload: &serde_json::Value,
-) -> Result<Option<&str>, async_graphql::Error> {
-    let authorization = match payload.get("authorization") {
+// A field of the `connection_init` payload. A payload that is not an object
+// has none.
+fn init_field<'a>(payload: Option<&'a Value>, name: &str) -> Option<&'a Value> {
+    match payload? {
+        Value::Object(fields) => fields.get(name),
+        _ => None,
+    }
+}
+
+fn text(value: &Value) -> Option<&str> {
+    match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn connection_init_api_key(payload: Option<&Value>) -> Result<Option<&str>, graphql_turbo::Error> {
+    let authorization = match init_field(payload, "authorization") {
         Some(value) => Some(
-            value
-                .as_str()
+            text(value)
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| async_graphql::Error::new("Invalid authorization"))?,
+                .ok_or_else(|| graphql_turbo::Error::new("Invalid authorization"))?,
         ),
         None => None,
     };
-    let api_key = match payload.get("api_key") {
+    let api_key = match init_field(payload, "api_key") {
         Some(value) => Some(
-            value
-                .as_str()
+            text(value)
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| async_graphql::Error::new("Invalid api_key"))?,
+                .ok_or_else(|| graphql_turbo::Error::new("Invalid api_key"))?,
         ),
         None => None,
     };
     match (authorization, api_key) {
         (Some(authorization), Some(api_key)) if authorization != api_key => {
-            Err(async_graphql::Error::new("Conflicting API key credentials"))
+            Err(graphql_turbo::Error::new("Conflicting API key credentials"))
         }
         (Some(key), _) | (_, Some(key)) => Ok(Some(key)),
         (None, None) => Ok(None),
@@ -340,6 +357,31 @@ pub(super) fn body_limit(security: &weaver_server_core::security::RuntimeSecurit
         .div_ceil(3)
         .saturating_mul(4)
         .saturating_add(BODY_FRAMING_BYTES)
+}
+
+// The library's limits on a body, none of them tighter than `limit`: the
+// handler bounds the body itself, and what fits in it is read. Uploaded files
+// are held in memory, so the body limit is also the bound on what one
+// request's files can hold.
+fn request_options(limit: u64) -> RequestOptions {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    RequestOptions::default()
+        .max_json_size(limit)
+        .max_json_values(limit)
+        .allow_batch(false)
+        .multipart(
+            MultipartOptions::default()
+                .max_file_size(limit)
+                .max_num_files(None)
+                .max_upload_size(limit)
+                .max_upload_memory(limit)
+                .max_num_parts(limit)
+                .max_header_size(limit)
+                .max_num_headers(limit)
+                .max_name_length(limit)
+                .max_num_map_entries(limit)
+                .max_num_map_paths(limit),
+        )
 }
 
 pub(super) struct GraphqlErrorResponse(Box<axum::response::Response>);
@@ -363,8 +405,8 @@ async fn read_request(
     headers: &HeaderMap,
     body: axum::body::Body,
     limit: u64,
-) -> Result<async_graphql::Request, GraphqlErrorResponse> {
-    use async_graphql::futures_util::TryStreamExt;
+) -> Result<graphql_turbo::Request, GraphqlErrorResponse> {
+    use graphql_turbo::futures_util::TryStreamExt;
 
     let too_large = || {
         super::coded_error_response(
@@ -401,25 +443,34 @@ async fn read_request(
             }
         })
         .into_async_read();
+    // A body that does not say it is multipart is read as JSON, whatever type
+    // it names, if any.
     let content_type = headers
         .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok());
-    // Uploaded files are held in memory, so the body limit is also the
-    // bound on what one request's files can hold.
-    let parsed = async_graphql::http::receive_batch_body(
-        content_type,
-        reader,
-        async_graphql::http::MultipartOptions::default(),
-    )
-    .await
-    .and_then(async_graphql::BatchRequest::into_single);
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| is_multipart(value))
+        .unwrap_or("application/json");
+    let parsed =
+        graphql_turbo::http::receive_body(Some(content_type), reader, request_options(limit)).await;
     match parsed {
         Ok(request) => Ok(request),
         Err(_) if overflowed.load(std::sync::atomic::Ordering::Relaxed) => Err(too_large().into()),
-        Err(error) => Err(async_graphql_axum::rejection::GraphQLRejection(error)
-            .into_response()
-            .into()),
+        Err(error) => Err(unreadable_request(&error).into()),
     }
+}
+
+fn is_multipart(content_type: &str) -> bool {
+    content_type
+        .split_once('/')
+        .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("multipart"))
+}
+
+// A body that is no GraphQL request is a 400 that says why in text, whatever
+// is wrong with it.
+fn unreadable_request(error: &ParseRequestError) -> axum::response::Response {
+    let mut response = axum::response::Response::new(axum::body::Body::from(error.to_string()));
+    *response.status_mut() = StatusCode::BAD_REQUEST;
+    response
 }
 
 // The caller is resolved from the request's headers before any of its body
@@ -575,7 +626,7 @@ pub(super) async fn ws_handler<E: Executor>(
     Ok(ws
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
-        .protocols(async_graphql::http::ALL_WEBSOCKET_PROTOCOLS)
+        .protocols(graphql_turbo::http::ALL_WEBSOCKET_PROTOCOLS)
         .on_upgrade(move |socket| async move {
             serve_authenticated_websocket(
                 socket,
@@ -591,16 +642,14 @@ pub(super) async fn ws_handler<E: Executor>(
         .into_response())
 }
 
-fn websocket_protocol(
-    headers: &HeaderMap,
-) -> Result<async_graphql::http::WebSocketProtocols, StatusCode> {
+fn websocket_protocol(headers: &HeaderMap) -> Result<WebSocketProtocols, StatusCode> {
     headers
         .get(header::SEC_WEBSOCKET_PROTOCOL)
         .and_then(|value| value.to_str().ok())
         .and_then(|protocols| {
-            protocols.split(',').find_map(|protocol| {
-                async_graphql::http::WebSocketProtocols::from_str(protocol.trim()).ok()
-            })
+            protocols
+                .split(',')
+                .find_map(|protocol| WebSocketProtocols::from_str(protocol.trim()).ok())
         })
         .ok_or(StatusCode::BAD_REQUEST)
 }
@@ -611,7 +660,7 @@ async fn serve_authenticated_websocket<E: Executor>(
     request_auth: super::RequestAuthContext,
     peer: Option<SocketAddr>,
     headers: HeaderMap,
-    protocol: async_graphql::http::WebSocketProtocols,
+    protocol: WebSocketProtocols,
     mut changes: RevocationWatch,
 ) {
     let initial = match tokio::time::timeout(
@@ -638,7 +687,7 @@ async fn serve_authenticated_websocket<E: Executor>(
         close_unauthorized(&mut socket).await;
         return;
     };
-    let async_graphql::http::ClientMessage::ConnectionInit { ref payload } = initial else {
+    let ClientMessage::ConnectionInit { ref payload } = initial else {
         close_unauthorized(&mut socket).await;
         return;
     };
@@ -646,7 +695,7 @@ async fn serve_authenticated_websocket<E: Executor>(
         &request_auth,
         peer,
         &headers,
-        &payload.clone().unwrap_or_default(),
+        payload.as_ref(),
     )
     .await
     {
@@ -684,11 +733,11 @@ async fn serve_authenticated_websocket<E: Executor>(
     let live = std::sync::Arc::new(std::sync::Mutex::new(LiveSubscriptions::default()));
 
     let (input_sender, input_receiver) = tokio::sync::mpsc::channel(32);
-    let input = async_graphql::futures_util::stream::unfold(input_receiver, |mut receiver| async {
+    let input = graphql_turbo::futures_util::stream::unfold(input_receiver, |mut receiver| async {
         receiver.recv().await.map(|message| (message, receiver))
     });
     let mut graphql = Box::pin(
-        async_graphql::http::WebSocket::from_message_stream(schema, input, protocol)
+        graphql_turbo::http::WebSocket::from_message_stream(schema, input, protocol)
             .connection_data(authorization.data(peer, &headers)),
     );
     if input_sender.try_send(Ok(initial)).is_err() {
@@ -723,7 +772,12 @@ async fn serve_authenticated_websocket<E: Executor>(
                     return;
                 }
                 match &mut message {
-                    Ok(async_graphql::http::ClientMessage::Start { id, payload }) => {
+                    // Each protocol has its own name for the start of an
+                    // operation, and for its end.
+                    Ok(
+                        ClientMessage::Start { id, payload }
+                        | ClientMessage::Subscribe { id, payload },
+                    ) => {
                         if !admit_operation(&live, id, payload) {
                             let refusal = too_many_subscriptions(protocol, id);
                             if socket.send(Message::Text(refusal.into())).await.is_err() {
@@ -735,10 +789,16 @@ async fn serve_authenticated_websocket<E: Executor>(
                     // The place is free from the moment the client stops
                     // the subscription, not when the protocol handler next
                     // runs, so a stop followed by a subscribe always fits.
-                    Ok(async_graphql::http::ClientMessage::Stop { id }) => {
+                    Ok(ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
                         lock(&live).ids.remove(id.as_str());
                     }
-                    _ => {}
+                    Ok(
+                        ClientMessage::ConnectionInit { .. }
+                        | ClientMessage::ConnectionTerminate
+                        | ClientMessage::Ping { .. }
+                        | ClientMessage::Pong { .. },
+                    )
+                    | Err(_) => {}
                 }
                 if input_sender.try_send(message).is_err() {
                     let _ = socket.send(Message::Close(Some(CloseFrame {
@@ -756,12 +816,12 @@ async fn serve_authenticated_websocket<E: Executor>(
                     return;
                 }
                 match response {
-                    async_graphql::http::WsMessage::Text(text) => {
+                    WsMessage::Text(text) => {
                         if socket.send(Message::Text(text.into())).await.is_err() {
                             return;
                         }
                     }
-                    async_graphql::http::WsMessage::Close(code, reason) => {
+                    WsMessage::Close(code, reason) => {
                         let _ = socket.send(Message::Close(Some(CloseFrame {
                             code,
                             reason: reason.into(),
@@ -779,20 +839,12 @@ async fn serve_authenticated_websocket<E: Executor>(
 async fn receive_graphql_message(
     socket: &mut WebSocket,
     place: &mut Option<SocketPlace>,
-) -> Option<serde_json::Result<async_graphql::http::ClientMessage>> {
+) -> Option<graphql_turbo::json::Result<ClientMessage>> {
     loop {
         let message = socket.recv().await?.ok()?;
         match message {
-            #[cfg_attr(
-                dylint_lib = "direct_json",
-                allow(direct_json, reason = "the GraphQL library takes serde_json's result")
-            )]
-            Message::Text(text) => return Some(serde_json::from_str(&text)),
-            #[cfg_attr(
-                dylint_lib = "direct_json",
-                allow(direct_json, reason = "the GraphQL library takes serde_json's result")
-            )]
-            Message::Binary(bytes) => return Some(serde_json::from_slice(&bytes)),
+            Message::Text(text) => return Some(ClientMessage::from_bytes(text.as_bytes())),
+            Message::Binary(bytes) => return Some(ClientMessage::from_bytes(bytes)),
             Message::Ping(payload) => {
                 socket.send(Message::Pong(payload)).await.ok()?;
             }
@@ -823,6 +875,62 @@ mod tests {
     use weaver_server_core::auth::repository::AuthRepositoryQueries;
     use weaver_server_core::auth::{ApiKeyCache, BrowserSession, LoginAuthCache, hash_api_key};
     use weaver_server_core::security::RuntimeSecurityConfig;
+
+    struct Ready;
+
+    #[graphql_turbo::Object]
+    impl Ready {
+        async fn ready(&self) -> bool {
+            true
+        }
+    }
+
+    struct Change;
+
+    #[graphql_turbo::Object]
+    impl Change {
+        async fn text(
+            &self,
+            ctx: &graphql_turbo::Context<'_>,
+            file: graphql_turbo::Upload,
+        ) -> graphql_turbo::Result<String> {
+            let file = file.value(ctx)?;
+            let text = std::str::from_utf8(&file.content)?;
+            Ok(format!("{}: {text}", file.filename))
+        }
+    }
+
+    // A file sent as multipart, with no header beside its content type,
+    // reaches the resolver whole and under its name.
+    #[tokio::test]
+    async fn an_uploaded_file_reaches_its_resolver() {
+        const BOUNDARY: &str = "fixture-boundary";
+        let part = |name: &str, body: &str| {
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name={name}\r\n\r\n{body}\r\n")
+        };
+        let mut body = part(
+            "\"operations\"",
+            r#"{"query":"mutation ($file: Upload!) { text(file: $file) }","variables":{"file":null}}"#,
+        );
+        body += &part("\"map\"", r#"{"0":["variables.file"]}"#);
+        body += &part("\"0\"; filename=\"fixture.nzb\"", "<nzb/>");
+        body += &format!("--{BOUNDARY}--\r\n");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}")
+                .parse()
+                .unwrap(),
+        );
+        let Ok(request) = read_request(&headers, axum::body::Body::from(body), 64 * 1024).await
+        else {
+            panic!("the upload was refused");
+        };
+        let schema =
+            graphql_turbo::Schema::new(Ready, Change, graphql_turbo::EmptySubscription).unwrap();
+        let answer = schema.execute(request).await.into_result().unwrap();
+        assert_eq!(answer.data, value!({ "text": "fixture.nzb: <nzb/>" }));
+    }
 
     fn epoch_seconds() -> i64 {
         std::time::SystemTime::now()
@@ -892,7 +1000,7 @@ mod tests {
             &request_auth,
             peer,
             &browser_headers(token, csrf),
-            &serde_json::json!({ "csrf": csrf }),
+            Some(&value!({ "csrf": csrf })),
         )
         .await
         .unwrap();
@@ -943,7 +1051,7 @@ mod tests {
             &request_auth,
             peer,
             &headers,
-            &serde_json::json!({ "csrf": csrf }),
+            Some(&value!({ "csrf": csrf })),
         )
         .await
         .unwrap();
@@ -973,7 +1081,7 @@ mod tests {
             &request_auth,
             peer,
             &browser_headers(token, csrf),
-            &serde_json::json!({ "csrf": csrf }),
+            Some(&value!({ "csrf": csrf })),
         )
         .await
         .unwrap();

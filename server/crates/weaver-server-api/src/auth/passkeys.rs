@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Error, Json, Result, SimpleObject};
-use serde_json::Value;
+use graphql_turbo::{Context, Error, Json, Result, SimpleObject, Value};
 use weaver_server_core::Database;
 use weaver_server_core::auth::passkeys::{RegisterPublicKeyCredential, RelyingParty};
 use weaver_server_core::auth::{PasskeyError, PasskeyRefusal, Passkeys, StoredPasskey};
@@ -77,7 +76,7 @@ pub(crate) async fn start_registration(ctx: &Context<'_>) -> Result<PasskeyRegis
     Ok(PasskeyRegistration {
         ceremony: started.ceremony.expose().to_owned(),
         options: Json(
-            serde_json::to_value(&started.options)
+            graphql_turbo::to_value(&started.options)
                 .map_err(|_| internal_error("the passkey options could not be written"))?,
         ),
     })
@@ -90,7 +89,7 @@ pub(crate) async fn finish_registration(
     name: String,
 ) -> Result<Passkey> {
     let origin = page(ctx).map_err(|error| refusal(error.into()))?;
-    let credential: RegisterPublicKeyCredential = serde_json::from_value(credential)
+    let credential: RegisterPublicKeyCredential = graphql_turbo::from_value(credential)
         .map_err(|_| invalid_input("the passkey answer cannot be read"))?;
     let added = run(ctx, move |passkeys, db| {
         passkeys.finish_registration(db, &origin, &ceremony, &credential, &name)

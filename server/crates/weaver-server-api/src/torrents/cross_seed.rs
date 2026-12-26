@@ -5,12 +5,12 @@
 // those a finished Usenet job delivered. What
 // was made from what, what was asked for, and the operator's own add.
 
-use async_graphql::{
-    Context, Enum, InputObject, Object, OneofObject, Result, SimpleObject, Upload,
-};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
+use graphql_turbo::{
+    Context, Enum, InputObject, Object, OneofObject, Result, SimpleObject, Upload,
+};
 use weaver_server_core::jobs::class::CrossSeedAsker;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::settings::model::CrossSeedMatch;
@@ -103,7 +103,7 @@ impl From<LinkKind> for CrossSeedLinkGql {
     }
 }
 
-fn bad_cursor() -> async_graphql::Error {
+fn bad_cursor() -> graphql_turbo::Error {
     graphql_error(
         RefusalCode::CursorInvalid,
         "the cursor is not one of this list's",

@@ -7,7 +7,7 @@ use crate::{
     auth::AdminGuard,
     observability::{refusal_error, spawn_blocking_db},
 };
-use async_graphql::{
+use graphql_turbo::{
     ComplexObject, Context, Enum, InputObject, MaybeUndefined, Object, Result, SimpleObject,
 };
 use std::{sync::Arc, time::Duration};
@@ -98,7 +98,7 @@ pub struct RoutingFailure {
     pub message: String,
     pub code: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<weaver_json::Map>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
 }
 impl RoutingFailure {
     fn new(proxy_id: u32, fault: &proxies::ProxyFault) -> Self {
@@ -106,7 +106,7 @@ impl RoutingFailure {
             proxy_id,
             message: fault.to_string(),
             code: fault.code().into(),
-            params: async_graphql::Json(proxies::fault_params(fault)),
+            params: graphql_turbo::Json(proxies::fault_params(fault)),
         }
     }
 }
@@ -442,7 +442,7 @@ pub(crate) fn validate_posting_route(
 
 // A route that could not be built, worded as it stands, under the code of
 // its kind.
-pub(crate) fn route_error(error: proxies::RouteError) -> async_graphql::Error {
+pub(crate) fn route_error(error: proxies::RouteError) -> graphql_turbo::Error {
     use proxies::RouteError;
     let message = error.to_string();
     match error {
@@ -475,7 +475,7 @@ mod route_error_tests {
         let refused = route_error(RouteError::Refused(refusal.clone()));
         let direct = refusal_error(refusal);
         assert_eq!(refused.message, direct.message);
-        assert_eq!(refused.extensions, direct.extensions);
+        assert_eq!(refused.extensions(), direct.extensions());
         let cases = [
             (
                 RouteError::Missing(proxies::MissingPart::Proxy),
@@ -510,8 +510,8 @@ mod route_error_tests {
             let refused = route_error(error);
             assert_eq!(refused.message, message);
             assert_eq!(
-                refused.extensions.as_ref().and_then(|ext| ext.get("code")),
-                Some(&async_graphql::Value::from(code))
+                refused.extensions().get("code"),
+                Some(&graphql_turbo::Value::from(code))
             );
         }
     }
@@ -555,7 +555,7 @@ fn refresh_profile<'a>(
 
 pub(crate) mod i2p;
 
-#[derive(Default, async_graphql::MergedObject)]
+#[derive(Default, graphql_turbo::MergedObject)]
 pub(crate) struct ProxiesQuery(ProfilesQuery, i2p::I2pQuery);
 
 #[derive(Default)]
@@ -582,10 +582,10 @@ pub struct ProxyTestResult {
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<weaver_json::Map>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
 }
 
-#[derive(Default, async_graphql::MergedObject)]
+#[derive(Default, graphql_turbo::MergedObject)]
 pub(crate) struct ProxiesMutation(ProfilesMutation, i2p::I2pMutation);
 
 #[derive(Default)]

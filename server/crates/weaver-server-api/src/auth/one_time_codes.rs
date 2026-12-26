@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Error, Result, SimpleObject};
+use graphql_turbo::{Context, Error, Result, SimpleObject};
 use weaver_server_core::Database;
 use weaver_server_core::auth::one_time_codes::Secret;
 use weaver_server_core::auth::{OneTimeCodeError, OneTimeCodes};

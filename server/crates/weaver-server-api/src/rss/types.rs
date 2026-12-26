@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, InputObject, SimpleObject};
+use graphql_turbo::{Enum, InputObject, SimpleObject};
 
 use crate::jobs::types::{MetadataEntry, MetadataInput};
 

@@ -11,7 +11,7 @@ use crate::{
     observability::{refusal_error, spawn_blocking_db},
     proxies::{refresh, runtime},
 };
-use async_graphql::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
+use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::OnceCell;
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;

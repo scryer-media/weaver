@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject, Upload};
+use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject, Upload};
 use weaver_server_core::proxies as core_proxies;
 use weaver_server_core::speed_test as core;
 
@@ -176,7 +176,7 @@ pub struct SpeedTestInput {
 
 const MIB: u64 = 1024 * 1024;
 
-fn invalid(message: impl Into<String>) -> async_graphql::Error {
+fn invalid(message: impl Into<String>) -> graphql_turbo::Error {
     graphql_error(RefusalCode::InvalidInput, message)
 }
 
@@ -625,7 +625,7 @@ pub struct SpeedTestFailureGql {
     // The daemon's own account, naming the URL, host or status.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<weaver_json::Map>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
 }
 
 impl From<core::SpeedTestFailure> for SpeedTestFailureGql {
@@ -649,7 +649,7 @@ impl From<core::SpeedTestFailure> for SpeedTestFailureGql {
         Self {
             code,
             message: failure.to_string(),
-            params: async_graphql::Json(failure.params()),
+            params: graphql_turbo::Json(failure.params()),
         }
     }
 }
@@ -821,7 +821,7 @@ fn service(ctx: &Context<'_>) -> Result<core::SpeedTestService> {
     ctx.data::<core::SpeedTestService>().cloned()
 }
 
-fn speed_test_error(error: core::SpeedTestError) -> async_graphql::Error {
+fn speed_test_error(error: core::SpeedTestError) -> graphql_turbo::Error {
     match error {
         core::SpeedTestError::Refused(refusal) => refusal_error(refusal),
         core::SpeedTestError::Invalid(fault) => invalid(fault.to_string()),

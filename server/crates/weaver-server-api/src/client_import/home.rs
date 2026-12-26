@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use async_graphql::Context;
+use graphql_turbo::Context;
 use weaver_server_import::SourceClient;
 
 /// The home folder that `~` and the relative folders of another client's

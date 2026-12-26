@@ -9,20 +9,20 @@ pub use weaver_server_db::persistence::refusal_code::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusalWord(pub RefusalCode);
 
-impl async_graphql::OutputType for RefusalWord {
+impl graphql_turbo::OutputType for RefusalWord {
     fn type_name() -> std::borrow::Cow<'static, str> {
-        <String as async_graphql::OutputType>::type_name()
+        <String as graphql_turbo::OutputType>::type_name()
     }
 
-    fn create_type_info(registry: &mut async_graphql::registry::Registry) -> String {
-        <String as async_graphql::OutputType>::create_type_info(registry)
+    fn create_type_info(
+        registry: &mut graphql_turbo::registry::Registry,
+    ) -> graphql_turbo::registry::Text {
+        <String as graphql_turbo::OutputType>::create_type_info(registry)
     }
+}
 
-    async fn resolve(
-        &self,
-        _ctx: &async_graphql::ContextSelectionSet<'_>,
-        _field: &async_graphql::Positioned<async_graphql::parser::types::Field>,
-    ) -> async_graphql::ServerResult<async_graphql::Value> {
-        Ok(async_graphql::Value::String(self.0.as_str().to_owned()))
+impl graphql_turbo::Output for RefusalWord {
+    fn view(&self) -> graphql_turbo::resolver_utils::View<'_> {
+        graphql_turbo::resolver_utils::View::string(self.0.as_str())
     }
 }

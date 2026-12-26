@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use async_graphql::{Response, Variables};
+use graphql_turbo::{Response, Variables};
 use serde_json::{Value, json};
 use weaver_server_api::auth::CallerIdentity;
 use weaver_server_api::auth::types::BrowserOrigin;
@@ -74,7 +74,7 @@ impl Api {
         origin: Option<&str>,
     ) -> Response {
         let request = local_request(query)
-            .variables(Variables::from_json(variables))
+            .variables(serde_json::from_value::<Variables>(variables).unwrap())
             .data(self.codes.clone())
             .data(self.passkeys.clone())
             .data(BrowserOrigin(origin.map(str::to_owned)))
@@ -88,7 +88,7 @@ impl Api {
             .run(query, variables, CallerScope::Admin, Some(ORIGIN))
             .await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()
+        serde_json::to_value(&response.data).unwrap()
     }
 
     async fn code(&self, query: &str, variables: Value) -> String {
@@ -101,7 +101,7 @@ impl Api {
 
 fn code(response: &Response) -> String {
     let error = response.errors.first().expect("a refusal");
-    let extensions = serde_json::to_value(&error.extensions).unwrap();
+    let extensions = serde_json::to_value(error.extensions()).unwrap();
     extensions["code"].as_str().unwrap_or_default().to_owned()
 }
 
@@ -230,7 +230,7 @@ async fn a_passkey_is_added_only_from_a_page_it_can_sign_in_on() {
         let response = api
             .run(PASSKEYS, json!({}), CallerScope::Admin, origin)
             .await;
-        let data = response.data.into_json().unwrap();
+        let data = serde_json::to_value(&response.data).unwrap();
         assert_eq!(data["passkeysAvailable"], json!(false), "{origin:?}");
     }
 }

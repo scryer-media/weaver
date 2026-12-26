@@ -4,8 +4,8 @@
 // The Python and Go toolchains Weaver installs for scripts. Every request
 // answers at once: the downloads and checks run behind it.
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject};
 use chrono::{DateTime, Utc};
+use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject};
 use weaver_server_core::script_runtimes as core;
 
 use crate::auth::{AdminGuard, graphql_error};
@@ -270,7 +270,7 @@ impl From<core::RuntimeStatus> for ScriptRuntime {
     }
 }
 
-fn refused(refusal: core::RuntimeRefusal) -> async_graphql::Error {
+fn refused(refusal: core::RuntimeRefusal) -> graphql_turbo::Error {
     let message = refusal.to_string();
     let code = match refusal {
         core::RuntimeRefusal::Unsupported => RefusalCode::ScriptRuntimeUnsupported,

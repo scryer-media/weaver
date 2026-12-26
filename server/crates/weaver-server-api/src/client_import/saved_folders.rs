@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use async_graphql::Result;
+use graphql_turbo::Result;
 use weaver_server_core::Database;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::Config;

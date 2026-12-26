@@ -5,8 +5,8 @@
 // socket loses its access the moment the credential it was admitted with does.
 
 use super::*;
-use async_graphql::futures_util::{SinkExt, Stream, StreamExt, stream};
-use async_graphql::{Context, EmptyMutation, Object, Schema, Subscription};
+use graphql_turbo::futures_util::{SinkExt, Stream, StreamExt, stream};
+use graphql_turbo::{Context, EmptyMutation, Object, Schema, Subscription};
 use std::collections::BTreeSet;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -43,6 +43,11 @@ impl TestSubscription {
             }
         }))
     }
+
+    // 1, then an error, then a 3 that no subscriber may see.
+    async fn failing(&self) -> impl Stream<Item = graphql_turbo::Result<i32>> {
+        stream::iter([Ok(1), Err(graphql_turbo::Error::new("read failed")), Ok(3)])
+    }
 }
 
 type TestSchema = Schema<Query, EmptyMutation, TestSubscription>;
@@ -73,9 +78,14 @@ impl SocketServer {
                 get(super::super::graphql::ws_handler::<TestSchema>),
             )
             .layer(Extension(
-                Schema::build(Query, EmptyMutation, TestSubscription)
-                    .data(Ticks(ticks.clone()))
-                    .finish(),
+                weaver_server_api::context::apply_graphql_query_guards(Schema::build(
+                    Query,
+                    EmptyMutation,
+                    TestSubscription,
+                ))
+                .data(Ticks(ticks.clone()))
+                .finish()
+                .unwrap(),
             ))
             .layer(Extension(RequestAuthContext {
                 db: db.clone(),
@@ -109,13 +119,17 @@ impl SocketServer {
         clippy::disallowed_methods,
         reason = "dials this test's own server on loopback"
     )]
-    async fn open(&self, headers: &[(header::HeaderName, String)]) -> Result<Client, SocketError> {
+    async fn open_as(
+        &self,
+        protocol: &'static str,
+        headers: &[(header::HeaderName, String)],
+    ) -> Result<Client, SocketError> {
         let mut request = format!("ws://{}/graphql/ws", self.addr)
             .into_client_request()
             .unwrap();
         request.headers_mut().insert(
             header::SEC_WEBSOCKET_PROTOCOL,
-            HeaderValue::from_static("graphql-transport-ws"),
+            HeaderValue::from_static(protocol),
         );
         for (name, value) in headers {
             request
@@ -125,6 +139,10 @@ impl SocketServer {
         tokio_tungstenite::connect_async(request)
             .await
             .map(|(client, _)| client)
+    }
+
+    async fn open(&self, headers: &[(header::HeaderName, String)]) -> Result<Client, SocketError> {
+        self.open_as("graphql-transport-ws", headers).await
     }
 
     // A socket through `connection_init`, proven to answer a query.
@@ -533,6 +551,130 @@ async fn a_subscription_that_ends_by_itself_frees_its_place() {
     assert_eq!(started["type"], "next", "{started}");
     subscribe(&mut client, "over-again", "subscription { ticks }").await;
     assert_refused_as_full(&receive_for(&mut client, "over-again").await, "over-again");
+}
+
+// An error in a subscription's stream is that subscription's last `next`, and
+// `complete` follows it. The socket and its other operations go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_in_a_stream_is_sent_and_completes_the_subscription() {
+    let server = SocketServer::start(
+        Database::open_in_memory().unwrap(),
+        LoginAuthCache::default(),
+    )
+    .await;
+    insert_read_key(&server, "failing-stream-key");
+    let mut client = read_key_socket(&server, "failing-stream-key").await;
+
+    subscribe(&mut client, "failing", "subscription { failing }").await;
+    let first = receive(&mut client).await;
+    assert_eq!(first["type"], "next", "{first}");
+    assert_eq!(first["payload"]["data"]["failing"], 1, "{first}");
+
+    let failed = receive(&mut client).await;
+    assert_eq!(failed["type"], "next", "{failed}");
+    assert_eq!(failed["id"], "failing", "{failed}");
+    assert_eq!(
+        failed["payload"]["errors"][0]["message"], "read failed",
+        "{failed}"
+    );
+
+    let ended = receive(&mut client).await;
+    assert_eq!(ended["type"], "complete", "{ended}");
+    assert_eq!(ended["id"], "failing", "{ended}");
+    assert_answers(&mut client, "after-failure").await;
+}
+
+// The older protocol starts and stops an operation with `start` and `stop`,
+// and its subscriptions count against the same bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_older_protocol_counts_a_start_and_a_stop_frees_its_place() {
+    let server = SocketServer::start(
+        Database::open_in_memory().unwrap(),
+        LoginAuthCache::default(),
+    )
+    .await;
+    insert_read_key(&server, "older-protocol-key");
+    let mut client = server.open_as("graphql-ws", &[]).await.unwrap();
+    send(
+        &mut client,
+        serde_json::json!({
+            "type": "connection_init",
+            "payload": { "api_key": "older-protocol-key" },
+        }),
+    )
+    .await;
+    assert_eq!(receive(&mut client).await["type"], "connection_ack");
+    let start = |id: String| {
+        serde_json::json!({
+            "id": id,
+            "type": "start",
+            "payload": { "query": "subscription { ticks }" },
+        })
+    };
+    for index in 0..32 {
+        send(&mut client, start(format!("live-{index}"))).await;
+        let started = receive_for(&mut client, &format!("live-{index}")).await;
+        assert_eq!(started["type"], "data", "{started}");
+        assert_eq!(started["payload"]["data"]["ticks"], 0, "{started}");
+    }
+    send(&mut client, start("over".to_owned())).await;
+    let refused = receive_for(&mut client, "over").await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(
+        refused["payload"]["message"], "Too many live subscriptions on this connection (limit 32)",
+        "{refused}"
+    );
+
+    send(
+        &mut client,
+        serde_json::json!({ "id": "live-0", "type": "stop" }),
+    )
+    .await;
+    assert_eq!(receive_for(&mut client, "live-0").await["type"], "complete");
+    send(&mut client, start("after-stop".to_owned())).await;
+    assert_eq!(receive_for(&mut client, "after-stop").await["type"], "data");
+}
+
+// An operation the schema refuses answers with one `error` message, gives its
+// place back and leaves the socket open. A message that is not one of the
+// protocol closes the socket with 4400.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_operation_is_an_error_message_and_a_foreign_message_closes() {
+    let server = SocketServer::start(
+        Database::open_in_memory().unwrap(),
+        LoginAuthCache::default(),
+    )
+    .await;
+    insert_read_key(&server, "refused-operation-key");
+    let mut client = read_key_socket(&server, "refused-operation-key").await;
+    for index in 0..33 {
+        let id = format!("refused-{index}");
+        subscribe(&mut client, &id, "subscription { nothing }").await;
+        let refused = receive(&mut client).await;
+        assert_eq!(refused["type"], "error", "{refused}");
+        assert_eq!(refused["id"], id, "{refused}");
+        assert_eq!(
+            refused["payload"][0]["message"],
+            "Unknown field \"nothing\" on type \"TestSubscription\".",
+            "{refused}"
+        );
+        assert!(
+            refused["payload"][0].get("extensions").is_none(),
+            "{refused}"
+        );
+    }
+    assert_answers(&mut client, "still-open").await;
+
+    send(&mut client, serde_json::json!({ "type": "unheard_of" })).await;
+    let closed = client
+        .next()
+        .await
+        .expect("a close frame precedes the end of the stream")
+        .unwrap();
+    let Message::Close(Some(frame)) = closed else {
+        panic!("expected a close frame, got {closed:?}");
+    };
+    assert_eq!(frame.code, CloseCode::Library(4400));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use async_graphql::{Context, Enum, Result, SimpleObject};
+use graphql_turbo::{Context, Enum, Result, SimpleObject};
 use tokio::sync::OnceCell;
 use weaver_server_core::Database;
 use weaver_server_core::auth::CallerScope;

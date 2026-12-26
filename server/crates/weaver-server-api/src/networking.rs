@@ -7,7 +7,7 @@ use crate::{
     observability::{refusal_error, spawn_blocking_db},
     proxies::ProxyKind,
 };
-use async_graphql::{
+use graphql_turbo::{
     Context, Enum, InputObject, Object, OneofObject, Result, SimpleObject, Subscription,
 };
 use std::{sync::Arc, time::Duration};
@@ -154,7 +154,7 @@ pub struct RouteLegInput {
     pub path: LegPathInput,
 }
 impl TryFrom<RouteLegInput> for core::RouteLeg {
-    type Error = async_graphql::Error;
+    type Error = graphql_turbo::Error;
     fn try_from(value: RouteLegInput) -> Result<Self> {
         let path = match value.path {
             LegPathInput::Direct(true) => core::LegPath::Direct,
@@ -227,10 +227,10 @@ pub(crate) fn selected_policy(
 // inputs: either may be given, as `selected_policy` takes the download
 // route's, and a null one deletes the saved posting route.
 pub(crate) fn selected_posting(
-    routing: async_graphql::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
-    route: async_graphql::MaybeUndefined<RouteInput>,
+    routing: graphql_turbo::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
+    route: graphql_turbo::MaybeUndefined<RouteInput>,
 ) -> Result<weaver_server_core::servers::persistence::PostingRouteChange> {
-    use async_graphql::MaybeUndefined;
+    use graphql_turbo::MaybeUndefined;
     use weaver_server_core::servers::persistence::PostingRouteChange;
     match (routing, route) {
         (MaybeUndefined::Undefined, MaybeUndefined::Undefined) => Ok(PostingRouteChange::Keep),
@@ -522,7 +522,7 @@ pub struct BandwidthInput {
     pub download_bps: Option<u64>,
     pub upload_bps: Option<u64>,
     /// Left out keeps the split; null clears it.
-    pub split: async_graphql::MaybeUndefined<BandwidthSplitInput>,
+    pub split: graphql_turbo::MaybeUndefined<BandwidthSplitInput>,
 }
 impl BandwidthInput {
     fn into_bandwidth(self, stored: core::Bandwidth) -> core::Bandwidth {
@@ -530,9 +530,9 @@ impl BandwidthInput {
             download_bps: self.download_bps,
             upload_bps: self.upload_bps,
             split: match self.split {
-                async_graphql::MaybeUndefined::Undefined => stored.split,
-                async_graphql::MaybeUndefined::Null => None,
-                async_graphql::MaybeUndefined::Value(split) => {
+                graphql_turbo::MaybeUndefined::Undefined => stored.split,
+                graphql_turbo::MaybeUndefined::Null => None,
+                graphql_turbo::MaybeUndefined::Value(split) => {
                     Some(weaver_server_core::bandwidth::BandwidthSplit {
                         usenet_pct: split.usenet_pct,
                     })
@@ -789,7 +789,7 @@ pub struct PathTestResult {
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<weaver_json::Map>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
     pub failing_proxy_id: Option<u32>,
     pub source_address: Option<String>,
     pub connect_millis: f64,
@@ -1015,7 +1015,7 @@ impl From<core::PathTest> for PathTestResult {
             success,
             code,
             message,
-            params: async_graphql::Json(params),
+            params: graphql_turbo::Json(params),
             failing_proxy_id: test.failing_proxy,
             source_address: test.source_address.map(|s| s.to_string()),
             connect_millis: test.elapsed.as_secs_f64() * 1000.0,
@@ -1261,7 +1261,7 @@ pub struct NetworkFailingHop {
     pub reason: String,
     pub code: &'static str,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<weaver_json::Map>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
 }
 /// The address the internet sees one leg's traffic come from, as the
 /// public address service answered through that leg.
@@ -1281,10 +1281,10 @@ fn lookup_consumer(key: &str) -> Result<core::Consumer> {
             | core::Consumer::Post(_)
             | core::Consumer::Torrent(_)),
         ) => Ok(consumer),
-        Some(_) => Err(async_graphql::Error::new(
+        Some(_) => Err(graphql_turbo::Error::new(
             "a public address lookup runs only on a server's or a torrent route's leg",
         )),
-        None => Err(async_graphql::Error::new("unknown routing consumer")),
+        None => Err(graphql_turbo::Error::new("unknown routing consumer")),
     }
 }
 #[derive(Clone, PartialEq, SimpleObject)]
@@ -1559,7 +1559,7 @@ pub(crate) fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                             proxy_id: hop.proxy,
                             reason: hop.fault.to_string(),
                             code: hop.fault.code(),
-                            params: async_graphql::Json(core::fault_params(&hop.fault)),
+                            params: graphql_turbo::Json(core::fault_params(&hop.fault)),
                         })
                     })
                     .collect(),
@@ -2156,11 +2156,11 @@ impl NetworkingMutation {
     ) -> Result<LegPublicAddressGql> {
         let consumer = lookup_consumer(&consumer)?;
         let position = usize::try_from(position)
-            .map_err(|_| async_graphql::Error::new("the route has no such leg"))?;
+            .map_err(|_| graphql_turbo::Error::new("the route has no such leg"))?;
         let runtime = runtime(ctx)?;
         let answer = core::public_address(&runtime, consumer, position)
             .await
-            .map_err(|fault| async_graphql::Error::new(fault.to_string()))?;
+            .map_err(|fault| graphql_turbo::Error::new(fault.to_string()))?;
         Ok(LegPublicAddressGql {
             address: answer.address.to_string(),
             proxy_id: answer.proxy_id,

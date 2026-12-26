@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, InputObject, SimpleObject};
 use base64::Engine;
 use chrono::Local;
+use graphql_turbo::{Enum, InputObject, SimpleObject};
 use sha2::{Digest, Sha256};
 
 use weaver_server_core::bandwidth::QuotaWeekday;
@@ -372,10 +372,10 @@ pub struct ServerInput {
     /// The route the server's posts leave on, as `routing` gives the download
     /// route. Omitted keeps the saved posting route; null deletes it, and the
     /// server then posts on its download route.
-    pub posting_routing: async_graphql::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
+    pub posting_routing: graphql_turbo::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
     /// The posting route in full, as `route` gives the download route.
     /// Omitted keeps the saved posting route; null deletes it.
-    pub posting_route: async_graphql::MaybeUndefined<crate::networking::RouteInput>,
+    pub posting_route: graphql_turbo::MaybeUndefined<crate::networking::RouteInput>,
     pub host: String,
     pub port: u16,
     pub tls: bool,

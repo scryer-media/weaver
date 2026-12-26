@@ -36,7 +36,7 @@ async fn networking_browser_against_isolated_graphql() {
     let subscriptions = h.clone();
     let app = Router::new().route(
         "/graphql",
-        post(move |Json(request): Json<async_graphql::Request>| {
+        post(move |Json(request): Json<graphql_turbo::Request>| {
             let h = handler.clone();
             async move {
                 Json(
@@ -51,7 +51,7 @@ async fn networking_browser_against_isolated_graphql() {
             }
         })
         .get(move |ws: axum::extract::WebSocketUpgrade| {
-            use async_graphql::futures_util::{SinkExt, StreamExt};
+            use graphql_turbo::futures_util::{SinkExt, StreamExt};
             let h = subscriptions.clone();
             async move {
                 ws.protocols(["graphql-transport-ws"])
@@ -59,28 +59,26 @@ async fn networking_browser_against_isolated_graphql() {
                         let (mut sender, receiver) = socket.split();
                         let input = receiver.filter_map(|message| async move {
                             match message {
-                                Ok(axum::extract::ws::Message::Text(text)) => Some(
-                                    serde_json::from_str::<async_graphql::http::ClientMessage>(
-                                        &text,
-                                    ),
-                                ),
+                                Ok(axum::extract::ws::Message::Text(text)) => {
+                                    Some(graphql_turbo::http::ClientMessage::from_bytes(&*text))
+                                }
                                 _ => None,
                             }
                         });
-                        let mut data = async_graphql::Data::default();
+                        let mut data = graphql_turbo::Data::default();
                         data.insert(CallerScope::Local);
                         data.insert(weaver_server_api::auth::CallerIdentity::Local([7; 32]));
                         let mut output = Box::pin(
-                            async_graphql::http::WebSocket::from_message_stream(
+                            graphql_turbo::http::WebSocket::from_message_stream(
                                 h.schema.clone(),
                                 input,
-                                async_graphql::http::WebSocketProtocols::GraphQLWS,
+                                graphql_turbo::http::WebSocketProtocols::GraphQLWS,
                             )
                             .connection_data(data),
                         );
                         while let Some(message) = output.next().await {
                             match message {
-                                async_graphql::http::WsMessage::Text(text) => {
+                                graphql_turbo::http::WsMessage::Text(text) => {
                                     if sender
                                         .send(axum::extract::ws::Message::Text(text.into()))
                                         .await
@@ -89,7 +87,7 @@ async fn networking_browser_against_isolated_graphql() {
                                         break;
                                     }
                                 }
-                                async_graphql::http::WsMessage::Close(_, _) => break,
+                                graphql_turbo::http::WsMessage::Close(_, _) => break,
                             }
                         }
                     })
@@ -135,7 +133,7 @@ async fn harness() -> TestHarness {
 
 // The one error a refused mutation answers with, as (message, code, params).
 // A refusal is worded for the operator: nothing in it reads as a storage fault.
-fn refusal(response: &async_graphql::Response) -> (String, String, serde_json::Value) {
+fn refusal(response: &graphql_turbo::Response) -> (String, String, serde_json::Value) {
     assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
     let error = serde_json::to_value(&response.errors[0]).unwrap();
     let message = error["message"].as_str().unwrap().to_owned();
@@ -404,7 +402,7 @@ async fn pool_route_keeps_member_projection_and_prevents_pool_deletion() {
 
 #[tokio::test]
 async fn topology_queries_and_subscription_require_admin_scope() {
-    use async_graphql::futures_util::StreamExt;
+    use graphql_turbo::futures_util::StreamExt;
     let h = harness().await;
     let queries = [
         "{ egressInterfaces { id } }",
@@ -433,7 +431,7 @@ async fn topology_queries_and_subscription_require_admin_scope() {
             }
         }
         let request =
-            async_graphql::Request::new("subscription { networkFlow { legs { consumer } } }")
+            graphql_turbo::Request::new("subscription { networkFlow { legs { consumer } } }")
                 .data(scope);
         let response = h.schema.execute_stream(request).next().await.unwrap();
         if matches!(scope, CallerScope::Read | CallerScope::Control) {
@@ -447,10 +445,10 @@ async fn topology_queries_and_subscription_require_admin_scope() {
 
 #[tokio::test(start_paused = true)]
 async fn network_flow_subscription_sends_changes_and_otherwise_a_slow_heartbeat() {
-    use async_graphql::futures_util::StreamExt;
+    use graphql_turbo::futures_util::StreamExt;
     let h = harness().await;
     let request =
-        async_graphql::Request::new("subscription { networkFlow { egresses { id name } } }")
+        graphql_turbo::Request::new("subscription { networkFlow { egresses { id name } } }")
             .data(CallerScope::Admin);
     let mut stream = h.schema.execute_stream(request);
     assert_no_errors(&stream.next().await.unwrap());

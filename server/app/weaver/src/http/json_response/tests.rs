@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{CacheControl, Name, ServerError, Value};
 use axum::body::to_bytes;
 use axum::http::HeaderMap;
+use graphql_turbo::{CacheControl, Name, ServerError, Value};
 
 use super::*;
 
@@ -112,27 +112,27 @@ async fn an_answer_that_cannot_be_written_is_a_server_error() {
     );
 }
 
-fn answers() -> Vec<async_graphql::Response> {
+fn answers() -> Vec<graphql_turbo::Response> {
     let answer = || {
         let rows = TEXTS.map(|text| {
             Value::Object(
                 [
                     (Name::new("name"), Value::from(text)),
                     (Name::new("bytes"), Value::from(u64::MAX)),
-                    (Name::new("ratio"), Value::from(1.25)),
+                    (Name::new("ratio"), Value::try_from(1.25).unwrap()),
                     (Name::new("none"), Value::Null),
                 ]
                 .into_iter()
                 .collect(),
             )
         });
-        async_graphql::Response::new(Value::List(rows.into()))
+        graphql_turbo::Response::new(Value::List(rows.into()))
     };
-    let mut refused = ServerError::new(TEXTS[1], Some(async_graphql::Pos { line: 3, column: 9 }));
-    refused.path = vec![
-        async_graphql::PathSegment::Field("jobs".to_string()),
-        async_graphql::PathSegment::Index(2),
-    ];
+    let refused = ServerError::new(TEXTS[1], Some(graphql_turbo::Pos { line: 3, column: 9 }))
+        .with_path(vec![
+            graphql_turbo::PathSegment::Field("jobs".to_string()),
+            graphql_turbo::PathSegment::Index(2),
+        ]);
     let kept = CacheControl {
         public: false,
         max_age: 60,
@@ -144,23 +144,48 @@ fn answers() -> Vec<async_graphql::Response> {
     let mut partly = answer().cache_control(kept);
     partly.errors.push(refused.clone());
     vec![
-        async_graphql::Response::default(),
+        graphql_turbo::Response::default(),
         answer(),
         answer().cache_control(kept),
         answer()
             .http_headers(headers)
             .extension("cost", Value::from(5)),
-        async_graphql::Response::from_errors(vec![refused]),
+        graphql_turbo::Response::from_errors(vec![refused]),
         partly,
     ]
 }
 
+// The text is the library's. The status and the headers are the released ones:
+// the library chooses its own by what the request accepts.
 #[tokio::test]
 async fn a_graphql_answer_is_what_the_library_answers() {
-    for (answer, old) in answers().into_iter().zip(answers()) {
+    let headers: [&[(_, &str)]; 6] = [
+        &[],
+        &[],
+        &[(header::CACHE_CONTROL, "max-age=60, private")],
+        &[
+            (header::SET_COOKIE, "a=1"),
+            (header::SET_COOKIE, "b=2"),
+            (header::VARY, "Cookie"),
+        ],
+        &[],
+        &[],
+    ];
+    assert_eq!(answers().len(), headers.len());
+    for ((answer, theirs), set) in answers().into_iter().zip(answers()).zip(headers) {
+        let mut want = HeaderMap::new();
+        want.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/graphql-response+json"),
+        );
+        for (name, value) in set {
+            want.append(name, HeaderValue::from_static(value));
+        }
+        let (_, _, body) =
+            parts(graphql_turbo_axum::GraphQLResponse::from(theirs).into_response()).await;
         assert_eq!(
             parts(GraphqlResponse(answer).into_response()).await,
-            parts(async_graphql_axum::GraphQLResponse::from(old).into_response()).await
+            (StatusCode::OK, want, body)
         );
     }
 }

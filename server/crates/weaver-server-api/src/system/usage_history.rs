@@ -5,8 +5,8 @@
 //!
 //! Every date is a local date on this host, and a week starts on Monday.
 
-use async_graphql::{Enum, InputObject, SimpleObject};
 use chrono::{Days, Local, NaiveDate, TimeZone};
+use graphql_turbo::{Enum, InputObject, SimpleObject};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 
@@ -512,24 +512,24 @@ struct TorrentSpan {
     total: UsageConsumer,
 }
 
-#[async_graphql::Object]
+#[graphql_turbo::Object]
 impl TorrentHistory {
     /// This host's local date, `YYYY-MM-DD`.
-    async fn today(&self) -> async_graphql::Result<&str> {
+    async fn today(&self) -> graphql_turbo::Result<&str> {
         Ok(&self.span()?.today)
     }
 
-    async fn range_start(&self) -> async_graphql::Result<&str> {
+    async fn range_start(&self) -> graphql_turbo::Result<&str> {
         Ok(&self.span()?.range_start)
     }
 
-    async fn range_end(&self) -> async_graphql::Result<&str> {
+    async fn range_end(&self) -> graphql_turbo::Result<&str> {
         Ok(&self.span()?.range_end)
     }
 
     /// Every torrent together: from peers in `bytes`, to peers in
     /// `bytesUploaded`, seeding time in `durationMs`.
-    async fn total(&self) -> async_graphql::Result<&UsageConsumer> {
+    async fn total(&self) -> graphql_turbo::Result<&UsageConsumer> {
         Ok(&self.span()?.total)
     }
 
@@ -558,10 +558,10 @@ impl TorrentHistory {
         }
     }
 
-    fn span(&self) -> async_graphql::Result<&TorrentSpan> {
+    fn span(&self) -> graphql_turbo::Result<&TorrentSpan> {
         self.span
             .as_ref()
-            .ok_or_else(|| async_graphql::Error::new("the torrent ledger's range was not read"))
+            .ok_or_else(|| graphql_turbo::Error::new("the torrent ledger's range was not read"))
     }
 }
 

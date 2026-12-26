@@ -16,12 +16,13 @@ const VALID_KEY: &str = "fixture-graphql-key";
 // A schema with no runtime data behind it. Refused requests never reach it,
 // and `__typename` resolves without any.
 fn bare_schema() -> weaver_server_api::WeaverSchema {
-    async_graphql::Schema::build(
+    weaver_server_api::context::apply_graphql_query_guards(graphql_turbo::Schema::build(
         weaver_server_api::QueryRoot::default(),
         weaver_server_api::MutationRoot::default(),
         weaver_server_api::SubscriptionRoot::default(),
-    )
+    ))
     .finish()
+    .unwrap()
 }
 
 fn graphql_router(db: Database, security: Arc<RuntimeSecurityConfig>) -> Router {
@@ -50,6 +51,10 @@ fn db_with_key() -> Database {
 }
 
 fn graphql_request(headers: &[(header::HeaderName, &str)]) -> Request<Body> {
+    graphql_request_with(headers, r#"{"query":"{ __typename }"}"#.to_string())
+}
+
+fn graphql_request_with(headers: &[(header::HeaderName, &str)], body: String) -> Request<Body> {
     let mut builder = Request::builder()
         .method("POST")
         .uri("/graphql")
@@ -57,9 +62,7 @@ fn graphql_request(headers: &[(header::HeaderName, &str)]) -> Request<Body> {
     for (name, value) in headers {
         builder = builder.header(name, *value);
     }
-    builder
-        .body(Body::from(r#"{"query":"{ __typename }"}"#))
-        .unwrap()
+    builder.body(Body::from(body)).unwrap()
 }
 
 async fn send(app: Router, request: Request<Body>) -> (StatusCode, serde_json::Value) {
@@ -236,9 +239,9 @@ async fn valid_bearer_key_reaches_the_schema() {
 // A body that counts the bytes the server pulls from it. Each chunk is
 // counted when it is handed over, so a body nobody reads counts zero.
 fn counted_body(chunks: Vec<Vec<u8>>, pulled: Arc<std::sync::atomic::AtomicUsize>) -> Body {
-    use async_graphql::futures_util::StreamExt;
+    use graphql_turbo::futures_util::StreamExt;
     Body::from_stream(
-        async_graphql::futures_util::stream::iter(chunks).map(move |chunk| {
+        graphql_turbo::futures_util::stream::iter(chunks).map(move |chunk| {
             pulled.fetch_add(chunk.len(), std::sync::atomic::Ordering::SeqCst);
             Ok::<_, std::io::Error>(Bytes::from(chunk))
         }),
@@ -404,4 +407,123 @@ fn the_cap_fits_an_nzb_at_the_upload_limit_sent_inline() {
     // The inline text plus the JSON around it, and a multipart upload of the
     // same NZB, both fit.
     assert!(super::super::graphql::body_limit(&security) >= base64 + 64 * 1024);
+}
+
+// The errors `query` with `variables` is answered with.
+async fn refusals(query: &str, variables: serde_json::Value) -> Vec<serde_json::Value> {
+    let app = graphql_router(db_with_key(), Arc::new(RuntimeSecurityConfig::default()));
+    let body = serde_json::json!({ "query": query, "variables": variables }).to_string();
+    let (status, payload) = send(
+        app,
+        graphql_request_with(
+            &[(header::AUTHORIZATION, &format!("Bearer {VALID_KEY}"))],
+            body,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{payload}");
+    payload["errors"].as_array().expect("errors").clone()
+}
+
+// A client tells an older schema by a message that has no code.
+#[tokio::test]
+async fn a_document_the_schema_refuses_answers_with_messages_and_no_code() {
+    let ids = serde_json::json!({ "id": 1 });
+    let nzb = serde_json::json!({ "source": { "url": "https://nzb.invalid/one.nzb" } });
+    let batch = serde_json::json!({ "ids": [1], "deleteFiles": false });
+    let documents: [(&str, serde_json::Value, &[&str]); 4] = [
+        (
+            "query($id: Int!) { historyItem(id: $id) { postedFileNames { name postedName } } }",
+            ids.clone(),
+            &[
+                "Unknown field \"postedFileNames\" on type \"HistoryItem\". Did you mean \"fullFileNames\"?",
+            ],
+        ),
+        (
+            "query($id: Int!) { historyItem(id: $id, unheardOf: 1) { id } }",
+            ids,
+            &["Unknown argument \"unheardOf\" on field \"historyItem\" of type \"QueryRoot\"."],
+        ),
+        (
+            "mutation($source: NzbSourceInput!, $filename: String, $password: String, \
+             $category: String, $metadata: [MetadataInput!]) { submitNzb(source: $source, \
+             filename: $filename, password: $password, category: $category, \
+             metadata: $metadata) { id } }",
+            nzb,
+            &[
+                "Unknown type \"NzbSourceInput\"",
+                "Field \"submitNzb\" argument \"input\" of type \"SubmitNzbInput!\" is required but not provided",
+                "Unknown argument \"source\" on field \"submitNzb\" of type \"MutationRoot\".",
+                "Unknown argument \"filename\" on field \"submitNzb\" of type \"MutationRoot\".",
+                "Unknown argument \"password\" on field \"submitNzb\" of type \"MutationRoot\".",
+                "Unknown argument \"category\" on field \"submitNzb\" of type \"MutationRoot\".",
+                "Unknown argument \"metadata\" on field \"submitNzb\" of type \"MutationRoot\".",
+                "Unknown field \"id\" on type \"SubmissionResult\".",
+            ],
+        ),
+        (
+            "mutation($ids: [Int!]!, $deleteFiles: Boolean!) { \
+             deleteHistoryBatch(ids: $ids, deleteFiles: $deleteFiles) }",
+            batch,
+            &[
+                "Field \"deleteHistoryBatch\" of type \"HistoryItem\" must have a selection of subfields",
+            ],
+        ),
+    ];
+    for (query, variables, messages) in documents {
+        let refused = refusals(query, variables).await;
+        let said: Vec<&str> = refused
+            .iter()
+            .filter_map(|error| error["message"].as_str())
+            .collect();
+        for error in &refused {
+            assert!(error.get("extensions").is_none(), "{error}");
+        }
+        assert_eq!(said, messages);
+    }
+}
+
+#[tokio::test]
+async fn other_refusals_keep_their_codes() {
+    for (query, variables, code) in [
+        (
+            "{ __schema { queryType { name } } }",
+            serde_json::json!({}),
+            "INTROSPECTION_DISABLED",
+        ),
+        (
+            "query($id: Int!) { historyItem(id: $id) { id } }",
+            serde_json::json!({ "id": "one" }),
+            "BAD_USER_INPUT",
+        ),
+    ] {
+        let refused = refusals(query, variables).await;
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0]["extensions"]["code"], code, "{refused:?}");
+    }
+}
+
+// A JSON body is answered whatever content type it is sent under, or none.
+#[tokio::test]
+async fn a_body_that_is_not_multipart_is_read_as_json() {
+    for content_type in [
+        Some("application/x-www-form-urlencoded"),
+        Some("text/plain"),
+        None,
+    ] {
+        let mut request = graphql_request(&[(header::AUTHORIZATION, "Bearer fixture-graphql-key")]);
+        request.headers_mut().remove(header::CONTENT_TYPE);
+        if let Some(content_type) = content_type {
+            request
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+        }
+        let app = graphql_router(db_with_key(), Arc::new(RuntimeSecurityConfig::default()));
+        let (status, payload) = send(app, request).await;
+        assert_eq!(status, StatusCode::OK, "{content_type:?}: {payload}");
+        assert_eq!(
+            payload["data"]["__typename"], "QueryRoot",
+            "{content_type:?}: {payload}"
+        );
+    }
 }

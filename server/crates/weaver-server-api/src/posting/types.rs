@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
 use chrono::{DateTime, Utc};
+use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::JobFailureReason;
@@ -153,12 +153,15 @@ pub enum PostingRecoveryGql {
     /// No recovery files.
     None,
     /// A PAR2 set.
+    #[graphql(name = "PAR_2")]
     Par2,
     /// A PAR3 set whose blocks are the article size, so a lost article
     /// costs one recovery block. In direct mode it also records the empty
     /// files and folders.
+    #[graphql(name = "PAR_3")]
     Par3,
     /// A PAR2 set, then a PAR3 set.
+    #[graphql(name = "PAR_2_AND_PAR_3")]
     Par2AndPar3,
 }
 
@@ -807,21 +810,21 @@ pub struct UploadStageWord(PostStage);
 // A code whose released field is a `String`: its word, made as it is answered.
 macro_rules! answered_as_word {
     ($word:ident, $said:ident) => {
-        impl async_graphql::OutputType for $word {
+        impl graphql_turbo::OutputType for $word {
             fn type_name() -> std::borrow::Cow<'static, str> {
-                <String as async_graphql::OutputType>::type_name()
+                <String as graphql_turbo::OutputType>::type_name()
             }
 
-            fn create_type_info(registry: &mut async_graphql::registry::Registry) -> String {
-                <String as async_graphql::OutputType>::create_type_info(registry)
+            fn create_type_info(
+                registry: &mut graphql_turbo::registry::Registry,
+            ) -> graphql_turbo::registry::Text {
+                <String as graphql_turbo::OutputType>::create_type_info(registry)
             }
+        }
 
-            async fn resolve(
-                &self,
-                _: &async_graphql::ContextSelectionSet<'_>,
-                _: &async_graphql::Positioned<async_graphql::parser::types::Field>,
-            ) -> async_graphql::ServerResult<async_graphql::Value> {
-                Ok(self.0.$said().into())
+        impl graphql_turbo::Output for $word {
+            fn view(&self) -> graphql_turbo::resolver_utils::View<'_> {
+                graphql_turbo::resolver_utils::View::string(self.0.$said())
             }
         }
     };
@@ -1251,7 +1254,7 @@ crate::selected_field::selected_fields! {
 
 // Whether `selection`, an `UploadTorrent`'s, asks for a field its text
 // answers: its trackers, web seeds, comment or source.
-pub(crate) fn texts_selected(selection: &async_graphql::Lookahead<'_>) -> bool {
+pub(crate) fn texts_selected(selection: &graphql_turbo::Lookahead<'_>) -> bool {
     UploadTorrentTextField::ALL
         .iter()
         .any(|field| field.asked(selection))

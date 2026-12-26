@@ -12,7 +12,7 @@
 // same rules for which trigger may issue which, and they are applied by the
 // same code.
 
-use async_graphql::{Context, Enum, Object, Result};
+use graphql_turbo::{Context, Enum, Object, Result};
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
 use weaver_server_core::post_processing::callbacks::{LiveScriptRun, RunAction, RunActionError};
 use weaver_server_core::post_processing::directives::{Directive, DupeMode, ScriptLogLevel};
@@ -36,11 +36,11 @@ pub(crate) fn calling_run(ctx: &Context<'_>) -> Result<LiveScriptRun> {
         .ok_or_else(|| ended(RunActionError::Ended))
 }
 
-fn ended(error: RunActionError) -> async_graphql::Error {
+fn ended(error: RunActionError) -> graphql_turbo::Error {
     graphql_error(RefusalCode::ScriptRunEnded, error.to_string())
 }
 
-fn refusal(error: RunActionError) -> async_graphql::Error {
+fn refusal(error: RunActionError) -> graphql_turbo::Error {
     let code = match &error {
         RunActionError::Ended => RefusalCode::ScriptRunEnded,
         RunActionError::NotAllowed { .. } => RefusalCode::NotAllowedForTrigger,

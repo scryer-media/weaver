@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{
-    Context, Enum, Error, ErrorExtensions, InputObject, InputType, MaybeUndefined, Result,
-    SimpleObject,
+use graphql_turbo::resolver_utils::enum_value;
+use graphql_turbo::{
+    Context, Enum, Error, ErrorExtensions, InputObject, MaybeUndefined, Result, SimpleObject,
 };
 use weaver_server_core::Database;
 use weaver_server_core::auth::oidc_sign_in::{
@@ -268,7 +268,9 @@ fn refusal(refusal: ProviderRefusal) -> Error {
         ProviderRefusal::Storage(error) => graphql_error(state_code(&error), error.to_string()),
         ProviderRefusal::Stopped => internal_error(refusal.to_string()),
         ProviderRefusal::Provider(_) => graphql_error(refusal.code(), refusal.to_string())
-            .extend_with(|_, extensions| extensions.set("step", step(&refusal).to_value())),
+            .extend_with(|_, extensions| {
+                extensions.set("step", enum_value(step(&refusal)));
+            }),
         ProviderRefusal::NameInvalid
         | ProviderRefusal::TooLong(_)
         | ProviderRefusal::GateRequired

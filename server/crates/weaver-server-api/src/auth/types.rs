@@ -5,7 +5,7 @@ use crate::refusal_code::RefusalCode;
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
-use async_graphql::{Enum, Error, InputObject, SimpleObject};
+use graphql_turbo::{Enum, Error, InputObject, SimpleObject};
 use weaver_server_core::auth::{ApiKeyRow, CallerScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
@@ -66,14 +66,14 @@ pub struct CreateApiKeyResult {
     pub raw_key: String,
 }
 
-#[derive(Debug, Clone, async_graphql::SimpleObject)]
+#[derive(Debug, Clone, graphql_turbo::SimpleObject)]
 pub struct LoginStatusResult {
     pub enabled: bool,
     pub username: Option<String>,
 }
 
 /// Which layer decided the address Weaver is listening on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, async_graphql::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, graphql_turbo::Enum)]
 pub enum HttpBindAddressSource {
     /// `WEAVER_HTTP_BIND_ADDRESS` is set and wins; the field is read-only.
     Environment,
@@ -96,7 +96,7 @@ impl From<weaver_server_core::security::BindAddressSource> for HttpBindAddressSo
 
 /// The listening address, where it came from, and whether that combination
 /// leaves the admin interface reachable without a login.
-#[derive(Debug, Clone, async_graphql::SimpleObject)]
+#[derive(Debug, Clone, graphql_turbo::SimpleObject)]
 pub struct HttpBindAddressStatus {
     /// The address in force for the running process.
     pub address: String,
@@ -153,7 +153,7 @@ pub(crate) fn exposed_without_login(login_enabled: bool, pending: std::net::IpAd
 
 /// The browser-admission policy: mode, networks, and whether the UI may edit
 /// it (`WEAVER_TRUSTED_CIDRS` pins it read-only, like the bind variable).
-#[derive(Debug, Clone, async_graphql::SimpleObject)]
+#[derive(Debug, Clone, graphql_turbo::SimpleObject)]
 pub struct AccessPolicyStatus {
     /// `login_required`, `login_except_local`, or `no_login`.
     pub mode: String,
@@ -178,7 +178,7 @@ pub struct AccessPolicyStatus {
 
 /// The MCP endpoint's switch, and whether the UI may change it
 /// (`WEAVER_MCP_ENABLED` forces it read-only, like the bind variable).
-#[derive(Debug, Clone, async_graphql::SimpleObject)]
+#[derive(Debug, Clone, graphql_turbo::SimpleObject)]
 pub struct McpServerStatus {
     /// Whether `/mcp` answers right now: the forced value while
     /// `WEAVER_MCP_ENABLED` is set, otherwise the stored switch.

@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use weaver_server_db::persistence::store_fault::StoreFault;
 
-use async_graphql::{Enum, InputObject, MaybeUndefined, SimpleObject};
+use graphql_turbo::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;

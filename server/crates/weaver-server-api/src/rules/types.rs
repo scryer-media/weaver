@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_graphql::{ComplexObject, Context, Enum, InputObject, OneofObject, Result, SimpleObject};
 use chrono::{DateTime, TimeZone, Utc};
+use graphql_turbo::{ComplexObject, Context, Enum, InputObject, OneofObject, Result, SimpleObject};
 use tokio::sync::OnceCell;
 use weaver_rules::builder::{
     self, Condition, DecodeError, Entry, Model, Output, Problems, RowProblem, Schema, SchemaField,
@@ -436,7 +436,7 @@ impl RuleGql {
         self.standings
             .get_or_try_init(|| async {
                 let views = service(ctx)?.list().await.map_err(rules_error)?;
-                Ok::<_, async_graphql::Error>(standings(&views))
+                Ok::<_, graphql_turbo::Error>(standings(&views))
             })
             .await?
             .get(&RuleId(self.id))
@@ -821,7 +821,7 @@ impl From<Model<Job>> for RuleModelGql {
 }
 
 impl TryFrom<RuleModelGql> for Model<Job> {
-    type Error = async_graphql::Error;
+    type Error = graphql_turbo::Error;
 
     fn try_from(model: RuleModelGql) -> Result<Self> {
         let conditions = model
@@ -874,7 +874,7 @@ pub enum RuleSourceInput {
 }
 
 impl TryFrom<RuleSourceInput> for NewSource {
-    type Error = async_graphql::Error;
+    type Error = graphql_turbo::Error;
 
     fn try_from(source: RuleSourceInput) -> Result<Self> {
         Ok(match source {
@@ -1407,7 +1407,7 @@ fn actions_of(decision: JobDecision) -> Vec<RuleDecidedActionGql> {
 
 #[cfg(test)]
 mod tests {
-    use async_graphql::{EmptyMutation, EmptySubscription, Object, Request, Schema};
+    use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Request, Schema};
 
     use super::*;
 
@@ -1427,19 +1427,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_bundle_is_told_what_is_wrong_and_not_the_text() {
-        let schema = Schema::new(Quoted, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Quoted, EmptyMutation, EmptySubscription).unwrap();
         let query = || Request::new("{ diagnostic { code line text } }");
         for (request, text) in [
             (query(), "a line of the rule"),
             (query().data(HideRuleText), ""),
         ] {
             assert_eq!(
-                schema
-                    .execute(request)
-                    .await
-                    .data
-                    .into_json()
-                    .expect("json"),
+                serde_json::to_value(&schema.execute(request).await.data).expect("json"),
                 serde_json::json!({
                     "diagnostic": { "code": "SYNTAX", "line": 3, "text": text }
                 })

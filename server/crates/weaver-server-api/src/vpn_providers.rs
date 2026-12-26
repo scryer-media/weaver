@@ -12,7 +12,7 @@ use crate::{
     observability::{refusal_error, spawn_blocking_db, state_error},
     proxies::ProxyProfileGql,
 };
-use async_graphql::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
+use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
 use weaver_server_core::Database;
 use weaver_server_core::proxies::NetworkRefusal;
 use weaver_server_core::vpn_accounts::{

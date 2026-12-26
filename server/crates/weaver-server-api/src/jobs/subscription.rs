@@ -166,7 +166,7 @@ impl JobsSubscription {
             })
             .filter_map(|snapshot| snapshot);
 
-        Ok(stream)
+        Ok(ending_at_an_error(stream))
     }
     /// Subscribe to one queue page: the page `input` names, sent at once and
     /// again when the queue, the global pause or the speeds move, at most
@@ -186,7 +186,7 @@ impl JobsSubscription {
         let wants = crate::jobs::query::page_wants(ctx);
         let wants_torrent = items_ask(ctx, QueueItemField::Torrent);
         let mut triggers = Box::pin(snapshot_triggers(&handle, &db, PAGE_UPDATE_PERIOD));
-        Ok(async_stream::stream! {
+        Ok(ending_at_an_error(async_stream::stream! {
             // What a page shows beyond its rows' revision: the live speed in
             // its summary, the global pause its row states read, and the tags
             // its rows show and its filter reads, and which rows wait on
@@ -215,7 +215,7 @@ impl JobsSubscription {
                 }
                 yield page;
             }
-        })
+        }))
     }
     /// Subscribe to live public queue events.
     ///
@@ -241,12 +241,26 @@ impl JobsSubscription {
     }
 }
 
+// The items of `stream` through its first error, which ends it: a subscriber
+// that is told of an error reads its state again and subscribes again.
+fn ending_at_an_error<T>(stream: impl Stream<Item = Result<T>>) -> impl Stream<Item = Result<T>> {
+    async_stream::stream! {
+        tokio::pin!(stream);
+        while let Some(item) = stream.next().await {
+            let failed = item.is_err();
+            yield item;
+            if failed {
+                break;
+            }
+        }
+    }
+}
+
 // The events after `after`: the `initial` replay, then each live event. A
-// subscriber that falls behind is caught up from the replay buffer; one that
-// fell further behind than the buffer holds is told with one CURSOR_EXPIRED
-// error, so it reads its state again, and the stream goes on from the oldest
-// event still held. It never ends quietly with the subscriber waiting on
-// events that will not come.
+// subscriber that falls behind is caught up from the replay buffer. One that
+// fell further behind than the buffer holds gets the CURSOR_EXPIRED error
+// that opening with a position too old gets, and the stream ends: it reads
+// its state again and subscribes again.
 fn queue_event_stream(
     replay: crate::jobs::replay::QueueEventReplay,
     mut rx: tokio::sync::broadcast::Receiver<crate::jobs::replay::ReplayNotification>,
@@ -255,7 +269,7 @@ fn queue_event_stream(
     filter: Option<QueueFilterInput>,
     initial: Vec<crate::jobs::replay::ReplayNotification>,
 ) -> impl Stream<Item = Result<QueueEvent>> {
-    async_stream::stream! {
+    ending_at_an_error(async_stream::stream! {
         let mut last_seen = after.unwrap_or(0);
         let prepared_filter = PreparedQueueFilter::new(filter.as_ref());
 
@@ -290,10 +304,10 @@ fn queue_event_stream(
                         Err(error) => {
                             tracing::warn!(
                                 error = %error,
-                                "queue event subscription cursor expired while recovering from lag; the subscriber is told and the stream goes on"
+                                "queue event subscription cursor expired while recovering from lag; the subscription ends with the error"
                             );
                             yield Err(graphql_error(RefusalCode::CursorExpired, error.to_string()));
-                            replay.replay_after(None).await.unwrap_or_default()
+                            break;
                         }
                     };
                     for notification in notifications {
@@ -309,7 +323,7 @@ fn queue_event_stream(
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
-    }
+    })
 }
 
 async fn load_duplicate_summary_infos(
@@ -476,10 +490,10 @@ mod lag_tests {
     }
 
     // A subscriber that fell further behind than the buffer holds is told
-    // once, with CURSOR_EXPIRED, and then receives every event still held and
-    // the live ones after them: the stream does not end.
+    // with CURSOR_EXPIRED, and that is the end of the stream: no event still
+    // held follows it.
     #[tokio::test]
-    async fn a_subscriber_past_the_buffer_is_told_and_the_stream_goes_on() {
+    async fn a_subscriber_past_the_buffer_is_told_and_the_stream_ends() {
         let replay = QueueEventReplay::new(4);
         let rx = replay.subscribe();
         let db = Database::open_in_memory().unwrap();
@@ -494,24 +508,26 @@ mod lag_tests {
         let first = stream.next().await.expect("an item");
         let error = first.expect_err("the gap is reported");
         assert_eq!(
-            error.extensions.as_ref().and_then(|ext| ext.get("code")),
-            Some(&async_graphql::Value::from("CURSOR_EXPIRED"))
+            error.extensions().get("code"),
+            Some(&graphql_turbo::Value::from("CURSOR_EXPIRED"))
         );
-        let mut held = Vec::new();
-        for _ in 0..4 {
-            held.push(
-                stream
-                    .next()
-                    .await
-                    .expect("an item")
-                    .expect("an event")
-                    .item_id,
-            );
-        }
-        assert_eq!(held, [Some(297), Some(298), Some(299), Some(300)]);
+        assert!(stream.next().await.is_none());
+    }
 
-        replay.append(removed(301)).await;
-        let live = stream.next().await.expect("an item").expect("an event");
-        assert_eq!(live.item_id, Some(301));
+    // What a failed read of a snapshot, a page or an event comes to: its
+    // error is the last item, and the source is not asked for another.
+    #[tokio::test]
+    async fn nothing_is_read_after_the_first_error() {
+        let mut asked = 0;
+        let source = tokio_stream::iter([Ok(1), Err(graphql_turbo::Error::new("failed")), Ok(3)])
+            .map(|item| {
+                asked += 1;
+                item
+            });
+        let items = ending_at_an_error(source).collect::<Vec<_>>().await;
+        assert_eq!(items.len(), 2);
+        assert!(matches!(items[0], Ok(1)));
+        assert!(items[1].is_err());
+        assert_eq!(asked, 2);
     }
 }

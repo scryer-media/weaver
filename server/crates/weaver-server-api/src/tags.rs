@@ -11,7 +11,7 @@ use crate::observability::{spawn_blocking_with, state_error};
 use std::sync::Arc;
 use weaver_server_core::tags::TagsQueries;
 
-use async_graphql::{Context, Object, Result, SimpleObject};
+use graphql_turbo::{Context, Object, Result, SimpleObject};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::tags::TagSnapshot;

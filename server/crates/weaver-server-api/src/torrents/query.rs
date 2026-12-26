@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use weaver_server_core::torrents::service::listing::{CategoryPick, Pick, page};
 
 use super::cross_seed::{self, CrossSeedSnatchPageGql};
@@ -110,7 +110,7 @@ crate::selected_field::selected_fields! {
 // selection of one torrent, shows.
 async fn read_page(
     ctx: &Context<'_>,
-    field: async_graphql::Lookahead<'_>,
+    field: graphql_turbo::Lookahead<'_>,
     category: Option<String>,
     offset: usize,
     limit: usize,

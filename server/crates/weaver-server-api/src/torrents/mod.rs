@@ -18,7 +18,7 @@ pub use subscription::TorrentsSubscription;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use async_graphql::{Context, Lookahead, Result};
+use graphql_turbo::{Context, Lookahead, Result};
 use weaver_server_core::Protocol;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::torrents::model::CrossSeedSourceKind;
@@ -326,7 +326,7 @@ fn refuse_off_row(field: &Lookahead<'_>, under: &str) -> Result<()> {
     Ok(())
 }
 
-fn on_detail_only(name: &str, under: &str) -> async_graphql::Error {
+fn on_detail_only(name: &str, under: &str) -> graphql_turbo::Error {
     invalid_input(format!("{name} is read on torrent(id), not under {under}"))
 }
 
@@ -335,11 +335,11 @@ fn on_detail_only(name: &str, under: &str) -> async_graphql::Error {
 // An answer that needs every torrent, asked for while the stored torrents
 // are still being read at start: said under its own code, so a client asks
 // again rather than showing some of them as all.
-fn not_ready(why: NotReady) -> async_graphql::Error {
+fn not_ready(why: NotReady) -> graphql_turbo::Error {
     graphql_error(RefusalCode::TorrentsLoading, why.to_string())
 }
 
-fn list_error(error: ListError) -> async_graphql::Error {
+fn list_error(error: ListError) -> graphql_turbo::Error {
     match error {
         ListError::NotReady(why) => not_ready(why),
         ListError::State(error) => crate::observability::state_error(error),

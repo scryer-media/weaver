@@ -1203,16 +1203,15 @@ async fn history_page_remains_paged_after_deleting_the_first_page() {
 // History Delete
 // ---------------------------------------------------------------------------
 
-fn assert_file_delete_forbidden(response: &async_graphql::Response) {
+fn assert_file_delete_forbidden(response: &graphql_turbo::Response) {
     assert_has_errors(response);
     assert_eq!(response.errors[0].message, "control scope required");
     assert_eq!(
         response.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
-                async_graphql::Value::String(code) => Some(code.as_str()),
+                graphql_turbo::Value::String(code) => Some(code.as_str()),
                 _ => None,
             }),
         Some("FORBIDDEN")
@@ -1223,7 +1222,7 @@ fn assert_file_delete_forbidden(response: &async_graphql::Response) {
 /// sent once its record, and its files when they go too, are deleted: by
 /// the background delete worker after each batch, and by a direct delete
 /// before it answers.
-async fn queue_events_from_now(h: &TestHarness) -> impl Stream<Item = async_graphql::Response> {
+async fn queue_events_from_now(h: &TestHarness) -> impl Stream<Item = graphql_turbo::Response> {
     let cursor = h
         .execute_as(
             "query { latestQueueCursor }",
@@ -1236,7 +1235,7 @@ async fn queue_events_from_now(h: &TestHarness) -> impl Stream<Item = async_grap
         .unwrap()
         .to_owned();
     h.schema.execute_stream(
-        async_graphql::Request::new(format!(
+        graphql_turbo::Request::new(format!(
             r#"subscription {{ queueEvents(after: "{cursor}") {{ kind itemId }} }}"#
         ))
         .data(weaver_server_core::auth::CallerScope::Read),
@@ -1245,7 +1244,7 @@ async fn queue_events_from_now(h: &TestHarness) -> impl Stream<Item = async_grap
 
 /// Waits, with no deadline, until `events` has told of every id of `ids`
 /// removed.
-async fn removed(events: &mut (impl Stream<Item = async_graphql::Response> + Unpin), ids: &[u64]) {
+async fn removed(events: &mut (impl Stream<Item = graphql_turbo::Response> + Unpin), ids: &[u64]) {
     let mut left = ids
         .iter()
         .copied()
@@ -1952,14 +1951,13 @@ async fn a_job_past_the_queue_window_answers_from_its_row_and_installs_nothing()
 // Archive history
 // ---------------------------------------------------------------------------
 
-fn error_code(resp: &async_graphql::Response) -> Option<String> {
+fn error_code(resp: &graphql_turbo::Response) -> Option<String> {
     resp.errors
         .first()?
-        .extensions
-        .as_ref()?
+        .extensions()
         .get("code")
         .and_then(|value| match value {
-            async_graphql::Value::String(code) => Some(code.clone()),
+            graphql_turbo::Value::String(code) => Some(code.clone()),
             _ => None,
         })
 }
@@ -1985,14 +1983,14 @@ async fn an_open_job_page_sees_the_entry_archived() {
     row.output_dir = Some(owned.to_string_lossy().into_owned());
     h.insert_history_row(&row);
 
-    let request = async_graphql::Request::new(
+    let request = graphql_turbo::Request::new(
         "subscription { jobDetailUpdates(jobId: 1) { historyItem { id archivedAt } } }",
     )
     .data(weaver_server_api::auth::CallerScope::Read);
     let mut stream = h.schema.execute_stream(request);
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let first = first.data.into_json().unwrap();
+    let first = serde_json::to_value(&first.data).unwrap();
     assert!(first["jobDetailUpdates"]["historyItem"]["archivedAt"].is_null());
 
     let resp = h
@@ -2008,7 +2006,7 @@ async fn an_open_job_page_sees_the_entry_archived() {
     loop {
         let next = stream.next().await.expect("stream should stay open");
         assert!(next.errors.is_empty(), "{:?}", next.errors);
-        let next = next.data.into_json().unwrap();
+        let next = serde_json::to_value(&next.data).unwrap();
         if next["jobDetailUpdates"]["historyItem"]["archivedAt"].is_string() {
             break;
         }
@@ -2101,7 +2099,7 @@ async fn an_open_page_of_a_just_finished_job_sees_it_archived() {
     row.nzb_path = None;
     h.insert_history_row(&row);
 
-    let request = async_graphql::Request::new(
+    let request = graphql_turbo::Request::new(
         "subscription { jobDetailUpdates(jobId: 900103) {
              queueItem { id } historyItem { id archivedAt } } }",
     )
@@ -2109,7 +2107,7 @@ async fn an_open_page_of_a_just_finished_job_sees_it_archived() {
     let mut stream = h.schema.execute_stream(request);
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let first = first.data.into_json().unwrap();
+    let first = serde_json::to_value(&first.data).unwrap();
     let page = &first["jobDetailUpdates"];
     assert!(page["queueItem"].is_null());
     assert_eq!(page["historyItem"]["id"].as_u64(), Some(900_103));
@@ -2122,7 +2120,7 @@ async fn an_open_page_of_a_just_finished_job_sees_it_archived() {
     loop {
         let next = stream.next().await.expect("stream should stay open");
         assert!(next.errors.is_empty(), "{:?}", next.errors);
-        let next = next.data.into_json().unwrap();
+        let next = serde_json::to_value(&next.data).unwrap();
         if next["jobDetailUpdates"]["historyItem"]["archivedAt"].is_string() {
             break;
         }
@@ -2742,7 +2740,7 @@ async fn download_summary_reads_back_with_the_password_origin_and_never_the_pass
     assert!(!text.contains("hunter2"), "{text}");
 }
 
-fn answer_ids(response: &async_graphql::Response, field: &str) -> Vec<u64> {
+fn answer_ids(response: &graphql_turbo::Response, field: &str) -> Vec<u64> {
     assert_no_errors(response);
     response_data(response)[field]
         .as_array()
@@ -2836,7 +2834,7 @@ async fn history_answers_read_delete_states_and_duplicates_only_when_selected() 
     .await
     .unwrap();
     // The read the selection makes fails, naming the column it lost.
-    let fails_on = |response: async_graphql::Response, column: &str| {
+    let fails_on = |response: graphql_turbo::Response, column: &str| {
         assert_has_errors(&response);
         let messages = response
             .errors
@@ -2970,7 +2968,7 @@ async fn delete_mutations_answer_as_before_when_history_fits_a_page() {
             .map(|row| (row.job_id, row.name))
             .collect()
     };
-    let answered = |response: &async_graphql::Response, field: &str| -> Vec<(u64, String)> {
+    let answered = |response: &graphql_turbo::Response, field: &str| -> Vec<(u64, String)> {
         assert_no_errors(response);
         response_data(response)[field]
             .as_array()

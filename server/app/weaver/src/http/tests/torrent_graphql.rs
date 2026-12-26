@@ -242,7 +242,8 @@ pub(super) async fn endpoint_over(
         rules: None,
         oidc_sign_in: None,
         webhooks: None,
-    });
+    })
+    .unwrap();
     Router::new()
         .route("/graphql", post(super::super::graphql::graphql_handler))
         .layer(Extension(schema))

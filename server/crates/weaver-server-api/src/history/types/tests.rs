@@ -252,7 +252,7 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
     };
 
     struct Query(HistoryItem);
-    #[async_graphql::Object]
+    #[graphql_turbo::Object]
     impl Query {
         async fn item(&self) -> HistoryItem {
             self.0.clone()
@@ -261,18 +261,19 @@ async fn history_item_exposes_full_file_names_but_not_as_an_attribute() {
 
     let item = history_item_from_row(&row, None);
     assert!(item.attributes.is_empty());
-    let schema = async_graphql::Schema::new(
+    let schema = graphql_turbo::Schema::new(
         Query(item.clone()),
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    );
+        graphql_turbo::EmptyMutation,
+        graphql_turbo::EmptySubscription,
+    )
+    .unwrap();
     let response = schema
         .execute("{ item { fullFileNames { name fullName } } }")
         .await;
 
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap(),
+        serde_json::to_value(&response.data).unwrap(),
         serde_json::json!({
             "item": {
                 "fullFileNames": [
@@ -326,7 +327,7 @@ async fn history_item_says_whether_it_failed_for_memory() {
     };
 
     struct Query(HistoryItem);
-    #[async_graphql::Object]
+    #[graphql_turbo::Object]
     impl Query {
         async fn item(&self) -> HistoryItem {
             self.0.clone()
@@ -355,15 +356,16 @@ async fn history_item_says_whether_it_failed_for_memory() {
         (HistoryStatus::Failed, Some("extract failed"), false, false),
         (HistoryStatus::Complete, None, true, false),
     ] {
-        let schema = async_graphql::Schema::new(
+        let schema = graphql_turbo::Schema::new(
             Query(history_item_from_row(&row(status, error, marked), None)),
-            async_graphql::EmptyMutation,
-            async_graphql::EmptySubscription,
-        );
+            graphql_turbo::EmptyMutation,
+            graphql_turbo::EmptySubscription,
+        )
+        .unwrap();
         let response = schema.execute("{ item { failedForMemory } }").await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         assert_eq!(
-            response.data.into_json().unwrap(),
+            serde_json::to_value(&response.data).unwrap(),
             serde_json::json!({ "item": { "failedForMemory": expected } }),
             "{status:?} {error:?} {marked}"
         );
@@ -417,7 +419,7 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
     };
 
     struct Query(HistoryItem, QueueItem, Job);
-    #[async_graphql::Object]
+    #[graphql_turbo::Object]
     impl Query {
         async fn history(&self) -> HistoryItem {
             self.0.clone()
@@ -434,23 +436,24 @@ async fn an_rss_link_and_id_are_answered_to_an_admin_only() {
     // Nothing that is serialised whole holds the link, sealed or not.
     let serialised = serde_json::to_string(&item).unwrap();
     assert!(!serialised.contains("enc:v1:") && !serialised.contains("passkey"));
-    let schema = async_graphql::Schema::new(
+    let schema = graphql_turbo::Schema::new(
         Query(item, queue_item_from_job(&info), Job::from(&info)),
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    );
+        graphql_turbo::EmptyMutation,
+        graphql_turbo::EmptySubscription,
+    )
+    .unwrap();
     let query = "{ history { attributes { key value } } queue { attributes { key value } } \
                  job { metadata { key value } } }";
     let answer = |db: weaver_server_core::Database, scope: CallerScope, hide: bool| {
         let schema = schema.clone();
         async move {
-            let mut request = async_graphql::Request::new(query).data(db).data(scope);
+            let mut request = graphql_turbo::Request::new(query).data(db).data(scope);
             if hide {
                 request = request.data(HideRssLinks);
             }
             let response = schema.execute(request).await;
             assert!(response.errors.is_empty(), "{:?}", response.errors);
-            response.data.into_json().unwrap()
+            serde_json::to_value(&response.data).unwrap()
         }
     };
     let entries = |pairs: &[(&str, &str)]| {
@@ -523,7 +526,7 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
     };
 
     struct Query(HistoryItem, QueueItem, Job);
-    #[async_graphql::Object]
+    #[graphql_turbo::Object]
     impl Query {
         async fn history(&self) -> HistoryItem {
             self.0.clone()
@@ -537,15 +540,16 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
     }
     let info = crate::history::query::job_info_from_history_row(&row);
     assert_eq!(info.status, weaver_server_core::JobStatus::Partial);
-    let schema = async_graphql::Schema::new(
+    let schema = graphql_turbo::Schema::new(
         Query(
             history_item_from_row(&row, None),
             queue_item_from_job(&info),
             Job::from(&info),
         ),
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    );
+        graphql_turbo::EmptyMutation,
+        graphql_turbo::EmptySubscription,
+    )
+    .unwrap();
     let response = schema
         .execute(
             "{ history { state outcome error } queue { state outcome } \
@@ -554,7 +558,7 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
         .await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(
-        response.data.into_json().unwrap(),
+        serde_json::to_value(&response.data).unwrap(),
         serde_json::json!({
             "history": { "state": "FAILED", "outcome": "PARTIAL", "error": SAID },
             "queue": { "state": "FAILED", "outcome": "PARTIAL" },
@@ -565,7 +569,7 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
     // A client that does not ask sees what it saw before.
     let response = schema.execute("{ history { state } job { status } }").await;
     assert_eq!(
-        response.data.into_json().unwrap(),
+        serde_json::to_value(&response.data).unwrap(),
         serde_json::json!({ "history": { "state": "FAILED" }, "job": { "status": "FAILED" } })
     );
 }
@@ -577,7 +581,7 @@ async fn a_partial_job_is_partial_in_outcome_and_failed_in_state() {
 async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
     use crate::jobs::types::{Job, QueueItem, matches_queue_filter, queue_item_from_job};
     struct Query(HistoryItem, QueueItem, Job);
-    #[async_graphql::Object]
+    #[graphql_turbo::Object]
     impl Query {
         async fn history(&self) -> HistoryItem {
             self.0.clone()
@@ -636,11 +640,12 @@ async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
         let stored_in_tv = category == Some("tv");
         assert_eq!(matches_queue_filter(&queue, Some(&in_tv)), stored_in_tv);
         assert_eq!(matches_history_filter(&history, Some(&in_tv)), stored_in_tv);
-        let schema = async_graphql::Schema::new(
+        let schema = graphql_turbo::Schema::new(
             Query(history, queue, Job::from(&info)),
-            async_graphql::EmptyMutation,
-            async_graphql::EmptySubscription,
-        );
+            graphql_turbo::EmptyMutation,
+            graphql_turbo::EmptySubscription,
+        )
+        .unwrap();
         let response = schema
             .execute(
                 "{ history { ...H } queue { ...Q } job { ...J } } \
@@ -654,7 +659,7 @@ async fn an_automatic_cross_seed_is_reported_apart_from_its_category() {
             "category": reported, "storedCategory": category, "automaticCrossSeed": automatic,
         });
         assert_eq!(
-            response.data.into_json().unwrap(),
+            serde_json::to_value(&response.data).unwrap(),
             serde_json::json!({ "history": told, "queue": told, "job": told })
         );
     }

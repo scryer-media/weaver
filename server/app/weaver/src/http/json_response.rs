@@ -28,29 +28,28 @@ impl<T: Serialize> IntoResponse for JsonResponse<T> {
 
 // The answer to a GraphQL request, with the headers the schema's answer
 // carries: how long it may be kept, and any a resolver set.
-pub(super) struct GraphqlResponse(pub(super) async_graphql::Response);
+pub(super) struct GraphqlResponse(pub(super) graphql_turbo::Response);
 
 impl IntoResponse for GraphqlResponse {
     fn into_response(self) -> Response {
-        let Self(answer) = self;
-        let mut response = match weaver_json::to_vec(&answer) {
-            Ok(body) => Response::new(Body::from(body)),
-            Err(error) => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
-            }
-        };
+        let Self(mut answer) = self;
+        let kept = answer
+            .is_ok()
+            .then(|| answer.cache_control.value())
+            .flatten();
+        let set = std::mem::take(&mut answer.http_headers);
+        let mut response = Response::new(Body::from(answer.into_json_text()));
         let headers = response.headers_mut();
         headers.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/graphql-response+json"),
         );
-        if answer.is_ok()
-            && let Some(kept) = answer.cache_control.value()
+        if let Some(kept) = kept
             && let Ok(kept) = HeaderValue::from_str(&kept)
         {
             headers.insert(header::CACHE_CONTROL, kept);
         }
-        headers.extend(answer.http_headers);
+        headers.extend(set);
         response
     }
 }

@@ -25,27 +25,27 @@ macro_rules! wire_words {
             }
         }
 
-        impl From<$words> for async_graphql::Value {
+        impl From<$words> for graphql_turbo::Value {
             fn from(word: $words) -> Self {
                 Self::from(word.as_str())
             }
         }
 
-        impl async_graphql::OutputType for $words {
+        impl graphql_turbo::OutputType for $words {
             fn type_name() -> std::borrow::Cow<'static, str> {
-                <String as async_graphql::OutputType>::type_name()
+                <String as graphql_turbo::OutputType>::type_name()
             }
 
-            fn create_type_info(registry: &mut async_graphql::registry::Registry) -> String {
-                <String as async_graphql::OutputType>::create_type_info(registry)
+            fn create_type_info(
+                registry: &mut graphql_turbo::registry::Registry,
+            ) -> graphql_turbo::registry::Text {
+                <String as graphql_turbo::OutputType>::create_type_info(registry)
             }
+        }
 
-            async fn resolve(
-                &self,
-                _: &async_graphql::ContextSelectionSet<'_>,
-                _: &async_graphql::Positioned<async_graphql::parser::types::Field>,
-            ) -> async_graphql::ServerResult<async_graphql::Value> {
-                Ok((*self).into())
+        impl graphql_turbo::Output for $words {
+            fn view(&self) -> graphql_turbo::resolver_utils::View<'_> {
+                graphql_turbo::resolver_utils::View::string(self.as_str())
             }
         }
     };

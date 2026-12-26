@@ -65,8 +65,8 @@ query Usage($range: UsageRange!, $kind: UsageConsumerKind) {
 }
 "#;
 
-fn variables(value: serde_json::Value) -> async_graphql::Variables {
-    async_graphql::Variables::from_json(value)
+fn variables(value: serde_json::Value) -> graphql_turbo::Variables {
+    serde_json::from_value::<graphql_turbo::Variables>(value).unwrap()
 }
 
 #[tokio::test]

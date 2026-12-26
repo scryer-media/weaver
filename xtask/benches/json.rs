@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use async_graphql::{BatchRequest, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject};
+use graphql_turbo::{BatchRequest, EmptyMutation, EmptySubscription, Object, Schema, SimpleObject};
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, SqliteConnection};
 
@@ -818,7 +818,7 @@ fn graphql(rows: &Rows) {
             created_at: item.created_at.clone(),
         })
         .collect();
-    let schema = Schema::new(Query { rows: items }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { rows: items }, EmptyMutation, EmptySubscription).unwrap();
     let request = r#"{"operationName":"Queue","query":"query Queue($first: Int!) { queueItems(first: $first) { id name state progressPercent totalBytes downloadedBytes category createdAt } }","variables":{"first":100}}"#;
     let held = runtime.block_on(schema.execute_batch(serde_json::from_str(request).unwrap()));
     assert!(held.is_ok());

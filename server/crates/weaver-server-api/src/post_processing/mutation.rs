@@ -67,7 +67,7 @@ async fn require_script(ctx: &Context<'_>, script: &ScriptName) -> Result<()> {
 
 // A named script that is not there to run, or a manifest the script
 // directory holds that does not parse.
-pub(super) fn listing_error(error: ListingError) -> async_graphql::Error {
+pub(super) fn listing_error(error: ListingError) -> graphql_turbo::Error {
     let message = error.to_string();
     match error {
         ListingError::NotFound(_) => not_found(message),
@@ -77,7 +77,7 @@ pub(super) fn listing_error(error: ListingError) -> async_graphql::Error {
     }
 }
 
-fn instance_error(error: ScriptInstanceError) -> async_graphql::Error {
+fn instance_error(error: ScriptInstanceError) -> graphql_turbo::Error {
     let message = error.to_string();
     match error {
         ScriptInstanceError::Invalid(_) | ScriptInstanceError::NoOwnSecret(_) => {
@@ -90,7 +90,7 @@ fn instance_error(error: ScriptInstanceError) -> async_graphql::Error {
 
 // A script that is not in the directory, one whose header cannot be read or
 // declares nothing, or a directory that could not be read.
-fn header_error(error: HeaderSetupError) -> async_graphql::Error {
+fn header_error(error: HeaderSetupError) -> graphql_turbo::Error {
     let message = error.to_string();
     match error {
         HeaderSetupError::Instance(error) => instance_error(error),
@@ -108,7 +108,7 @@ fn header_error(error: HeaderSetupError) -> async_graphql::Error {
 
 // Scripts that are not offered here are told apart from scripts that a
 // setting holds back.
-fn refusal_error(refusal: ExecutionRefusal) -> async_graphql::Error {
+fn refusal_error(refusal: ExecutionRefusal) -> graphql_turbo::Error {
     let code = match refusal {
         ExecutionRefusal::NotOfferedOnPlatform => RefusalCode::ScriptsNotOffered,
         ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => RefusalCode::Conflict,
@@ -124,7 +124,7 @@ pub(crate) fn require_scripts_offered(db: &Database) -> Result<()> {
 
 // A test the settings refuse is a conflict, one that cannot run here or
 // could not be set up is a fault, and one past the limit of runs is busy.
-fn script_test_error(error: ScriptTestError) -> async_graphql::Error {
+fn script_test_error(error: ScriptTestError) -> graphql_turbo::Error {
     let message = error.to_string();
     match error {
         ScriptTestError::NotFound => not_found(message),
@@ -136,12 +136,12 @@ fn script_test_error(error: ScriptTestError) -> async_graphql::Error {
 }
 
 // The rerun's preconditions on the job and its scripts.
-fn rerun_refused(message: &'static str) -> async_graphql::Error {
+fn rerun_refused(message: &'static str) -> graphql_turbo::Error {
     graphql_error(RefusalCode::Conflict, message)
 }
 
 // The messages carry names only, never a secret's value.
-fn secret_error(error: SecretError) -> async_graphql::Error {
+fn secret_error(error: SecretError) -> graphql_turbo::Error {
     let message = error.to_string();
     match error {
         SecretError::Invalid(_) => graphql_error(RefusalCode::InvalidInput, message),
@@ -171,7 +171,7 @@ impl From<weaver_server_core::StateError> for SaveSettingsError {
     }
 }
 
-fn script_folder_error(error: ConfinementPathError) -> async_graphql::Error {
+fn script_folder_error(error: ConfinementPathError) -> graphql_turbo::Error {
     match error {
         ConfinementPathError::InsideState => {
             graphql_error(RefusalCode::ScriptFolderInsideState, error.to_string())
@@ -226,7 +226,7 @@ pub(crate) enum StoreInstanceError {
     Instance(ScriptInstanceError),
 }
 
-impl From<StoreInstanceError> for async_graphql::Error {
+impl From<StoreInstanceError> for graphql_turbo::Error {
     fn from(error: StoreInstanceError) -> Self {
         match error {
             StoreInstanceError::Script(error) => listing_error(error),
@@ -310,9 +310,9 @@ impl PostProcessingMutation {
         let (settings, script_directory, confinement_paths) = spawn_blocking_with(
             move || {
                 let (unacceptable_extensions, preserve_extensions) = match unacceptable_extensions {
-                    async_graphql::MaybeUndefined::Undefined => (Vec::new(), true),
-                    async_graphql::MaybeUndefined::Value(extensions) => (extensions, false),
-                    async_graphql::MaybeUndefined::Null => unreachable!("checked before worker"),
+                    graphql_turbo::MaybeUndefined::Undefined => (Vec::new(), true),
+                    graphql_turbo::MaybeUndefined::Value(extensions) => (extensions, false),
+                    graphql_turbo::MaybeUndefined::Null => unreachable!("checked before worker"),
                 };
                 let current = db.post_processing_settings()?;
                 let mut event_scripts = current.event_scripts;
@@ -800,17 +800,13 @@ mod code_tests {
     use super::*;
     use weaver_server_core::post_processing::manifest::ManifestError;
 
-    fn code_of(error: &async_graphql::Error) -> Option<async_graphql::Value> {
-        error
-            .extensions
-            .as_ref()
-            .and_then(|ext| ext.get("code"))
-            .cloned()
+    fn code_of(error: &graphql_turbo::Error) -> Option<graphql_turbo::Value> {
+        error.extensions().get("code").cloned()
     }
 
-    fn assert_code(error: async_graphql::Error, message: &str, code: &str) {
+    fn assert_code(error: graphql_turbo::Error, message: &str, code: &str) {
         assert_eq!(error.message, message);
-        assert_eq!(code_of(&error), Some(async_graphql::Value::from(code)));
+        assert_eq!(code_of(&error), Some(graphql_turbo::Value::from(code)));
     }
 
     #[test]

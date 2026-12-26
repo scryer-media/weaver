@@ -15,10 +15,10 @@ use weaver_server_core::torrents::search_sources::{
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 
-fn extension(response: &async_graphql::Response, name: &str) -> Option<String> {
-    match response.errors.first()?.extensions.as_ref()?.get(name)? {
-        async_graphql::Value::String(said) => Some(said.clone()),
-        async_graphql::Value::Enum(said) => Some(said.to_string()),
+fn extension(response: &graphql_turbo::Response, name: &str) -> Option<String> {
+    match response.errors.first()?.extensions().get(name)? {
+        graphql_turbo::Value::String(said) => Some(said.clone()),
+        graphql_turbo::Value::Enum(said) => Some(said.to_string()),
         _ => None,
     }
 }

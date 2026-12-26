@@ -9,7 +9,7 @@ use crate::common::{
     BlockingDbOperation, TestHarness, assert_has_errors, assert_no_errors, local_request,
     response_data,
 };
-use async_graphql::Value;
+use graphql_turbo::Value;
 
 #[tokio::test]
 async fn list_categories_empty() {
@@ -174,9 +174,8 @@ async fn unsafe_category_name_requires_an_explicit_destination() {
     assert_has_errors(&rejected);
     assert_eq!(
         rejected.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
                 Value::String(code) => Some(code.as_str()),
                 _ => None,

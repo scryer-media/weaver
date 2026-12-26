@@ -381,7 +381,7 @@ pub(crate) enum JobDetailEventRead {
 }
 
 impl JobDetailEventRead {
-    pub(crate) fn for_selection(selection: async_graphql::Lookahead<'_>) -> Self {
+    pub(crate) fn for_selection(selection: graphql_turbo::Lookahead<'_>) -> Self {
         if JobDetailField::JobTimeline.asked(&selection) {
             Self::Timeline
         } else if JobDetailField::JobEvents.asked(&selection) {
@@ -2446,7 +2446,7 @@ mod tests {
     async fn the_event_read_follows_the_selected_fields() {
         type Seen = std::sync::Arc<std::sync::Mutex<Vec<JobDetailEventRead>>>;
         struct Probe;
-        #[async_graphql::Object]
+        #[graphql_turbo::Object]
         impl Probe {
             async fn snapshot(&self, ctx: &Context<'_>) -> JobDetailSnapshot {
                 ctx.data_unchecked::<Seen>()
@@ -2464,13 +2464,14 @@ mod tests {
             }
         }
         let seen = Seen::default();
-        let schema = async_graphql::Schema::build(
+        let schema = graphql_turbo::Schema::build(
             Probe,
-            async_graphql::EmptyMutation,
-            async_graphql::EmptySubscription,
+            graphql_turbo::EmptyMutation,
+            graphql_turbo::EmptySubscription,
         )
         .data(seen.clone())
-        .finish();
+        .finish()
+        .unwrap();
         for (query, want) in [
             (
                 "{ snapshot { serverAttribution { serverId } } }",

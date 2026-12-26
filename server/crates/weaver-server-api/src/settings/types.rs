@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, InputObject, InputType, MaybeUndefined, OutputType, SimpleObject};
+use graphql_turbo::{Enum, InputObject, InputType, MaybeUndefined, OutputType, SimpleObject};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
@@ -1461,7 +1461,7 @@ pub struct LeafInput<T: InputType> {
 }
 
 impl<T: InputType> LeafInput<T> {
-    pub fn into_leaf<U: From<T>>(self) -> async_graphql::Result<Leaf<U>> {
+    pub fn into_leaf<U: From<T>>(self) -> graphql_turbo::Result<Leaf<U>> {
         match (self.state, self.value) {
             (LeafStateGql::Inherit, None) => Ok(Leaf::Inherit),
             (LeafStateGql::Off, None) => Ok(Leaf::Off),
@@ -1479,7 +1479,7 @@ impl<T: InputType> LeafInput<T> {
 /// A leaf left out inherits.
 pub fn leaf_of<T: InputType, U: From<T>>(
     input: Option<LeafInput<T>>,
-) -> async_graphql::Result<Leaf<U>> {
+) -> graphql_turbo::Result<Leaf<U>> {
     input.map_or(Ok(Leaf::Inherit), LeafInput::into_leaf)
 }
 
@@ -1540,7 +1540,7 @@ pub struct SeedingPolicyInput {
 }
 
 impl SeedingPolicyInput {
-    pub fn into_policy(self) -> async_graphql::Result<weaver_server_core::settings::SeedingPolicy> {
+    pub fn into_policy(self) -> graphql_turbo::Result<weaver_server_core::settings::SeedingPolicy> {
         let policy = weaver_server_core::settings::SeedingPolicy {
             ratio_goal: leaf_of(self.ratio_goal)?,
             seed_time_goal_minutes: leaf_of(self.seed_time_goal_minutes)?,
@@ -1795,7 +1795,7 @@ impl TrackerRuleInput {
     pub fn into_rule(
         self,
         id: u32,
-    ) -> async_graphql::Result<weaver_server_core::settings::model::TrackerRule> {
+    ) -> graphql_turbo::Result<weaver_server_core::settings::model::TrackerRule> {
         use weaver_server_core::settings::model::{TrackerCertificate, TrackerRule};
         TrackerRule {
             archive_passwords: Default::default(),
@@ -2103,14 +2103,14 @@ pub struct TorrentSettings {
     pub cross_seed_dry_run: bool,
 }
 
-#[async_graphql::ComplexObject]
+#[graphql_turbo::ComplexObject]
 impl TorrentSettings {
     /// Whether the search sources can be asked on the cross-seed search
     /// route.
     async fn cross_seed_search_route(
         &self,
-        ctx: &async_graphql::Context<'_>,
-    ) -> async_graphql::Result<CrossSeedSearchRouteGql> {
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<CrossSeedSearchRouteGql> {
         CrossSeedSearchRouteGql::read(ctx).await
     }
 }

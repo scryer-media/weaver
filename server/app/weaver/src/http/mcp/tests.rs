@@ -88,12 +88,13 @@ fn fixture_catalog() -> &'static Catalog {
 // resolve, and anything that reads runtime state fails with an uncoded
 // error.
 fn bare_schema() -> weaver_server_api::WeaverSchema {
-    async_graphql::Schema::build(
+    graphql_turbo::Schema::build(
         weaver_server_api::QueryRoot::default(),
         weaver_server_api::MutationRoot::default(),
         weaver_server_api::SubscriptionRoot::default(),
     )
     .finish()
+    .unwrap()
 }
 
 fn db_with_keys() -> Database {
@@ -381,7 +382,7 @@ async fn mcp_refuses_every_caller_that_is_not_an_api_key() {
 
 // A body that records whether anything polled it.
 fn watched_body(polled: Arc<std::sync::atomic::AtomicBool>) -> Body {
-    let stream = async_graphql::futures_util::stream::poll_fn(move |_| {
+    let stream = graphql_turbo::futures_util::stream::poll_fn(move |_| {
         polled.store(true, std::sync::atomic::Ordering::SeqCst);
         std::task::Poll::Ready(None::<Result<bytes::Bytes, std::io::Error>>)
     });
@@ -1077,14 +1078,14 @@ async fn a_lasting_mutation_runs_only_on_a_confirmed_second_call() {
 
 #[test]
 fn graphql_errors_become_tool_errors_built_from_extensions() {
-    let mut extensions = async_graphql::ErrorExtensionValues::default();
+    let mut extensions = graphql_turbo::ErrorExtensionValues::default();
     extensions.set("code", "REFUSED");
     extensions.set("params", json!({"freeBytes": 7}).to_string());
     extensions.set("matched", 3);
-    let mut coded = async_graphql::ServerError::new("not enough room: code NOT_THIS", None);
-    coded.extensions = Some(extensions);
-    let uncoded = async_graphql::ServerError::new("Unknown field \"nope\"", None);
-    let response = async_graphql::Response::from_errors(vec![coded, uncoded]);
+    let coded = graphql_turbo::ServerError::new("not enough room: code NOT_THIS", None)
+        .with_extensions(extensions);
+    let uncoded = graphql_turbo::ServerError::new("Unknown field \"nope\"", None);
+    let response = graphql_turbo::Response::from_errors(vec![coded, uncoded]);
 
     let (content, failed) = server::graphql_value(response);
     assert!(failed);
@@ -1104,17 +1105,15 @@ fn graphql_errors_become_tool_errors_built_from_extensions() {
 
 #[test]
 fn a_partial_graphql_result_keeps_its_data_and_error_paths() {
-    let data = async_graphql::Value::from_json(json!({
+    let data = graphql_turbo::value!({
         "version": "fixture",
         "jobs": null
-    }))
-    .expect("data");
-    let mut failed = async_graphql::ServerError::new("fixture failure", None);
-    failed.path = vec![
-        async_graphql::PathSegment::Field("jobs".into()),
-        async_graphql::PathSegment::Index(0),
-    ];
-    let mut response = async_graphql::Response::new(data);
+    });
+    let failed = graphql_turbo::ServerError::new("fixture failure", None).with_path(vec![
+        graphql_turbo::PathSegment::Field("jobs".into()),
+        graphql_turbo::PathSegment::Index(0),
+    ]);
+    let mut response = graphql_turbo::Response::new(data);
     response.errors.push(failed);
 
     let (content, is_error) = server::graphql_value(response);
@@ -1132,12 +1131,10 @@ fn a_partial_graphql_result_keeps_its_data_and_error_paths() {
     );
 
     // Data with nothing resolved is left out.
-    let mut response = async_graphql::Response::new(
-        async_graphql::Value::from_json(json!({"version": null})).unwrap(),
-    );
+    let mut response = graphql_turbo::Response::new(graphql_turbo::value!({"version": null}));
     response
         .errors
-        .push(async_graphql::ServerError::new("fixture failure", None));
+        .push(graphql_turbo::ServerError::new("fixture failure", None));
     let (content, _) = server::graphql_value(response);
     assert!(content.get("data").is_none(), "{content}");
 }

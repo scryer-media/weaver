@@ -3,8 +3,8 @@
 
 use super::super::{ProxiesMutation, ProxiesQuery};
 use crate::auth::CallerScope;
-use async_graphql::{EmptySubscription, Request, Schema, Value, Variables};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use graphql_turbo::{EmptySubscription, Request, Schema, Value, Variables};
 use serde_json::json;
 
 #[cfg(target_pointer_width = "64")]
@@ -17,6 +17,7 @@ fn schema() -> Schema<ProxiesQuery, ProxiesMutation, EmptySubscription> {
         EmptySubscription,
     )
     .finish()
+    .unwrap()
 }
 
 #[tokio::test]
@@ -50,14 +51,11 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
             };
             let request = Request::new(document)
                 .data(scope)
-                .variables(Variables::from_json(json!({"input":input})));
+                .variables(serde_json::from_value::<Variables>(json!({"input":input})).unwrap());
             let result = schema.execute(request).await;
             assert_eq!(result.errors.len(), 1, "{document} {:?}", result.errors);
             assert_eq!(
-                result.errors[0]
-                    .extensions
-                    .as_ref()
-                    .and_then(|e| e.get("code")),
+                result.errors[0].extensions().get("code"),
                 Some(&Value::from("FORBIDDEN")),
                 "{document} {:?}",
                 result.errors
@@ -72,7 +70,7 @@ async fn platform_support_does_not_start_or_read_the_router() {
     let result = schema().execute(request).await;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
     assert_eq!(
-        result.data.into_json().unwrap()["i2pRouterStatus"]["supported"],
+        serde_json::to_value(&result.data).unwrap()["i2pRouterStatus"]["supported"],
         cfg!(target_pointer_width = "64")
     );
 }
@@ -93,10 +91,10 @@ async fn preview_needs_no_runtime_and_changed_bytes_cannot_be_confirmed() {
         }}",
     )
     .data(CallerScope::Admin)
-    .variables(Variables::from_json(json!({"text":text})));
+    .variables(serde_json::from_value::<Variables>(json!({"text":text})).unwrap());
     let answer = schema.execute(req).await;
     assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-    let data = answer.data.into_json().unwrap();
+    let data = serde_json::to_value(&answer.data).unwrap();
     let preview = &data["previewI2pList"];
     assert_eq!(preview["sources"][0], "https://seed.invalid/list");
     assert_eq!(preview["sha256"].as_str().unwrap().len(), 64);
@@ -106,12 +104,15 @@ async fn preview_needs_no_runtime_and_changed_bytes_cannot_be_confirmed() {
         }",
     )
     .data(CallerScope::Admin)
-    .variables(Variables::from_json(json!({
-        "text":format!("{text} "), "hash":preview["sha256"]
-    })));
+    .variables(
+        serde_json::from_value::<Variables>(json!({
+            "text":format!("{text} "), "hash":preview["sha256"]
+        }))
+        .unwrap(),
+    );
     let answer = schema.execute(req).await;
     assert_eq!(
-        answer.errors[0].extensions.as_ref().unwrap().get("code"),
+        answer.errors[0].extensions().get("code"),
         Some(&Value::from("INVALID_INPUT"))
     );
 }
@@ -124,17 +125,17 @@ async fn the_proposed_list_is_built_in_and_previews_without_the_runtime() {
         .execute(Request::new("{proposedI2pList}").data(CallerScope::Admin))
         .await;
     assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-    let data = answer.data.into_json().unwrap();
+    let data = serde_json::to_value(&answer.data).unwrap();
     let text = data["proposedI2pList"].as_str().unwrap();
     assert_eq!(text, weaver_server_core::i2p_starter::PROPOSED);
     let req = Request::new(
         "query($text:String!){previewI2pList(json:$text){sources signers{name} names}}",
     )
     .data(CallerScope::Admin)
-    .variables(Variables::from_json(json!({"text":text})));
+    .variables(serde_json::from_value::<Variables>(json!({"text":text})).unwrap());
     let answer = schema.execute(req).await;
     assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-    let data = answer.data.into_json().unwrap();
+    let data = serde_json::to_value(&answer.data).unwrap();
     let preview = &data["previewI2pList"];
     assert_eq!(preview["sources"].as_array().unwrap().len(), 18);
     assert_eq!(preview["signers"].as_array().unwrap().len(), 19);
@@ -143,7 +144,7 @@ async fn the_proposed_list_is_built_in_and_previews_without_the_runtime() {
 
 #[test]
 fn served_schema_retains_profile_fields_and_exposes_only_redacted_status() {
-    let sdl = crate::export_schema_sdl();
+    let sdl = crate::export_schema_sdl().unwrap();
     for field in [
         "proxyProfiles:",
         "saveProxyProfile(",
@@ -186,7 +187,7 @@ fn served(sdl: &str, head: &str) -> String {
 
 #[test]
 fn a_source_issue_reason_is_served_as_an_enum_value() {
-    let sdl = crate::export_schema_sdl();
+    let sdl = crate::export_schema_sdl().unwrap();
     let issue = served(&sdl, "type I2pSourceIssue");
     assert!(issue.contains("reason: I2pSourceIssueReason!"), "{issue}");
     let reasons = served(&sdl, "enum I2pSourceIssueReason");
@@ -209,7 +210,7 @@ fn a_source_issue_reason_is_served_as_an_enum_value() {
 
 #[test]
 fn a_memory_class_is_served_as_an_enum_value() {
-    let sdl = crate::export_schema_sdl();
+    let sdl = crate::export_schema_sdl().unwrap();
     let usage = served(&sdl, "type I2pMemoryUsage");
     assert!(usage.contains("class: I2pMemoryClass!"), "{usage}");
     let classes = served(&sdl, "enum I2pMemoryClass");
@@ -228,7 +229,7 @@ fn a_memory_class_is_served_as_an_enum_value() {
 
 #[test]
 fn every_served_i2p_name_is_i2p_then_pascal_case() {
-    let sdl = crate::export_schema_sdl();
+    let sdl = crate::export_schema_sdl().unwrap();
     let names: Vec<&str> = sdl
         .lines()
         .filter_map(|line| {

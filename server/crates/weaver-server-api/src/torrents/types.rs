@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{
+use chrono::{DateTime, Utc};
+use graphql_turbo::{
     ComplexObject, Context, Enum, InputObject, OneofObject, Result, SimpleObject, Upload,
 };
-use chrono::{DateTime, Utc};
 use weaver_server_core::auth::CallerScope;
 use weaver_server_core::jobs::handle::HoldOrigin;
 use weaver_server_core::jobs::ids::JobId;
@@ -416,6 +416,7 @@ pub enum PortMapperGql {
     /// NAT-PMP.
     NatPmp,
     /// PCP from a global IPv6 address.
+    #[graphql(name = "PCP_IPV_6")]
     PcpIpv6,
 }
 
@@ -1980,8 +1981,8 @@ mod tests {
         let state = TorrentStateGql::from(TorrentState::FilesMissing);
         assert_eq!(state, TorrentStateGql::FilesMissing);
         assert_eq!(
-            async_graphql::InputType::to_value(&state),
-            async_graphql::Value::Enum(async_graphql::Name::new("FILES_MISSING"))
+            graphql_turbo::resolver_utils::enum_value(state),
+            graphql_turbo::Value::Enum(graphql_turbo::Name::new("FILES_MISSING"))
         );
     }
 
@@ -1990,8 +1991,9 @@ mod tests {
     #[test]
     fn an_unpack_cause_reads_as_its_reason_code() {
         let codes = UnpackCause::ALL.map(|cause| {
-            match async_graphql::InputType::to_value(&TorrentUnpackReasonGql::from(cause)) {
-                async_graphql::Value::Enum(name) => name.to_string(),
+            match graphql_turbo::InputType::to_value(&TorrentUnpackReasonGql::from(cause)).unwrap()
+            {
+                graphql_turbo::Value::Enum(name) => name.to_string(),
                 other => panic!("{other:?}"),
             }
         });
@@ -2036,8 +2038,8 @@ mod tests {
     fn a_connection_kind_reads_as_its_key_upper_case() {
         for kind in ConnectionKind::EVERY {
             assert_eq!(
-                async_graphql::InputType::to_value(&PeerConnectionGql::from(kind)),
-                async_graphql::Value::Enum(async_graphql::Name::new(
+                graphql_turbo::InputType::to_value(&PeerConnectionGql::from(kind)).unwrap(),
+                graphql_turbo::Value::Enum(graphql_turbo::Name::new(
                     kind.names().key.to_ascii_uppercase()
                 )),
                 "{kind:?}"
@@ -2050,8 +2052,9 @@ mod tests {
     #[test]
     fn a_stated_reason_reads_as_its_name() {
         let names = Stated::ALL.map(|stated| {
-            match async_graphql::InputType::to_value(&TorrentStateReasonGql::from(stated)) {
-                async_graphql::Value::Enum(name) => name.to_string(),
+            match graphql_turbo::InputType::to_value(&TorrentStateReasonGql::from(stated)).unwrap()
+            {
+                graphql_turbo::Value::Enum(name) => name.to_string(),
                 other => panic!("{other:?}"),
             }
         });
@@ -2083,7 +2086,7 @@ mod tests {
     // failure the router did not answer has no code.
     #[tokio::test]
     async fn an_i2p_failure_reaches_the_tracker_row_as_raised() {
-        use async_graphql::{EmptyMutation, EmptySubscription, Object, Schema};
+        use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
         use weaver_i2p_router::driver::Reason;
         use weaver_torrent::{AnnounceError, AnnounceErrorKind, LastAnnounce, TrackerAnnounce};
         use weaver_tunnel::i2p::RouterUnavailable;
@@ -2177,10 +2180,11 @@ mod tests {
         rows.push(row(AnnounceErrorKind::Failed, "no answer".into()));
 
         let answer = Schema::new(Torrent(rows), EmptyMutation, EmptySubscription)
+            .unwrap()
             .execute("{ trackers { status message i2pCause } }")
             .await;
         assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-        let answer = answer.data.into_json().unwrap();
+        let answer = serde_json::to_value(&answer.data).unwrap();
         let trackers = answer["trackers"].as_array().unwrap();
         assert_eq!(trackers.len(), raised.len() + 1);
         let mut messages = std::collections::HashSet::new();
@@ -2204,7 +2208,7 @@ mod tests {
         let codes: std::collections::HashSet<_> = raised.iter().map(|(_, code)| *code).collect();
         assert_eq!(
             codes.len(),
-            <TrackerI2pCauseGql as async_graphql::resolver_utils::EnumType>::items().len()
+            <TrackerI2pCauseGql as graphql_turbo::resolver_utils::EnumType>::NAMES.len()
         );
         let unanswered = &trackers[raised.len()];
         assert_eq!(unanswered["status"], "NOT_WORKING");

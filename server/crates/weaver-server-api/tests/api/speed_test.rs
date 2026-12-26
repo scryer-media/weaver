@@ -4,7 +4,7 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
-use async_graphql::{Request, UploadValue, Variables};
+use graphql_turbo::{Request, UploadValue, Variables};
 use std::sync::atomic::Ordering;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::proxies::ProxyRuntime;
@@ -33,7 +33,7 @@ async fn harness() -> TestHarness {
 }
 
 // The one error a refused mutation answers with, as (message, code).
-fn refusal(response: &async_graphql::Response) -> (String, String) {
+fn refusal(response: &graphql_turbo::Response) -> (String, String) {
     assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
     let error = serde_json::to_value(&response.errors[0]).unwrap();
     (
@@ -93,7 +93,7 @@ async fn start_with_upload(
     server: u64,
     usenet: serde_json::Value,
     upload: &[u8],
-) -> async_graphql::Response {
+) -> graphql_turbo::Response {
     let mut usenet = usenet;
     usenet["nzbUpload"] = serde_json::Value::Null;
     let mut request = Request::new(format!(
@@ -101,22 +101,25 @@ async fn start_with_upload(
     ))
     .data(CallerScope::Local)
     .data(CallerIdentity::Local([7; 32]))
-    .variables(Variables::from_json(serde_json::json!({
-        "input": {
-            "kind": "SERVER",
-            "id": server,
-            "route": {"legs": [{"egressId": 0, "weight": 100, "path": {"direct": true}}]},
-            "usenet": usenet,
-        }
-    })));
-    request.set_upload(
+    .variables(
+        serde_json::from_value::<Variables>(serde_json::json!({
+            "input": {
+                "kind": "SERVER",
+                "id": server,
+                "route": {"legs": [{"egressId": 0, "weight": 100, "path": {"direct": true}}]},
+                "usenet": usenet,
+            }
+        }))
+        .unwrap(),
+    );
+    assert!(request.set_upload(
         "variables.input.usenet.nzbUpload",
         UploadValue {
             filename: "test.nzb".into(),
             content_type: Some("application/x-nzb".into()),
             content: upload.to_vec().into(),
         },
-    );
+    ));
     h.schema.execute(request).await
 }
 

@@ -469,12 +469,13 @@ fn mounted(
         .unwrap(),
     );
     let router = routes::build_router(ServerRuntime {
-        schema: async_graphql::Schema::build(
+        schema: graphql_turbo::Schema::build(
             weaver_server_api::QueryRoot::default(),
             weaver_server_api::MutationRoot::default(),
             weaver_server_api::SubscriptionRoot::default(),
         )
-        .finish(),
+        .finish()
+        .unwrap(),
         handle: handle.clone(),
         pipeline_state: state,
         scheduled_resume: weaver_server_api::ScheduledResumeCoordinator::new(

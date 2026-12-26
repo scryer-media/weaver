@@ -8,7 +8,7 @@ use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::history::queries::HistoryQueries;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use async_graphql::Value;
+use graphql_turbo::Value;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::JobHistoryRow;
 
@@ -511,9 +511,8 @@ async fn read_scope_cannot_submit() {
     assert_has_errors(&resp);
     assert_eq!(
         resp.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
                 Value::String(code) => Some(code.as_str()),
                 _ => None,
@@ -541,9 +540,8 @@ async fn auth_read_scope_cannot_delete_history() {
     assert_has_errors(&resp);
     assert_eq!(
         resp.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
                 Value::String(code) => Some(code.as_str()),
                 _ => None,
@@ -597,9 +595,8 @@ async fn auth_read_scope_cannot_archive_history() {
     assert_has_errors(&resp);
     assert_eq!(
         resp.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
                 Value::String(code) => Some(code.as_str()),
                 _ => None,
@@ -670,9 +667,8 @@ async fn caller_scope_names_the_scope_the_request_runs_with() {
     assert_has_errors(&resp);
     assert_eq!(
         resp.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|extensions| extensions.get("code"))
+            .extensions()
+            .get("code")
             .and_then(|value| match value {
                 Value::String(code) => Some(code.as_str()),
                 _ => None,

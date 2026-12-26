@@ -46,13 +46,13 @@ async fn asked(h: &TestHarness, request: &str) -> Value {
     response_data(&response)
 }
 
-fn code(response: &async_graphql::Response) -> String {
+fn code(response: &graphql_turbo::Response) -> String {
     let [error] = &response.errors[..] else {
         panic!("one error, not {:?}", response.errors);
     };
-    let extensions = error.extensions.as_ref().expect("a coded error");
+    let extensions = error.extensions();
     match extensions.get("code") {
-        Some(async_graphql::Value::String(code)) => code.clone(),
+        Some(graphql_turbo::Value::String(code)) => code.clone(),
         other => panic!("a code, not {other:?}"),
     }
 }
@@ -375,7 +375,7 @@ async fn a_rerun_tells_its_scripts_where_the_output_is() {
             let response = h
                 .schema
                 .execute(
-                    async_graphql::Request::new(format!(
+                    graphql_turbo::Request::new(format!(
                         "mutation {{ rerunPostProcessing(jobId: {job_id}) }}"
                     ))
                     .data(CallerScope::Local)

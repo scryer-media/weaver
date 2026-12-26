@@ -971,7 +971,7 @@ fn next_output_cursor(offset: usize, limit: usize, total: u64) -> Option<String>
     })
 }
 
-#[async_graphql::ComplexObject]
+#[graphql_turbo::ComplexObject]
 impl JobOutputResult {
     /// This page of the files, in file name order; in path order for a job
     /// sent to an SMB share.

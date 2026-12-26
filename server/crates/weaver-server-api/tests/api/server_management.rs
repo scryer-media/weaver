@@ -1362,7 +1362,7 @@ async fn set_server_posting_allowed_turns_posting_on_and_off() {
         .await;
     assert_eq!(resp.errors.len(), 1);
     assert!(
-        format!("{:?}", resp.errors[0].extensions).contains("NOT_FOUND"),
+        format!("{:?}", resp.errors[0].extensions()).contains("NOT_FOUND"),
         "{:?}",
         resp.errors
     );
