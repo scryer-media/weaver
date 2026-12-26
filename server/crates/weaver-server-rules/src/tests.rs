@@ -5,8 +5,9 @@
 // real store on a database in memory.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ mod measure;
 mod operations;
 mod passes;
 mod units;
+mod waits;
 
 // What a test sees of the pass: which rings it took up before it last found
 // nothing due, and what each turn did.
@@ -44,14 +46,17 @@ struct Rings {
     rules: u64,
     hours: u64,
     sources: Vec<u64>,
+    // The time as it began to look.
+    at_ms: i64,
 }
 
 impl Seen {
-    pub(crate) fn taking_up(&self, rules: u64, hours: u64, sources: Vec<u64>) {
+    pub(crate) fn taking_up(&self, rules: u64, hours: u64, sources: Vec<u64>, at_ms: i64) {
         *self.taking_up.lock().unwrap() = Rings {
             rules,
             hours,
             sources,
+            at_ms,
         };
     }
 
@@ -297,11 +302,15 @@ impl JobActions for FakeActions {
 
 #[derive(Clone)]
 struct StepClock {
-    now_ms: Arc<AtomicI64>,
+    now_ms: watch::Sender<i64>,
     hours: watch::Sender<u64>,
 }
 
 impl StepClock {
+    fn set(&self, now_ms: i64) {
+        self.now_ms.send_replace(now_ms);
+    }
+
     fn next_hour(&self) {
         self.hours.send_modify(|hour| *hour += 1);
     }
@@ -309,11 +318,19 @@ impl StepClock {
 
 impl Clock for StepClock {
     fn now_ms(&self) -> i64 {
-        self.now_ms.load(Ordering::SeqCst)
+        *self.now_ms.borrow()
     }
 
     fn hours(&self) -> watch::Receiver<u64> {
         self.hours.subscribe()
+    }
+
+    fn until(&self, due_ms: i64) -> impl Future<Output = ()> + Send {
+        let mut now_ms = self.now_ms.subscribe();
+        async move {
+            // It does not close while the clock is there.
+            let _ = now_ms.wait_for(|now_ms| *now_ms >= due_ms).await;
+        }
     }
 }
 
@@ -347,9 +364,18 @@ impl Bench {
     }
 
     fn over(sources: Vec<Arc<FakeSource>>, store: RulesStore<Database>, limits: Limits) -> Self {
+        Self::over_at(sources, store, limits, 1_000)
+    }
+
+    fn over_at(
+        sources: Vec<Arc<FakeSource>>,
+        store: RulesStore<Database>,
+        limits: Limits,
+        now_ms: i64,
+    ) -> Self {
         let actions = FakeActions::default();
         let clock = StepClock {
-            now_ms: Arc::new(AtomicI64::new(1_000)),
+            now_ms: watch::channel(now_ms).0,
             hours: watch::channel(0).0,
         };
         let service = RulesService::start_with(
@@ -372,7 +398,8 @@ impl Bench {
     // The same jobs and database under a new service.
     async fn restart(self) -> Self {
         self.service.shutdown().await.unwrap();
-        Self::over(self.sources, self.store, limits())
+        let now_ms = self.clock.now_ms();
+        Self::over_at(self.sources, self.store, limits(), now_ms)
     }
 
     fn jobs(&self) -> &FakeSource {
@@ -405,6 +432,24 @@ impl Bench {
             .unwrap();
     }
 
+    // Sets the time to when a wait ends, and waits until the pass, woken by
+    // that alone, found nothing more due.
+    async fn wait_out(&self, now_ms: i64) {
+        self.clock.set(now_ms);
+        self.service
+            .shared()
+            .seen
+            .settled
+            .subscribe()
+            .wait_for(|settled| {
+                settled
+                    .as_ref()
+                    .is_some_and(|settled| settled.at_ms >= now_ms)
+            })
+            .await
+            .unwrap();
+    }
+
     async fn db<T: Send + 'static>(
         &self,
         call: impl FnOnce(&RulesStore<Database>) -> T + Send + 'static,
@@ -416,9 +461,13 @@ impl Bench {
     }
 
     async fn add_capped(&self, name: &str, rego: &str, cap: u32) -> RuleRow {
+        self.add_waiting(name, rego, cap, 0).await
+    }
+
+    async fn add_waiting(&self, name: &str, rego: &str, cap: u32, grace_seconds: u32) -> RuleRow {
         let limits = RuleLimits {
             max_actions_per_run: NonZeroU32::new(cap).unwrap(),
-            grace_seconds: 0,
+            grace_seconds,
         };
         self.service
             .create(name.to_owned(), NewSource::Rego(rego.to_owned()), limits)

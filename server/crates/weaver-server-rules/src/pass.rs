@@ -13,15 +13,15 @@ use std::task::Poll;
 use tokio::sync::watch;
 use tokio::task::JoinError;
 use weaver_server_rules_store::{
-    ActionResult, CandidateState, JobId, MAX_PAGE, NewAction, RulesStore, RulesStoreError,
+    ActionResult, JobId, MAX_PAGE, NewAction, RulesStore, RulesStoreError,
 };
 
 use crate::facts::{FactMask, JobFacts};
 use crate::judge::{JUDGE_CHUNK, JudgeStopped};
-use crate::ledger::{Act, JudgedJob, Ledger, Pairs};
+use crate::ledger::{Act, JudgedJob, Ledger, Match, Pairs};
 use crate::plan::plan;
 use crate::ports::{Clock, JobActions, JobSource, Planned};
-use crate::ruleset::RuleSet;
+use crate::ruleset::{RuleSet, grace_ms};
 use crate::service::{RulesDatabase, Shared, blocking};
 use crate::writes::{Rules, TurnWrites};
 
@@ -57,7 +57,8 @@ enum PassError {
 
 enum Step {
     Again,
-    Wait,
+    // Until something changes, or this time is reached.
+    Wait(Option<i64>),
 }
 
 pub(crate) struct Pass<S, A, C, D> {
@@ -129,16 +130,18 @@ where
             self.mark_signals();
             match self.step().await {
                 Ok(Step::Again) => tokio::task::yield_now().await,
-                Ok(Step::Wait) => {
+                Ok(Step::Wait(due_ms)) => {
                     #[cfg(test)]
                     self.shared.seen.settled();
-                    self.wait().await;
+                    self.wait(due_ms).await;
                 }
                 Err(PassError::Store(error)) => {
                     tracing::warn!(%error, "the rules service waits for its database");
                     #[cfg(test)]
                     self.shared.seen.settled();
-                    self.wait().await;
+                    // Not for a job's wait: one that is over would have it
+                    // try without end.
+                    self.wait(None).await;
                 }
                 Err(
                     error @ (PassError::Judge(_)
@@ -185,15 +188,18 @@ where
             }
         }
         #[cfg(test)]
-        self.shared.seen.taking_up(rules.value, hours, sources);
+        self.shared
+            .seen
+            .taking_up(rules.value, hours, sources, self.shared.clock.now_ms());
     }
 
-    async fn wait(&mut self) {
+    async fn wait(&mut self, due_ms: Option<i64>) {
         tokio::select! {
             _ = self.stop.changed() => {}
             _ = self.rules_signal.changed() => self.stale = true,
             () = rung(&mut self.hours_signal) => self.new_hour = true,
             () = any_changed(&mut self.cursors) => {}
+            () = reached(&self.shared.clock, due_ms) => {}
         }
     }
 
@@ -210,14 +216,17 @@ where
         {
             ledger.note_hour();
         }
-        if !self.shared.sources.iter().all(JobSource::ready) || !self.due() {
-            return Ok(Step::Wait);
+        if !self.shared.sources.iter().all(JobSource::ready) {
+            return Ok(Step::Wait(None));
+        }
+        if !self.due(self.shared.clock.now_ms()) {
+            return Ok(Step::Wait(self.ledger.as_ref().and_then(Ledger::next_due)));
         }
         self.turn().await?;
         Ok(Step::Again)
     }
 
-    fn due(&self) -> bool {
+    fn due(&self, now_ms: i64) -> bool {
         let (Some(set), Some(ledger)) = (&self.set, &self.ledger) else {
             return false;
         };
@@ -226,7 +235,7 @@ where
         if set.rules.is_empty() && ledger.no_matches() {
             return false;
         }
-        ledger.owes() || self.cursors.iter().any(|cursor| cursor.due)
+        ledger.owes(now_ms) || self.cursors.iter().any(|cursor| cursor.due)
     }
 
     async fn load_rules(&mut self) -> Result<(), PassError> {
@@ -245,7 +254,7 @@ where
         self.set = Some(RuleSet::new(engine, &rows, self.sets_built));
         if let Some(ledger) = &mut self.ledger {
             let confirmed = std::mem::take(&mut *self.shared.confirmed());
-            ledger.take_rules(&rows, confirmed);
+            ledger.take_rules(&rows, confirmed, &mut self.writes);
             self.shared.board().load(refused, ledger.standing());
         }
         for cursor in &mut self.cursors {
@@ -255,7 +264,11 @@ where
         }
         self.sweeping = true;
         self.stale = false;
-        Ok(())
+        if self.writes.is_empty() {
+            Ok(())
+        } else {
+            self.flush().await
+        }
     }
 
     // Takes the jobs that are due, judges them and acts on what comes of it.
@@ -264,6 +277,7 @@ where
             return Ok(());
         };
         let wanted = set.wanted();
+        let taken_ms = self.shared.clock.now_ms();
         let taken = take(
             &self.shared.sources,
             &mut self.cursors,
@@ -271,6 +285,7 @@ where
             set,
             ledger,
             wanted,
+            taken_ms,
         );
         self.first = (self.first + 1) % self.cursors.len().max(1);
         #[cfg(test)]
@@ -285,7 +300,7 @@ where
         let mut asks = Vec::with_capacity(taken.jobs.len());
         for (id, (source, facts)) in taken.jobs {
             let prints = facts.prints(wanted);
-            let rules = ledger.select(set, id, &prints);
+            let rules = ledger.select(set, id, &prints, taken_ms);
             jobs.push(JudgedJob {
                 id,
                 source,
@@ -412,6 +427,14 @@ async fn rung(signal: &mut Option<watch::Receiver<u64>>) {
     }
 }
 
+// Ends when the time is reached, and never without one.
+async fn reached<C: Clock>(clock: &C, due_ms: Option<i64>) {
+    match due_ms {
+        Some(due_ms) => clock.until(due_ms).await,
+        None => pending().await,
+    }
+}
+
 // Rings when any source does, or is gone.
 async fn any_changed(cursors: &mut [Cursor]) {
     type Ring<'c> = Pin<Box<dyn Future<Output = ()> + Send + 'c>>;
@@ -448,10 +471,7 @@ fn load_matches<D: RulesDatabase>(store: &RulesStore<D>) -> Result<Ledger, Rules
             after = page.last().map(|candidate| candidate.job_id);
             let last = page.len() < MAX_PAGE as usize;
             for candidate in page {
-                let state = match candidate.state {
-                    CandidateState::Matched | CandidateState::Waiting => CandidateState::Matched,
-                    CandidateState::Acted => CandidateState::Acted,
-                };
+                let state = Match::of_stored(&candidate, grace_ms(row));
                 pairs.insert(row.id, candidate.job_id, state);
             }
             if last {
@@ -462,8 +482,9 @@ fn load_matches<D: RulesDatabase>(store: &RulesStore<D>) -> Result<Ledger, Rules
     Ok(Ledger::new(pairs, &rows))
 }
 
-// The jobs of one turn: those owed another look, those that may be gone, those
-// not looked at this hour and those that changed, no more than `PASS_JOBS` in all.
+// The jobs of one turn: those owed another look by `now_ms`, those that may be
+// gone, those not looked at this hour and those that changed, no more than
+// `PASS_JOBS` in all.
 fn take<S: JobSource>(
     sources: &[S],
     cursors: &mut [Cursor],
@@ -471,8 +492,9 @@ fn take<S: JobSource>(
     set: &RuleSet,
     ledger: &mut Ledger,
     wanted: FactMask,
+    now_ms: i64,
 ) -> Taken {
-    let mut owed = ledger.owed(set, OWED_JOBS);
+    let mut owed = ledger.owed(set, OWED_JOBS, now_ms);
     let missing = ledger.take_missing(OWED_JOBS - owed.len());
     let hourly = ledger.take_hourly(OWED_JOBS - owed.len() - missing.len());
     owed.extend(hourly);
@@ -571,7 +593,7 @@ async fn act<S, A: JobActions, C: Clock, D>(
     }
     for act in acts {
         for (owner, _) in act.decided {
-            ledger.note(owner, act.job, CandidateState::Acted, now_ms, writes);
+            ledger.note(owner, act.job, Match::Acted, now_ms, writes);
         }
     }
 }

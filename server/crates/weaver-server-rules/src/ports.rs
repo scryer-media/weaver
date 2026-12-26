@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use weaver_rules::job::RateLimit;
 use weaver_server_rules_store::{ActionKind, ActionResult, ActionValue, JobId, RuleId};
@@ -124,4 +125,10 @@ pub trait Clock: Send + Sync + 'static {
     fn now_ms(&self) -> i64;
     /// Rings when the hour changes.
     fn hours(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// Resolves once `now_ms` may have reached `due_ms`. The caller reads the
+    /// time again: a machine's clock may be set, or run apart from the timer.
+    fn until(&self, due_ms: i64) -> impl Future<Output = ()> + Send {
+        let left = due_ms.saturating_sub(self.now_ms());
+        tokio::time::sleep(Duration::from_millis(u64::try_from(left).unwrap_or(0)))
+    }
 }

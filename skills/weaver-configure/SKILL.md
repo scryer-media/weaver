@@ -428,7 +428,8 @@ files came from the source). The outputs:
 
 An enabled rule acts once on each match: again only once the job has stopped
 matching and matches anew. It acts on at most `maxActionsPerRun` jobs in one
-turn, and on each only when it has matched for `graceSeconds`. `SaveRule`
+turn, and on each only when it has matched for `graceSeconds` while the
+rule was enabled. `SaveRule`
 puts an enabled rule back to a dry run (`dryRunReason: EDITED`). So does
 matching at least 50 jobs more than were confirmed that are also over a
 quarter more (`MASS_MATCH`), and restoring a backup (`RESTORED`). Enable it

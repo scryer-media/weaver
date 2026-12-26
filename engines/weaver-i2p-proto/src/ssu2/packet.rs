@@ -137,11 +137,16 @@ pub fn mask(
         return Err(Error::Size);
     }
     let (prefix, samples) = packet.split_at_mut(packet.len() - SAMPLE);
-    chacha20(key1, samples.first_chunk().unwrap(), 1, &mut prefix[..8])
-        .map_err(|_| Error::Crypto)?;
+    chacha20(
+        key1,
+        samples.first_chunk().ok_or(Error::Size)?,
+        1,
+        &mut prefix[..8],
+    )
+    .map_err(|_| Error::Crypto)?;
     chacha20(
         key2,
-        samples.last_chunk().unwrap(),
+        samples.last_chunk().ok_or(Error::Size)?,
         1,
         &mut prefix[8..SHORT],
     )
@@ -155,8 +160,10 @@ pub fn destination(packet: &[u8], intro: &[u8; 32]) -> Result<u64, Error> {
     if !(SHORT + SAMPLE..=MAX_PACKET).contains(&packet.len()) {
         return Err(Error::Size);
     }
-    let mut id = *packet.first_chunk().unwrap();
-    let sample = packet[packet.len() - SAMPLE..].first_chunk().unwrap();
+    let mut id = *packet.first_chunk().ok_or(Error::Size)?;
+    let sample = packet[packet.len() - SAMPLE..]
+        .first_chunk()
+        .ok_or(Error::Size)?;
     chacha20(intro, sample, 1, &mut id).map_err(|_| Error::Crypto)?;
     Ok(u64::from_be_bytes(id))
 }
@@ -257,8 +264,13 @@ impl Data {
     }
 
     fn open_body<'a>(&self, header: &[u8], body: &'a mut [u8]) -> Result<Opened<'a>, Error> {
-        let number = u32::from_be_bytes(header[8..12].try_into().unwrap());
-        let len = body.len() - TAG;
+        let dest = *header.first_chunk::<8>().ok_or(Error::Size)?;
+        let number = *header
+            .get(8..12)
+            .and_then(<[u8]>::first_chunk::<4>)
+            .ok_or(Error::Size)?;
+        let number = u32::from_be_bytes(number);
+        let len = body.len().checked_sub(TAG).ok_or(Error::Size)?;
         if self
             .cipher
             .open_in_place(nonce(number), Aad::from(header), body)
@@ -269,7 +281,7 @@ impl Data {
         }
         let payload = &body[..len];
         Ok(Opened {
-            dest: u64::from_be_bytes(*header.first_chunk().unwrap()),
+            dest: u64::from_be_bytes(dest),
             number,
             immediate: header.len() == SHORT && header[13] & 1 != 0,
             payload,

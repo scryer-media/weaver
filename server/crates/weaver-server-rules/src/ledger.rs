@@ -22,16 +22,83 @@ const MASS_MATCH_JOBS: usize = 50;
 /// Times in a row a rule may run out of time on a job before it is let be.
 const TIME_LIMITS: u32 = 3;
 
+/// The time a job must go on matching before it is acted on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wait {
+    began_ms: i64,
+    // As stored. It is reckoned anew when the rule's grace was changed.
+    due_ms: i64,
+}
+
+impl Wait {
+    fn begin(began_ms: i64, grace_ms: i64) -> Self {
+        Self {
+            began_ms,
+            due_ms: began_ms.saturating_add(grace_ms),
+        }
+    }
+}
+
+/// How a match stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Match {
+    Matched,
+    Waiting(Wait),
+    Acted,
+}
+
+impl Match {
+    /// A match read of the database, of a rule with this grace. When it first
+    /// matched may be long before it began to wait, in a dry run, so the
+    /// beginning is reckoned from the end.
+    pub(crate) fn of_stored(candidate: &Candidate, grace_ms: i64) -> Self {
+        match (candidate.state, candidate.due_ms) {
+            (CandidateState::Waiting, Some(due_ms)) => Self::Waiting(Wait {
+                began_ms: due_ms.saturating_sub(grace_ms),
+                due_ms,
+            }),
+            // The store takes no wait without an end.
+            (CandidateState::Waiting, None) | (CandidateState::Matched, _) => Self::Matched,
+            (CandidateState::Acted, _) => Self::Acted,
+        }
+    }
+
+    fn stored(self) -> (CandidateState, Option<i64>) {
+        match self {
+            Self::Matched => (CandidateState::Matched, None),
+            Self::Waiting(wait) => (CandidateState::Waiting, Some(wait.due_ms)),
+            Self::Acted => (CandidateState::Acted, None),
+        }
+    }
+
+    fn wait(self) -> Option<Wait> {
+        match self {
+            Self::Waiting(wait) => Some(wait),
+            Self::Matched | Self::Acted => None,
+        }
+    }
+}
+
 /// The jobs that match each rule.
 #[derive(Default)]
-pub(crate) struct Pairs(BTreeMap<RuleId, HashMap<JobId, CandidateState>>);
+pub(crate) struct Pairs(BTreeMap<RuleId, HashMap<JobId, Match>>);
 
 impl Pairs {
-    pub(crate) fn insert(&mut self, rule: RuleId, job: JobId, state: CandidateState) {
+    pub(crate) fn insert(&mut self, rule: RuleId, job: JobId, state: Match) {
         self.0.entry(rule).or_default().insert(job, state);
     }
 
-    fn state(&self, rule: RuleId, job: JobId) -> Option<CandidateState> {
+    // The jobs that wait for a rule.
+    fn waiting(&self, rule: RuleId) -> Vec<(JobId, Wait)> {
+        self.0
+            .get(&rule)
+            .into_iter()
+            .flatten()
+            .filter_map(|(job, state)| Some((*job, state.wait()?)))
+            .collect()
+    }
+
+    fn state(&self, rule: RuleId, job: JobId) -> Option<Match> {
         self.0.get(&rule)?.get(&job).copied()
     }
 
@@ -117,6 +184,15 @@ pub(crate) struct Act {
     pub(crate) decided: Vec<((RuleId, Revision), JobDecision)>,
 }
 
+// The jobs a rule had no action left for.
+#[derive(Default)]
+struct Capped {
+    jobs: BTreeSet<JobId>,
+    // Those of them that are not among the rule's matches. A job's match does
+    // not change while it is here: what changes one takes the job out first.
+    unrecorded: BTreeSet<JobId>,
+}
+
 #[derive(Default)]
 pub(crate) struct Ledger {
     jobs: HashMap<JobId, JobMemo>,
@@ -125,8 +201,11 @@ pub(crate) struct Ledger {
     standing: BTreeMap<RuleId, Standing>,
     // How many matches of a rule were confirmed, or were there at the start.
     baselines: BTreeMap<RuleId, usize>,
-    // Jobs a rule had no action left for.
-    capped: BTreeMap<RuleId, BTreeSet<JobId>>,
+    capped: BTreeMap<RuleId, Capped>,
+    // The waits still to end, the next one first, each of a job that was
+    // judged. One goes in as its job is judged and out as it is judged again,
+    // is let be or the rules change, so there are never more than matches.
+    waits: BTreeSet<(i64, RuleId, JobId)>,
     // How often in a row a rule ran out of time on a job.
     slow: BTreeMap<(JobId, RuleId), u32>,
     // Jobs no source gave when all were asked for.
@@ -138,27 +217,38 @@ pub(crate) struct Ledger {
 // What a decision on a job comes to.
 enum Step {
     Nothing,
-    Record,
+    Record(Match),
     Act,
 }
 
-fn on_decided(mode: RuleMode, held: Option<CandidateState>) -> Step {
-    match (held, mode) {
-        (None, RuleMode::DryRun) => Step::Record,
-        // What a dry run matched is acted on once the rule is enabled.
-        (None | Some(CandidateState::Matched | CandidateState::Waiting), RuleMode::Enabled) => {
-            Step::Act
+fn on_decided(rule: &Held, held: Option<Match>, now_ms: i64) -> Step {
+    match (held, rule.mode) {
+        (None | Some(Match::Waiting(_)), RuleMode::DryRun) => Step::Record(Match::Matched),
+        // What a dry run matched is acted on once the rule is enabled, and its
+        // wait begins then.
+        (None | Some(Match::Matched), RuleMode::Enabled) => {
+            if rule.grace_ms > 0 {
+                Step::Record(Match::Waiting(Wait::begin(now_ms, rule.grace_ms)))
+            } else {
+                Step::Act
+            }
+        }
+        (Some(Match::Waiting(wait)), RuleMode::Enabled) => {
+            let now = Wait::begin(wait.began_ms, rule.grace_ms);
+            if now.due_ms <= now_ms {
+                Step::Act
+            } else if now == wait {
+                Step::Nothing
+            } else {
+                Step::Record(Match::Waiting(now))
+            }
         }
         // A match is acted on once.
-        (Some(CandidateState::Acted), RuleMode::Enabled)
-        | (
-            Some(CandidateState::Matched | CandidateState::Waiting | CandidateState::Acted),
-            RuleMode::DryRun,
-        )
-        | (
-            None | Some(CandidateState::Matched | CandidateState::Waiting | CandidateState::Acted),
-            RuleMode::Disabled,
-        ) => Step::Nothing,
+        (Some(Match::Acted), RuleMode::Enabled)
+        | (Some(Match::Matched | Match::Acted), RuleMode::DryRun)
+        | (None | Some(Match::Matched | Match::Waiting(_) | Match::Acted), RuleMode::Disabled) => {
+            Step::Nothing
+        }
     }
 }
 
@@ -211,7 +301,16 @@ impl Ledger {
     /// saved or deleted went with its old text; what was owed is owed anew,
     /// for every job is judged again. `confirmed` is how many matches each
     /// rule was confirmed with since the last time.
-    pub(crate) fn take_rules(&mut self, rows: &[RuleRow], confirmed: BTreeMap<RuleId, usize>) {
+    ///
+    /// The waits of a rule that was not enabled all along went as well. They
+    /// go from the database with `writes`, for one may have been written after
+    /// the change dropped them.
+    pub(crate) fn take_rules(
+        &mut self,
+        rows: &[RuleRow],
+        confirmed: BTreeMap<RuleId, usize>,
+        writes: &mut TurnWrites,
+    ) {
         let mut before = std::mem::replace(&mut self.standing, anew(rows));
         for (rule, now) in &mut self.standing {
             if let Some(before) = before.get_mut(rule)
@@ -221,6 +320,19 @@ impl Ledger {
                 now.failing = before.failing;
             }
         }
+        let stayed_enabled: BTreeSet<RuleId> = self
+            .standing
+            .iter()
+            .filter(|(rule, now)| {
+                now.mode == RuleMode::Enabled
+                    && before
+                        .get(rule)
+                        .is_some_and(|before| before.mode == RuleMode::Enabled)
+                    // It may have been a dry run in between.
+                    && !confirmed.contains_key(rule)
+            })
+            .map(|(rule, _)| *rule)
+            .collect();
         self.baselines.extend(confirmed);
         let standing = &self.standing;
         self.baselines.retain(|rule, _| standing.contains_key(rule));
@@ -230,7 +342,17 @@ impl Ledger {
                 (Some(before), Some(now)) => before.revision == now.revision,
                 (None, _) | (_, None) => false,
             });
+        for rule in standing.keys() {
+            if stayed_enabled.contains(rule) {
+                continue;
+            }
+            for (job, _) in self.pairs.waiting(*rule) {
+                self.pairs.remove(*rule, job);
+                writes.ended.entry(*rule).or_default().push(job);
+            }
+        }
         self.capped.clear();
+        self.waits.clear();
         self.slow.clear();
         self.missing.clear();
         self.hourly.clear();
@@ -278,27 +400,38 @@ impl Ledger {
         self.pairs.is_empty()
     }
 
+    /// When the next wait ends.
+    pub(crate) fn next_due(&self) -> Option<i64> {
+        self.waits.first().map(|(due_ms, _, _)| *due_ms)
+    }
+
     /// Whether a job must be looked at though it did not change.
-    pub(crate) fn owes(&self) -> bool {
+    pub(crate) fn owes(&self, now_ms: i64) -> bool {
         !self.capped.is_empty()
             || !self.slow.is_empty()
             || !self.missing.is_empty()
             || !self.hourly.is_empty()
+            || self.next_due().is_some_and(|due_ms| due_ms <= now_ms)
     }
 
     /// At most `limit` jobs to judge again though they did not change, each
     /// with its source. A rule with a cap gets no more than it can act on.
-    pub(crate) fn owed(&self, set: &RuleSet, limit: usize) -> BTreeMap<JobId, u32> {
+    pub(crate) fn owed(&self, set: &RuleSet, limit: usize, now_ms: i64) -> BTreeMap<JobId, u32> {
         let slow = self.slow.keys().map(|(job, _)| *job);
         let capped = set.rules.iter().flat_map(|rule| {
             let cap = action_cap(rule);
             self.capped
                 .get(&rule.id)
                 .into_iter()
-                .flat_map(move |jobs| jobs.iter().take(cap).copied())
+                .flat_map(move |capped| capped.jobs.iter().take(cap).copied())
         });
+        let waited = self
+            .waits
+            .iter()
+            .take_while(|(due_ms, _, _)| *due_ms <= now_ms)
+            .map(|(_, _, job)| *job);
         let mut owed = BTreeMap::new();
-        for job in slow.chain(capped) {
+        for job in slow.chain(capped).chain(waited) {
             if owed.len() == limit {
                 break;
             }
@@ -328,6 +461,7 @@ impl Ledger {
         set: &RuleSet,
         job: JobId,
         prints: &[u32],
+        now_ms: i64,
     ) -> Vec<weaver_rules::RuleId> {
         let moved = match self.jobs.get(&job) {
             Some(memo) if memo.judged_under == set.revision => {
@@ -344,12 +478,33 @@ impl Ledger {
                     || self
                         .capped
                         .get(&rule.id)
-                        .is_some_and(|jobs| jobs.contains(&job))
+                        .is_some_and(|capped| capped.jobs.contains(&job))
+                    || self.wait_ended(rule.id, job, now_ms)
             })
             .map(|rule| engine_id(rule.id))
             .collect();
         rules.sort_unstable();
         rules
+    }
+
+    // Whether a job's wait is over and the job was not judged since.
+    fn wait_ended(&self, rule: RuleId, job: JobId, now_ms: i64) -> bool {
+        self.pairs
+            .state(rule, job)
+            .and_then(Match::wait)
+            .is_some_and(|wait| {
+                wait.due_ms <= now_ms && self.waits.contains(&(wait.due_ms, rule, job))
+            })
+    }
+
+    fn uncap(&mut self, rule: RuleId, job: JobId) {
+        if let Some(capped) = self.capped.get_mut(&rule) {
+            capped.jobs.remove(&job);
+            capped.unrecorded.remove(&job);
+            if capped.jobs.is_empty() {
+                self.capped.remove(&rule);
+            }
+        }
     }
 
     /// Drops what is known of a job. Whether it matched any rule.
@@ -363,10 +518,13 @@ impl Ledger {
 
     /// Owes a job nothing more: its source has it no longer.
     pub(crate) fn let_be(&mut self, job: JobId) {
-        self.capped.retain(|_, jobs| {
-            jobs.remove(&job);
-            !jobs.is_empty()
-        });
+        let rules: Vec<RuleId> = self.standing.keys().copied().collect();
+        for rule in rules {
+            self.uncap(rule, job);
+            if let Some(wait) = self.pairs.state(rule, job).and_then(Match::wait) {
+                self.waits.remove(&(wait.due_ms, rule, job));
+            }
+        }
         let of_job = (job, RuleId(0))..=(job, RuleId(u32::MAX));
         while let Some((&slow, _)) = self.slow.range(of_job.clone()).next() {
             self.slow.remove(&slow);
@@ -439,16 +597,32 @@ impl Ledger {
                 RuleMode::Disabled | RuleMode::DryRun => continue,
                 RuleMode::Enabled => {}
             }
-            // Some are matches already, from a dry run.
+            // Some are matches already, from a dry run or a wait. No job that
+            // was decided on is still among those past the cap.
             let new = |job: JobId| self.pairs.state(rule.id, job).is_none();
-            let matches =
-                self.pairs.count(rule.id) + decided.iter().filter(|(job, _)| new(*job)).count();
+            let matches = self.pairs.count(rule.id)
+                + decided.iter().filter(|(job, _)| new(*job)).count()
+                + self
+                    .capped
+                    .get(&rule.id)
+                    .map_or(0, |capped| capped.unrecorded.len());
             let baseline = self.baselines.get(&rule.id).copied().unwrap_or(0);
             if too_much(matches, baseline, total) {
                 rule.mode = RuleMode::DryRun;
                 self.standing
                     .insert(rule.id, Standing::new(rule.revision, rule.mode));
                 writes.mass_matched.insert(rule.id, rule.revision);
+                // Its waits go with the mode, the matches stay.
+                for (job, wait) in self.pairs.waiting(rule.id) {
+                    self.waits.remove(&(wait.due_ms, rule.id, job));
+                    self.note(
+                        (rule.id, rule.revision),
+                        job,
+                        Match::Matched,
+                        wait.began_ms,
+                        writes,
+                    );
+                }
                 for (job, _) in decided {
                     if self.pairs.state(rule.id, job).is_some() {
                         continue;
@@ -456,7 +630,7 @@ impl Ledger {
                     self.note(
                         (rule.id, rule.revision),
                         job,
-                        CandidateState::Matched,
+                        Match::Matched,
                         now_ms,
                         writes,
                     );
@@ -474,14 +648,21 @@ impl Ledger {
                         .decided
                         .push(((rule.id, rule.revision), decision));
                 } else {
-                    self.capped.entry(rule.id).or_default().insert(job);
+                    let recorded = self.pairs.state(rule.id, job).is_some();
+                    let capped = self.capped.entry(rule.id).or_default();
+                    capped.jobs.insert(job);
+                    if !recorded {
+                        capped.unrecorded.insert(job);
+                    }
                 }
             }
         }
         acts.into_values().collect()
     }
 
-    // The decision, when it is to be acted on.
+    // The decision, when it is to be acted on. A wait that is over is owed no
+    // more once its job is judged, whatever came of it: one the rule could not
+    // decide on is judged again when the job changes.
     fn take_outcome(
         &mut self,
         rule: &Held,
@@ -490,12 +671,27 @@ impl Ledger {
         now_ms: i64,
         writes: &mut TurnWrites,
     ) -> Option<JobDecision> {
-        if let Some(jobs) = self.capped.get_mut(&rule.id) {
-            jobs.remove(&job);
-            if jobs.is_empty() {
-                self.capped.remove(&rule.id);
-            }
+        if let Some(wait) = self.pairs.state(rule.id, job).and_then(Match::wait) {
+            self.waits.remove(&(wait.due_ms, rule.id, job));
         }
+        let decision = self.judge_outcome(rule, job, outcome, now_ms, writes);
+        if let Some(wait) = self.pairs.state(rule.id, job).and_then(Match::wait)
+            && wait.due_ms > now_ms
+        {
+            self.waits.insert((wait.due_ms, rule.id, job));
+        }
+        decision
+    }
+
+    fn judge_outcome(
+        &mut self,
+        rule: &Held,
+        job: JobId,
+        outcome: Outcome<Job>,
+        now_ms: i64,
+        writes: &mut TurnWrites,
+    ) -> Option<JobDecision> {
+        self.uncap(rule.id, job);
         let slow = self.slow.remove(&(job, rule.id)).unwrap_or(0);
         let held = self.pairs.state(rule.id, job);
         match outcome {
@@ -510,16 +706,10 @@ impl Ledger {
                     self.fail(rule.id, failure);
                     return None;
                 }
-                match on_decided(rule.mode, held) {
+                match on_decided(rule, held, now_ms) {
                     Step::Nothing => {}
-                    Step::Record => {
-                        self.note(
-                            (rule.id, rule.revision),
-                            job,
-                            CandidateState::Matched,
-                            now_ms,
-                            writes,
-                        );
+                    Step::Record(state) => {
+                        self.note((rule.id, rule.revision), job, state, now_ms, writes);
                     }
                     Step::Act => return Some(decision),
                 }
@@ -545,23 +735,25 @@ impl Ledger {
         }
     }
 
-    /// Notes that a job matches a rule, here and in `writes`.
+    /// Notes that a job matches a rule, here and in `writes`. The database
+    /// keeps the time of a match it has.
     pub(crate) fn note(
         &mut self,
         (rule, revision): (RuleId, Revision),
         job: JobId,
-        state: CandidateState,
-        now_ms: i64,
+        state: Match,
+        first_match_ms: i64,
         writes: &mut TurnWrites,
     ) {
         self.pairs.insert(rule, job, state);
+        let (state, due_ms) = state.stored();
         writes.matches.push(Candidate {
             rule_id: rule,
             job_id: job,
             revision,
             state,
-            first_match_ms: now_ms,
-            due_ms: None,
+            first_match_ms,
+            due_ms,
         });
     }
 }

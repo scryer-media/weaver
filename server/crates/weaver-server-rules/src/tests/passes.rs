@@ -59,7 +59,7 @@ async fn a_dry_run_records_a_match_and_drops_it_when_it_ends() {
 async fn an_enabled_rule_acts_once_for_each_time_a_job_starts_to_match() {
     let bench = Bench::new().await;
     let id = bench.add_enabled("big", BIG).await;
-    bench.clock.now_ms.store(5_000, Ordering::SeqCst);
+    bench.clock.set(5_000);
     bench.jobs().set(1, &[size(200)]);
     bench.settle().await;
     assert_eq!(bench.actions.all(), [big(id, 1)]);
@@ -428,6 +428,48 @@ async fn a_rule_that_matches_too_much_goes_back_to_a_dry_run() {
 }
 
 #[tokio::test]
+async fn jobs_past_the_cap_count_toward_matching_too_much() {
+    let bench = Bench::new().await;
+    let id = bench.add_capped("big", BIG, 1).await.id;
+    bench.enable(id).await;
+    let gate = bench.actions.close_gate();
+    for job in 0..40 {
+        bench.jobs().put(job, &[size(200)]);
+    }
+    bench.jobs().ring();
+    // The first turn acts on one, with the others past the cap.
+    gate.begun.acquire().await.unwrap().forget();
+    for job in 40..60 {
+        bench.jobs().put(job, &[size(200)]);
+    }
+    bench.jobs().ring();
+    gate.go_on.add_permits(1);
+    bench.settle().await;
+    let row = bench.rule(id).await;
+    assert_eq!(
+        (row.mode, row.dry_run_reason),
+        (RuleMode::DryRun, Some(DryRunReason::MassMatch))
+    );
+    assert_eq!(bench.actions.all(), [big(id, 0)]);
+    // Those past the cap are recorded all the same.
+    let pairs = bench.pairs(id).await;
+    assert_eq!(pairs.len(), 60);
+    assert!(pairs[1..].iter().all(|(_, state)| *state == Matched));
+}
+
+#[tokio::test]
+async fn a_match_past_the_cap_is_counted_once() {
+    let bench = Bench::new().await;
+    let id = bench.add_capped("big", BIG, 1).await.id;
+    // Matches of the dry run, all but one past the cap at first. Counted twice
+    // they would be too much.
+    grow(&bench, 0..60).await;
+    bench.enable(id).await;
+    assert_eq!(bench.mode(id).await, RuleMode::Enabled);
+    assert_eq!(acted_on(&bench), (0..60).collect::<Vec<_>>());
+}
+
+#[tokio::test]
 async fn a_quarter_of_the_jobs_is_not_too_much() {
     let bench = Bench::new().await;
     for job in 0..200 {
@@ -533,7 +575,7 @@ async fn matches_of_a_job_removed_while_stopped_go_at_the_start() {
 }
 
 #[tokio::test]
-async fn a_waiting_match_is_taken_as_a_match() {
+async fn a_wait_of_a_dry_run_is_taken_as_a_match() {
     let bench = Bench::new().await;
     let id = bench.add("big", BIG).await.id;
     bench.jobs().set(1, &[size(200)]);
