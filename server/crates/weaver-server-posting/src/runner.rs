@@ -31,6 +31,7 @@ use weaver_server_posting_store::{
     UploadErrorCode, UploadKind, UploadStatus,
 };
 
+use crate::activity::UploadChange;
 use crate::files;
 use crate::lanes::{LiveLanes, job_servers};
 use crate::service::{
@@ -577,11 +578,14 @@ async fn requeue_held(inner: &Arc<Inner>) {
     let held = Arc::clone(inner);
     let requeued = tokio::task::spawn_blocking(move || {
         let mut control = held.control();
-        held.recover(&mut control)
+        let recovered = held.recover(&mut control);
+        // Which jobs went back is not read.
+        held.changed(UploadChange::All);
+        recovered
     })
     .await;
     match requeued {
-        Ok(Ok(())) => inner.changed(),
+        Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::warn!(%error, "held posting jobs could not be queued again"),
         Err(error) => tracing::warn!(%error, "the posting requeue task ended early"),
     }
@@ -767,7 +771,7 @@ async fn turn(
             return Turn::Idle;
         }
     };
-    inner.changed();
+    inner.changed(UploadChange::Job(id));
     // The promise is drawn down as the staging lands, from what the folder
     // held as the run began.
     let mut landing = match &disk.capacity {
@@ -857,7 +861,7 @@ async fn turn(
         Some(landing) => rule.give_back(&landing.capacity, landing.promised, booked.1),
         None => give_back(disk),
     }
-    inner.changed();
+    inner.changed(UploadChange::Job(id));
     Turn::Again
 }
 
@@ -897,7 +901,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
                 )),
             )?;
             inner.held_for_servers.store(true, Ordering::Release);
-            inner.changed();
+            inner.changed(UploadChange::Job(id));
             return Ok(Pick::Again);
         }
         // No server may post: every queued usenet job is held until one may.
@@ -912,7 +916,8 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
             None,
         )?;
         inner.held_for_servers.store(true, Ordering::Release);
-        inner.changed();
+        // Which jobs were queued is not read.
+        inner.changed(UploadChange::All);
         return Ok(Pick::Idle);
     };
     let state = match inner.store.load_state(id)? {
@@ -1004,7 +1009,7 @@ pub(crate) fn settle_unreadable(
         },
     )?;
     inner.refresh_activity(&control);
-    inner.changed();
+    inner.changed(UploadChange::Job(id));
     Ok(())
 }
 
@@ -1074,7 +1079,7 @@ fn sink(inner: Arc<Inner>, live: Arc<LiveJob>) -> ResumeSink {
                 .store
                 .save_progress(live.id, CHECKPOINT_FORMAT_VERSION, bytes, counters, status);
         if status.is_some() {
-            inner.changed();
+            inner.changed(UploadChange::Job(live.id));
         }
         saved.map_err(|error| {
             tracing::warn!(id = live.id, %error, "a posting job's state could not be saved");

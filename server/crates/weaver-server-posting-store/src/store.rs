@@ -116,8 +116,7 @@ pub(crate) const TORRENT_COLUMNS: &str = "job_id, source_path, format, piece_len
      requested_piece_length, total_pieces, private, ignore_dotfiles, start_seeding, \
      torrent_path, torrent_len, torrent_blake3, info_hash_v1, info_hash_v2, seed_job_id";
 
-// A page of what a rule reads of the jobs after one, oldest first, by the
-// primary keys of both tables.
+// What a rule reads of a job, by the primary keys of both tables.
 const OUTLINES_SQL: &str = "SELECT j.id AS id, j.kind AS kind, j.name AS name, \
      j.status AS status, j.created_at AS created_at, j.settled_at AS settled_at, \
      j.profile_name AS profile_name, j.base_dir AS base_dir, j.total_bytes AS total_bytes, \
@@ -126,8 +125,7 @@ const OUTLINES_SQL: &str = "SELECT j.id AS id, j.kind AS kind, j.name AS name, \
      j.reposts AS reposts, j.elapsed_ms AS elapsed_ms, j.error_code AS error_code, \
      j.password_in_nzb AS password_in_nzb, t.private AS private, \
      t.total_pieces AS total_pieces \
-     FROM upload_jobs j LEFT JOIN upload_torrents t ON t.job_id = j.id \
-     WHERE j.id > {} ORDER BY j.id LIMIT {}";
+     FROM upload_jobs j LEFT JOIN upload_torrents t ON t.job_id = j.id";
 
 const TORRENT_TEXT_COLUMNS: &str = "job_id, trackers, web_seeds, comment, source";
 
@@ -866,7 +864,7 @@ where
         self.read_sql(async move {
             SqlRuntime::fetch_all(
                 datastore.read_exec(),
-                OUTLINES_SQL,
+                &format!("{OUTLINES_SQL} WHERE j.id > {{}} ORDER BY j.id LIMIT {{}}"),
                 &[
                     SqlArg::I64(db_i64(after)),
                     SqlArg::I64(db_i64(limit as u64)),
@@ -876,6 +874,32 @@ where
             .iter()
             .map(outline_from_row)
             .collect()
+        })
+    }
+
+    // What a rule reads of each job of `ids` there is, in no order: one
+    // statement per chunk of the bind limit.
+    pub fn outlines_of(&self, ids: &[u64]) -> Result<Vec<UploadOutline>, StateError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let datastore = self.db.datastore();
+        let ids = ids.to_vec();
+        self.read_sql(async move {
+            let mut outlines = Vec::new();
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let (placeholders, args) = id_list(chunk);
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!("{OUTLINES_SQL} WHERE j.id IN ({placeholders})"),
+                    &args,
+                )
+                .await?
+                {
+                    outlines.push(outline_from_row(&row)?);
+                }
+            }
+            Ok(outlines)
         })
     }
 

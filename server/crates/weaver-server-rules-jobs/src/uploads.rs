@@ -2,14 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // The upload jobs as the rules service reads them. Their rows are read from
-// the database a page at a time, off the async runtime, and kept: what a
-// rule asks of a job is answered from what the last lap read, with the run
-// under way read from memory. A lap begins only when a job, a tag or whether
-// uploads are on moved, and laps keep the queue's pace. A run's progress is
+// the database off the async runtime, and kept: what a rule asks of a job is
+// answered from what the laps read, with its tags and the run under way read
+// from memory. The first lap reads every job, a page at a time, and one after
+// it the jobs that changed since. A lap begins only when a job, a tag or
+// whether uploads are on moved, and laps keep the queue's pace. A run's progress is
 // no such change: while one is under way, a tick at the same pace gives the
 // reader the jobs that run once more, and reads nothing from the database.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::watch;
@@ -18,15 +19,16 @@ use tokio::time::Instant;
 use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::model::epoch_ms_now;
-use weaver_server_posting::PostingService;
-use weaver_server_posting_store::{PostingStore, UploadKind};
+use weaver_server_posting::{PostingService, UploadChanges};
+use weaver_server_posting_store::{PostingStore, UploadKind, UploadOutline};
 use weaver_server_rules::{Changed, FactMask, JobFacts, JobSource};
 use weaver_server_rules_store::JobId as RuleJobId;
-use weaver_server_settings::tags::TagsQueries;
+use weaver_server_settings::tags::{TagSnapshot, TagsQueries};
 use weaver_server_torrent_create::TorrentCreateService;
 
-use crate::facts::{Run, UPLOAD, UploadJob, UploadRow};
+use crate::facts::{Run, UPLOAD, UploadJob};
 use crate::queue::LAP_EVERY;
+use crate::tags::{Tags, TagsAway, waiting};
 
 /// How many jobs one read of a lap takes.
 pub(crate) const PAGE: usize = 500;
@@ -39,7 +41,42 @@ pub struct Uploads {
     pub creator: Option<TorrentCreateService>,
 }
 
-type Rows = BTreeMap<u64, Arc<UploadRow>>;
+// The jobs as the laps read them.
+#[derive(Default)]
+struct Rows {
+    jobs: BTreeMap<u64, Arc<UploadOutline>>,
+    // Those of them a run may be under way for.
+    unsettled: BTreeMap<u64, UploadKind>,
+}
+
+impl Rows {
+    fn put(&mut self, job: UploadOutline) {
+        if job.status.settled() {
+            self.unsettled.remove(&job.id);
+        } else {
+            self.unsettled.insert(job.id, job.kind);
+        }
+        self.jobs.insert(job.id, Arc::new(job));
+    }
+
+    fn remove(&mut self, id: u64) {
+        self.jobs.remove(&id);
+        self.unsettled.remove(&id);
+    }
+}
+
+// What a lap read.
+enum Lap {
+    // Nothing: no job changed.
+    Same,
+    // The jobs of `ids`, of which those not in `found` are gone.
+    Some {
+        ids: BTreeSet<u64>,
+        found: Vec<UploadOutline>,
+    },
+    // Every job there is.
+    All(Rows),
+}
 
 /// Every upload job, for one reader. It has none while posting is off.
 pub struct UploadSource {
@@ -49,8 +86,9 @@ pub struct UploadSource {
 
 struct Shared {
     uploads: Uploads,
-    db: Database,
-    // Rings when a lap was read, and at a tick that found a run.
+    tags: Tags,
+    // Rings when a lap was read, at a tick that found a run, and when tags a
+    // reader waits for are back.
     bell: watch::Sender<u64>,
     held: Mutex<Held>,
 }
@@ -65,9 +103,9 @@ struct Stood {
 
 #[derive(Default)]
 struct Held {
-    // The last lap read, 0 before the first, and what it read.
+    // The last lap read, 0 before the first, and the jobs as it left them.
     number: u64,
-    rows: Arc<Rows>,
+    rows: Rows,
     // The lap the reader is given, the jobs there were as it began, and how
     // many of them it was given.
     giving: u64,
@@ -81,13 +119,29 @@ impl Held {
     // Gives the reader the last lap from its start, which has the jobs under
     // way in it: the jobs of the one before that are gone.
     fn begin(&mut self) -> Vec<u64> {
-        let last = std::mem::replace(&mut self.ids, self.rows.keys().copied().collect());
+        let last = std::mem::replace(&mut self.ids, self.rows.jobs.keys().copied().collect());
         self.giving = self.number;
         self.given = 0;
         self.running.clear();
         last.into_iter()
-            .filter(|id| !self.rows.contains_key(id))
+            .filter(|id| !self.rows.jobs.contains_key(id))
             .collect()
+    }
+
+    fn take(&mut self, lap: Lap) {
+        match lap {
+            Lap::Same => {}
+            Lap::Some { ids, found } => {
+                for id in ids {
+                    self.rows.remove(id);
+                }
+                for job in found {
+                    self.rows.put(job);
+                }
+            }
+            Lap::All(rows) => self.rows = rows,
+        }
+        self.number += 1;
     }
 }
 
@@ -102,7 +156,7 @@ impl UploadSource {
         };
         let shared = Arc::new(Shared {
             uploads,
-            db,
+            tags: Tags::new(db),
             bell: watch::channel(0).0,
             held: Mutex::new(Held::default()),
         });
@@ -130,33 +184,44 @@ impl Shared {
         Stood {
             on: true,
             jobs: posting.activity().revision(),
-            tags: self.db.tag_revision(),
+            tags: self.tags.revision(),
         }
     }
 
     // Whether a lap read at `last` no longer says what is.
     fn moved(&self, last: Stood, now: Stood) -> bool {
         (last.on, last.jobs) != (now.on, now.jobs)
-            || (last.tags != now.tags && !self.held().rows.is_empty())
+            || (last.tags != now.tags && !self.held().rows.jobs.is_empty())
     }
 
-    // The rows of a lap: none, and nothing read, while posting is off.
-    async fn read(&self, on: bool) -> Result<Rows, StateError> {
+    // The lap after the one that began with all as it stood at `last`: the
+    // jobs changed since, and every job when that is not known or there was
+    // none. There is no job, and nothing is read, while posting is off.
+    async fn read(&self, last: Option<Stood>, on: bool) -> Result<Lap, StateError> {
         if !on {
-            return Ok(Rows::new());
+            return Ok(Lap::All(Rows::default()));
         }
         let posting = self.uploads.posting.clone();
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || rows_of(posting.store(), &db))
-            .await
-            .map_err(StateError::TaskEnded)?
+        let changes = match last.filter(|last| last.on) {
+            Some(last) => posting.activity().changed_since(last.jobs),
+            None => UploadChanges::All,
+        };
+        let read = match changes {
+            UploadChanges::Jobs(ids) if ids.is_empty() => return Ok(Lap::Same),
+            UploadChanges::Jobs(ids) => tokio::task::spawn_blocking(move || {
+                let asked: Vec<u64> = ids.iter().copied().collect();
+                let found = posting.store().outlines_of(&asked)?;
+                Ok(Lap::Some { ids, found })
+            }),
+            UploadChanges::All => {
+                tokio::task::spawn_blocking(move || rows_of(posting.store()).map(Lap::All))
+            }
+        };
+        read.await.map_err(StateError::TaskEnded)?
     }
 
-    fn take(&self, rows: Rows) {
-        let mut held = self.held();
-        held.rows = Arc::new(rows);
-        held.number += 1;
-        drop(held);
+    fn take(&self, lap: Lap) {
+        self.held().take(lap);
         self.ring();
     }
 
@@ -173,8 +238,8 @@ impl Shared {
     // Owes the reader the jobs of the last lap that are under way, and rings
     // when there is one. May wait on the services' look at their runs.
     fn tick(&self) {
-        let rows = Arc::clone(&self.held().rows);
-        let running: Vec<u64> = self.runs(rows.values()).into_keys().collect();
+        let unsettled = self.held().rows.unsettled.clone();
+        let running: Vec<u64> = self.runs(&unsettled).into_keys().collect();
         if running.is_empty() {
             return;
         }
@@ -182,27 +247,25 @@ impl Shared {
         self.ring();
     }
 
-    // The runs under way among `rows`, in one look at each service.
-    fn runs<'a>(
-        &self,
-        rows: impl Iterator<Item = &'a Arc<UploadRow>> + Clone,
-    ) -> BTreeMap<u64, Run> {
-        let unsettled = |kind: UploadKind| -> Vec<u64> {
-            rows.clone()
-                .map(|row| &row.outline)
-                .filter(|job| job.kind == kind && !job.status.settled())
-                .map(|job| job.id)
+    // The runs under way among the jobs of `unsettled`, in one look at each
+    // service.
+    fn runs(&self, unsettled: &BTreeMap<u64, UploadKind>) -> BTreeMap<u64, Run> {
+        let of_kind = |kind: UploadKind| -> Vec<u64> {
+            unsettled
+                .iter()
+                .filter(|(_, of)| **of == kind)
+                .map(|(id, _)| *id)
                 .collect()
         };
         let mut runs: BTreeMap<u64, Run> = BTreeMap::new();
-        let posts = unsettled(UploadKind::Usenet);
+        let posts = of_kind(UploadKind::Usenet);
         if !posts.is_empty() {
             let live = self.uploads.posting.live_of(&posts);
             let live = posts.into_iter().zip(live);
             runs.extend(live.filter_map(|(id, live)| Some((id, Run::Posting(live?)))));
         }
         if let Some(creator) = &self.uploads.creator {
-            let torrents = unsettled(UploadKind::Torrent);
+            let torrents = of_kind(UploadKind::Torrent);
             if !torrents.is_empty() {
                 let hashed = creator.hashed_pieces_of(&torrents);
                 let hashed = torrents.into_iter().zip(hashed);
@@ -214,41 +277,46 @@ impl Shared {
 
     // What `wanted` asks of `rows`, the runs under way read in one look at
     // each service.
-    fn facts(&self, rows: Vec<Arc<UploadRow>>, wanted: FactMask) -> Vec<JobFacts> {
+    fn facts(
+        &self,
+        rows: Vec<Arc<UploadOutline>>,
+        wanted: FactMask,
+        tags: Option<&TagSnapshot>,
+    ) -> Vec<JobFacts> {
         let mut runs = match wanted == FactMask::EMPTY {
             true => BTreeMap::new(),
-            false => self.runs(rows.iter()),
+            false => {
+                let unsettled = rows.iter().filter(|job| !job.status.settled());
+                self.runs(&unsettled.map(|job| (job.id, job.kind)).collect())
+            }
         };
         let picked = UPLOAD.pick(wanted);
         let now_ms = epoch_ms_now() as i64;
         rows.into_iter()
-            .map(|row| {
-                let id = row.outline.id;
-                let run = runs.remove(&id);
-                picked.facts(JobId(id), &UploadJob { row, run }, now_ms)
+            .map(|outline| {
+                let id = JobId(outline.id);
+                let job = UploadJob {
+                    run: runs.remove(&outline.id),
+                    tags: tags.map_or_else(Vec::new, |tags| tags.of(id).to_vec()),
+                    outline,
+                };
+                picked.facts(id, &job, now_ms)
             })
             .collect()
     }
 }
 
-// Every upload job, `PAGE` a read, each page's tags in one read of theirs.
-fn rows_of(store: &PostingStore<Database>, db: &Database) -> Result<Rows, StateError> {
-    let mut rows = Rows::new();
+// Every upload job, `PAGE` a read.
+fn rows_of(store: &PostingStore<Database>) -> Result<Rows, StateError> {
+    let mut rows = Rows::default();
     let mut after = 0;
     loop {
         let page = store.outlines(after, PAGE)?;
         let full = page.len() == PAGE;
-        let ids: Vec<JobId> = page.iter().map(|job| JobId(job.id)).collect();
-        let Some(last) = ids.last() else {
-            return Ok(rows);
-        };
-        after = last.0;
-        let mut tags = db.tags_of_jobs(&ids)?;
-        rows.extend(page.into_iter().map(|outline| {
-            let id = outline.id;
-            let tags = tags.remove(&id).unwrap_or_default();
-            (id, Arc::new(UploadRow { outline, tags }))
-        }));
+        for job in page {
+            after = job.id;
+            rows.put(job);
+        }
         if !full {
             return Ok(rows);
         }
@@ -280,7 +348,8 @@ impl Heard {
 
 // Why the follower woke.
 enum Woke {
-    // Something may have moved, or the lap owed may begin.
+    // Something may have moved, the lap owed may begin, or the tags may be
+    // tried again.
     Look,
     Tick,
     // The services are gone, as the server goes down.
@@ -290,25 +359,40 @@ enum Woke {
 // Reads a lap when something moved, `LAP_EVERY` after the last one began at
 // the soonest, but at once when posting is switched. A lap that could not be
 // read is tried again after the same time. While a run is under way and no
-// lap is owed, a tick comes `LAP_EVERY` after the last lap or tick.
+// lap is owed, a tick comes `LAP_EVERY` after the last lap or tick. Tags a
+// change left out of memory are read into it at once, or after the same time
+// when that failed, and a reader that waits for them is rung for then.
 async fn follow(shared: Arc<Shared>, mut heard: Heard) {
-    // Where all stood, and when, as the last lap began.
-    let mut last: Option<(Stood, Instant)> = None;
+    // Where all stood as the last lap that was read began.
+    let mut read: Option<Stood> = None;
+    // Whether posting was on, and when, as the last lap began, read or not.
+    let mut last: Option<(bool, Instant)> = None;
     let mut failing = false;
     let mut ticked: Option<Instant> = None;
+    // When the tags are tried again, while they cannot be read.
+    let mut retry: Option<Instant> = None;
     loop {
+        if retry.is_none_or(|at| at <= Instant::now()) {
+            let back = shared.tags.read_back(retry.is_some()).await;
+            retry = (!back).then(|| Instant::now() + LAP_EVERY);
+            if back && shared.tags.take_waiter() {
+                shared.ring();
+            }
+        }
+        // Before the read, so that what changes during it is for the next.
         let stood = shared.stood();
-        let owed = failing || last.is_none_or(|(at, _)| shared.moved(at, stood));
+        let owed = read.is_none_or(|at| shared.moved(at, stood));
         let opens = last
-            .filter(|(at, _)| at.on == stood.on)
+            .filter(|(on, _)| *on == stood.on)
             .map(|(_, began)| began + LAP_EVERY);
         let now = Instant::now();
         if owed && opens.is_none_or(|at| at <= now) {
-            last = Some((stood, now));
-            match shared.read(stood.on).await {
-                Ok(rows) => {
+            last = Some((stood.on, now));
+            match shared.read(read, stood.on).await {
+                Ok(lap) => {
                     failing = false;
-                    shared.take(rows);
+                    read = Some(stood);
+                    shared.take(lap);
                 }
                 Err(error) => {
                     // Said once for each time it starts to fail.
@@ -330,6 +414,7 @@ async fn follow(shared: Arc<Shared>, mut heard: Heard) {
             },
             () = tokio::time::sleep_until(wake), if owed => Woke::Look,
             () = tokio::time::sleep_until(tick), if ticks => Woke::Tick,
+            () = tokio::time::sleep_until(retry.unwrap_or(now)), if retry.is_some() => Woke::Look,
         };
         match woke {
             Woke::Look => {}
@@ -351,25 +436,22 @@ impl JobSource for UploadSource {
     }
 
     fn ready(&self) -> bool {
-        self.shared.held().number > 0
+        self.shared.held().number > 0 && self.shared.tags.here()
     }
 
     fn len(&self) -> usize {
-        self.shared.held().rows.len()
+        self.shared.held().rows.jobs.len()
     }
 
     fn changed_since(&self, revision: u64, wanted: FactMask, limit: usize) -> Changed {
         let mut held = self.shared.held();
         if held.number == 0 {
-            // Nothing is said to be all there is: the reader waits until
-            // the source is ready.
-            return Changed {
-                revision,
-                jobs: Vec::new(),
-                removed: Vec::new(),
-                more: true,
-            };
+            return waiting(revision);
         }
+        // Taken with the lap held still, so they are no older than it.
+        let Ok(tags) = self.shared.tags.wanted(wanted) else {
+            return waiting(revision);
+        };
         let from_start = revision == 0 || revision != held.giving;
         let next = held.given == held.ids.len() && held.giving != held.number;
         let removed = if from_start || next {
@@ -388,7 +470,7 @@ impl JobSource for UploadSource {
         // One gone since the lap began is told of when the next one does.
         let rows = ids
             .iter()
-            .filter_map(|id| held.rows.get(id).cloned())
+            .filter_map(|id| held.rows.jobs.get(id).cloned())
             .collect();
         held.given = end;
         let revision = held.giving;
@@ -396,18 +478,23 @@ impl JobSource for UploadSource {
         drop(held);
         Changed {
             revision,
-            jobs: self.shared.facts(rows, wanted),
+            jobs: self.shared.facts(rows, wanted, tags.as_deref()),
             removed: removed.into_iter().map(RuleJobId).collect(),
             more,
         }
     }
 
     fn facts_of(&self, ids: &[RuleJobId], wanted: FactMask) -> Vec<JobFacts> {
-        let held = Arc::clone(&self.shared.held().rows);
+        let tags = match self.shared.tags.wanted(wanted) {
+            Ok(tags) => tags,
+            Err(TagsAway) => return Vec::new(),
+        };
+        let held = self.shared.held();
         let rows = ids
             .iter()
-            .filter_map(|id| held.get(&id.0).cloned())
+            .filter_map(|id| held.rows.jobs.get(&id.0).cloned())
             .collect();
-        self.shared.facts(rows, wanted)
+        drop(held);
+        self.shared.facts(rows, wanted, tags.as_deref())
     }
 }

@@ -37,7 +37,7 @@ use weaver_server_posting_store::{
     UploadStatus, check_layer, check_servers, check_tags, resolve,
 };
 
-use crate::activity::UploadActivity;
+use crate::activity::{UploadActivity, UploadChange};
 use crate::clock::PostingClock;
 use crate::files;
 use crate::retention;
@@ -689,8 +689,12 @@ impl Inner {
         self.control.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn changed(&self) {
-        self.activity.job_changed();
+    // The rows of the jobs `change` names were written. Told by the task
+    // that wrote them, right after, so that no caller that stops waiting and
+    // no later failure leaves a change untold: a follower reads again only
+    // the jobs it is told of.
+    pub(crate) fn changed(&self, change: UploadChange) {
+        self.activity.job_changed(change);
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
     }
@@ -900,21 +904,25 @@ impl PostingService {
                 {
                     live.requeue_when_stopped(true);
                 }
-                inner.recover(&mut control)?;
+                let recovered = inner.recover(&mut control);
+                // Which jobs went back to the queue is not read.
+                inner.changed(UploadChange::All);
+                recovered?;
                 inner.refresh_activity(&control);
                 Ok(())
             })
             .await?;
-            self.inner.changed();
             self.ensure_runner();
             self.inner.wake.notify_one();
         } else if was {
-            if let Some(live) = &self.inner.control().running {
+            let stopping = self.inner.control().running.as_ref().map(|live| {
                 live.requeue_when_stopped(false);
                 live.stop(StopReason::Hold);
-            }
+                live.id
+            });
             // Followers of the jobs are told that posting went off.
-            self.inner.changed();
+            self.inner
+                .changed(UploadChange::Jobs(stopping.into_iter().collect()));
             self.inner.wake.notify_one();
         }
         Ok(())
@@ -1014,10 +1022,10 @@ impl PostingService {
             })?;
             inner.refresh_activity(&control);
             drop(control);
+            inner.changed(UploadChange::Job(id));
             inner.store.job(id)?.ok_or(PostingError::JobNotFound(id))
         })
         .await?;
-        self.inner.changed();
         self.inner.wake.notify_one();
         Ok(row)
     }
@@ -1074,9 +1082,9 @@ impl PostingService {
             if let Some(live) = stopping {
                 live.stop(StopReason::Pause);
             }
-            Ok(ids
-                .into_iter()
-                .map(|id| {
+            let answers: Vec<_> = ids
+                .iter()
+                .map(|&id| {
                     if stopping.is_some_and(|live| live.id == id) {
                         return Ok(());
                     }
@@ -1089,11 +1097,18 @@ impl PostingService {
                         Some(StatusMove::Passed) | None => Err(refused(&inner, id, action)),
                     }
                 })
-                .collect::<Vec<_>>())
+                .collect();
+            let done = ids.iter().zip(&answers);
+            let done: Vec<u64> = done
+                .filter_map(|(id, answer)| answer.is_ok().then_some(*id))
+                .collect();
+            if !done.is_empty() {
+                inner.changed(UploadChange::Jobs(done));
+            }
+            Ok(answers)
         })
         .await?;
         if answers.iter().any(Result::is_ok) {
-            self.inner.changed();
             self.inner.wake.notify_one();
         }
         Ok(answers)
@@ -1107,6 +1122,7 @@ impl PostingService {
             let control = inner.control();
             if let Some(live) = control.running.as_ref().filter(|live| live.id == id) {
                 live.stop(StopReason::Cancel);
+                inner.changed(UploadChange::Job(id));
                 return Ok(());
             }
             let row = inner.store.job(id)?.ok_or(PostingError::JobNotFound(id))?;
@@ -1129,10 +1145,10 @@ impl PostingService {
                 },
             )?;
             inner.refresh_activity(&control);
+            inner.changed(UploadChange::Job(id));
             Ok(())
         })
         .await?;
-        self.inner.changed();
         self.inner.wake.notify_one();
         Ok(())
     }
@@ -1143,9 +1159,11 @@ impl PostingService {
     // a remove; a pass with nothing due writes and publishes nothing.
     pub async fn prune_settled(&self, days: u32, now_ms: i64) -> Result<usize, PostingError> {
         let inner = Arc::clone(&self.inner);
-        let pruned = blocking(move || {
-            let pruned = retention::prune_settled(&inner.store, days, now_ms)?;
-            if pruned > 0 {
+        blocking(move || {
+            // Those gone before a failure are told of too.
+            let mut gone = Vec::new();
+            let pruned = retention::prune_settled(&inner.store, days, now_ms, &mut gone);
+            if !gone.is_empty() {
                 let control = inner.control();
                 inner.refresh_activity(&control);
                 // Retention prunes torrent jobs too.
@@ -1155,21 +1173,18 @@ impl PostingService {
                 {
                     tracing::warn!(%error, "could not read whether torrent jobs remain");
                 }
+                inner.changed(UploadChange::Jobs(gone));
             }
-            Ok(pruned)
+            Ok(pruned?)
         })
-        .await?;
-        if pruned > 0 {
-            self.inner.changed();
-        }
-        Ok(pruned)
+        .await
     }
 
     // Remove job `id`, settled or not running: its row, state, tags,
     // staging and NZB file go. The row it had.
     pub async fn remove(&self, id: u64) -> Result<UploadJobRow, PostingError> {
         let inner = Arc::clone(&self.inner);
-        let row = blocking(move || {
+        blocking(move || {
             let control = inner.control();
             if control.running.as_ref().is_some_and(|live| live.id == id) {
                 return Err(refused(&inner, id, PostingAction::Remove));
@@ -1188,11 +1203,10 @@ impl PostingService {
                 files::delete_file(std::path::Path::new(path));
             }
             inner.refresh_activity(&control);
+            inner.changed(UploadChange::Job(id));
             Ok(removed)
         })
-        .await?;
-        self.inner.changed();
-        Ok(row)
+        .await
     }
 
     // Stop the runner: a run under way stops after the article in flight,

@@ -16,6 +16,7 @@ mod places;
 mod queue;
 mod scripts;
 mod server;
+mod tags;
 mod torrents;
 mod uploads;
 

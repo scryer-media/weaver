@@ -7,14 +7,12 @@
 // rings that call for them keep one pace.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use weaver_rules::job::JobField;
 use weaver_server_composition::Database;
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::model::epoch_ms_now;
@@ -24,6 +22,7 @@ use weaver_server_rules_store::JobId as RuleJobId;
 use weaver_server_settings::tags::{TagSnapshot, TagsQueries};
 
 use crate::facts::{QUEUE, QueueJob, Texts};
+use crate::tags::{Tags, TagsAway, waiting};
 use crate::{queue_ids, rule_id};
 
 /// How long after a lap or a ring the next may come.
@@ -42,14 +41,12 @@ pub struct QueueSource {
 // What the reader and the task that rings for it both use.
 struct Shared {
     state: SharedPipelineState,
-    db: Database,
+    tags: Tags,
     // Rings when the queue or the tags moved.
     bell: watch::Sender<u64>,
     lap: Mutex<Lap>,
     // Told when a lap ends with the queue or the tags moved since it began.
     behind: Notify,
-    // The reader found the tags away and waits for them.
-    waited_for: AtomicBool,
 }
 
 // Where the queue and the tags stood.
@@ -100,11 +97,10 @@ impl QueueSource {
         let tags = db.subscribe_tag_changes();
         let shared = Arc::new(Shared {
             state,
-            db,
+            tags: Tags::new(db),
             bell: watch::channel(0).0,
             lap: Mutex::new(Lap::default()),
             behind: Notify::new(),
-            waited_for: AtomicBool::new(false),
         });
         let ringer = tokio::spawn(ring(Arc::clone(&shared), jobs, tags));
         Self { shared, ringer }
@@ -119,7 +115,7 @@ impl Shared {
     fn stood(&self) -> Stood {
         Stood {
             queue: self.state.job_revision(),
-            tags: self.db.tag_revision(),
+            tags: self.tags.revision(),
         }
     }
 
@@ -155,29 +151,7 @@ impl Shared {
             })
             .collect()
     }
-
-    // Whether the tags are in memory. Set before the look, so that one who
-    // finds them away is rung for when they are back.
-    fn tags_here(&self) -> bool {
-        self.waited_for.store(true, Ordering::SeqCst);
-        let here = self.db.cached_tag_snapshot().is_some();
-        if here {
-            self.waited_for.store(false, Ordering::SeqCst);
-        }
-        here
-    }
-
-    // The tags when they are asked for: `Err` while they are not in memory.
-    fn tags(&self, wanted: FactMask) -> Result<Option<Arc<TagSnapshot>>, TagsAway> {
-        if !wanted.has_field(JobField::Tags) {
-            return Ok(None);
-        }
-        self.db.cached_tag_snapshot().map(Some).ok_or(TagsAway)
-    }
 }
-
-// The tags are being read again; the bell rings when they are here.
-struct TagsAway;
 
 impl Drop for QueueSource {
     fn drop(&mut self) {
@@ -193,21 +167,12 @@ async fn ring(shared: Arc<Shared>, mut jobs: watch::Receiver<u64>, mut tags: wat
     let mut failing = false;
     let mut opens: Option<Instant> = None;
     loop {
-        if shared.db.cached_tag_snapshot().is_none() {
-            let db = shared.db.clone();
-            let read = tokio::task::spawn_blocking(move || db.tag_snapshot()).await;
-            let failed = !matches!(read, Ok(Ok(_)));
-            // Said once for each time it starts to fail.
-            if failed && !failing {
-                tracing::warn!("the rules wait for the tags, which could not be read");
-            }
-            failing = failed;
-        }
+        failing = !shared.tags.read_back(failing).await;
         let (moved, lap_opens) = shared.next_lap(&shared.lap());
         opens = opens.max(lap_opens);
         let now = Instant::now();
         let open = opens.is_none_or(|at| at <= now);
-        if !failing && (shared.waited_for.swap(false, Ordering::SeqCst) || (moved && open)) {
+        if !failing && (shared.tags.take_waiter() || (moved && open)) {
             shared.strike();
             opens = Some(now + LAP_EVERY);
         }
@@ -233,7 +198,7 @@ impl JobSource for QueueSource {
     }
 
     fn ready(&self) -> bool {
-        self.shared.tags_here()
+        self.shared.tags.here()
     }
 
     fn len(&self) -> usize {
@@ -243,16 +208,9 @@ impl JobSource for QueueSource {
     fn changed_since(&self, revision: u64, wanted: FactMask, limit: usize) -> Changed {
         let shared = &*self.shared;
         // Before the tags are taken, so that a change after it is seen.
-        let tags_at = shared.db.tag_revision();
-        let Ok(tags) = shared.tags(wanted) else {
-            // Nothing is said to be all there is: the reader waits until
-            // the source is ready again.
-            return Changed {
-                revision,
-                jobs: Vec::new(),
-                removed: Vec::new(),
-                more: true,
-            };
+        let tags_at = shared.tags.revision();
+        let Ok(tags) = shared.tags.wanted(wanted) else {
+            return waiting(revision);
         };
         let mut lap = shared.lap();
         // A reader that begins from the start is owed every job there is, so
@@ -292,7 +250,7 @@ impl JobSource for QueueSource {
     }
 
     fn facts_of(&self, ids: &[RuleJobId], wanted: FactMask) -> Vec<JobFacts> {
-        match self.shared.tags(wanted) {
+        match self.shared.tags.wanted(wanted) {
             Ok(tags) => self.shared.read(&queue_ids(ids), wanted, tags.as_deref()),
             Err(TagsAway) => Vec::new(),
         }

@@ -526,7 +526,7 @@ async fn upload_presence_is_sent_once_per_change() {
 
     // A job changed while the same kinds are left and run: only the
     // revision moves, and it is sent.
-    activity.job_changed();
+    activity.job_changed(weaver_server_core::posting::UploadChange::Job(1));
     assert_eq!(
         presence(stream.next().await.unwrap()),
         serde_json::json!({ "available": true, "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": true, "revision": 1 })
