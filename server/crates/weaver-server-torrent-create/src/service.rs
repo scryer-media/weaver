@@ -25,7 +25,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
 use weaver_server_disk::store::Location;
-use weaver_server_posting::{PostingClock, UploadActivity};
+use weaver_server_posting::{PostingClock, UploadActivity, UploadChange};
 use weaver_server_posting_store::{
     MadeTorrent, NewUploadJob, PostingStore, Settle, StatusMove, StoreError, TextsUnreadable,
     TorrentCode, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow,
@@ -405,8 +405,10 @@ impl Inner {
         self.control.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn changed(&self) {
-        self.env.activity.job_changed();
+    // The rows of the jobs `change` names were written. Told by the task
+    // that wrote them, right after, as posting tells of its own.
+    fn changed(&self, change: UploadChange) {
+        self.env.activity.job_changed(change);
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
     }
@@ -650,13 +652,13 @@ impl TorrentCreateService {
             )?;
             inner.count_jobs();
             drop(control);
+            inner.changed(UploadChange::Job(id));
             inner
                 .store
                 .job(id)?
                 .ok_or(TorrentCreateError::JobNotFound(id))
         })
         .await?;
-        self.inner.changed();
         self.inner.wake.notify_one();
         Ok(row)
     }
@@ -675,7 +677,7 @@ impl TorrentCreateService {
         request.trackers = create::tracker_tiers(std::mem::take(&mut request.trackers));
         check_request(&request)?;
         let inner = Arc::clone(&self.inner);
-        let row = blocking(move || {
+        blocking(move || {
             let source = &request.source_path;
             let name = request.name.clone().unwrap_or_else(|| {
                 source
@@ -724,14 +726,13 @@ impl TorrentCreateService {
             )?;
             inner.count_jobs();
             drop(control);
+            inner.changed(UploadChange::Job(id));
             inner
                 .store
                 .job(id)?
                 .ok_or(TorrentCreateError::JobNotFound(id))
         })
-        .await?;
-        self.inner.changed();
-        Ok(row)
+        .await
     }
 
     // Pause job `id`: a run under way stops, its hashing lost; a queued job
@@ -789,9 +790,9 @@ impl TorrentCreateService {
             if let Some(live) = stopping.filter(|_| stopped) {
                 live.stop(StopReason::Pause);
             }
-            Ok(ids
-                .into_iter()
-                .map(|id| {
+            let answers: Vec<_> = ids
+                .iter()
+                .map(|&id| {
                     if stopping.is_some_and(|live| live.id == id) {
                         return match stopped {
                             true => Ok(()),
@@ -812,14 +813,19 @@ impl TorrentCreateService {
                         Some(StatusMove::Passed) | None => Err(inner.refused(id, action)),
                     }
                 })
-                .collect::<Vec<_>>())
+                .collect();
+            let done = ids.iter().zip(&answers);
+            let done: Vec<u64> = done
+                .filter_map(|(id, answer)| answer.is_ok().then_some(*id))
+                .collect();
+            if !done.is_empty() {
+                inner.changed(UploadChange::Jobs(done));
+            }
+            Ok(answers)
         })
         .await?;
-        if answers.iter().any(Result::is_ok) {
-            self.inner.changed();
-            if !paused {
-                self.inner.wake.notify_one();
-            }
+        if !paused && answers.iter().any(Result::is_ok) {
+            self.inner.wake.notify_one();
         }
         Ok(answers)
     }
@@ -835,6 +841,7 @@ impl TorrentCreateService {
                     return Err(inner.refused(id, JobAction::Cancel));
                 }
                 live.stop(StopReason::Cancel);
+                inner.changed(UploadChange::Job(id));
                 return Ok(());
             }
             let row = inner.torrent_job(id)?;
@@ -847,29 +854,27 @@ impl TorrentCreateService {
                 None,
                 None,
             )?;
+            inner.changed(UploadChange::Job(id));
             Ok(())
         })
-        .await?;
-        self.inner.changed();
-        Ok(())
+        .await
     }
 
     // Remove job `id`, settled or not running: its row and its .torrent go.
     // A torrent seeding what it made is left alone. The row it had.
     pub async fn remove(&self, id: u64) -> Result<UploadJobRow, TorrentCreateError> {
         let inner = Arc::clone(&self.inner);
-        let row = blocking(move || {
+        blocking(move || {
             let control = inner.control();
             if control.running.as_ref().is_some_and(|live| live.id == id) {
                 return Err(inner.refused(id, JobAction::Remove));
             }
             let removed = remove_now(&inner, id)?;
             inner.count_jobs();
+            inner.changed(UploadChange::Job(id));
             Ok(removed)
         })
-        .await?;
-        self.inner.changed();
-        Ok(row)
+        .await
     }
 
     // Delete job `id` whatever its state, as qBittorrent's `deleteTask`
@@ -887,11 +892,10 @@ impl TorrentCreateService {
                     inner.count_jobs();
                 }
             }
+            inner.changed(UploadChange::Job(id));
             Ok(())
         })
-        .await?;
-        self.inner.changed();
-        Ok(())
+        .await
     }
 
     // The source of torrent job `id`, as it was given when it was made.
@@ -1008,10 +1012,10 @@ impl TorrentCreateService {
         blocking(move || {
             let _control = inner.control();
             inner.store.set_torrent_seed(id, Some(added.0))?;
+            inner.changed(UploadChange::Job(id));
             Ok(())
         })
         .await?;
-        self.inner.changed();
         Ok(TrackerCopyOutcome::Replaced(added))
     }
 
@@ -1424,7 +1428,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
     let ((torrent, texts), kept, live) = match begun {
         Ok(Begun::Running(torrent, kept, live)) => (*torrent, kept, live),
         Ok(Begun::Unreadable) => {
-            inner.changed();
+            inner.changed(UploadChange::Job(id));
             return true;
         }
         Ok(Begun::Not) => return true,
@@ -1433,7 +1437,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
             return false;
         }
     };
-    inner.changed();
+    inner.changed(UploadChange::Job(id));
 
     let made = {
         let options = torrent.options.clone();
@@ -1484,7 +1488,7 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
         }
         seed(inner, id, &torrent.options, bytes, made, &live).await;
     }
-    inner.changed();
+    inner.changed(UploadChange::Job(id));
     true
 }
 

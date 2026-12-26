@@ -23,7 +23,7 @@ use weaver_server_torrents::torrents::{
 use super::{NOT_READ, info, queue_of, rig};
 use crate::facts::{
     MAX_TEXT_BYTES, MAX_TRACKER_HOSTS, QUEUE, QueueJob, Run, TORRENT, Table, Texts, UPLOAD,
-    UploadJob, UploadRow, cross_seed_origin, cross_seed_source, cut, pauser, queue_state, source,
+    UploadJob, cross_seed_origin, cross_seed_source, cut, pauser, queue_state, source,
     torrent_state, tracker_hosts, tracker_status, upload_state, version,
 };
 
@@ -451,34 +451,32 @@ async fn no_other_job_has_the_facts_of_an_upload() {
 
 fn upload(kind: UploadKind, status: UploadStatus) -> UploadJob {
     UploadJob {
-        row: Arc::new(UploadRow {
-            outline: UploadOutline {
-                id: 1,
-                kind,
-                name: "an upload".to_owned(),
-                status,
-                created_at: 3 * HOUR_MS,
-                settled_at: Some(8 * HOUR_MS),
-                profile_name: Some("small".to_owned()),
-                base_dir: "/data/files".to_owned(),
-                total_bytes: 1000,
-                total_articles: 200,
-                counters: UploadCounters {
-                    posted_articles: 50,
-                    accepted_articles: 60,
-                    failed_tries: 4,
-                    reposts: 3,
-                    elapsed_ms: 2 * HOUR_MS as u64,
-                },
-                error_code: Some(weaver_server_posting_store::UploadErrorCode::from_stored(
-                    "a_code".to_owned(),
-                )),
-                has_password: true,
-                private: kind == UploadKind::Torrent,
-                total_pieces: (kind == UploadKind::Torrent).then_some(200),
+        outline: Arc::new(UploadOutline {
+            id: 1,
+            kind,
+            name: "an upload".to_owned(),
+            status,
+            created_at: 3 * HOUR_MS,
+            settled_at: Some(8 * HOUR_MS),
+            profile_name: Some("small".to_owned()),
+            base_dir: "/data/files".to_owned(),
+            total_bytes: 1000,
+            total_articles: 200,
+            counters: UploadCounters {
+                posted_articles: 50,
+                accepted_articles: 60,
+                failed_tries: 4,
+                reposts: 3,
+                elapsed_ms: 2 * HOUR_MS as u64,
             },
-            tags: vec!["seen".to_owned()],
+            error_code: Some(weaver_server_posting_store::UploadErrorCode::from_stored(
+                "a_code".to_owned(),
+            )),
+            has_password: true,
+            private: kind == UploadKind::Torrent,
+            total_pieces: (kind == UploadKind::Torrent).then_some(200),
         }),
+        tags: vec!["seen".to_owned()],
         run: None,
     }
 }

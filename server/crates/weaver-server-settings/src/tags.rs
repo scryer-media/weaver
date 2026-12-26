@@ -383,23 +383,48 @@ async fn put_tags_tx(tx: &mut SqlTx<'_>, ids: &[i64], tags: &[String]) -> Result
         return Ok(());
     }
     make_tags_tx(tx, tags).await?;
-    let pairs: Vec<(i64, &String)> = ids
+    let pairs: Vec<(i64, &str)> = ids
         .iter()
-        .flat_map(|&id| tags.iter().map(move |tag| (id, tag)))
+        .flat_map(|&id| tags.iter().map(move |tag| (id, tag.as_str())))
         .collect();
+    put_pairs_tx(tx, &pairs).await
+}
+
+// One statement's worth of jobs and tags at a time, two binds each.
+fn pair_args(pairs: &[(i64, &str)]) -> Vec<SqlArg> {
+    pairs
+        .iter()
+        .flat_map(|(id, tag)| [SqlArg::I64(*id), SqlArg::Text((*tag).to_owned())])
+        .collect()
+}
+
+// Puts each tag, already made, on its job.
+async fn put_pairs_tx(tx: &mut SqlTx<'_>, pairs: &[(i64, &str)]) -> Result<(), StateError> {
     for chunk in pairs.chunks(max_rows_for_tx(tx, 2)) {
         let rows = vec!["({}, {})"; chunk.len()].join(", ");
-        let mut args = Vec::with_capacity(chunk.len() * 2);
-        for (id, tag) in chunk {
-            args.push(SqlArg::I64(*id));
-            args.push(SqlArg::Text((*tag).clone()));
-        }
         tx.execute(
             &format!(
                 "INSERT INTO job_tags (job_id, tag) VALUES {rows}
                  ON CONFLICT(job_id, tag) DO NOTHING"
             ),
-            &args,
+            &pair_args(chunk),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// Takes each tag off its job.
+async fn take_pairs_tx(tx: &mut SqlTx<'_>, pairs: &[(i64, &str)]) -> Result<(), StateError> {
+    let row = match tx {
+        SqlTx::Sqlite(_) => "({}, {})",
+        SqlTx::Postgres(_) => "(CAST({} AS BIGINT), CAST({} AS TEXT))",
+    };
+    for chunk in pairs.chunks(max_rows_for_tx(tx, 2)) {
+        let rows = vec![row; chunk.len()].join(", ");
+        tx.execute(
+            &format!("DELETE FROM job_tags WHERE (job_id, tag) IN (VALUES {rows})"),
+            &pair_args(chunk),
         )
         .await?;
     }
@@ -460,6 +485,10 @@ enum Change {
     Clear,
     // Give each job Weaver has exactly these tags.
     Set(Vec<String>),
+    // Put each tag on those of its own jobs Weaver has, making it.
+    AddEach(Vec<(String, Vec<i64>)>),
+    // Take each tag off its own jobs.
+    RemoveEach(Vec<(String, Vec<i64>)>),
 }
 
 impl Change {
@@ -551,8 +580,31 @@ impl Change {
                 };
                 Ok((ids, made, Vec::new()))
             }
+            Self::AddEach(groups) => {
+                let ids = known_jobs_tx(tx, &ids).await?;
+                let mut pairs = pairs_of(groups);
+                pairs.retain(|(id, _)| ids.binary_search(id).is_ok());
+                let made: BTreeSet<&str> = pairs.iter().map(|(_, tag)| *tag).collect();
+                let made: Vec<String> = made.into_iter().map(str::to_owned).collect();
+                make_tags_tx(tx, &made).await?;
+                put_pairs_tx(tx, &pairs).await?;
+                Ok((ids, made, Vec::new()))
+            }
+            Self::RemoveEach(groups) => {
+                take_pairs_tx(tx, &pairs_of(groups)).await?;
+                Ok((ids, Vec::new(), Vec::new()))
+            }
         }
     }
+}
+
+// Each job and tag of `groups` once.
+fn pairs_of(groups: &[(String, Vec<i64>)]) -> Vec<(i64, &str)> {
+    let pairs: BTreeSet<(i64, &str)> = groups
+        .iter()
+        .flat_map(|(tag, ids)| ids.iter().map(move |&id| (id, tag.as_str())))
+        .collect();
+    pairs.into_iter().collect()
 }
 
 // The ids of the jobs that carry any of `tags`, through the tag index.
@@ -643,6 +695,8 @@ pub trait TagsQueries {
         job_ids: &[JobId],
         tags: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), StateError>;
+    fn add_job_tag_groups(&self, groups: &[(String, Vec<JobId>)]) -> Result<(), StateError>;
+    fn remove_job_tag_groups(&self, groups: &[(String, Vec<JobId>)]) -> Result<(), StateError>;
     fn set_job_tags<'a>(
         &self,
         job_ids: &[JobId],
@@ -852,6 +906,18 @@ impl<T: TagStore> TagsQueries for T {
         self.change_tags(WriteLabel::RemoveJobTags, job_ids, change)
     }
 
+    /// Puts each group's tag on its jobs, as [`TagsQueries::add_job_tags`]
+    /// does, all in one write.
+    fn add_job_tag_groups(&self, groups: &[(String, Vec<JobId>)]) -> Result<(), StateError> {
+        self.change_groups(WriteLabel::AddJobTags, groups, Change::AddEach)
+    }
+
+    /// Takes each group's tag off its jobs, all in one write. One whose tag
+    /// is none takes nothing off.
+    fn remove_job_tag_groups(&self, groups: &[(String, Vec<JobId>)]) -> Result<(), StateError> {
+        self.change_groups(WriteLabel::RemoveJobTags, groups, Change::RemoveEach)
+    }
+
     /// Gives each job Weaver has among `job_ids` exactly `tags`: the tags it
     /// carries and `tags` does not name come off, the rest go on, making any
     /// not made yet (qBittorrent `setTags`).
@@ -930,6 +996,12 @@ trait TagsLocalQueries {
         job_ids: &[JobId],
         change: Change,
     ) -> Result<(), StateError>;
+    fn change_groups(
+        &self,
+        label: WriteLabel,
+        groups: &[(String, Vec<JobId>)],
+        change: fn(Vec<(String, Vec<i64>)>) -> Change,
+    ) -> Result<(), StateError>;
 }
 
 impl<T: TagStore> TagsLocalQueries for T {
@@ -964,5 +1036,32 @@ impl<T: TagStore> TagsLocalQueries for T {
                 Err(error)
             }
         }
+    }
+
+    // One change of every group that has a tag and a job; with none, nothing
+    // is written.
+    fn change_groups(
+        &self,
+        label: WriteLabel,
+        groups: &[(String, Vec<JobId>)],
+        change: fn(Vec<(String, Vec<i64>)>) -> Change,
+    ) -> Result<(), StateError> {
+        let mut kept = Vec::with_capacity(groups.len());
+        let mut jobs = Vec::new();
+        for (tag, job_ids) in groups {
+            if let Some(tag) = clean_tag(tag)
+                && !job_ids.is_empty()
+            {
+                kept.push((tag, stored_ids(job_ids)?));
+                jobs.extend_from_slice(job_ids);
+            }
+        }
+        if kept.is_empty() {
+            return Ok(());
+        }
+        // A job named by several groups is looked up and read back once.
+        jobs.sort_unstable_by_key(|job| job.0);
+        jobs.dedup();
+        self.change_tags(label, &jobs, change(kept))
     }
 }

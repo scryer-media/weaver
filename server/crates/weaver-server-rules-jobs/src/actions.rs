@@ -413,23 +413,25 @@ impl<S: RuleScripts, X: RuleSearches> Actions<S, X> {
                 TagChange::Add => UploadTags::read(&db, &uploads),
                 TagChange::Remove => UploadTags::default(),
             };
+            let mut places = Vec::new();
+            let mut groups = Vec::with_capacity(writes.len());
             for (tag, jobs) in writes {
                 let (jobs, refused) = bounds.admit(&tag, jobs);
                 results.extend(refused);
-                if jobs.is_empty() {
-                    continue;
-                }
-                let ids: Vec<JobId> = jobs.iter().map(|(_, id)| *id).collect();
-                let written = match change {
-                    TagChange::Add => db.add_job_tags(&ids, [tag.as_str()]),
-                    TagChange::Remove => db.remove_job_tags(&ids, [tag.as_str()]),
-                };
-                let result = match &written {
-                    Ok(()) => ActionResult::Applied,
-                    Err(error) => of_state(error),
-                };
-                results.extend(jobs.into_iter().map(|(place, _)| (place, result)));
+                let (at, ids): (Vec<usize>, Vec<JobId>) = jobs.into_iter().unzip();
+                places.extend(at);
+                groups.push((tag, ids));
             }
+            // All of them in one write, which fails or stands as one.
+            let written = match change {
+                TagChange::Add => db.add_job_tag_groups(&groups),
+                TagChange::Remove => db.remove_job_tag_groups(&groups),
+            };
+            let result = match &written {
+                Ok(()) => ActionResult::Applied,
+                Err(error) => of_state(error),
+            };
+            results.extend(places.into_iter().map(|place| (place, result)));
             results
         })
         .await;

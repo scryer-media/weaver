@@ -20,7 +20,10 @@ mod tests;
 #[cfg(test)]
 mod torrent_store_tests;
 
-pub use activity::{UPLOADS_UNAVAILABLE, UploadActivity, UploadCounts};
+pub use activity::{
+    MAX_CHANGES_KEPT, UPLOADS_UNAVAILABLE, UploadActivity, UploadChange, UploadChanges,
+    UploadCounts,
+};
 pub use clock::{Parking, PostingClock, TimeSource};
 pub use files::{FAILED_NZB_SUFFIX, delete_file, failed_nzb_path, nzb_path, write_atomic};
 pub use retention::PRUNE_BATCH;

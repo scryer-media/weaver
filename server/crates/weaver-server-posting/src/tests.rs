@@ -1948,10 +1948,10 @@ fn retention_prunes_settled_rows_past_the_setting() {
     let now = 10 * DAY_MS;
 
     // Off: nothing goes.
-    assert_eq!(prune_settled(&store, 0, now).unwrap(), 0);
+    assert_eq!(prune_settled(&store, 0, now, &mut Vec::new()).unwrap(), 0);
     assert!(store.job(old).unwrap().is_some());
 
-    assert_eq!(prune_settled(&store, 7, now).unwrap(), 1);
+    assert_eq!(prune_settled(&store, 7, now, &mut Vec::new()).unwrap(), 1);
     assert!(store.job(old).unwrap().is_none());
     assert!(!old_file.exists());
     assert!(store.job(recent).unwrap().is_some());
@@ -1983,9 +1983,15 @@ async fn retention_pruning_the_last_job_clears_the_presence_of_jobs() {
     assert_eq!(service.store().writes(), writes);
     assert!(service.activity().presence().jobs);
 
+    let seen = service.activity().revision();
     assert_eq!(service.prune_settled(7, 30 * DAY_MS).await.unwrap(), 1);
     assert!(row(&service, id).await.is_none());
     assert!(changes.has_changed().unwrap());
+    // The job that went is named.
+    assert_eq!(
+        service.activity().changed_since(seen),
+        crate::UploadChanges::Jobs([id].into())
+    );
     let presence = service.activity().presence();
     assert!(!presence.jobs);
     assert!(!presence.running);

@@ -7,15 +7,16 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use weaver_rules::job::{JobFact, JobField};
-use weaver_rules::{Observation, Scalar};
+use weaver_rules::{Observation, Reads, Scalar};
 use weaver_server_composition::Database;
 use weaver_server_jobs::jobs::JobId;
+use weaver_server_posting::{MAX_CHANGES_KEPT, UploadChange};
 use weaver_server_posting_store::{UploadKind, UploadStatus};
 use weaver_server_rules::{
-    Action, FactMask, JobActions, JobSource, NewSource, Planned, RuleLimits, RulesService,
+    Action, FactMask, JobActions, JobFacts, JobSource, NewSource, Planned, RuleLimits, RulesService,
 };
 use weaver_server_rules_store::{ActionResult, RulesStore};
-use weaver_server_settings::tags::TagsQueries;
+use weaver_server_settings::tags::{TagStore, TagsQueries};
 
 use super::news::{ARTICLES, Posting};
 use super::{assert_fact, gone, ids, new_upload, only, only_field, uploads};
@@ -170,6 +171,133 @@ async fn a_change_begins_a_lap_no_sooner_than_its_turn() {
     let lap = source.changed_since(lap.revision, FactMask::EMPTY, 9);
     assert_eq!(gone(&lap), [two]);
     assert_eq!(ids(&lap.jobs), [one]);
+}
+
+// The state and the tags of each job, as the source gives them of a lap.
+fn read_of() -> FactMask {
+    FactMask::of(&Reads {
+        fields: [JobField::State, JobField::Tags].into(),
+        facts: [].into(),
+    })
+}
+
+fn facts(id: u64, state: &str, tags: &[&str]) -> String {
+    let mut facts = JobFacts::new(rule_id(JobId(id)));
+    let tags = tags.iter().map(|tag| Arc::from(*tag)).collect();
+    facts.field(JobField::Tags, Scalar::TextList(tags));
+    facts.field(JobField::State, Scalar::Text(state.into()));
+    format!("{facts:?}")
+}
+
+fn told(jobs: &[JobFacts]) -> Vec<String> {
+    jobs.iter().map(|job| format!("{job:?}")).collect()
+}
+
+// A job written to the store alone tells no one, so what a lap gives of it
+// shows whether the lap read it.
+#[tokio::test(start_paused = true)]
+async fn a_lap_reads_only_the_jobs_that_changed() {
+    let bench = bench(true).await;
+    let creator = bench.uploads.creator.clone().unwrap();
+    let (post, untold) = (bench.paused("one"), bench.paused("two"));
+    let make = bench.uploads.make("three").0;
+    let (source, mut bell) = bench.source().await;
+    let lap = source.changed_since(0, read_of(), 9);
+    let queued = facts(make, "queued", &[]);
+    let paused = |id| facts(id, "paused", &[]);
+    assert_eq!(told(&lap.jobs), [paused(post), paused(untold), queued]);
+
+    bench.set(untold, UploadStatus::Paused, UploadStatus::Cancelled);
+    bench.uploads.posting.cancel(post).await.unwrap();
+    creator.cancel(make).await.unwrap();
+    bell.changed().await.unwrap();
+    let lap = source.changed_since(lap.revision, read_of(), 9);
+    let cancelled = |id| facts(id, "cancelled", &[]);
+    let expected = [cancelled(post), paused(untold), cancelled(make)];
+    assert_eq!(told(&lap.jobs), expected);
+    assert!(lap.removed.is_empty() && !lap.more);
+
+    // One removed is told of as gone, and still nothing of the other read.
+    creator.remove(make).await.unwrap();
+    bell.changed().await.unwrap();
+    let lap = source.changed_since(lap.revision, read_of(), 9);
+    assert_eq!(gone(&lap), [make]);
+    assert_eq!(told(&lap.jobs), [cancelled(post), paused(untold)]);
+    assert_eq!(source.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tag_change_begins_a_lap_that_reads_no_job() {
+    let bench = bench(true).await;
+    let (one, two) = (bench.paused("one"), bench.paused("two"));
+    let (source, mut bell) = bench.source().await;
+    let lap = source.changed_since(0, read_of(), 9);
+    let store = bench.uploads.posting.store();
+    let reads = store.reads();
+
+    bench.db.add_job_tags(&[JobId(two)], ["seen"]).unwrap();
+    bell.changed().await.unwrap();
+    let next = source.changed_since(lap.revision, read_of(), 9);
+    assert_ne!(next.revision, lap.revision);
+    let expected = [facts(one, "paused", &[]), facts(two, "paused", &["seen"])];
+    assert_eq!(told(&next.jobs), expected);
+    assert_eq!(store.reads(), reads);
+}
+
+// Tags that left memory are read back by the source's own task, which rings
+// for the reader that found them away.
+#[tokio::test(start_paused = true)]
+async fn a_reader_that_waits_for_the_tags_is_rung_when_they_are_back() {
+    let bench = bench(true).await;
+    let one = bench.paused("one");
+    bench.db.add_job_tags(&[JobId(one)], ["seen"]).unwrap();
+    let (source, mut bell) = bench.source().await;
+    let lap = source.changed_since(0, read_of(), 9);
+    assert_eq!(told(&lap.jobs), [facts(one, "paused", &["seen"])]);
+
+    // As a tag change that failed leaves them.
+    bench.db.tag_cache().changed();
+    let away = source.changed_since(lap.revision, read_of(), 9);
+    assert!(away.jobs.is_empty() && away.more);
+    assert_eq!(away.revision, lap.revision);
+    let asked = [rule_id(JobId(one))];
+    assert!(source.facts_of(&asked, read_of()).is_empty());
+    // What asks for no tag does not wait for them.
+    assert_eq!(source.facts_of(&asked, FactMask::EMPTY).len(), 1);
+    assert!(!source.ready());
+    bell.changed().await.unwrap();
+    assert!(source.ready());
+    let back = source.facts_of(&asked, read_of());
+    assert_eq!(told(&back), [facts(one, "paused", &["seen"])]);
+}
+
+// More changes than are kept: every job is read, and what the lap gives is
+// what laps of the changes alone give.
+#[tokio::test(start_paused = true)]
+async fn a_lap_past_the_changes_kept_reads_every_job() {
+    let bench = bench(true).await;
+    let (one, untold) = (bench.paused("one"), bench.paused("two"));
+    let (source, mut bell) = bench.source().await;
+    let lap = source.changed_since(0, read_of(), 9);
+
+    bench.set(untold, UploadStatus::Paused, UploadStatus::Cancelled);
+    let activity = bench.uploads.posting.activity();
+    for _ in 0..=MAX_CHANGES_KEPT {
+        activity.job_changed(UploadChange::Job(one));
+    }
+    bench.uploads.posting.cancel(one).await.unwrap();
+    bell.changed().await.unwrap();
+    let whole = source.changed_since(lap.revision, read_of(), 9);
+    let cancelled = |id| facts(id, "cancelled", &[]);
+    assert_eq!(told(&whole.jobs), [cancelled(one), cancelled(untold)]);
+
+    // Told of by name, the same jobs give the same.
+    activity.job_changed(UploadChange::Job(untold));
+    bench.db.add_job_tags(&[JobId(one)], ["seen"]).unwrap();
+    bench.db.remove_job_tags(&[JobId(one)], ["seen"]).unwrap();
+    bell.changed().await.unwrap();
+    let named = source.changed_since(whole.revision, read_of(), 9);
+    assert_eq!(told(&named.jobs), told(&whole.jobs));
 }
 
 #[tokio::test(start_paused = true)]

@@ -712,13 +712,6 @@ pub(crate) const QUEUE: Table<QueueJob> = Table {
     ],
 };
 
-/// An upload job as a lap read it, with its tags.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UploadRow {
-    pub(crate) outline: UploadOutline,
-    pub(crate) tags: Vec<String>,
-}
-
 /// How far the run under way for an upload job is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Run {
@@ -727,16 +720,18 @@ pub(crate) enum Run {
     Hashing(u64),
 }
 
-/// An upload job, and the run under way for it, when there is one.
+/// An upload job as a lap read it, its tags when they are asked for, and the
+/// run under way for it, when there is one.
 #[derive(Debug, Clone)]
 pub(crate) struct UploadJob {
-    pub(crate) row: Arc<UploadRow>,
+    pub(crate) outline: Arc<UploadOutline>,
+    pub(crate) tags: Vec<String>,
     pub(crate) run: Option<Run>,
 }
 
 impl UploadJob {
     fn outline(&self) -> &UploadOutline {
-        &self.row.outline
+        &self.outline
     }
 
     fn status(&self) -> UploadStatus {
@@ -818,7 +813,7 @@ pub(crate) const UPLOAD: Table<UploadJob> = Table {
         (JobField::Name, |job, _| text(&job.outline().name)),
         (JobField::Category, |_, _| text("")),
         (JobField::Tags, |job, _| {
-            texts(job.row.tags.iter().map(String::as_str))
+            texts(job.tags.iter().map(String::as_str))
         }),
         (JobField::State, |job, _| {
             text(upload_state(job.status()).as_str())
