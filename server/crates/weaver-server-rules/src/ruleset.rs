@@ -19,6 +19,8 @@ pub struct Held {
     /// What it reads.
     pub mask: FactMask,
     pub max_actions_per_run: u32,
+    /// How long a job must have matched before it is acted on.
+    pub grace_ms: i64,
 }
 
 /// Every rule that is not disabled and passed its check, by position.
@@ -35,6 +37,10 @@ pub(crate) fn engine_id(id: RuleId) -> weaver_rules::RuleId {
 
 pub(crate) fn engine_revision(revision: Revision) -> weaver_rules::Revision {
     weaver_rules::Revision(revision.0)
+}
+
+pub(crate) fn grace_ms(row: &RuleRow) -> i64 {
+    i64::from(row.grace_seconds) * 1_000
 }
 
 impl RuleSet {
@@ -59,6 +65,7 @@ impl RuleSet {
                     position: row.position,
                     mask: FactMask::of(&loaded.reads),
                     max_actions_per_run: row.max_actions_per_run,
+                    grace_ms: grace_ms(row),
                 })
             })
             .collect();
