@@ -573,6 +573,68 @@ async fn an_upload_takes_no_more_tags_than_it_may_carry() {
     assert_eq!(db.tag_snapshot().unwrap().of(post).len(), MAX_JOB_TAGS);
 }
 
+// The tags one decision changes are one change to the tags, however many
+// there are, each action answered at its place: an upload over its tag limit
+// is refused alone.
+#[tokio::test]
+async fn the_tags_of_one_decision_are_written_together() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), true).await;
+    let full = uploads.post("full");
+    let carried: Vec<String> = (0..MAX_JOB_TAGS).map(|n| format!("tag {n}")).collect();
+    db.add_job_tags(&[full], carried.iter().map(String::as_str))
+        .unwrap();
+    let jobs = [
+        uploads.post("one"),
+        uploads.make("two"),
+        uploads.post("three"),
+        JobId(JOB),
+    ];
+    known_to_tags(&db, JOB);
+    let actions = Actions::new(
+        scheduler(&queue_of([JOB])),
+        None,
+        Some(uploads),
+        db.clone(),
+        Notes::default(),
+        None::<Asks>,
+    );
+    db.tag_snapshot().unwrap();
+    let own = |job: JobId| format!("own {}", job.0);
+    let planned = |action: fn(Arc<str>) -> Action| {
+        let mut planned: Vec<Planned> = jobs
+            .iter()
+            .map(|job| plan(job.0, action(own(*job).into())))
+            .collect();
+        planned.insert(1, plan(full.0, action("over".into())));
+        planned.push(plan(NOBODY, action("over".into())));
+        planned
+    };
+
+    let before = db.tag_revision();
+    let results = actions.apply(planned(Action::AddTag)).await;
+    let expected = [Applied, NotApplicable, Applied, Applied, Applied, JobGone];
+    assert_eq!(results, expected);
+    assert_eq!(db.tag_revision(), before + 1);
+    let tags = db.cached_tag_snapshot().unwrap();
+    for job in jobs {
+        assert_eq!(tags.of(job), [own(job)]);
+        assert_eq!(db.tags_of_jobs(&[job]).unwrap()[&job.0], [own(job)]);
+    }
+    assert_eq!(tags.of(full).len(), MAX_JOB_TAGS);
+
+    let results = actions.apply(planned(Action::RemoveTag)).await;
+    let expected = [Applied, Applied, Applied, Applied, Applied, JobGone];
+    assert_eq!(results, expected);
+    assert_eq!(db.tag_revision(), before + 2);
+    let tags = db.cached_tag_snapshot().unwrap();
+    for job in jobs {
+        assert!(tags.of(job).is_empty());
+    }
+    assert_eq!(tags.of(full).len(), MAX_JOB_TAGS);
+}
+
 #[tokio::test]
 async fn with_posting_off_a_post_is_paused_and_not_resumed() {
     let db = Database::open_in_memory().unwrap();

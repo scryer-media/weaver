@@ -124,6 +124,20 @@ pub(crate) fn exercise_tags(db: &Database) {
     db.remove_job_tags(&[two], []).unwrap();
     assert!(db.job_tags(two).unwrap().is_empty());
 
+    // Each tag to its own jobs, and off them, the others kept.
+    let groups = [
+        ("own one".to_owned(), vec![one]),
+        ("own two".to_owned(), vec![two, absent]),
+        ("no one".to_owned(), vec![absent]),
+    ];
+    db.add_job_tag_groups(&groups).unwrap();
+    assert_eq!(db.job_tags(one).unwrap(), ["own one", "tv"]);
+    assert_eq!(db.job_tags(two).unwrap(), ["own two"]);
+    assert!(!names(db).iter().any(|(name, _)| name == "no one"));
+    db.remove_job_tag_groups(&groups).unwrap();
+    assert_eq!(db.job_tags(one).unwrap(), ["tv"]);
+    assert!(db.job_tags(two).unwrap().is_empty());
+
     // Deleting a tag takes it off every job.
     db.delete_tags(["tv"]).unwrap();
     assert!(db.job_tags(one).unwrap().is_empty());
@@ -326,6 +340,127 @@ fn tag_changes_to_many_jobs_end_as_one_statement_per_pair_ended() {
     assert_eq!(snapshot.made(), sorted_tags(made.into_iter().collect()));
 }
 
+// Many tags, each for its own jobs, are one change to the tags; what is not a
+// tag, or names no job, is passed over, and never clears a job.
+#[test]
+fn groups_of_tags_are_put_on_and_taken_off_in_one_change() {
+    let db = Database::open_in_memory().unwrap();
+    let ids: Vec<JobId> = (1..=5u64).map(|n| JobId(60_000 + n)).collect();
+    for id in &ids {
+        db.insert_job_history(&history_row(id.0)).unwrap();
+    }
+    db.add_job_tags(&ids, ["kept"]).unwrap();
+    db.tag_snapshot().unwrap();
+    let mut groups: Vec<(String, Vec<JobId>)> = ids
+        .iter()
+        .map(|id| (format!(" own {} ", id.0), vec![*id]))
+        .collect();
+    groups.push(("both".to_owned(), ids[..2].to_vec()));
+    groups.push(("a,b".to_owned(), ids.clone()));
+    groups.push(("nobody".to_owned(), Vec::new()));
+
+    let before = db.tag_revision();
+    db.add_job_tag_groups(&groups).unwrap();
+    assert_eq!(db.tag_revision(), before + 1);
+    let own = |id: JobId| format!("own {}", id.0);
+    let tags = db.cached_tag_snapshot().unwrap();
+    assert_eq!(tags.of(ids[0]), ["both", "kept", &own(ids[0])]);
+    assert_eq!(tags.of(ids[4]), ["kept", &own(ids[4])]);
+    assert!(!tags.made().contains(&"nobody".to_owned()));
+
+    db.remove_job_tag_groups(&groups).unwrap();
+    assert_eq!(db.tag_revision(), before + 2);
+    let tags = db.cached_tag_snapshot().unwrap();
+    for id in &ids {
+        assert_eq!(tags.of(*id), ["kept"]);
+    }
+
+    // With no group left to write, nothing is written.
+    db.add_job_tag_groups(&[]).unwrap();
+    db.remove_job_tag_groups(&groups[6..]).unwrap();
+    assert_eq!(db.tag_revision(), before + 2);
+}
+
+// More tags, and more jobs with one, than a statement binds: stored and in
+// memory, all at once ends as group by group does.
+#[test]
+fn groups_past_one_statement_end_as_each_group_alone_does() {
+    let (together, alone) = (
+        Database::open_in_memory().unwrap(),
+        Database::open_in_memory().unwrap(),
+    );
+    let ids: Vec<JobId> = (1..=300u64).map(|n| JobId(70_000 + n)).collect();
+    for db in [&together, &alone] {
+        for id in &ids {
+            db.insert_job_history(&history_row(id.0)).unwrap();
+        }
+        db.add_job_tags(&ids, ["kept", "tag7"]).unwrap();
+        db.tag_snapshot().unwrap();
+    }
+    // Every tag on two jobs, some of them named by two groups.
+    let groups: Vec<(String, Vec<JobId>)> = (0..1100usize)
+        .map(|n| {
+            let jobs = vec![ids[n % 300], ids[(n * 7 + 1) % 300]];
+            (format!("tag{}", n % 1000), jobs)
+        })
+        .collect();
+    let agree = |step: &str| {
+        for db in [&together, &alone] {
+            let patched = db.cached_tag_snapshot().unwrap();
+            db.tag_cache().changed();
+            let stored = db.tag_snapshot().unwrap();
+            assert_eq!(patched.made(), stored.made(), "{step}");
+            assert_eq!(patched.counts(), stored.counts(), "{step}");
+            for id in &ids {
+                assert_eq!(patched.of(*id), stored.of(*id), "{step} {id:?}");
+            }
+        }
+        let (one, other) = (
+            together.tag_snapshot().unwrap(),
+            alone.tag_snapshot().unwrap(),
+        );
+        assert_eq!(one.counts(), other.counts(), "{step}");
+        for id in &ids {
+            assert_eq!(one.of(*id), other.of(*id), "{step} {id:?}");
+        }
+    };
+
+    together.add_job_tag_groups(&groups).unwrap();
+    for (tag, jobs) in &groups {
+        alone.add_job_tags(jobs, [tag.as_str()]).unwrap();
+    }
+    agree("put");
+    assert_eq!(together.tag_snapshot().unwrap().made().len(), 1001);
+
+    // Some stay on.
+    let off = &groups[..900];
+    together.remove_job_tag_groups(off).unwrap();
+    for (tag, jobs) in off {
+        alone.remove_job_tags(jobs, [tag.as_str()]).unwrap();
+    }
+    agree("taken");
+}
+
+#[test]
+fn a_group_makes_no_tag_for_an_id_of_no_job() {
+    let db = Database::open_in_memory().unwrap();
+    let (known, nobody) = (JobId(80_001), JobId(80_002));
+    db.insert_job_history(&history_row(known.0)).unwrap();
+    db.tag_snapshot().unwrap();
+    db.add_job_tag_groups(&[
+        ("lost".to_owned(), vec![nobody]),
+        ("found".to_owned(), vec![nobody, known]),
+    ])
+    .unwrap();
+    let patched = db.cached_tag_snapshot().unwrap();
+    db.tag_cache().changed();
+    for tags in [patched, db.tag_snapshot().unwrap()] {
+        assert_eq!(tags.made(), ["found"]);
+        assert_eq!(tags.of(known), ["found"]);
+        assert!(tags.of(nobody).is_empty());
+    }
+}
+
 // Each change patches the tags in memory instead of dropping them, and the
 // patched tags read as the tags read whole after it: every job's tags, the
 // made tags and the counts, over many history jobs and every kind of
@@ -340,6 +475,13 @@ fn each_change_patches_the_tags_in_memory_as_a_whole_read_finds_them() {
     let fresh = JobId(90_001);
     let every_third: Vec<JobId> = ids.iter().copied().step_by(3).collect();
     let every_seventh: Vec<JobId> = ids.iter().copied().step_by(7).collect();
+    // Two of them on the same jobs, and one on no job Weaver has.
+    let groups = [
+        ("one".to_owned(), ids[..90].to_vec()),
+        ("tv".to_owned(), ids[30..60].to_vec()),
+        ("two".to_owned(), ids[60..120].to_vec()),
+        ("lost".to_owned(), vec![JobId(9)]),
+    ];
     db.add_job_tags(&ids[..400], ["tag10", "TV"]).unwrap();
     db.tag_snapshot().unwrap();
     type Change<'a> = Box<dyn Fn(&Database) + 'a>;
@@ -351,6 +493,14 @@ fn each_change_patches_the_tags_in_memory_as_a_whole_read_finds_them() {
         (
             "remove",
             Box::new(|db| db.remove_job_tags(&every_seventh, ["TV"]).unwrap()),
+        ),
+        (
+            "add groups",
+            Box::new(|db| db.add_job_tag_groups(&groups).unwrap()),
+        ),
+        (
+            "remove groups",
+            Box::new(|db| db.remove_job_tag_groups(&groups[..2]).unwrap()),
         ),
         (
             "set",
