@@ -3979,7 +3979,7 @@ mod tests {
         use crate::torrents::search_sources::{HashColumn, held_hashes_sql, held_within_sql};
         use crate::torrents::title_key::{Held, by_title_sql};
         use crate::torrents::usenet_sources::{
-            USENET_FILES_SQL, USENET_OF_LENGTH_SQL, USENET_OF_TOTAL_SQL, usenet_by_title_sql,
+            USENET_OF_LENGTH_SQL, USENET_OF_TOTAL_SQL, usenet_by_title_sql, usenet_files_sql,
         };
         let temp = tempfile::tempdir().unwrap();
         let pool = open_test_pool(&temp.path().join("files.db")).await;
@@ -4015,7 +4015,7 @@ mod tests {
                 USENET_OF_TOTAL_SQL,
                 Some("idx_cross_seed_usenet_jobs_total"),
             ),
-            (USENET_FILES_SQL, Some("job_id=?")),
+            (&usenet_files_sql(2), Some("job_id=?")),
             (
                 &usenet_titled(false),
                 Some("idx_cross_seed_usenet_jobs_title ("),

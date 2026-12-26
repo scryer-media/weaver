@@ -10,7 +10,7 @@ use std::io;
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_cross_seed::lookup::Searchees;
+use weaver_server_cross_seed::lookup::{Searchees, groups};
 use weaver_server_cross_seed::matcher::{Mode, Pairing};
 pub use weaver_server_cross_seed::prover::Refusal;
 use weaver_server_cross_seed::prover::{
@@ -30,7 +30,9 @@ use super::file_index::{FilesOf, IndexedFile, TorrentFileIndexQueries};
 use super::files::Files;
 use super::model::CrossSeedSourceKind;
 use super::persistence::stored;
-use super::queries::{TorrentDatabase, binds, count, metainfo_among, opt_u64};
+use super::queries::{
+    TorrentDatabase, TorrentsInternalQueries, binds, count, metainfo_among, opt_u64,
+};
 use super::service::LiveHeld;
 use super::shared::{Doubt, shared_paths};
 use super::writes::TorrentDisk;
@@ -213,8 +215,9 @@ impl Reached {
 pub struct StoredTorrents<'a, T>(pub &'a T);
 
 impl<T: TorrentDatabase> StoredTorrents<'_, T> {
-    // The metainfo kept for each of `jobs`, sealed as it is: one read. The
-    // caller bounds what they come to (`torrent_sizes_of`).
+    // The metainfo kept for each of `jobs`, sealed as it is: one statement
+    // per chunk of the bind limit. The caller bounds how many, or what they
+    // come to (`torrent_sizes_of`).
     pub fn sealed(&self, jobs: &[JobId]) -> Result<HashMap<JobId, Vec<u8>>, StateError> {
         let ids = jobs
             .iter()
@@ -222,9 +225,11 @@ impl<T: TorrentDatabase> StoredTorrents<'_, T> {
             .collect::<Result<Vec<_>, _>>()?;
         let datastore = self.0.borrow().datastore();
         self.0.borrow().run_sql_blocking_read(async move {
-            metainfo_among(&datastore, &binds(ids.len()), &ids)
-                .await
-                .map(|read| read.into_iter().collect())
+            let mut sealed = HashMap::with_capacity(ids.len());
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                sealed.extend(metainfo_among(&datastore, &binds(chunk.len()), chunk).await?);
+            }
+            Ok(sealed)
         })
     }
 
@@ -323,10 +328,28 @@ impl<T: TorrentDatabase> Searchees for Lookup<'_, T> {
             .map(pairs)
     }
 
-    fn torrent(&self, job_id: JobId) -> Result<Option<Torrent>, StateError> {
+    // One read of what is kept of each comes to, then one for each group of
+    // them, which goes before the next is read.
+    fn torrents(
+        &self,
+        ids: &[JobId],
+        each: &mut dyn FnMut(JobId, Option<Torrent>),
+    ) -> Result<(), StateError> {
         let stored = StoredTorrents(self.db);
-        let sealed = stored.sealed(&[job_id])?.remove(&job_id);
-        Ok(sealed.and_then(|sealed| stored.opened(job_id, sealed)))
+        let sizes: HashMap<_, _> = self.db.torrent_sizes_of(ids)?.into_iter().collect();
+        // One of no known size, as one a removal is taking, is read alone.
+        let size = |job_id| sizes.get(&job_id).copied().unwrap_or(u64::MAX);
+        for group in groups(ids, size) {
+            let mut sealed = stored.sealed(group)?;
+            for &job_id in group {
+                let sealed = sealed.remove(&job_id);
+                each(
+                    job_id,
+                    sealed.and_then(|sealed| stored.opened(job_id, sealed)),
+                );
+            }
+        }
+        Ok(())
     }
 }
 

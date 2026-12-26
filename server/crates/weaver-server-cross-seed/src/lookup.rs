@@ -3,8 +3,10 @@
 
 // The stored torrents a candidate may match: those with a file of the
 // candidate's largest file's length, found through an index and never by a
-// walk of what is stored. Each is matched against its own metainfo, one held
-// at a time, and only so many per candidate.
+// walk of what is stored. Each is matched against its own metainfo, one at a
+// time and let go before the next. What is stored of them is read in groups
+// bounded by their bytes, so a page of small torrents is one read and no
+// more than a group is ever held. Only so many are matched per candidate.
 
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -29,6 +31,23 @@ pub type Cursor<Id> = (Id, u32);
 // A page of the index, or why it could not be read.
 pub type Page<S> = Result<Vec<Cursor<<S as Searchees>::Id>>, <S as Searchees>::Error>;
 
+// The most bytes of stored metainfo read, and so held, at once. A torrent
+// of more is read alone.
+pub const GROUP_BYTES: u64 = 8 << 20;
+
+// `ids` in consecutive groups, each of no more than `GROUP_BYTES` by `size`
+// or of one torrent alone.
+pub fn groups<Id: Copy>(ids: &[Id], size: impl Fn(Id) -> u64) -> impl Iterator<Item = &[Id]> {
+    let mut held = ids.first().map_or(0, |&id| size(id));
+    ids.chunk_by(move |_, &next| {
+        let next = size(next);
+        let together = held.saturating_add(next);
+        let fits = together <= GROUP_BYTES;
+        held = if fits { together } else { next };
+        fits
+    })
+}
+
 // The torrents held, as an index of their files and their metainfo. Every
 // call may wait on a disk.
 pub trait Searchees: Sized {
@@ -48,9 +67,14 @@ pub trait Searchees: Sized {
         limit: usize,
     ) -> Page<Self>;
 
-    // What a torrent's stored metainfo says; none when it has none that
-    // reads, or is gone.
-    fn torrent(&self, id: Self::Id) -> Result<Option<Torrent>, Self::Error>;
+    // Hands `each` what the stored metainfo of each of `ids` says, in their
+    // order; none for one that has none that reads, or is gone. No more than
+    // one is held decoded, and no more than a group of `groups` as stored.
+    fn torrents(
+        &self,
+        ids: &[Self::Id],
+        each: &mut dyn FnMut(Self::Id, Option<Torrent>),
+    ) -> Result<(), Self::Error>;
 }
 
 // A torrent examined, and what matching it came to.
@@ -100,22 +124,30 @@ pub fn find<S: Searchees>(
             let Some(&(last, _)) = files.last() else {
                 return Ok(());
             };
+            // Those of the page not yet seen, as many as the limit leaves.
+            let mut ids = Vec::new();
             for (id, _) in files {
                 if seen.contains(&id) {
                     continue;
                 }
                 if seen.len() == limit {
                     found.more = true;
-                    return Ok(());
+                    break;
                 }
                 seen.insert(id);
-                match searchees.torrent(id)? {
+                ids.push(id);
+            }
+            if !ids.is_empty() {
+                searchees.torrents(&ids, &mut |id, searchee| match searchee {
                     Some(searchee) => found.examined.push(Examined {
                         id,
                         decision: decide(candidate, &searchee, mode),
                     }),
                     None => found.unread += 1,
-                }
+                })?;
+            }
+            if found.more {
+                return Ok(());
             }
             // On to the next torrent: one with many files of the length
             // takes no page after the one it was found on.
