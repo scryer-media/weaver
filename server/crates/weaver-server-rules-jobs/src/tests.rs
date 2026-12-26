@@ -34,6 +34,7 @@ use crate::Uploads;
 mod actions;
 mod clock;
 mod facts;
+mod news;
 mod places;
 mod queue;
 #[cfg(unix)]

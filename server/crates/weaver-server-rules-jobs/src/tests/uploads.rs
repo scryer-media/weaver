@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use tokio::sync::watch;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use weaver_rules::job::{JobFact, JobField};
 use weaver_rules::{Observation, Scalar};
 use weaver_server_composition::Database;
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_posting_store::{UploadKind, UploadStatus};
-use weaver_server_rules::{FactMask, JobSource};
+use weaver_server_rules::{
+    Action, FactMask, JobActions, JobSource, NewSource, Planned, RuleLimits, RulesService,
+};
+use weaver_server_rules_store::{ActionResult, RulesStore};
 use weaver_server_settings::tags::TagsQueries;
 
+use super::news::{ARTICLES, Posting};
 use super::{assert_fact, gone, ids, new_upload, only, only_field, uploads};
 use crate::queue::LAP_EVERY;
 use crate::uploads::PAGE;
-use crate::{UploadSource, Uploads, rule_id};
+use crate::{SystemClock, UploadSource, Uploads, rule_id};
 
 struct Bench {
     db: Database,
@@ -188,4 +195,133 @@ async fn there_is_no_upload_while_posting_is_off() {
     let lap = source.changed_since(lap.revision, FactMask::EMPTY, 9);
     assert_eq!(gone(&lap), [post]);
     assert!(lap.jobs.is_empty());
+}
+
+// Takes every action, and tells the test of it.
+struct Told(mpsc::UnboundedSender<Planned>);
+
+impl JobActions for Told {
+    async fn apply(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
+        planned
+            .into_iter()
+            .map(|planned| {
+                self.0.send(planned).unwrap();
+                ActionResult::Applied
+            })
+            .collect()
+    }
+}
+
+// The post stays in its posting phase throughout: no job, tag or switch
+// moves, so nothing but its progress makes the rule match.
+#[tokio::test(start_paused = true)]
+async fn a_rule_acts_on_progress_during_one_posting_phase() {
+    let db = Database::open_in_memory().unwrap();
+    let post = Posting::start(&db, 2).await;
+    let posting = post.uploads.posting.clone();
+    let source = Arc::new(UploadSource::new(post.uploads.clone(), db.clone()));
+    let (told, mut actions) = mpsc::unbounded_channel();
+    let rules = RulesService::start(
+        vec![source],
+        Told(told),
+        SystemClock::new(),
+        RulesStore::new(db.clone()),
+    )
+    .unwrap();
+    let rule = rules
+        .create(
+            "half".to_owned(),
+            NewSource::Rego(
+                "add_tags := [\"half\"] if input.job.progress_percent >= 50".to_owned(),
+            ),
+            RuleLimits {
+                max_actions_per_run: NonZeroU32::new(10).unwrap(),
+                grace_seconds: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let counts = rules.enable_counts(rule.id).await.unwrap();
+    assert_eq!(counts.matches, 0);
+    rules
+        .confirm_enable(rule.id, counts.revision, counts.matches)
+        .await
+        .unwrap();
+    // One article in ten is posted, which is judged as often as it is told.
+    let early = tokio::time::timeout(3 * LAP_EVERY, actions.recv()).await;
+    assert!(early.is_err(), "{early:?}");
+    let moved = (posting.activity().revision(), db.tag_revision());
+
+    post.hold(Some(ARTICLES - 1));
+    let acted = actions.recv().await.unwrap();
+    assert_eq!(acted.job, rule_id(JobId(post.job)));
+    assert_eq!(acted.action, Action::AddTag("half".into()));
+    assert_eq!((posting.activity().revision(), db.tag_revision()), moved);
+    rules.shutdown().await.unwrap();
+}
+
+// A tick reads nothing from the database, and gives the job under way alone.
+#[tokio::test(start_paused = true)]
+async fn a_tick_gives_only_the_jobs_under_way() {
+    let db = Database::open_in_memory().unwrap();
+    let post = Posting::start(&db, 2).await;
+    let store = post.uploads.posting.store();
+    let idle: Vec<u64> = ["one", "two"]
+        .iter()
+        .map(|name| {
+            let id = post.uploads.post(name).0;
+            let paused = UploadStatus::Paused;
+            assert!(
+                store
+                    .set_status(id, &[UploadStatus::Queued], paused, None)
+                    .unwrap()
+            );
+            id
+        })
+        .collect();
+    let source = UploadSource::new(post.uploads.clone(), db.clone());
+    let mut bell = source.subscribe();
+    bell.changed().await.unwrap();
+    let lap = source.changed_since(0, FactMask::ALL, 9);
+    assert_eq!(ids(&lap.jobs), [post.job, idle[0], idle[1]]);
+    assert!(!lap.more);
+    let reads = store.reads();
+
+    for _ in 0..2 {
+        let since = Instant::now();
+        bell.changed().await.unwrap();
+        assert!(Instant::now() - since >= LAP_EVERY);
+        let tick = source.changed_since(lap.revision, FactMask::ALL, 9);
+        assert_eq!(ids(&tick.jobs), [post.job]);
+        assert!(tick.removed.is_empty() && !tick.more);
+        assert_eq!(tick.revision, lap.revision);
+        // It is given once.
+        let none = source.changed_since(tick.revision, FactMask::ALL, 9);
+        assert!(none.jobs.is_empty() && !none.more);
+    }
+    assert_eq!(store.reads(), reads);
+
+    // The jobs of a lap the reader has not had come before those of a tick,
+    // which come after it.
+    let first = source.changed_since(0, FactMask::EMPTY, 2);
+    assert_eq!(ids(&first.jobs), [post.job, idle[0]]);
+    bell.changed().await.unwrap();
+    let rest = source.changed_since(first.revision, FactMask::EMPTY, 2);
+    assert_eq!(ids(&rest.jobs), idle[1..]);
+    assert!(rest.more);
+    let tick = source.changed_since(rest.revision, FactMask::EMPTY, 2);
+    assert_eq!(ids(&tick.jobs), [post.job]);
+    assert!(!tick.more);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_rings_while_no_run_is_under_way() {
+    let bench = bench(true).await;
+    bench.paused("one");
+    let (source, mut bell) = bench.source().await;
+    let lap = source.changed_since(0, FactMask::EMPTY, 9);
+    let rung = tokio::time::timeout(5 * LAP_EVERY, bell.changed()).await;
+    assert!(rung.is_err());
+    let none = source.changed_since(lap.revision, FactMask::EMPTY, 9);
+    assert!(none.jobs.is_empty() && !none.more);
 }
