@@ -8,11 +8,14 @@ use graphql_turbo::{Context, Enum, ErrorExtensions, InputObject, Object, Result,
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::rss::SearchNow;
+use weaver_server_core::settings::SharedConfig;
+use weaver_server_core::settings::model::CrossSeedingLeftOut;
 use weaver_server_core::tags::clean_tags;
 use weaver_server_core::torrents::exclusions::{CrossSeedExclusions, ExclusionFault, Exclusions};
 
-use crate::auth::{AdminGuard, ControlGuard, ReadGuard, invalid_input};
+use crate::auth::{AdminGuard, ControlGuard, ReadGuard, graphql_error, invalid_input};
 use crate::observability::{spawn_blocking_with, state_error};
+use crate::refusal_code::RefusalCode;
 use crate::rss::RssService;
 
 // Why exclusions are refused with `INVALID_INPUT`, given under `reason`.
@@ -22,6 +25,16 @@ crate::wire_word::wire_words! {
         CategoryUnknown => "CATEGORY_UNKNOWN",
         TagUnknown => "TAG_UNKNOWN",
     }
+}
+
+// Refuses, in a build without cross-seeding, what sets it up.
+pub(crate) async fn require_cross_seeding(ctx: &Context<'_>) -> Result<()> {
+    let config = ctx.data::<SharedConfig>()?.read().await;
+    config.torrent.cross_seeding.required().map_err(left_out)
+}
+
+pub(crate) fn left_out(refused: CrossSeedingLeftOut) -> graphql_turbo::Error {
+    graphql_error(RefusalCode::NotInBuild, refused.to_string())
 }
 
 fn refusal(fault: ExclusionFault) -> graphql_turbo::Error {
@@ -82,6 +95,8 @@ pub enum CrossSeedSearchNowGql {
     /// The job was searched for within three days, or for two weeks, on every
     /// source.
     NotDue,
+    /// This build has no cross-seeding.
+    NotInBuild,
 }
 
 impl From<SearchNow> for CrossSeedSearchNowGql {
@@ -93,6 +108,7 @@ impl From<SearchNow> for CrossSeedSearchNowGql {
             SearchNow::NoSource => Self::NoSource,
             SearchNow::NotSearchedFor => Self::NotSearchedFor,
             SearchNow::NotDue => Self::NotDue,
+            SearchNow::NotInBuild => Self::NotInBuild,
         }
     }
 }
@@ -117,13 +133,15 @@ pub struct CrossSeedControlsMutation;
 
 #[Object]
 impl CrossSeedControlsMutation {
-    /// Set what is left out of cross-seeding. Cross-seeds made before stay.
+    /// Set what is left out of cross-seeding. Cross-seeds made before stay. A
+    /// build without cross-seeding refuses it (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
     async fn set_cross_seed_exclusions(
         &self,
         ctx: &Context<'_>,
         input: CrossSeedExclusionsInput,
     ) -> Result<CrossSeedExclusionsGql> {
+        require_cross_seeding(ctx).await?;
         let exclusions = Exclusions {
             categories: input.category_ids.into_iter().collect(),
             tags: clean_tags(input.tags.iter().map(String::as_str))

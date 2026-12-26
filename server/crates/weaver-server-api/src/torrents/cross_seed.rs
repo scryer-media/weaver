@@ -666,6 +666,8 @@ pub enum CrossSeedRefusalCodeGql {
     NotProven,
     /// Its files could not be made from the other torrent's.
     NotPlaced,
+    /// This build has no cross-seeding: the torrent was not looked at.
+    NotInBuild,
 }
 
 /// Why, under its `CrossSeedRefusalCode`.
@@ -765,6 +767,8 @@ pub enum CrossSeedRefusalReasonGql {
     /// `NOT_PLACED`: `file`, which would be a hard link, shares a piece with
     /// `missingFile`, which is not here.
     SharedPiece,
+    /// `NOT_IN_BUILD`: this build has no cross-seeding.
+    NotInBuild,
 }
 
 /// A cross-seed that was refused. Nothing of it is kept.
@@ -887,6 +891,9 @@ impl CrossSeedRefusalGql {
             ),
             CrossSeedRefusal::NotRestored { source_job, .. } => {
                 Self::new(Code::NotProven, Why::of(Reason::SourceNotRestored)).about(source_job)
+            }
+            CrossSeedRefusal::NotInBuild(_) => {
+                Self::new(Code::NotInBuild, Why::of(Reason::NotInBuild))
             }
             CrossSeedRefusal::Failed(cause) => {
                 return Err(add_error(AddError::State(StateFault::CrossSeed(cause))));
@@ -1014,6 +1021,17 @@ pub(super) async fn submit(
     input: SubmitCrossSeedInputGql,
 ) -> Result<SubmitCrossSeedResultGql> {
     let service = service(ctx)?;
+    let mut result = SubmitCrossSeedResultGql {
+        added: None,
+        would_add: None,
+        trackers_added: None,
+        trackers_left_out: None,
+        refusal: None,
+    };
+    if let Err(refusal) = service.may_cross_seed() {
+        result.refusal = Some(CrossSeedRefusalGql::of(refusal)?);
+        return Ok(result);
+    }
     let source = match input.source {
         CrossSeedSourceInput::MetainfoBase64(encoded) => {
             TorrentSourceInput::MetainfoBase64(encoded)
@@ -1032,13 +1050,6 @@ pub(super) async fn submit(
             Reached::default(),
         )
         .await;
-    let mut result = SubmitCrossSeedResultGql {
-        added: None,
-        would_add: None,
-        trackers_added: None,
-        trackers_left_out: None,
-        refusal: None,
-    };
     let counted = |count| u32::try_from(count).unwrap_or(u32::MAX);
     match asked.came {
         Ok(CrossSeedOutcome::Added(added)) => result.added = Some(added.into()),
@@ -1067,6 +1078,7 @@ pub(super) async fn submit(
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_core::settings::model::CrossSeedingLeftOut;
     use weaver_server_db::persistence::StoreFault;
 
     use super::*;
@@ -1122,6 +1134,10 @@ mod tests {
             (
                 CrossSeedRefusal::NotAllSeen(Unseen::Indexing),
                 Code::NotAllSeen,
+            ),
+            (
+                CrossSeedRefusal::NotInBuild(CrossSeedingLeftOut),
+                Code::NotInBuild,
             ),
         ];
         let mut codes = Vec::new();

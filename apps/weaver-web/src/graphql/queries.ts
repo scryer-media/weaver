@@ -335,6 +335,11 @@ export const VERSION_QUERY = gql`
     version
     dismissedConfirmations
     scriptOffer
+    settings {
+      torrent {
+        crossSeedInBuild
+      }
+    }
   }
 `;
 

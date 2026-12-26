@@ -114,6 +114,7 @@ const RELEASED: &[&str] = &[
     "I2P_STORAGE",
     "CONFIRMATION_ID_INVALID",
     "CONFIRMATIONS_FULL",
+    "NOT_IN_BUILD",
 ];
 
 fn words<T: Copy>(codes: &[T], word: impl Fn(T) -> &'static str) -> Vec<&'static str> {

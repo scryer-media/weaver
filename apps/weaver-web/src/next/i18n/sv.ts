@@ -3006,6 +3006,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Ingen sökkälla är på",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Cross-seeds söks inte för den",
   "next.crossSeed.now.NOT_DUE": "Söktes nyligen",
+  "next.crossSeed.notInBuild": "Finns inte i det här bygget",
   "next.crossSeed.wouldAdd":
     "Testkörning: skulle vara en cross-seed av #{{id}}",
   "next.crossSeed.nothingExcluded": "Inga",

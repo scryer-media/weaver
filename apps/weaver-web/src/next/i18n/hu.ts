@@ -3046,6 +3046,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Nincs bekapcsolt keresési forrás",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Ehhez nem keres cross-seedet",
   "next.crossSeed.now.NOT_DUE": "Nemrég már keresve",
+  "next.crossSeed.notInBuild": "Nincs ebben a buildben",
   "next.crossSeed.wouldAdd": "Próbafutás: a(z) #{{id}} cross-seedje lenne",
   "next.crossSeed.nothingExcluded": "Nincs",
   "next.crossSeed.search": "Cross-seedek keresése",

@@ -3048,6 +3048,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Yhtään hakulähdettä ei ole käytössä",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Sille ei haeta cross-seedejä",
   "next.crossSeed.now.NOT_DUE": "Haettu äskettäin",
+  "next.crossSeed.notInBuild": "Ei tässä koontiversiossa",
   "next.crossSeed.wouldAdd": "Koeajo: olisi kohteen #{{id}} cross-seed",
   "next.crossSeed.nothingExcluded": "Ei mitään",
   "next.crossSeed.search": "Hae cross-seedejä",

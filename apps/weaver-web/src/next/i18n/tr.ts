@@ -2997,6 +2997,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Açık arama kaynağı yok",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Bunun için cross-seed aranmıyor",
   "next.crossSeed.now.NOT_DUE": "Yakın zamanda arandı",
+  "next.crossSeed.notInBuild": "Bu derlemede yok",
   "next.crossSeed.wouldAdd": "Deneme: #{{id}} için cross-seed olurdu",
   "next.crossSeed.nothingExcluded": "Yok",
   "next.crossSeed.search": "Cross-seed ara",

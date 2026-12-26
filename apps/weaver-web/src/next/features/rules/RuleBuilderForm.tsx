@@ -20,6 +20,7 @@ import {
 import { Icon } from "@/next/components/icons";
 import { SectionGroup } from "@/next/components/section-group";
 import { CHIP } from "@/next/components/Tags";
+import { useCrossSeedInBuild } from "@/next/data/use-cross-seed-in-build";
 import { useScriptsOffered } from "@/next/data/use-scripts-offered";
 import { testIds } from "@/next/testids";
 import {
@@ -46,6 +47,7 @@ import {
   setOutputValues,
   type BuilderModel,
   type BuilderSchema,
+  type HeadsFor,
   type RowProblem,
   type ScriptJob,
 } from "./builder-model";
@@ -502,7 +504,7 @@ function ConditionControls({
 function OutputControls({
   schema,
   scriptJobs,
-  scriptsOffered,
+  offered,
   model,
   row,
   disabled,
@@ -510,7 +512,7 @@ function OutputControls({
 }: {
   schema: BuilderSchema;
   scriptJobs: readonly ScriptJob[];
-  scriptsOffered: boolean;
+  offered: HeadsFor;
   model: BuilderModel;
   row: number;
   disabled: boolean;
@@ -599,12 +601,10 @@ function OutputControls({
             ? t("next.rules.builder.action")
             : headLabel(t, output.head)
         }
-        options={availableHeads(model, schema, row, scriptsOffered).map(
-          (entry) => ({
-            value: entry.name,
-            label: headLabel(t, entry.name),
-          }),
-        )}
+        options={availableHeads(model, schema, row, offered).map((entry) => ({
+          value: entry.name,
+          label: headLabel(t, entry.name),
+        }))}
         onChange={(value) => {
           if (value !== "") {
             onChange(setOutputHead(model, row, value, schema));
@@ -633,7 +633,10 @@ export function RuleBuilderForm({
   serverProblems,
 }: RuleBuilderFormProps) {
   const t = useTranslate();
-  const scriptsOffered = useScriptsOffered();
+  const offered: HeadsFor = {
+    scripts: useScriptsOffered(),
+    crossSeeds: useCrossSeedInBuild(),
+  };
   const when = t("next.rules.builder.when");
   const then = t("next.rules.builder.then");
   return (
@@ -699,8 +702,8 @@ export function RuleBuilderForm({
             ]}
             disabled={disabled}
             addLabel={t("next.rules.builder.addAction")}
-            addDisabled={everyHeadChosen(model, schema, scriptsOffered)}
-            onAdd={() => onChange(addOutput(model, schema, scriptsOffered))}
+            addDisabled={everyHeadChosen(model, schema, offered)}
+            onAdd={() => onChange(addOutput(model, schema, offered))}
             onRemove={(row) => onChange(removeOutput(model, row))}
             gridClassName="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]"
           >
@@ -708,7 +711,7 @@ export function RuleBuilderForm({
               <OutputControls
                 schema={schema}
                 scriptJobs={scriptJobs}
-                scriptsOffered={scriptsOffered}
+                offered={offered}
                 model={model}
                 row={row}
                 disabled={disabled}

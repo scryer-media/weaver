@@ -33,6 +33,7 @@ import {
   type BuilderOutput,
   type BuilderProblemCode,
   type BuilderSchema,
+  type HeadsFor,
   type RuleEntry,
   type RuleFactName,
   type RuleFieldName,
@@ -109,6 +110,12 @@ const schema: BuilderSchema = {
   maxSetItems: 2,
   maxOperandLength: 8,
 };
+
+const SEARCH = head("SEARCH_CROSS_SEEDS", "FLAG");
+
+const EVERYTHING: HeadsFor = { scripts: true, crossSeeds: true };
+const NO_SCRIPTS: HeadsFor = { scripts: false, crossSeeds: true };
+const NO_CROSS_SEEDS: HeadsFor = { scripts: true, crossSeeds: false };
 
 /** `value` with everything in it frozen, so a change made in place throws. */
 function frozen<T>(value: T): T {
@@ -274,7 +281,7 @@ test("a head is offered to one row only, in the schema's order", () => {
     ],
   });
   const names = (row: number) =>
-    availableHeads(before, schema, row, true).map((entry) => entry.name);
+    availableHeads(before, schema, row, EVERYTHING).map((entry) => entry.name);
   assert.deepEqual(names(0), [
     "SET_UPLOAD_LIMIT",
     "SET_DOWNLOAD_LIMIT",
@@ -294,9 +301,26 @@ test("a head is offered to one row only, in the schema's order", () => {
   ]);
 });
 
+test("a search for cross-seeds is offered to a new output only where the build has them", () => {
+  const searches = { ...schema, heads: [...schema.heads, SEARCH] };
+  const search = output({ head: "SEARCH_CROSS_SEEDS" });
+  const offers = (current: BuilderModel, server: HeadsFor) =>
+    availableHeads(current, searches, 0, server).includes(SEARCH);
+  assert.equal(offers(model(), EVERYTHING), true);
+  assert.equal(offers(model(), NO_CROSS_SEEDS), false);
+  assert.equal(offers(model({ outputs: [search] }), NO_CROSS_SEEDS), true);
+  const rest = model({
+    outputs: schema.heads.map((entry) => output({ head: entry.name })),
+  });
+  assert.equal(everyHeadChosen(rest, searches, EVERYTHING), false);
+  assert.equal(everyHeadChosen(rest, searches, NO_CROSS_SEEDS), true);
+});
+
 test("running a script is offered to a new output only where scripts are", () => {
   const heads = (current: BuilderModel, row: number, offered: boolean) =>
-    availableHeads(current, schema, row, offered).map((entry) => entry.name);
+    availableHeads(current, schema, row, offered ? EVERYTHING : NO_SCRIPTS).map(
+      (entry) => entry.name,
+    );
   const fresh = model();
   assert.deepEqual(
     heads(fresh, 0, true),
@@ -314,15 +338,15 @@ test("an output that runs a script keeps its head where scripts are not offered"
   const run = output({ head: "RUN_SCRIPT", value: "31" });
   const stored = frozen(model({ outputs: [run] }));
   assert.ok(
-    availableHeads(stored, schema, 0, false).some(
+    availableHeads(stored, schema, 0, NO_SCRIPTS).some(
       (entry) => entry.name === "RUN_SCRIPT",
     ),
   );
   assert.equal(headOf(schema, run)?.name, "RUN_SCRIPT");
-  const added = addOutput(stored, schema, false);
+  const added = addOutput(stored, schema, NO_SCRIPTS);
   assert.deepEqual(added.outputs, [run, output()]);
   assert.ok(
-    !availableHeads(added, schema, 1, false).some(
+    !availableHeads(added, schema, 1, NO_SCRIPTS).some(
       (entry) => entry.name === "RUN_SCRIPT",
     ),
   );
@@ -359,19 +383,19 @@ test("an output's value changes its own row alone", () => {
 });
 
 test("outputs are added until every head is chosen", () => {
-  assert.equal(addOutput(model(), schema, true).outputs.length, 2);
+  assert.equal(addOutput(model(), schema, EVERYTHING).outputs.length, 2);
   const full = model({
     outputs: schema.heads.map((entry) => output({ head: entry.name })),
   });
-  assert.equal(everyHeadChosen(full, schema, true), true);
-  assert.equal(addOutput(full, schema, true), full);
+  assert.equal(everyHeadChosen(full, schema, EVERYTHING), true);
+  assert.equal(addOutput(full, schema, EVERYTHING), full);
 
   const noScript = model({
     outputs: full.outputs.filter((entry) => entry.head !== "RUN_SCRIPT"),
   });
-  assert.equal(everyHeadChosen(noScript, schema, true), false);
-  assert.equal(everyHeadChosen(noScript, schema, false), true);
-  assert.equal(addOutput(noScript, schema, false), noScript);
+  assert.equal(everyHeadChosen(noScript, schema, EVERYTHING), false);
+  assert.equal(everyHeadChosen(noScript, schema, NO_SCRIPTS), true);
+  assert.equal(addOutput(noScript, schema, NO_SCRIPTS), noScript);
 });
 
 test("the last output is cleared rather than removed", () => {

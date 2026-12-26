@@ -543,3 +543,42 @@ async fn clear_seen_items() {
     let data = response_data(&resp);
     assert_eq!(data["clearRssSeenItems"].as_u64().unwrap(), 0);
 }
+
+// A build without cross-seeding takes no rule that would make one: a rule an
+// earlier build stored can be switched off, and stays off.
+#[tokio::test]
+async fn a_build_without_cross_seeding_takes_no_enabled_match_rule() {
+    let h = TestHarness::new_without_cross_seeding().await;
+    let feed = h
+        .execute(
+            r#"mutation {
+                addRssFeed(input: { name: "a feed", url: "https://example.com/rss", enabled: true }) { id }
+            }"#,
+        )
+        .await;
+    assert_no_errors(&feed);
+    let feed_id = response_data(&feed)["addRssFeed"]["id"].as_u64().unwrap();
+    let rule = |enabled: bool| format!("{{ enabled: {enabled}, action: MATCH, sortOrder: 0 }}");
+    let add = |enabled| {
+        format!(
+            "mutation {{ addRssRule(feedId: {feed_id}, input: {}) {{ id enabled }} }}",
+            rule(enabled)
+        )
+    };
+    let refused = |response: &graphql_turbo::Response| {
+        let code = response.errors[0].extensions().get("code").cloned();
+        assert_eq!(code, Some(graphql_turbo::Value::from("NOT_IN_BUILD")));
+    };
+    refused(&h.execute(&add(true)).await);
+    assert!(h.db.list_rss_rules(feed_id as u32).unwrap().is_empty());
+
+    let off = h.execute(&add(false)).await;
+    assert_no_errors(&off);
+    let id = response_data(&off)["addRssRule"]["id"].as_u64().unwrap();
+    let update = format!(
+        "mutation {{ updateRssRule(id: {id}, input: {}) {{ enabled }} }}",
+        rule(true)
+    );
+    refused(&h.execute(&update).await);
+    assert!(!h.db.list_rss_rules(feed_id as u32).unwrap()[0].enabled);
+}

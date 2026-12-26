@@ -14,6 +14,7 @@ operator, and never retry the same input.
 | `INVALID_INPUT` | `AddCrossSeedSearchSource`, `UpdateCrossSeedSearchSource`: `extensions.reason` names what is wrong | See "Search sources" below. |
 | `INVALID_INPUT` | `SetCrossSeedPartialLimits`: `percent` over 10 or `bytes` over 1073741824 | Ask for one within the bound. |
 | `INVALID_INPUT` | `SetCrossSeedExclusions`: `extensions.reason` is `CATEGORY_UNKNOWN` or `TAG_UNKNOWN` (one named is not here), or `TOO_MANY_EXCLUSIONS` (over 1,000 of one kind) | Nothing saved. Read `ListCategories` or the tags again and send the lists whole. |
+| `NOT_IN_BUILD` | A write or test of a search source, `SetCrossSeedExclusions`, or `SetCrossSeedSearch` or `SetCrossSeedUsenetJobs` with `enabled` true: this build has no cross-seeding | Nothing saved. Report it; no setting brings it back. |
 | `WEBHOOK_*` | A webhook write or test | See "Webhooks" below. |
 | `NOT_FOUND` | A server, category or search source id that does not exist | Re-read `ListServers`, `ListCategories` or `CrossSeedSearchSources`. |
 | `NAME_TAKEN` | `AddSmbShare`, `UpdateSmbShare`: another share has the name | Pick another. |
@@ -48,6 +49,7 @@ and `reason` the exact cause.
 | `refusal.code` | Meaning | Do |
 |---|---|---|
 | `ALREADY_HELD` | The same torrent is `torrentId`, and it lists every tracker of the file, or is private | Nothing to add. |
+| `NOT_IN_BUILD` | This build has no cross-seeding | Report it; no setting brings it back. |
 | `TORRENTS_OFF` | Torrents are off | The operator turns them on in the web UI. |
 | `INVALID` | The file is no torrent file | Ask for the right file. |
 | `NOT_ADMITTED` | An ordinary add of it would be refused | Report `reason`. |

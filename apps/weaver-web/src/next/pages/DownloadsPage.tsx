@@ -93,6 +93,7 @@ import { Pagination } from "../components/Pagination";
 import { StorageMounts, type StorageVolume } from "../components/storage";
 import { Tabs } from "../components/Tabs";
 import { useNextData } from "../data/next-data";
+import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import { shareWait } from "../data/wait-reason";
 import { testIds, torrentIds as torrentTestIds } from "../testids";
@@ -473,6 +474,7 @@ export function DownloadsPage() {
   const t = useTranslate();
   const torrentsOn = useTorrentsShown();
   const scripts = useScriptsOffered();
+  const crossSeeds = useCrossSeedInBuild();
   // The empty text and the drop hint ask for torrents only while torrents are on.
   const torrentAdds = useTorrentAddsOffered();
 
@@ -1163,6 +1165,7 @@ export function DownloadsPage() {
         torrent: job.protocol === "TORRENT",
         torrentsOn,
         whole: summary !== undefined && showsSeeding(summary),
+        crossSeeds,
         // Only while scripts run: a job waiting for a script slot reports itself as queued.
         postProcessing: scripts && job.status === "POST_PROCESSING",
         category: job.category ?? "",

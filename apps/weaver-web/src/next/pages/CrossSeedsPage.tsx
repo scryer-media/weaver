@@ -25,6 +25,7 @@ import { SecondaryButton } from "../components/controls";
 import { CursorPager } from "../components/CursorPager";
 import { GridHeader, GridRow } from "../components/rows";
 import { EM_DASH, formatCount, formatDate } from "../data/format";
+import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
 import { TorrentsOnly } from "../data/use-torrents-shown";
 import { NextShell } from "../shell/NextShell";
 import { AttentionBlock, UptimeBlock } from "../shell/rail-blocks";
@@ -52,6 +53,7 @@ export function CrossSeedsPage() {
 function CrossSeedActivity() {
   const t = useTranslate();
   const visible = usePageVisible();
+  const crossSeeds = useCrossSeedInBuild();
   // Where each page reached so far starts; the last is the one shown.
   const [starts, setStarts] = useState<(string | null)[]>([null]);
   // Read as the page opens, as it turns and as the tab is shown again.
@@ -76,13 +78,15 @@ function CrossSeedActivity() {
       title={t("next.nav.crossSeeds")}
       controls={
         <>
-          <SecondaryButton
-            icon="search"
-            disabled={asking}
-            onClick={() => void searchNow({ jobId: null })}
-          >
-            {t("next.crossSeed.searchNow")}
-          </SecondaryButton>
+          {crossSeeds ? (
+            <SecondaryButton
+              icon="search"
+              disabled={asking}
+              onClick={() => void searchNow({ jobId: null })}
+            >
+              {t("next.crossSeed.searchNow")}
+            </SecondaryButton>
+          ) : null}
           <SecondaryButton
             disabled={fetching}
             onClick={() => reread({ requestPolicy: "network-only" })}

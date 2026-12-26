@@ -757,6 +757,7 @@ const nextData: NextData = {
   },
   // `?scripts=off` is a server that offers none.
   scriptsOffered: query.get("scripts") !== "off",
+  crossSeedInBuild: true,
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

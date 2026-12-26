@@ -14,10 +14,10 @@ use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, ContentLayout, CrossSeedMatch, DeliveryNamingOverrides, DirectStoreOverrides, Leaf,
-    MetricsConfig, PeerTransport, PeerTransports, PerJobSeries, PostingConfig, RetryOverrides,
-    SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig,
-    TorrentEncryption,
+    Config, ContentLayout, CrossSeedMatch, CrossSeeding, DeliveryNamingOverrides,
+    DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport, PeerTransports, PerJobSeries,
+    PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
+    TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -234,16 +234,8 @@ impl SettingsEdit {
                 torrent.cross_seed_match.as_str().to_owned(),
             ),
             (
-                "torrent.cross_seed_search",
-                torrent.cross_seed_search.to_string(),
-            ),
-            (
                 "torrent.cross_seed_full_check",
                 torrent.cross_seed_full_check.to_string(),
-            ),
-            (
-                "torrent.cross_seed_usenet_jobs",
-                torrent.cross_seed_usenet_jobs.to_string(),
             ),
             (
                 "torrent.cross_seed_partial_max_missing_percent",
@@ -284,6 +276,18 @@ impl SettingsEdit {
         // A pinned port belongs to the environment. Preserve the saved port.
         if !torrent.base_port_pinned {
             self.set(BASE_PORT_KEY, torrent.base_port);
+        }
+        // Off in a build without cross-seeding whatever is stored: what is
+        // stored is kept.
+        match torrent.cross_seeding {
+            CrossSeeding::Built => {
+                self.set("torrent.cross_seed_search", torrent.cross_seed_search);
+                self.set(
+                    "torrent.cross_seed_usenet_jobs",
+                    torrent.cross_seed_usenet_jobs,
+                );
+            }
+            CrossSeeding::LeftOut => {}
         }
         for (key, value) in [
             (
@@ -574,6 +578,9 @@ impl SettingsServiceQueries for SqlDatabase {
         } else if !settings.contains_key(BASE_PORT_KEY) {
             torrent.base_port = self.chosen_base_port()?;
         }
+        // What is stored on stays stored; a build without cross-seeding does
+        // not run by it.
+        let torrent = torrent.under(self.cross_seeding());
 
         Ok(Config {
             data_dir,
@@ -848,6 +855,7 @@ fn torrent_config_from_settings(
         enabled: parsed_setting(settings, "torrent.enabled").unwrap_or(defaults.enabled),
         base_port: parsed_setting(settings, BASE_PORT_KEY).unwrap_or(defaults.base_port),
         base_port_pinned: false,
+        cross_seeding: defaults.cross_seeding,
         announce_port: parsed_setting(settings, "torrent.announce_port"),
         upnp: parsed_setting(settings, "torrent.upnp").unwrap_or(defaults.upnp),
         encryption: settings

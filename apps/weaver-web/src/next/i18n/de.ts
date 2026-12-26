@@ -3094,6 +3094,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.now.NOT_SEARCHED_FOR":
     "Dafür werden keine Cross-Seeds gesucht",
   "next.crossSeed.now.NOT_DUE": "Kürzlich gesucht",
+  "next.crossSeed.notInBuild": "Nicht in diesem Build",
   "next.crossSeed.wouldAdd": "Probelauf: wäre ein Cross-Seed von #{{id}}",
   "next.crossSeed.nothingExcluded": "Keine",
   "next.crossSeed.search": "Nach Cross-Seeds suchen",

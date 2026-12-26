@@ -3,7 +3,8 @@
 # it may be asked now. lastSweepAt: when the last daily pass began on it.
 # lastFault: the last time it gave no answer since its request or secret was
 # changed; a later answer leaves it. crossSeedSearchRoute: OPEN, NOT_SAVED
-# (nothing is asked before the operator saves the route) or DOWN. The
+# (nothing is asked before the operator saves the route) or DOWN.
+# crossSeedInBuild: false when this build has no cross-seeding at all. The
 # secret is never returned; hasSecret says whether one is stored. Its headers
 # and body: CrossSeedSearchSource. Scope: ADMIN.
 query CrossSeedSearchSources {
@@ -24,6 +25,7 @@ query CrossSeedSearchSources {
   }
   settings {
     torrent {
+      crossSeedInBuild
       crossSeedMatch
       crossSeedPartialMaxMissingPercent
       crossSeedPartialMaxMissingBytes

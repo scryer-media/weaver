@@ -30,6 +30,7 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { formatSize } from "@/next/data/format";
+import { useCrossSeedInBuild } from "@/next/data/use-cross-seed-in-build";
 import { WV } from "@/next/data/palette";
 import { countLabel } from "@/next/i18n/labels";
 import { UNPACK_CHOICES, unpackChoice, unpackOf } from "@/lib/torrents";
@@ -140,7 +141,8 @@ export function AddNzbDialog({
     );
   const torrent = torrentFile || torrentLink;
   const unpackShown = torrentLink || (torrentFile && !upload.crossSeed);
-  const matchShown = torrentFile && upload.crossSeed;
+  const crossSeedShown = useCrossSeedInBuild() && torrentFile;
+  const matchShown = crossSeedShown && upload.crossSeed;
   const [{ data: matchData }] = useQuery<{
     settings: { torrent: { crossSeedMatch: CrossSeedMatch } };
   }>({
@@ -250,7 +252,7 @@ export function AddNzbDialog({
           upload={upload}
           torrentsOn={torrentsOn}
           torrent={torrent}
-          torrentFile={torrentFile}
+          crossSeedShown={crossSeedShown}
           unpackShown={unpackShown}
           match={match}
           linkShown={linkShown || upload.text !== ""}
@@ -419,7 +421,7 @@ export function AddNzbDialog({
                 testId={torrentIds.addPaused}
               />
             </FormRow>
-            {torrentFile ? (
+            {crossSeedShown ? (
               <FormRow label={t("next.crossSeed.addAs")}>
                 <Toggle
                   label={t("next.crossSeed.addAs")}
@@ -530,7 +532,7 @@ function PhoneAddBody({
   upload,
   torrentsOn,
   torrent,
-  torrentFile,
+  crossSeedShown,
   unpackShown,
   match,
   linkShown,
@@ -542,8 +544,8 @@ function PhoneAddBody({
   upload: Upload;
   torrentsOn: boolean;
   torrent: boolean;
-  /** Whether a torrent file is among the entries. */
-  torrentFile: boolean;
+  /** Whether a torrent file is among the entries, to be added as a cross-seed. */
+  crossSeedShown: boolean;
   unpackShown: boolean;
   /** How closely a cross-seed is matched; null until the setting is read. */
   match: CrossSeedMatch | null;
@@ -755,7 +757,7 @@ function PhoneAddBody({
             testId={torrentIds.addPaused}
           />
         </div>
-        {torrentFile ? (
+        {crossSeedShown ? (
           <div className="flex min-h-[60px] items-center gap-3 px-4">
             <span className="min-w-0 flex-1 text-[15px] leading-5 text-wv-fg">
               {t("next.crossSeed.addAs")}
@@ -767,7 +769,7 @@ function PhoneAddBody({
             />
           </div>
         ) : null}
-        {match !== null && torrentFile && upload.crossSeed ? (
+        {match !== null && crossSeedShown && upload.crossSeed ? (
           <SheetRow
             inline
             label={t("next.crossSeed.matchMode")}

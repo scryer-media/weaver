@@ -291,6 +291,10 @@ it as a cross-seed if its files match and are proven. With
 `crossSeedUsenetJobs` on, a finished Usenet job counts as such a torrent for
 a `MATCH` rule, a search and an announce.
 
+A build of Weaver without cross-seeding makes and searches for none, and
+answers `NOT_IN_BUILD` where one is asked for (`weaver-configure`). Those made
+before keep seeding, and a `MATCH` rule saved before counts as disabled.
+
 A search (`weaver-configure`) treats each result as such an item, against the torrent it searched for alone.
 
 A release announced to `POST /api/announce` (`weaver-configure`) is asked for

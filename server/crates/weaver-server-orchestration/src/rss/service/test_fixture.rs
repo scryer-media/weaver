@@ -35,7 +35,7 @@ pub fn build_service_with(
     let config = Arc::new(RwLock::new(Config {
         upload_cap: None,
         seeding: None,
-        torrent: Default::default(),
+        torrent: crate::settings::TorrentConfig::default().under(db.cross_seeding()),
         posting: Default::default(),
         data_dir: data_dir.display().to_string(),
         hardware_profile: None,

@@ -197,6 +197,13 @@ that app, and the operator answers in the browser.
 held here: it seeds them and downloads nothing, but for what a `PARTIAL` match
 lacks. It takes the .torrent file, not a magnet.
 
+A build of Weaver can leave cross-seeding out. `crossSeedInBuild` of
+`CrossSeedSearchSources` is then false, and nothing here makes a cross-seed or
+searches for one: submitting, searching, the writes of search sources and
+exclusions, and switching `crossSeedSearch` or `crossSeedUsenetJobs` on are
+refused with `NOT_IN_BUILD`. Those already made keep seeding. No setting
+brings it back; only another build does.
+
 1. Name the file and the match mode, and wait for a yes: a cross-seed
    announces to its trackers once added. `STRICT` pairs files by path, name
    and length; `FLEXIBLE` by length, whatever their names; `PARTIAL` as
@@ -318,7 +325,8 @@ release a rate limit is a failed request like any other.
    hold in it. `STARTED`, or why none began: `SEARCH_OFF`, `TORRENTS_OFF`,
    `NO_SOURCE` (none is enabled), `NOT_SEARCHED_FOR` (no complete torrent or
    finished job that is searched for, or one left out), `NOT_DUE` (each source
-   was searched for it in the last 3 days, or first over 2 weeks ago).
+   was searched for it in the last 3 days, or first over 2 weeks ago),
+   `NOT_IN_BUILD` (this build has no cross-seeding).
 
 What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
 Why a source last gave no answer, and when, is its `lastFault`, by the same
@@ -357,6 +365,7 @@ counts as that of a torrent held does. The answer waits for none of that:
 | 204 | Nothing here is like it, or nothing came of it |
 | 400 `INVALID_INPUT` | The body is no announce; `error` says why |
 | 401, 403 | The key is missing, unknown or a READ key |
+| 403 `NOT_IN_BUILD` | This build has no cross-seeding |
 | 413 `UPLOAD_TOO_LARGE` | The body is over 64 KiB |
 | 503 `TORRENTS_DISABLED` | Torrents take no new ones now |
 | 503 `ANNOUNCES_FULL` | 64 releases wait to be asked for, or 16 of the link's host; announce it again later |
@@ -378,7 +387,9 @@ RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; nothing is downloaded, but for what a
-`PARTIAL` match lacks). A cross-seed made by a `MATCH` rule, a search or an
+`PARTIAL` match lacks). A build without cross-seeding takes no enabled `MATCH`
+rule (`NOT_IN_BUILD`), and treats one saved before as disabled: the next rule
+decides the item. A cross-seed made by a `MATCH` rule, a search or an
 announce in category `software` is stored in `software`, and is reported in
 `software.cross-seed` by the qBittorrent and NZBGet APIs and as `category` in
 the queue and history here, one made in no category in `cross-seed`, and one stored in a category
@@ -412,7 +423,7 @@ files came from the source). The outputs:
 | `pause`, `resume` | Pauses or resumes the job |
 | `stop_seeding` | Stops a torrent's seeding. `NOT_APPLICABLE` on an upload |
 | `run_script` | Starts a script on the job, by the name of its instance. The instance's trigger must be a rule |
-| `search_cross_seeds` | Has the cross-seed search sources search for the job: a torrent, or a finished Usenet job. No sweep is started. `NOT_APPLICABLE` on an upload, while cross-seed search is off or has no source, and for a job that is not searched for or was searched for lately |
+| `search_cross_seeds` | Has the cross-seed search sources search for the job: a torrent, or a finished Usenet job. No sweep is started. `NOT_APPLICABLE` on an upload, while cross-seed search is off, has no source or is not in this build, and for a job that is not searched for or was searched for lately |
 
 1. Write the rule as a `model` (join, conditions, outputs) or as a `rego`
    text, never both. A model names an output as `RuleSchema` lists it

@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use weaver_rules::job::RateLimit;
 use weaver_server_composition::persistence::{ConflictFault, NoRoom, StoreFault};
+use weaver_server_composition::settings::service::SettingsServiceQueries;
 use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::error::{
     ConflictCause, FilesUnsettled, InputFault, InternalFault, SchedulerError,
 };
 use weaver_server_jobs::jobs::{JobId, assembly::AssemblyError};
+use weaver_server_orchestration::rss::{RssService, SearchNow};
 use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
 use weaver_server_posting::{
     PlanFault, PostingAction, PostingError, PostingSettingsFault, RandomnessError,
@@ -18,6 +20,7 @@ use weaver_server_posting::{
 use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
 use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
+use weaver_server_settings::settings::model::CrossSeeding;
 use weaver_server_settings::tags::TagsQueries;
 use weaver_server_torrent_create::{
     CopyFault, CopyNotAdded, JobAction, RequestFault, TorrentCreateError,
@@ -308,6 +311,35 @@ async fn a_search_applies_to_no_upload_and_nowhere_without_searches() {
         None::<Asks>,
     );
     assert_eq!(actions.apply(plans()).await, [NotApplicable, NotApplicable]);
+}
+
+// A rule's search in a build without cross-seeding is told that it does not
+// apply, as one asked for while searching is off is.
+#[tokio::test]
+async fn a_search_does_not_apply_in_a_build_without_cross_seeding() {
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_cross_seeding(CrossSeeding::LeftOut);
+    let config = Arc::new(tokio::sync::RwLock::new(db.load_config().unwrap()));
+    let state = queue_of([JOB]);
+    let searches = RssService::new(scheduler(&state), config, db.clone());
+    let asked = searches
+        .search_cross_seeds_for(&[(CrossSeedSourceKind::Usenet, JobId(JOB))])
+        .await;
+    assert_eq!(asked.unwrap(), SearchNow::NotInBuild);
+    let actions = Actions::new(
+        scheduler(&state),
+        None,
+        None,
+        db,
+        Notes::default(),
+        Some(searches),
+    );
+    assert_eq!(
+        actions
+            .apply(vec![plan(JOB, Action::SearchCrossSeeds)])
+            .await,
+        [NotApplicable]
+    );
 }
 
 #[tokio::test]

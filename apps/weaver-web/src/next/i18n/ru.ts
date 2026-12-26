@@ -3103,6 +3103,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Нет включённых источников поиска",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Для него кросс-сиды не ищутся",
   "next.crossSeed.now.NOT_DUE": "Недавно искали",
+  "next.crossSeed.notInBuild": "Нет в этой сборке",
   "next.crossSeed.wouldAdd": "Пробный запуск: стал бы кросс-сидом #{{id}}",
   "next.crossSeed.nothingExcluded": "Нет",
   "next.crossSeed.search": "Искать кросс-сиды",

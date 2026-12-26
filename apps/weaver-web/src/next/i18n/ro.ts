@@ -3133,6 +3133,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Nicio sursă de căutare nu este pornită",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Nu se caută cross-seeduri pentru el",
   "next.crossSeed.now.NOT_DUE": "Căutat recent",
+  "next.crossSeed.notInBuild": "Nu este în această compilare",
   "next.crossSeed.wouldAdd": "Rulare de probă: ar fi un cross-seed al #{{id}}",
   "next.crossSeed.nothingExcluded": "Niciuna",
   "next.crossSeed.search": "Caută cross-seeduri",

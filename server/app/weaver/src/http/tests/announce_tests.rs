@@ -6,6 +6,7 @@
 
 use weaver_server_core::rss::persistence::announce_hash;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::settings::model::CrossSeeding;
 use weaver_server_core::torrents::model::CrossSeedOrigin;
 use weaver_server_core::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use weaver_server_core::torrents::service::{AddRequest, AddSource, Placement, TorrentService};
@@ -28,6 +29,11 @@ struct Served {
 
 impl Served {
     async fn new() -> Self {
+        Self::of(CrossSeeding::Built).await
+    }
+
+    // As a build that has cross-seeding or has not.
+    async fn of(cross_seeding: CrossSeeding) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open_in_memory().unwrap();
         let queue = test_scheduler_handle();
@@ -56,7 +62,9 @@ impl Served {
             .await
             .unwrap();
         assert!(db.set_torrent_completed(held, 1, 1).unwrap());
-        let app = app(&db, &queue);
+        let config = test_config();
+        config.write().await.torrent.cross_seeding = cross_seeding;
+        let app = app(&db, &queue, config);
         Self {
             _dir: dir,
             db,
@@ -93,7 +101,7 @@ impl Served {
     }
 }
 
-fn app(db: &Database, queue: &TestQueue) -> Router {
+fn app(db: &Database, queue: &TestQueue, config: SharedConfig) -> Router {
     let keys = api_key_cache(KEY, CallerScope::Control);
     for (id, key, scope) in [
         (0, "a-read-key", CallerScope::Read),
@@ -105,7 +113,7 @@ fn app(db: &Database, queue: &TestQueue) -> Router {
             scope,
         });
     }
-    let rss = weaver_server_api::RssService::new(queue.handle.clone(), test_config(), db.clone());
+    let rss = weaver_server_api::RssService::new(queue.handle.clone(), config, db.clone());
     Router::new()
         .route("/api/announce", post(announce_handler))
         .layer(Extension(rss))
@@ -153,6 +161,17 @@ async fn a_release_alike_is_taken_and_one_unlike_is_not() {
         );
         assert_eq!(served.state_of(LINK), Some(SnatchState::Fetching));
     }
+    served.torrents.stop().await;
+}
+
+// A build without cross-seeding takes no release, and keeps nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_without_cross_seeding_takes_no_release() {
+    let served = Served::of(CrossSeeding::LeftOut).await;
+    let (status, body) = served.announced(&release()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(code(&body), "NOT_IN_BUILD");
+    assert_eq!(served.state_of(LINK), None);
     served.torrents.stop().await;
 }
 
@@ -279,7 +298,7 @@ async fn a_release_that_cannot_be_taken_now_is_refused_with_a_code() {
     // One that runs no torrents.
     let db = Database::open_in_memory().unwrap();
     let none = Served {
-        app: app(&db, &test_scheduler_handle()),
+        app: app(&db, &test_scheduler_handle(), test_config()),
         db,
         ..served
     };

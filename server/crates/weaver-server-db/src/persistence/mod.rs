@@ -3,6 +3,7 @@
 
 pub mod attribute_rows;
 pub mod connection;
+pub mod cross_seeding;
 pub mod database_target;
 pub mod encryption;
 pub mod error;

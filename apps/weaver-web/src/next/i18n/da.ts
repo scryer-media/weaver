@@ -2993,6 +2993,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Ingen søgekilde er slået til",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Der søges ikke cross-seeds til den",
   "next.crossSeed.now.NOT_DUE": "Søgt for nylig",
+  "next.crossSeed.notInBuild": "Ikke i denne build",
   "next.crossSeed.wouldAdd": "Prøvekørsel: ville være et cross-seed af #{{id}}",
   "next.crossSeed.nothingExcluded": "Ingen",
   "next.crossSeed.search": "Søg efter cross-seeds",

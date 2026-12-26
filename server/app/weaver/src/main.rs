@@ -62,7 +62,16 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 
 use crate::args::{Cli, Command};
 use crate::logging::{JsonRecord, JsonSpanFields, LogColor, LogFormat};
+use weaver_server_core::settings::model::CrossSeeding;
 use weaver_server_disk::store::Location;
+
+// Whether this build has cross-seeding: the one place the feature is read. It
+// is handed to the database before the settings first load.
+const CROSS_SEEDING: CrossSeeding = if cfg!(feature = "cross-seed") {
+    CrossSeeding::Built
+} else {
+    CrossSeeding::LeftOut
+};
 
 const LOG_FILE_ENV: &str = "WEAVER_LOG_FILE";
 const DOTENV_FILE: &str = ".env";
@@ -444,6 +453,7 @@ async fn async_main() {
             std::process::exit(1);
         }
     }
+    db.set_cross_seeding(CROSS_SEEDING);
     let (mut db, mut config) = if let Some(outcome) = restore_outcome {
         tracing::info!(
             restore_id = %outcome.restore_id,

@@ -3165,6 +3165,7 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Żadne źródło wyszukiwania nie jest włączone",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Cross-seedy nie są dla niego szukane",
   "next.crossSeed.now.NOT_DUE": "Niedawno wyszukiwano",
+  "next.crossSeed.notInBuild": "Brak w tej kompilacji",
   "next.crossSeed.wouldAdd": "Przebieg próbny: byłby cross-seedem #{{id}}",
   "next.crossSeed.nothingExcluded": "Brak",
   "next.crossSeed.search": "Szukaj cross-seedów",

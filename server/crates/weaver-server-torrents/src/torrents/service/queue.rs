@@ -659,6 +659,8 @@ pub(super) fn decision_of(refused: &CrossSeedRefusal) -> SnatchDecision {
             | PlaceRefusal::File { .. } => SnatchDecision::NotPlaced,
         },
         CrossSeedRefusal::Failed(_) => SnatchDecision::NotPlaced,
+        // No item is handed over in such a build.
+        CrossSeedRefusal::NotInBuild(_) => SnatchDecision::NotAdmitted,
     }
 }
 

@@ -10,7 +10,8 @@ use regex::Regex;
 use tracing::warn;
 
 use weaver_server_ingest::ingest::classify::{Kind, classify};
-use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow};
+use weaver_server_rss::rss::record::{RssFeedRow, RssRuleAction, RssRuleRow};
+use weaver_server_settings::settings::model::CrossSeeding;
 
 use super::search_feed::{SaidHash, SearchItem};
 
@@ -94,10 +95,12 @@ pub fn apply_basic_auth(
     }
 }
 
-pub fn compile_rules(rules: Vec<RssRuleRow>) -> Vec<CompiledRule> {
+// The rules that decide a feed's items, in their order. One that is off is not
+// among them, nor is one that makes cross-seeds in a build that has none.
+pub fn compile_rules(rules: Vec<RssRuleRow>, cross_seeding: CrossSeeding) -> Vec<CompiledRule> {
     rules
         .into_iter()
-        .filter(|rule| rule.enabled)
+        .filter(|rule| rule.enabled && in_build(rule.action, cross_seeding))
         .filter_map(|rule| {
             let title_regex = match &rule.title_regex {
                 Some(pattern) => match Regex::new(pattern) {
@@ -115,6 +118,14 @@ pub fn compile_rules(rules: Vec<RssRuleRow>) -> Vec<CompiledRule> {
             })
         })
         .collect()
+}
+
+fn in_build(action: RssRuleAction, cross_seeding: CrossSeeding) -> bool {
+    match (action, cross_seeding) {
+        (RssRuleAction::Match, CrossSeeding::LeftOut) => false,
+        (RssRuleAction::Match, CrossSeeding::Built)
+        | (RssRuleAction::Accept | RssRuleAction::Reject, _) => true,
+    }
 }
 
 pub fn evaluate_item<'a>(rules: &'a [CompiledRule], item: &FeedItem) -> Option<&'a CompiledRule> {

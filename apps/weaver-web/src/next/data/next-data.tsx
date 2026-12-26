@@ -204,6 +204,11 @@ export interface NextData {
    * never here.
    */
   scriptsOffered: boolean;
+  /**
+   * Whether the server's build has cross-seeding. Read through
+   * `useCrossSeedInBuild`, never here.
+   */
+  crossSeedInBuild: boolean;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -492,6 +497,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     version: string;
     dismissedConfirmations: string[] | null;
     scriptOffer: ScriptOffer;
+    settings: { torrent: { crossSeedInBuild: boolean } };
   }>({
     query: VERSION_QUERY,
   });
@@ -500,6 +506,9 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     noteDismissedConfirmations(versionData?.dismissedConfirmations);
   }, [versionData]);
   const scriptsShown = scriptsOffered(versionData?.scriptOffer);
+  // As with scripts, an answer not here yet takes nothing away.
+  const crossSeedInBuild =
+    versionData?.settings.torrent.crossSeedInBuild ?? true;
   const [{ data: updateStatusData }] = useQuery<{ updateStatus: UpdateStatus }>(
     {
       query: UPDATE_STATUS_QUERY,
@@ -706,6 +715,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       posting,
       uploadPresence,
       scriptsOffered: scriptsShown,
+      crossSeedInBuild,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -753,6 +763,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       posting,
       uploadPresence,
       scriptsShown,
+      crossSeedInBuild,
       pausedClasses,
       update,
       version,

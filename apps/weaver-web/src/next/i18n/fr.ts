@@ -3090,6 +3090,7 @@ export const nextFr: LocaleDictionary = {
   "next.crossSeed.now.NOT_SEARCHED_FOR":
     "Aucun cross-seed n’est recherché pour lui",
   "next.crossSeed.now.NOT_DUE": "Recherché récemment",
+  "next.crossSeed.notInBuild": "Absent de cette version compilée",
   "next.crossSeed.wouldAdd": "Essai à blanc : serait un cross-seed de #{{id}}",
   "next.crossSeed.nothingExcluded": "Aucune",
   "next.crossSeed.search": "Rechercher des cross-seeds",

@@ -26,6 +26,7 @@ use crate::jobs::model::Protocol;
 use crate::proxies::{BodyError, FetchFailure, read_body};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
+use crate::settings::model::CrossSeedingLeftOut;
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::file_index::{SizeLeeway, TorrentFileIndexQueries};
 use crate::torrents::model::CrossSeedOrigin;
@@ -425,6 +426,8 @@ impl From<FetchFault> for BodyFailure {
 /// Why nothing came of an item to match, now or for good.
 #[derive(Debug)]
 pub enum Unmatched {
+    /// This build has no cross-seeding: nothing was asked for.
+    NotInBuild(CrossSeedingLeftOut),
     Cancelled,
     /// Its class takes no new ones now, or is not running.
     Refused(AddRefusal),
@@ -454,6 +457,7 @@ pub enum Unmatched {
 impl std::fmt::Display for Unmatched {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::NotInBuild(left_out) => return left_out.fmt(f),
             Self::Cancelled => "scheduled RSS sync cancelled",
             Self::Refused(refusal) => &refusal.text,
             Self::NoTorrent => "the item links to no .torrent to match",
@@ -477,6 +481,12 @@ impl std::fmt::Display for Unmatched {
     }
 }
 
+impl From<CrossSeedingLeftOut> for Unmatched {
+    fn from(left_out: CrossSeedingLeftOut) -> Self {
+        Self::NotInBuild(left_out)
+    }
+}
+
 impl From<StateError> for Unmatched {
     fn from(error: StateError) -> Self {
         Self::Store(error)
@@ -494,7 +504,8 @@ impl From<Unmatched> for NotAdded {
     fn from(why: Unmatched) -> Self {
         match why {
             Unmatched::Refused(refusal) => refusal.into(),
-            Unmatched::NoTorrent
+            Unmatched::NotInBuild(_)
+            | Unmatched::NoTorrent
             | Unmatched::NoSize
             | Unmatched::NotATorrent
             | Unmatched::TooLarge(_)
@@ -521,6 +532,7 @@ impl RssService {
         item: &FeedItem,
         cancellation: &crate::bandwidth::schedule::ScheduleCancellation,
     ) -> Result<(), Unmatched> {
+        self.may_cross_seed().await?;
         let classes = self.inner.handle.state().classes();
         match classes.route_to(Some(Protocol::Torrent))? {
             Route::Class(intake) => intake.takes_new()?,
@@ -667,6 +679,12 @@ impl RssService {
         self.shared_came(Shared::Index);
     }
 
+    // Refuses in a build without cross-seeding.
+    pub(super) async fn may_cross_seed(&self) -> Result<(), CrossSeedingLeftOut> {
+        let config = self.inner.config.read().await;
+        config.torrent.cross_seeding.required()
+    }
+
     pub(super) async fn cross_seed_sources(&self) -> Sources {
         let config = self.inner.config.read().await;
         Sources {
@@ -733,7 +751,8 @@ impl RssService {
     /// not looked at yet. With none it reads nothing.
     pub async fn decide_matched(&self) {
         let _pass = self.inner.matched.pass.lock().await;
-        if !self.torrents_take_new() {
+        // What an earlier build fetched is left as it is, until it is pruned.
+        if self.may_cross_seed().await.is_err() || !self.torrents_take_new() {
             return;
         }
         let (due, since) = {
