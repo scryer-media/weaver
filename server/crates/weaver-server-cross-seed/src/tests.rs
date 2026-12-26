@@ -12,7 +12,7 @@ use weaver_torrent::create::{HashRun, NoHints, Stop, finish, hash, list_source, 
 use weaver_torrent::storage::ReadTurns;
 use weaver_torrent::{SourceReads, TorrentFormat, TorrentMeta};
 
-use crate::lookup::{Found, MAX_EXAMINED, Searchees, find};
+use crate::lookup::{Found, GROUP_BYTES, MAX_EXAMINED, Searchees, find, groups};
 use crate::matcher::{Decision, Mode, Pair, Pairing, Refusal as NoMatch, Tie, decide};
 use crate::prover::{
     self, Checked, MOST_TRIES, Proof, ReadCause, Refusal, SPREAD, SearcheeFiles, SearcheeState,
@@ -1208,7 +1208,12 @@ struct Store {
     torrents: BTreeMap<u32, Option<Torrent>>,
     // Files of a length by torrent and index, as the index holds them.
     lengths: Vec<(u64, u32, u32)>,
+    // What is stored of a torrent comes to; one not here, to 1 KiB.
+    sizes: BTreeMap<u32, u64>,
     opened: RefCell<Vec<u32>>,
+    sized: Cell<usize>,
+    // The torrents of each read of what is stored.
+    reads: RefCell<Vec<Vec<u32>>>,
     pages: Cell<usize>,
 }
 
@@ -1266,9 +1271,20 @@ impl Searchees for Store {
         }))
     }
 
-    fn torrent(&self, id: u32) -> Result<Option<Torrent>, Self::Error> {
-        self.opened.borrow_mut().push(id);
-        Ok(self.torrents[&id].clone())
+    fn torrents(
+        &self,
+        ids: &[u32],
+        each: &mut dyn FnMut(u32, Option<Torrent>),
+    ) -> Result<(), Self::Error> {
+        self.sized.set(self.sized.get() + 1);
+        for group in groups(ids, |id| self.sizes.get(&id).copied().unwrap_or(1 << 10)) {
+            self.reads.borrow_mut().push(group.to_vec());
+            for id in group {
+                self.opened.borrow_mut().push(*id);
+                each(*id, self.torrents[id].clone());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1358,4 +1374,75 @@ fn a_lookup_opens_no_more_than_its_limit() {
     let most = found(&store, &candidate, Some(usize::MAX));
     assert!(most.more);
     assert_eq!(store.opened.borrow().len(), MAX_EXAMINED);
+}
+
+// Small torrents a page of the index names are read together: one read of
+// their sizes and one of their metainfo for each page that names any not yet
+// seen, and none for one that does not.
+#[test]
+fn a_page_of_torrents_is_one_read_of_their_metainfo() {
+    let one = torrent(
+        "t",
+        &content(&[("a", bytes(1, 300))]),
+        TorrentFormat::V1,
+        PIECE,
+    );
+    let mut store = Store::default();
+    for id in 1..=60 {
+        store.hold(id, one.clone());
+    }
+    store.torrents.insert(2, None);
+
+    let few = found(&store, &one, Some(20));
+    assert_eq!((store.sized.get(), store.reads.borrow().len()), (1, 1));
+    assert_eq!(*store.opened.borrow(), (1..=20).collect::<Vec<_>>());
+    assert_eq!((few.examined.len(), few.unread, few.more), (19, 1, true));
+
+    store.sized.set(0);
+    store.reads.borrow_mut().clear();
+    store.opened.borrow_mut().clear();
+    let all = found(&store, &one, Some(60));
+    // Two pages of the index, and a third that says none is left.
+    assert_eq!((store.sized.get(), store.reads.borrow().len()), (2, 2));
+    assert_eq!(*store.opened.borrow(), (1..=60).collect::<Vec<_>>());
+    assert_eq!((all.examined.len(), all.unread, all.more), (59, 1, false));
+}
+
+// Torrents whose metainfo comes to more than a group holds are read in
+// several, in order, and one of more than a group is read alone. What is
+// found is the same.
+#[test]
+fn large_metainfos_are_read_a_group_at_a_time() {
+    let one = torrent(
+        "t",
+        &content(&[("a", bytes(1, 300))]),
+        TorrentFormat::V1,
+        PIECE,
+    );
+    let mut store = Store::default();
+    for id in 1..=7 {
+        store.hold(id, one.clone());
+    }
+    let together = found(&store, &one, None);
+    assert_eq!(*store.reads.borrow(), [(1..=7).collect::<Vec<_>>()]);
+
+    // Two that fill a group to the byte, a third over it.
+    store.sizes = BTreeMap::from([
+        (1, GROUP_BYTES - 5),
+        (2, 5),
+        (3, 1),
+        (4, 1),
+        (5, 100 << 20),
+        (6, 1),
+        (7, 1),
+    ]);
+    store.sized.set(0);
+    store.reads.borrow_mut().clear();
+    let grouped = found(&store, &one, None);
+    assert_eq!(store.sized.get(), 1);
+    assert_eq!(
+        *store.reads.borrow(),
+        [vec![1, 2], vec![3, 4], vec![5], vec![6, 7]]
+    );
+    assert_eq!(grouped, together);
 }

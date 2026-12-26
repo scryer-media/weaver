@@ -4,6 +4,7 @@
 // An upload job's row and the states it moves through.
 
 use weaver_posting::{PostFailureReason, PostStage};
+use weaver_server_db::persistence::encryption::SealFault;
 
 use crate::code::UploadErrorCode;
 
@@ -47,6 +48,20 @@ impl PasswordPlace {
     }
 }
 
+// The place as a job's row says it: one a later version wrote is not known
+// here, and the row still reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StoredPlace {
+    Known(PasswordPlace),
+    Unknown(i64),
+}
+
+impl StoredPlace {
+    pub fn from_code(code: i64) -> Self {
+        PasswordPlace::from_code(code).map_or(Self::Unknown(code), Self::Known)
+    }
+}
+
 // A Usenet job's archive password as it is written. Its text is never
 // printed in debug output.
 #[derive(Clone, PartialEq, Eq)]
@@ -63,6 +78,60 @@ impl std::fmt::Debug for JobPassword {
     }
 }
 
+// Why a stored archive password cannot be read, now or on a later try.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum PasswordUnreadable {
+    // The place it is given in is a code this version does not know; none
+    // was stored when the code is not there.
+    #[error("the place it is given in is not known: {}", .0.unwrap_or(-1))]
+    Place(Option<i64>),
+    #[error("there is no encryption key to open it with")]
+    NoKey,
+    #[error("it could not be opened: {0}")]
+    Sealed(#[source] SealFault),
+}
+
+// A torrent job's stored lists of URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TorrentList {
+    Trackers,
+    WebSeeds,
+}
+
+impl TorrentList {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Trackers => "trackers",
+            Self::WebSeeds => "web seeds",
+        }
+    }
+}
+
+impl std::fmt::Display for TorrentList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+// Why a torrent job's stored texts cannot be read, now or on a later try.
+// What it prints holds nothing of a URL, which carries a tracker's passkey.
+#[derive(Debug, thiserror::Error)]
+pub enum TextsUnreadable {
+    #[error("stored posting {list} is not valid: {fault}")]
+    Sealed {
+        list: TorrentList,
+        #[source]
+        fault: SealFault,
+    },
+    // An opened list does not decode.
+    #[error("stored posting {list} is not valid: {error}")]
+    List {
+        list: TorrentList,
+        #[source]
+        error: weaver_json::JsonError,
+    },
+}
+
 impl UploadKind {
     pub const ALL: [Self; 2] = [Self::Usenet, Self::Torrent];
 
@@ -76,6 +145,22 @@ impl UploadKind {
     pub fn from_code(code: i64) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.code() == code)
     }
+}
+
+// What came of asking one of many jobs to move to another status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusMove {
+    Moved,
+    // It is not of the kind asked for, or not in a status it moves from.
+    Stands {
+        kind: UploadKind,
+        status: UploadStatus,
+    },
+    // There is no such job.
+    Gone,
+    // It stood where it moves from when it was read, and no longer did when
+    // it was written.
+    Passed,
 }
 
 // Where an upload job stands. The stored value is the code; it never
@@ -207,7 +292,7 @@ pub struct UploadJobRow {
     pub servers: Vec<u32>,
     // Where its archive's password is given; none when the archive has no
     // password. The password itself is read by id alone.
-    pub password: Option<PasswordPlace>,
+    pub password: Option<StoredPlace>,
 }
 
 impl UploadJobRow {

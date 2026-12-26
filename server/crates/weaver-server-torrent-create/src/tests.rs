@@ -16,7 +16,8 @@ use weaver_server_composition::tags::TagsQueries;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity};
 use weaver_server_posting::UploadActivity;
 use weaver_server_posting_store::{
-    NewUploadJob, TorrentOptions, TorrentTexts, UploadJobRow, UploadKind, UploadStatus,
+    NewUploadJob, TextsUnreadable, TorrentList, TorrentOptions, TorrentTexts, UploadJobRow,
+    UploadKind, UploadStatus,
 };
 use weaver_server_settings::settings::model::TorrentConfig;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
@@ -826,6 +827,60 @@ async fn a_job_whose_saved_trackers_are_unreadable_fails_and_the_next_runs() {
             Some(TorrentCode::StateUnreadable.as_str())
         )
     );
+    assert_eq!(rig.settled(next.id).await.status, UploadStatus::Created);
+}
+
+// So does one whose saved trackers or web seeds do not open.
+#[tokio::test]
+async fn a_job_whose_saved_urls_cannot_be_opened_fails_and_the_next_runs() {
+    let rig = rig(true).await;
+    let source = rig.source("Sealed");
+    let store = rig.service.store();
+    let broken = [
+        (
+            TorrentList::Trackers,
+            "UPDATE upload_torrent_texts SET trackers = {} WHERE job_id = {}",
+        ),
+        (
+            TorrentList::WebSeeds,
+            "UPDATE upload_torrent_texts SET web_seeds = {} WHERE job_id = {}",
+        ),
+    ]
+    .map(|(list, spoil)| {
+        let id = stored_job(store, &source, b"never read".to_vec());
+        let datastore = rig.db.datastore();
+        rig.db
+            .run_sql_blocking(async move {
+                SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
+                    Box::pin(async move {
+                        tx.execute(
+                            spoil,
+                            &[
+                                SqlArg::Text("enc:v1:corrupted".to_owned()),
+                                SqlArg::I64(i64::try_from(id).unwrap()),
+                            ],
+                        )
+                        .await
+                    })
+                })
+                .await
+            })
+            .unwrap();
+        assert!(matches!(
+            store.torrent_texts_read(id).unwrap(),
+            Some(Err(TextsUnreadable::Sealed { list: unopened, .. })) if unopened == list
+        ));
+        id
+    });
+    let other = rig.source("Next");
+    // Making a job rings the runner, which takes the oldest first.
+    let next = rig.service.create(request(&other)).await.unwrap();
+
+    for id in broken {
+        let row = rig.settled(id).await;
+        assert_eq!(row.status, UploadStatus::Failed);
+        assert_eq!(row.error_code, Some(TorrentCode::StateUnreadable.into()));
+    }
     assert_eq!(rig.settled(next.id).await.status, UploadStatus::Created);
 }
 

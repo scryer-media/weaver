@@ -9,8 +9,8 @@ use weaver_server_core::posting::store::JobFailureReason;
 use weaver_server_core::posting::store::code::UploadErrorCode;
 use weaver_server_core::posting::store::{
     BUILT_IN_LANES, Layer, ObfuscationSetting, PackagingSetting, PostStage, PostingProfile,
-    PostingSettings, RecoverySetting, ResolvedSettings, TorrentJobFormat, TorrentTexts,
-    UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
+    PostingSettings, RecoverySetting, ResolvedSettings, StoredPlace, TorrentJobFormat,
+    TorrentTexts, UploadJobRow, UploadKind, UploadStatus, UploadTorrentRow,
 };
 use weaver_server_core::posting::{
     LeftOut, LiveProgress, PlanPreview, PostingService, RenameReason, Renames,
@@ -979,7 +979,11 @@ impl From<UploadJobRow> for UploadJobGql {
             nzb_blake3: row.nzb_blake3.map(hex::encode),
             servers: row.servers,
             has_archive_password: row.password.is_some(),
-            password_in_nzb: row.password.map(|place| place.in_nzb()),
+            password_in_nzb: match row.password {
+                Some(StoredPlace::Known(place)) => Some(place.in_nzb()),
+                // A place this version does not know is not answered for.
+                Some(StoredPlace::Unknown(_)) | None => None,
+            },
             live: None,
             page_tags: None,
             page_hashed: None,
@@ -1053,7 +1057,12 @@ impl UploadJobGql {
         let db = ctx.data::<Database>()?.clone();
         let id = self.id;
         let read = spawn_blocking_with(
-            move || weaver_server_core::posting::store::PostingStore::new(db).archive_password(id),
+            move || {
+                weaver_server_core::posting::store::PostingStore::new(db)
+                    .archive_password(id)?
+                    .transpose()
+                    .map_err(weaver_server_core::StateError::from)
+            },
             state_error,
         )
         .await?;

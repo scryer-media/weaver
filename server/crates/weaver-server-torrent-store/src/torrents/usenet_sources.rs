@@ -6,10 +6,12 @@
 // length of a file, by about how many bytes their files are and by name, as
 // torrents are (`file_index`, `title_key`).
 
+use std::collections::HashMap;
+
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::lookup::Searchees;
 use weaver_server_cross_seed::torrent::Torrent;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
 use weaver_server_db::persistence::{StateError, TorrentColumn};
 pub use weaver_server_history::history::cross_seed_sources::SourceFile;
 use weaver_torrent::core::Id32;
@@ -17,7 +19,7 @@ use weaver_torrent::core::Id32;
 use super::exclusions::usenet_not_excluded;
 use super::file_index::SaidSize;
 use super::persistence::stored;
-use super::queries::{TorrentDatabase, corrupt, count};
+use super::queries::{TorrentDatabase, binds, corrupt, count};
 use super::title_key::{keyed_args, keyed_sql};
 
 /// The files of a length, of jobs not left out, in order past one: the length, the job and the
@@ -37,9 +39,14 @@ pub const USENET_OF_TOTAL_SQL: &str = concat!(
     " LIMIT 1"
 );
 
-/// The files of a job, in the order their indexes stand for.
-pub const USENET_FILES_SQL: &str = "SELECT file_index, rel_path, length \
-       FROM cross_seed_usenet_files WHERE job_id = {} ORDER BY file_index";
+/// The files of `jobs` jobs, each job's in the order their indexes stand for.
+pub fn usenet_files_sql(jobs: usize) -> String {
+    format!(
+        "SELECT job_id, rel_path, length FROM cross_seed_usenet_files \
+          WHERE job_id IN ({}) ORDER BY job_id, file_index",
+        binds(jobs)
+    )
+}
 
 const PLACE_SQL: &str = "SELECT h.output_dir AS output_dir, h.category AS category \
        FROM cross_seed_usenet_jobs j JOIN job_history h ON h.job_id = j.job_id \
@@ -78,22 +85,32 @@ pub trait UsenetSourceQueries {
     fn usenet_job_titled(&self, name: &str, size: Option<SaidSize>) -> Result<bool, StateError>;
 }
 
-fn files_of<T: TorrentDatabase + ?Sized>(
+// The files of each of `jobs`: one statement per chunk of the bind limit. A
+// job with none is not among them.
+fn files_among<T: TorrentDatabase + ?Sized>(
     db: &T,
-    job_id: JobId,
-) -> Result<Vec<SourceFile>, StateError> {
-    let id = SqlArg::I64(stored(job_id.0)?);
+    jobs: &[JobId],
+) -> Result<HashMap<JobId, Vec<SourceFile>>, StateError> {
+    let ids = jobs
+        .iter()
+        .map(|job_id| stored(job_id.0).map(SqlArg::I64))
+        .collect::<Result<Vec<_>, _>>()?;
     let datastore = db.borrow().datastore();
     db.borrow().run_sql_blocking_read(async move {
-        let rows = SqlRuntime::fetch_all(datastore.read_exec(), USENET_FILES_SQL, &[id]).await?;
-        rows.iter()
-            .map(|row| {
-                Ok(SourceFile {
-                    path: row.text("rel_path")?,
-                    length: count(row, TorrentColumn::UsenetFileLength)?,
-                })
-            })
-            .collect()
+        let mut files = HashMap::<_, Vec<_>>::with_capacity(ids.len());
+        for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+            let sql = usenet_files_sql(chunk.len());
+            for row in SqlRuntime::fetch_all(datastore.read_exec(), &sql, chunk).await? {
+                files
+                    .entry(JobId(count(&row, TorrentColumn::JobId)?))
+                    .or_default()
+                    .push(SourceFile {
+                        path: row.text("rel_path")?,
+                        length: count(&row, TorrentColumn::UsenetFileLength)?,
+                    });
+            }
+        }
+        Ok(files)
     })
 }
 
@@ -123,7 +140,9 @@ impl<T: TorrentDatabase> UsenetSourceQueries for T {
         Ok(Some(UsenetSource {
             dir,
             category,
-            files: files_of(self, job_id)?,
+            files: files_among(self, &[job_id])?
+                .remove(&job_id)
+                .unwrap_or_default(),
         }))
     }
 
@@ -194,9 +213,19 @@ impl<T: TorrentDatabase> Searchees for UsenetLookup<'_, T> {
         Ok(Vec::new())
     }
 
-    fn torrent(&self, job_id: JobId) -> Result<Option<Torrent>, StateError> {
-        let files = files_of(self.0, job_id)?;
-        let named = files.into_iter().map(|file| (file.path, file.length));
-        Ok(Some(Torrent::of_files(named)))
+    // A job's files are rows of a path and a length, read together for all
+    // of `ids`.
+    fn torrents(
+        &self,
+        ids: &[JobId],
+        each: &mut dyn FnMut(JobId, Option<Torrent>),
+    ) -> Result<(), StateError> {
+        let mut files = files_among(self.0, ids)?;
+        for &job_id in ids {
+            let files = files.remove(&job_id).unwrap_or_default();
+            let named = files.into_iter().map(|file| (file.path, file.length));
+            each(job_id, Some(Torrent::of_files(named)));
+        }
+        Ok(())
     }
 }

@@ -27,9 +27,9 @@ use weaver_server_disk::runtime::file_cache;
 use weaver_server_disk::store::Location;
 use weaver_server_posting::{PostingClock, UploadActivity};
 use weaver_server_posting_store::{
-    MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentCode, TorrentJobFormat,
-    TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow, UploadKind, UploadStatus,
-    UploadTorrentRow, check_tags, check_torrent_texts,
+    MadeTorrent, NewUploadJob, PostingStore, Settle, StatusMove, StoreError, TextsUnreadable,
+    TorrentCode, TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow,
+    UploadKind, UploadStatus, UploadTorrentRow, check_tags, check_torrent_texts,
 };
 use weaver_server_torrent_store::torrents::metainfo;
 use weaver_server_torrent_store::torrents::model::ContentLayout;
@@ -738,52 +738,90 @@ impl TorrentCreateService {
     // waits for a resume. Refused once the run is adding its seeding: the
     // job is about to settle created, and nothing is recorded.
     pub async fn pause(&self, id: u64) -> Result<(), TorrentCreateError> {
-        let inner = Arc::clone(&self.inner);
-        blocking(move || {
-            let control = inner.control();
-            if let Some(live) = control.running.as_ref().filter(|live| live.id == id) {
-                if live.seeding.load(Ordering::Acquire) {
-                    return Err(inner.refused(id, JobAction::Pause));
-                }
-                live.stop(StopReason::Pause);
-                return Ok(());
-            }
-            inner.torrent_job(id)?;
-            let moved =
-                inner
-                    .store
-                    .set_status(id, &[UploadStatus::Queued], UploadStatus::Paused, None)?;
-            if !moved {
-                return Err(inner.refused(id, JobAction::Pause));
-            }
-            Ok(())
-        })
-        .await?;
-        self.inner.changed();
-        Ok(())
+        self.set_paused(vec![id], true).await?.into_iter().collect()
     }
 
     // Resume paused job `id`: it goes back to the queue and is hashed from
     // its start. Refused while torrents are off.
     pub async fn resume(&self, id: u64) -> Result<(), TorrentCreateError> {
-        self.inner.check_on()?;
-        let inner = Arc::clone(&self.inner);
-        blocking(move || {
-            let _control = inner.control();
-            inner.torrent_job(id)?;
-            let moved =
-                inner
-                    .store
-                    .set_status(id, &[UploadStatus::Paused], UploadStatus::Queued, None)?;
-            if !moved {
-                return Err(inner.refused(id, JobAction::Resume));
+        self.set_paused(vec![id], false)
+            .await?
+            .into_iter()
+            .collect()
+    }
+
+    // Pause each job of `ids`, or resume it: what came of each, in the
+    // order given, with every row written in one transaction, one change
+    // told and at most one ring of the runner. The outer error is of them
+    // all, and none of them moved.
+    pub async fn set_paused(
+        &self,
+        ids: Vec<u64>,
+        paused: bool,
+    ) -> Result<Vec<Result<(), TorrentCreateError>>, TorrentCreateError> {
+        let (action, from, to) = match paused {
+            true => (JobAction::Pause, UploadStatus::Queued, UploadStatus::Paused),
+            false => {
+                self.inner.check_on()?;
+                (
+                    JobAction::Resume,
+                    UploadStatus::Paused,
+                    UploadStatus::Queued,
+                )
             }
-            Ok(())
+        };
+        let inner = Arc::clone(&self.inner);
+        let answers = blocking(move || {
+            let control = inner.control();
+            let running = control.running.as_ref().filter(|_| paused);
+            let stopping = running.filter(|live| ids.contains(&live.id));
+            let rest: Vec<u64> = ids
+                .iter()
+                .copied()
+                .filter(|id| stopping.is_none_or(|live| live.id != *id))
+                .collect();
+            let mut moves = inner
+                .store
+                .move_each(&rest, Some(UploadKind::Torrent), &[from], to)?
+                .into_iter();
+            // Refused once it adds its seeding.
+            let stopped = stopping.is_some_and(|live| !live.seeding.load(Ordering::Acquire));
+            if let Some(live) = stopping.filter(|_| stopped) {
+                live.stop(StopReason::Pause);
+            }
+            Ok(ids
+                .into_iter()
+                .map(|id| {
+                    if stopping.is_some_and(|live| live.id == id) {
+                        return match stopped {
+                            true => Ok(()),
+                            false => Err(inner.refused(id, action)),
+                        };
+                    }
+                    match moves.next() {
+                        Some(StatusMove::Moved) => Ok(()),
+                        Some(StatusMove::Stands {
+                            kind: UploadKind::Usenet,
+                            ..
+                        }) => Err(TorrentCreateError::NotTorrent(id)),
+                        Some(StatusMove::Stands {
+                            kind: UploadKind::Torrent,
+                            status,
+                        }) => Err(TorrentCreateError::JobState { id, status, action }),
+                        Some(StatusMove::Gone) => Err(TorrentCreateError::JobNotFound(id)),
+                        Some(StatusMove::Passed) | None => Err(inner.refused(id, action)),
+                    }
+                })
+                .collect::<Vec<_>>())
         })
         .await?;
-        self.inner.changed();
-        self.inner.wake.notify_one();
-        Ok(())
+        if answers.iter().any(Result::is_ok) {
+            self.inner.changed();
+            if !paused {
+                self.inner.wake.notify_one();
+            }
+        }
+        Ok(answers)
     }
 
     // Cancel job `id`: a run under way stops, and the job settles
@@ -1294,6 +1332,33 @@ pub(crate) struct Made {
     info_hashes: weaver_torrent::core::InfoHashes,
 }
 
+// What a picked job was saved with that cannot be read back, now or on a
+// later try.
+#[derive(Debug, thiserror::Error)]
+enum SavedUnreadable {
+    #[error("the job's saved trackers could not be read back: {0}")]
+    Texts(#[source] TextsUnreadable),
+    #[error("the job's saved listing could not be read back: {0}")]
+    Listing(#[source] snapshot::StateUnread),
+}
+
+// Fails queued job `id`, which cannot start for `why`.
+fn settle_unreadable(
+    inner: &Inner,
+    id: u64,
+    why: &SavedUnreadable,
+) -> Result<(), TorrentCreateError> {
+    let row = inner.torrent_job(id)?;
+    let failure = (TorrentCode::StateUnreadable, why.to_string());
+    inner.store.settle_torrent(
+        id,
+        settle(inner, &row, UploadStatus::Failed, Some(failure)),
+        None,
+        None,
+    )?;
+    Ok(())
+}
+
 // How a picked job's start went.
 enum Begun {
     // Started: registered as running in the same look that moved it to
@@ -1303,8 +1368,8 @@ enum Begun {
         Option<Snapshot>,
         Arc<LiveJob>,
     ),
-    // Its saved listing or trackers could not be read back: it failed, and
-    // the next job is picked.
+    // What it was saved with could not be read back (`SavedUnreadable`): it
+    // failed, and the next job is picked.
     Unreadable,
     // Nothing to start: gone, no longer queued, or the runner is stopping
     // or torrents went off since it was picked.
@@ -1330,29 +1395,19 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
             let Some(torrent) = inner.store.torrent(id)? else {
                 return Ok(Begun::Not);
             };
-            let unreadable = |what: &str, text: String| {
-                let row = inner.torrent_job(id)?;
-                let failure = (
-                    TorrentCode::StateUnreadable,
-                    format!("the job's saved {what} could not be read back: {text}"),
-                );
-                inner.store.settle_torrent(
-                    id,
-                    settle(&inner, &row, UploadStatus::Failed, Some(failure)),
-                    None,
-                    None,
-                )?;
+            let unreadable = |why| {
+                settle_unreadable(&inner, id, &why)?;
                 Ok(Begun::Unreadable)
             };
             let texts = match inner.store.torrent_texts_read(id)? {
                 None => TorrentTexts::default(),
                 Some(Ok(texts)) => texts,
-                Some(Err(fault)) => return unreadable("trackers", fault.to_string()),
+                Some(Err(why)) => return unreadable(SavedUnreadable::Texts(why)),
             };
             let kept = match inner.store.load_state(id)? {
                 Some(state) => match snapshot::decode(state.plan_format, &state.plan) {
                     Ok(kept) => Some(kept),
-                    Err(why) => return unreadable("listing", why.to_string()),
+                    Err(why) => return unreadable(SavedUnreadable::Listing(why)),
                 },
                 None => None,
             };

@@ -281,29 +281,49 @@ impl<S: RuleScripts, X: RuleSearches> Actions<S, X> {
         }
     }
 
-    // Each kind of upload is paused by the service that runs it.
-    async fn pause_upload(&self, id: JobId, kind: UploadKind, paused: bool) -> ActionResult {
-        let Some(uploads) = &self.uploads else {
-            return ActionResult::JobGone;
+    // Each kind of upload is paused by the service that runs it: one call for
+    // all of `jobs`, each answered at its place.
+    async fn pause_uploads(
+        &self,
+        kind: UploadKind,
+        jobs: Vec<At>,
+        paused: bool,
+        answers: &mut Answers,
+    ) {
+        if jobs.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = jobs.iter().map(|(_, id)| id.0).collect();
+        let results = match (&self.uploads, kind) {
+            (None, _) => vec![ActionResult::JobGone; jobs.len()],
+            (Some(uploads), UploadKind::Usenet) => {
+                match uploads.posting.set_paused(ids, paused).await {
+                    Ok(done) => done
+                        .iter()
+                        .map(|done| match done {
+                            Ok(()) => ActionResult::Applied,
+                            Err(error) => of_posting(error),
+                        })
+                        .collect(),
+                    Err(error) => vec![of_posting(&error); jobs.len()],
+                }
+            }
+            (Some(uploads), UploadKind::Torrent) => match &uploads.creator {
+                None => vec![ActionResult::NotApplicable; jobs.len()],
+                Some(creator) => match creator.set_paused(ids, paused).await {
+                    Ok(done) => done
+                        .iter()
+                        .map(|done| match done {
+                            Ok(()) => ActionResult::Applied,
+                            Err(error) => of_creation(error),
+                        })
+                        .collect(),
+                    Err(error) => vec![of_creation(&error); jobs.len()],
+                },
+            },
         };
-        match kind {
-            UploadKind::Usenet => {
-                let done = match paused {
-                    true => uploads.posting.pause(id.0).await,
-                    false => uploads.posting.resume(id.0).await,
-                };
-                done.map_or_else(|error| of_posting(&error), |()| ActionResult::Applied)
-            }
-            UploadKind::Torrent => {
-                let Some(creator) = &uploads.creator else {
-                    return ActionResult::NotApplicable;
-                };
-                let done = match paused {
-                    true => creator.pause(id.0).await,
-                    false => creator.resume(id.0).await,
-                };
-                done.map_or_else(|error| of_creation(&error), |()| ActionResult::Applied)
-            }
+        for ((place, _), result) in jobs.into_iter().zip(results) {
+            answers.put(place, result);
         }
     }
 
@@ -314,13 +334,18 @@ impl<S: RuleScripts, X: RuleSearches> Actions<S, X> {
         uploads: &UploadKinds,
         answers: &mut Answers,
     ) {
-        let mut queued = Vec::new();
-        for (place, id) in jobs {
-            match uploads.get(&id) {
-                Some(kind) => answers.put(place, self.pause_upload(id, *kind, paused).await),
-                None => queued.push((place, id)),
+        let (mut posts, mut made, mut queued) = (Vec::new(), Vec::new(), Vec::new());
+        for at in jobs {
+            match uploads.get(&at.1) {
+                Some(UploadKind::Usenet) => posts.push(at),
+                Some(UploadKind::Torrent) => made.push(at),
+                None => queued.push(at),
             }
         }
+        self.pause_uploads(UploadKind::Usenet, posts, paused, answers)
+            .await;
+        self.pause_uploads(UploadKind::Torrent, made, paused, answers)
+            .await;
         let jobs = queued;
         if jobs.is_empty() {
             return;

@@ -11,7 +11,7 @@
 // Each call blocks its thread on the database: callers on the async
 // runtime call it from a blocking task.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use weaver_server_db::persistence::WriteLabel;
@@ -29,9 +29,10 @@ use crate::code::UploadErrorCode;
 use crate::model::{
     FIRST_SETTLED_CODE, JobFailure, JobFailureReason, JobPassword, LastTry,
     MAX_FAILURE_FIELD_CHARS, MAX_TORRENT_TEXT_BYTES, MAX_TORRENT_TRACKERS, MAX_TORRENT_URL_BYTES,
-    MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob, PasswordPlace, RemovedFiles, RunTotals,
-    SavedState, Settle, StatusCounts, TorrentJobFormat, TorrentOptions, TorrentTexts,
-    UploadCounters, UploadJobRow, UploadKind, UploadOutline, UploadStatus, UploadTorrentRow,
+    MAX_TORRENT_WEB_SEEDS, MadeTorrent, NewUploadJob, PasswordUnreadable, RemovedFiles, RunTotals,
+    SavedState, Settle, StatusCounts, StatusMove, StoredPlace, TextsUnreadable, TorrentJobFormat,
+    TorrentList, TorrentOptions, TorrentTexts, UploadCounters, UploadJobRow, UploadKind,
+    UploadOutline, UploadStatus, UploadTorrentRow,
 };
 use crate::settings::{
     MAX_PROFILES, POSTING_DEFAULTS_KEY, PostingSettings, ServerChoiceError, SettingsDecodeError,
@@ -274,6 +275,31 @@ fn corrupt(what: &str, value: impl std::fmt::Display) -> StateError {
     })
 }
 
+// For a caller that has no use for which cause it is.
+impl From<TextsUnreadable> for StateError {
+    fn from(why: TextsUnreadable) -> Self {
+        match why {
+            TextsUnreadable::Sealed { list, fault } => corrupt(list.name(), fault),
+            TextsUnreadable::List { list, error } => PostingStoreFault::List {
+                what: list.name(),
+                error,
+            }
+            .into(),
+        }
+    }
+}
+
+// For a caller that has no use for which cause it is.
+impl From<PasswordUnreadable> for StateError {
+    fn from(why: PasswordUnreadable) -> Self {
+        match why {
+            PasswordUnreadable::Place(code) => corrupt("password place", code.unwrap_or(-1)),
+            PasswordUnreadable::NoKey => corrupt("archive password", "no encryption key"),
+            PasswordUnreadable::Sealed(fault) => corrupt("archive password", fault),
+        }
+    }
+}
+
 fn count(row: &SqlRow, column: &str) -> Result<u64, StateError> {
     let value = row.i64(column)?;
     u64::try_from(value).map_err(|_| corrupt(column, value))
@@ -324,12 +350,7 @@ fn job_from_row(row: &SqlRow) -> Result<UploadJobRow, StateError> {
             Some(text) => decode_servers(&text)?,
             None => Vec::new(),
         },
-        password: row
-            .opt_i64("password_in_nzb")?
-            .map(|code| {
-                PasswordPlace::from_code(code).ok_or_else(|| corrupt("password place", code))
-            })
-            .transpose()?,
+        password: row.opt_i64("password_in_nzb")?.map(StoredPlace::from_code),
     })
 }
 
@@ -436,64 +457,44 @@ fn seal_urls<T: serde::Serialize>(
 // reads as it is.
 fn open_urls<T: serde::de::DeserializeOwned>(
     key: Option<&EncryptionKey>,
-    what: &str,
+    list: TorrentList,
     stored: String,
-) -> Result<Vec<T>, StateError> {
+) -> Result<Vec<T>, TextsUnreadable> {
     let json = match key {
-        Some(key) => decrypt_value(key, &stored).map_err(|error| corrupt(what, error))?,
+        Some(key) => {
+            decrypt_value(key, &stored).map_err(|fault| TextsUnreadable::Sealed { list, fault })?
+        }
         None => stored,
     };
-    weaver_json::from_str(&json).map_err(|error| corrupt(what, error))
+    weaver_json::from_str(&json).map_err(|error| TextsUnreadable::List { list, error })
 }
 
 fn texts_from_row(
     key: Option<&EncryptionKey>,
     row: &SqlRow,
 ) -> Result<(u64, TorrentTexts), StateError> {
-    Ok((
-        count(row, "job_id")?,
-        TorrentTexts {
-            trackers: open_urls(key, "trackers", row.text("trackers")?)?,
-            web_seeds: open_urls(key, "web seeds", row.text("web_seeds")?)?,
-            comment: row.opt_text("comment")?,
-            source: row.opt_text("source")?,
-        },
-    ))
+    Ok((count(row, "job_id")?, texts_read_from_row(key, row)??))
 }
 
 // A texts row with its lists opened: the outer error when a column could
-// not be read or opened, the inner one when an opened list does not decode.
+// not be read, the inner one when a list does not open or decode.
 fn texts_read_from_row(
     key: Option<&EncryptionKey>,
     row: &SqlRow,
-) -> Result<Result<TorrentTexts, PostingStoreFault>, StateError> {
-    let open = |what: &str, stored: String| match key {
-        Some(key) => decrypt_value(key, &stored).map_err(|error| corrupt(what, error)),
-        None => Ok(stored),
-    };
-    let trackers = open("trackers", row.text("trackers")?)?;
-    let web_seeds = open("web seeds", row.text("web_seeds")?)?;
+) -> Result<Result<TorrentTexts, TextsUnreadable>, StateError> {
+    let trackers = row.text("trackers")?;
+    let web_seeds = row.text("web_seeds")?;
     let comment = row.opt_text("comment")?;
     let source = row.opt_text("source")?;
-    let decoded = (|| {
+    let opened = open_urls(key, TorrentList::Trackers, trackers).and_then(|trackers| {
         Ok(TorrentTexts {
-            trackers: weaver_json::from_str(&trackers).map_err(|error| {
-                PostingStoreFault::List {
-                    what: "trackers",
-                    error,
-                }
-            })?,
-            web_seeds: weaver_json::from_str(&web_seeds).map_err(|error| {
-                PostingStoreFault::List {
-                    what: "web seeds",
-                    error,
-                }
-            })?,
+            trackers,
+            web_seeds: open_urls(key, TorrentList::WebSeeds, web_seeds)?,
             comment,
             source,
         })
-    })();
-    Ok(decoded)
+    });
+    Ok(opened)
 }
 
 fn removed_from_row(row: &SqlRow) -> Result<RemovedFiles, StateError> {
@@ -520,6 +521,22 @@ fn decode_servers(text: &str) -> Result<Vec<u32>, StateError> {
         weaver_json::from_str(text).map_err(|error| corrupt("servers", error))?;
     check_servers(&servers).map_err(|error| corrupt("servers", error))?;
     Ok(servers)
+}
+
+// A stored archive password, opened, and where it is given.
+fn open_password(
+    key: Option<&EncryptionKey>,
+    place: Option<i64>,
+    sealed: &str,
+) -> Result<JobPassword, PasswordUnreadable> {
+    let place = match place.map(StoredPlace::from_code) {
+        Some(StoredPlace::Known(place)) => place,
+        Some(StoredPlace::Unknown(code)) => return Err(PasswordUnreadable::Place(Some(code))),
+        None => return Err(PasswordUnreadable::Place(None)),
+    };
+    let key = key.ok_or(PasswordUnreadable::NoKey)?;
+    let text = decrypt_value(key, sealed).map_err(PasswordUnreadable::Sealed)?;
+    Ok(JobPassword { text, place })
 }
 
 fn db_i64(value: u64) -> i64 {
@@ -892,6 +909,46 @@ where
         })
     }
 
+    // The kind and status of each job of `ids` there is, read as `kinds_of`
+    // reads.
+    fn standings(
+        &self,
+        ids: &[u64],
+    ) -> Result<HashMap<u64, (UploadKind, UploadStatus)>, StateError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let datastore = self.db.datastore();
+        let ids = ids.to_vec();
+        self.read_sql(async move {
+            let mut standings = HashMap::with_capacity(ids.len());
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let (placeholders, args) = id_list(chunk);
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT id, kind, status FROM upload_jobs WHERE id IN ({placeholders})"
+                    ),
+                    &args,
+                )
+                .await?
+                {
+                    let kind = row.i64("kind")?;
+                    let status = row.i64("status")?;
+                    standings.insert(
+                        count(&row, "id")?,
+                        (
+                            UploadKind::from_code(kind).ok_or_else(|| corrupt("kind", kind))?,
+                            UploadStatus::from_code(status)
+                                .ok_or_else(|| corrupt("status", status))?,
+                        ),
+                    );
+                }
+            }
+            Ok(standings)
+        })
+    }
+
     // The oldest queued job of `kind` after job `after` that never started,
     // by the `(kind, status, id)` index of such jobs; with `fits`, the
     // oldest whose staging needs no more than that. Whether any fits is
@@ -1110,6 +1167,46 @@ where
         Ok(moved)
     }
 
+    // Each job of `ids` moves to `to`, with no error, when it is in one of
+    // `from` and of `kind`, when one is named: what came of each, in the
+    // order given. They are read together first, and those that move are
+    // written in one transaction. A job named twice moves once.
+    pub fn move_each(
+        &self,
+        ids: &[u64],
+        kind: Option<UploadKind>,
+        from: &[UploadStatus],
+        to: UploadStatus,
+    ) -> Result<Vec<StatusMove>, StateError> {
+        let standings = self.standings(ids)?;
+        let moves = |(of, status): (UploadKind, UploadStatus)| {
+            kind.is_none_or(|kind| kind == of) && from.contains(&status)
+        };
+        let mut named = HashSet::new();
+        let moving: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|id| standings.get(id).copied().is_some_and(moves) && named.insert(*id))
+            .collect();
+        let mut moved = self.set_statuses(&moving, from, to, None)?;
+        let was_moved = moved.clone();
+        Ok(ids
+            .iter()
+            .map(|id| match standings.get(id).copied() {
+                None => StatusMove::Gone,
+                Some(standing) if !moves(standing) => StatusMove::Stands {
+                    kind: standing.0,
+                    status: standing.1,
+                },
+                Some(_) if moved.remove(id) => StatusMove::Moved,
+                Some((kind, _)) if was_moved.contains(id) => {
+                    StatusMove::Stands { kind, status: to }
+                }
+                Some(_) => StatusMove::Passed,
+            })
+            .collect())
+    }
+
     // Job `id` moves to `to` when it is in one of `from`, with `error` as
     // its error, or none. Whether it moved.
     pub fn set_status(
@@ -1119,7 +1216,24 @@ where
         to: UploadStatus,
         error: Option<(UploadErrorCode, String)>,
     ) -> Result<bool, StateError> {
+        self.set_statuses(&[id], from, to, error)
+            .map(|moved| !moved.is_empty())
+    }
+
+    // As `set_status`, for each of `ids` in one transaction: a statement per
+    // chunk of the bind limit. Those that moved.
+    fn set_statuses(
+        &self,
+        ids: &[u64],
+        from: &[UploadStatus],
+        to: UploadStatus,
+        error: Option<(UploadErrorCode, String)>,
+    ) -> Result<HashSet<u64>, StateError> {
+        if ids.is_empty() {
+            return Ok(HashSet::new());
+        }
         let datastore = self.db.datastore();
+        let ids = ids.to_vec();
         let codes = from
             .iter()
             .map(|status| status.code().to_string())
@@ -1130,23 +1244,35 @@ where
             .unzip();
         let moved = self.db.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::UploadSetStatus, |tx| {
-                let sql = format!(
-                    "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, error_text = {{}}, \
-                     {CLEAR_FAILURE} \
-                     WHERE id = {{}} AND status IN ({codes})"
-                );
-                let args = [
+                let (ids, codes) = (ids.clone(), codes.clone());
+                let set = [
                     SqlArg::I64(to.code()),
                     SqlArg::OptText(code.clone()),
                     SqlArg::OptText(text.clone()),
-                    SqlArg::I64(db_i64(id)),
                 ];
-                Box::pin(async move { tx.execute(&sql, &args).await })
+                Box::pin(async move {
+                    let mut moved = HashSet::with_capacity(ids.len());
+                    // Each statement binds what it sets beside its ids.
+                    let most = max_rows_for_tx(tx, 1).saturating_sub(set.len()).max(1);
+                    for chunk in ids.chunks(most) {
+                        let (placeholders, ids) = id_list(chunk);
+                        let sql = format!(
+                            "UPDATE upload_jobs SET status = {{}}, error_code = {{}}, \
+                             error_text = {{}}, {CLEAR_FAILURE} \
+                             WHERE id IN ({placeholders}) AND status IN ({codes}) RETURNING id"
+                        );
+                        let args = [set.as_slice(), ids.as_slice()].concat();
+                        for row in tx.fetch_all(&sql, &args).await? {
+                            moved.insert(count(&row, "id")?);
+                        }
+                    }
+                    Ok(moved)
+                })
             })
             .await
         })?;
         self.wrote();
-        Ok(moved > 0)
+        Ok(moved)
     }
 
     // What the staging of queued job `id` still needs, as measured when it
@@ -1665,8 +1791,12 @@ where
 
     // The archive password of job `id`, opened, and where it is given, by
     // its key: for a run that starts or resumes it, and for an Admin key.
-    // None when it has none.
-    pub fn archive_password(&self, id: u64) -> Result<Option<JobPassword>, StateError> {
+    // None when it has none. The inner error is a password the database
+    // returned and no later try reads; the outer one, a read that failed.
+    pub fn archive_password(
+        &self,
+        id: u64,
+    ) -> Result<Option<Result<JobPassword, PasswordUnreadable>>, StateError> {
         let datastore = self.db.datastore();
         let key = self.db.encryption_key().cloned();
         self.read_sql(async move {
@@ -1680,13 +1810,9 @@ where
             else {
                 return Ok(None);
             };
-            let code = row.opt_i64("password_in_nzb")?.unwrap_or(-1);
-            let place =
-                PasswordPlace::from_code(code).ok_or_else(|| corrupt("password place", code))?;
-            let key = key.ok_or_else(|| corrupt("archive password", "no encryption key"))?;
-            let text = decrypt_value(&key, &row.text("password")?)
-                .map_err(|error| corrupt("archive password", error))?;
-            Ok(Some(JobPassword { text, place }))
+            let code = row.opt_i64("password_in_nzb")?;
+            let sealed = row.text("password")?;
+            Ok(Some(open_password(key.as_ref(), code, &sealed)))
         })
     }
 
@@ -1695,17 +1821,17 @@ where
         match self.torrent_texts_read(id)? {
             None => Ok(None),
             Some(Ok(texts)) => Ok(Some(texts)),
-            Some(Err(fault)) => Err(fault.into()),
+            Some(Err(why)) => Err(why.into()),
         }
     }
 
     // As [`Self::torrent_texts_of`], telling a row the database returned
-    // and opened but whose lists do not decode (the inner error, which no
-    // later try reads) from one it could not return or open.
+    // but whose lists do not open or decode (the inner error, which no
+    // later try reads) from one it could not return.
     pub fn torrent_texts_read(
         &self,
         id: u64,
-    ) -> Result<Option<Result<TorrentTexts, PostingStoreFault>>, StateError> {
+    ) -> Result<Option<Result<TorrentTexts, TextsUnreadable>>, StateError> {
         let datastore = self.db.datastore();
         let key = self.db.encryption_key().cloned();
         self.read_sql(async move {
@@ -2143,16 +2269,16 @@ mod column_tests {
 
 #[cfg(test)]
 mod stored_list_tests {
-    use super::{decode_servers, open_urls};
+    use super::{TorrentList, decode_servers, open_urls};
 
     // A tracker's URL carries the account's passkey.
     #[test]
     fn a_stored_list_that_does_not_parse_is_refused_without_its_text() {
         let stored = r#"["https://tracker.invalid/passkey/announce", "https://passkey]"#;
-        let error = open_urls::<String>(None, "trackers", stored.into()).unwrap_err();
+        let error = open_urls::<String>(None, TorrentList::Trackers, stored.into()).unwrap_err();
         assert!(!format!("{error} {error:?}").contains("passkey"));
         let wrong_shape = r#"["passkey"]"#;
-        let error = open_urls::<u32>(None, "trackers", wrong_shape.into()).unwrap_err();
+        let error = open_urls::<u32>(None, TorrentList::Trackers, wrong_shape.into()).unwrap_err();
         assert!(!format!("{error} {error:?}").contains("passkey"));
         let error = decode_servers(wrong_shape).unwrap_err();
         assert!(!format!("{error} {error:?}").contains("passkey"));
