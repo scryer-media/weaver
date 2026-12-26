@@ -15,7 +15,8 @@ use weaver_server_torrents::torrents::service::TorrentService;
 
 use crate::{Actions, QueueSource, Scripts, SystemClock, TorrentSource, UploadSource, Uploads};
 
-pub type Rules = RulesService<Arc<dyn JobSource>, Actions<Scripts, RssService>, SystemClock, Database>;
+pub type Rules =
+    RulesService<Arc<dyn JobSource>, Actions<Scripts, RssService>, SystemClock, Database>;
 
 /// The running rules service, and the scripts its rules started.
 #[derive(Clone)]
@@ -45,7 +46,11 @@ impl RulesServer {
             sources.push(Arc::new(UploadSource::new(uploads.clone(), db.clone())));
         }
         let scripts = Scripts::new(state, torrents.clone(), uploads.clone(), db.clone(), config);
-        let actions = Actions::new(scheduler, torrents, uploads, db.clone(),
+        let actions = Actions::new(
+            scheduler,
+            torrents,
+            uploads,
+            db.clone(),
             scripts.clone(),
             searches,
         );
