@@ -2333,6 +2333,9 @@ mod via;
 #[path = "network_i2p_tests.rs"]
 mod i2p;
 
+#[path = "i2p_list_tests.rs"]
+mod i2p_list;
+
 // Torrent scopes whose routes resolve to one leg share its session, so they
 // share its stage: it outlives the removal of one scope and goes with the
 // last. Servers on one leg each keep their own.

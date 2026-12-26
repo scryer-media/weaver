@@ -7521,6 +7521,7 @@ dependencies = [
  "weaver-server-composition",
  "weaver-server-db",
  "weaver-server-disk",
+ "weaver-server-i2p-list",
  "weaver-server-migrations",
  "weaver-server-oidc",
  "weaver-server-orchestration",
@@ -7620,6 +7621,14 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-jobs",
  "weaver-server-settings",
+]
+
+[[package]]
+name = "weaver-server-i2p-list"
+version = "0.18.2"
+dependencies = [
+ "artifact-trust",
+ "tokio",
 ]
 
 [[package]]
@@ -7781,6 +7790,7 @@ dependencies = [
  "weaver-server-db",
  "weaver-server-disk",
  "weaver-server-history",
+ "weaver-server-i2p-list",
  "weaver-server-ingest",
  "weaver-server-jobs",
  "weaver-server-net",

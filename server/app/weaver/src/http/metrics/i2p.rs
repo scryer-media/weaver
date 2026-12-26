@@ -48,6 +48,7 @@ pub(super) fn render(out: &mut Encoder, (state, diagnostics): &Snapshot) {
     };
     indicator!(out, &f::I2P_BLOCKED_REASON, "reason", reason, {
         Reason::NeedsSources => "needs_sources",
+        Reason::NeedsDns => "needs_dns",
         Reason::InvalidSources => "invalid_sources",
         Reason::BootstrapFailed => "bootstrap_failed",
         Reason::UnreadableIdentity => "unreadable_identity",

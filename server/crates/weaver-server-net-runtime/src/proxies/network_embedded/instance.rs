@@ -12,9 +12,8 @@ use tokio::sync::watch;
 use weaver_i2p_router::{
     Generation,
     driver::{Configured, Reason, State},
-    names,
 };
-use weaver_server_db::persistence::i2p::{NameTarget, Settings};
+use weaver_server_db::persistence::i2p::{Settings, SourceKind};
 use weaver_tunnel::i2p::NamesLock;
 
 // A cancelled consumer may disappear while activation is inside the store.
@@ -179,23 +178,22 @@ impl Instance {
             | router::Unfit::Unopened => self.blocked(Reason::NoTransport),
         })?;
         let discovering = sockets.discovering();
-        let accepted = store.bootstrap().await.map_err(storage)?;
-        if settings.dns_profile_id.is_none()
-            && accepted
-                .sources
-                .iter()
-                .any(|s| s.kind == weaver_server_db::persistence::i2p::SourceKind::Https)
-        {
-            return Err(self.blocked(Reason::InvalidSources));
-        }
+        let accepted = self.lists.effective(&store).await.map_err(storage)?;
         let signers = accepted
             .signers
             .iter()
-            .map(|s| s.trusted())
+            .map(|listed| listed.entry.trusted())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| self.blocked(Reason::InvalidSources))?;
+        let sources: Vec<_> = accepted.sources.into_iter().map(|s| s.entry).collect();
+        // No other profile stands in for the one the operator has yet to
+        // choose: a lookup shows its resolver that this machine uses I2P.
+        if settings.dns_profile_id.is_none() && sources.iter().any(|s| s.kind == SourceKind::Https)
+        {
+            return Err(self.blocked(Reason::NeedsDns));
+        }
         let bootstrap = sockets
-            .bootstrap_from(r.names.clone(), accepted.sources, Some(store.clone()))
+            .bootstrap_from(r.names.clone(), sources, Some(store.clone()))
             .map_err(|_| self.blocked(Reason::InvalidSources))?;
         let configured = Configured::new(
             sockets.clone(),
@@ -207,18 +205,7 @@ impl Instance {
             *self.state.lock().expect("router state") = State::failure(&e);
             Unavailable::Failed
         })?;
-        let mut entries = Vec::<NameTarget>::new();
-        loop {
-            let cursor = entries.last().map(|row| row.name.as_str());
-            let page = store.name_targets(cursor, 64).await.map_err(storage)?;
-            if entries.len() + page.rows.len() > names::MAX_NAMES {
-                return Err(self.blocked(Reason::Storage));
-            }
-            entries.extend(page.rows);
-            if !page.more {
-                break;
-            }
-        }
+        let entries = self.lists.name_table(&store).await.map_err(storage)?;
         *self.sockets.lock().expect("router sockets") = Arc::downgrade(&sockets);
         if self.stopped.load(Ordering::Acquire) {
             return Err(Unavailable::Stopped);
@@ -240,9 +227,9 @@ impl Instance {
             .handle()
             .names()
             .map_err(|_| self.blocked(Reason::Storage))?;
-        for entry in entries {
+        for (name, target) in entries {
             names
-                .set(&entry.name, entry.hash)
+                .set(&name, target)
                 .map_err(|_| self.blocked(Reason::Storage))?;
         }
         if self.stopped.load(Ordering::Acquire) {

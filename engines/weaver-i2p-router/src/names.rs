@@ -19,6 +19,9 @@ pub const BASE64: base64::engine::GeneralPurpose = I2P;
 
 /// Maximum number of accepted names per router, including persisted entries.
 pub const MAX_NAMES: usize = 1000;
+/// The most names resolved at once: the operator's own and those of the list
+/// they add to.
+pub const MAX_TABLE: usize = 2 * MAX_NAMES;
 const MAX_DEST: usize = 391;
 // What one name holds in the table: the key, its target and the table
 // slot with slack.
@@ -76,7 +79,7 @@ impl Names {
             entry.0 = target;
             return Ok(());
         }
-        if self.entries.len() >= MAX_NAMES {
+        if self.entries.len() >= MAX_TABLE {
             return Err(Error::Full);
         }
         let charge = self
@@ -84,6 +87,15 @@ impl Names {
             .charge(Class::Directory, NAME_BYTES)
             .map_err(|_| Error::Full)?;
         self.entries.insert(name, (target, charge));
+        Ok(())
+    }
+
+    /// Hold `entries` and nothing else.
+    pub fn replace(&mut self, entries: Vec<(String, DestHash)>) -> Result<(), Error> {
+        self.entries = HashMap::new();
+        for (name, target) in entries {
+            self.set(&name, target)?;
+        }
         Ok(())
     }
 

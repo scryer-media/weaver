@@ -30,7 +30,7 @@ fn admin() -> Admin {
         EmptySubscription,
     )
     .data(handle)
-    .data(weaver_server_core::i2p_starter::StarterListService::new(
+    .data(weaver_server_core::update_check::UpdateCheckService::new(
         db.clone(),
         runtime.clone(),
     ))
@@ -69,15 +69,123 @@ async fn pending(
     serde_json::to_value(&read.data).unwrap()["i2pRouterStatus"].clone()
 }
 
-#[tokio::test]
-async fn no_signed_list_is_held_before_one_is_fetched() {
-    let Admin { schema, .. } = admin();
-    let read = schema.execute("{i2pSignedList {release json}}").await;
+const LIST: &str = "{i2pStarterList {autoUpdate builtInDisabled builtInRelease release updateFailure ownList sources {kind location origin} signers {name origin}}}";
+
+async fn starter_list(
+    schema: &Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
+) -> serde_json::Value {
+    let read = schema.execute(LIST).await;
     assert!(read.errors.is_empty(), "{:?}", read.errors);
+    serde_json::to_value(&read.data).unwrap()["i2pStarterList"].clone()
+}
+
+fn set_own(list: &serde_json::Value) -> graphql_turbo::Request {
+    let variables = serde_json::json!({"json": list.to_string()});
+    graphql_turbo::Request::new("mutation($json:String!) {setI2pOwnList(json:$json)}")
+        .variables(serde_json::from_value::<graphql_turbo::Variables>(variables).unwrap())
+}
+
+fn own_list() -> serde_json::Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    serde_json::json!({
+        "version": 1,
+        "sources": ["https://seed.invalid/list"],
+        "signers": [{"name": "own", "modulusBase64": STANDARD.encode([129; 512])}],
+        "names": [],
+    })
+}
+
+// The whole of the page: the built-in list from the start, the operator's
+// file added to it, the built-in list off, and nothing left.
+#[tokio::test]
+async fn the_starter_list_in_effect_follows_the_operators_choices() {
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let fresh = starter_list(&schema).await;
+    assert_eq!(fresh["autoUpdate"], false);
+    assert_eq!(fresh["builtInDisabled"], false);
+    assert_eq!(fresh["release"], fresh["builtInRelease"]);
+    assert_eq!(fresh["updateFailure"], serde_json::Value::Null);
+    assert_eq!(fresh["ownList"], false);
+    let built_in = fresh["sources"].as_array().unwrap().len();
+    assert!(built_in > 0);
+    assert_eq!(fresh["sources"][0]["origin"], "BUILT_IN");
+
+    let run = |request: graphql_turbo::Request| {
+        let (schema, runtime) = (&schema, &runtime);
+        async move {
+            let done = schema.execute(request).await;
+            assert!(done.errors.is_empty(), "{:?}", done.errors);
+            settle(runtime).await;
+            starter_list(schema).await
+        }
+    };
+    let added = run(set_own(&own_list())).await;
+    assert_eq!(added["ownList"], true);
+    assert_eq!(added["sources"].as_array().unwrap().len(), built_in + 1);
     assert_eq!(
-        serde_json::to_value(&read.data).unwrap()["i2pSignedList"],
-        serde_json::Value::Null
+        added["sources"][0],
+        serde_json::json!({
+            "kind": "HTTPS", "location": "https://seed.invalid/list", "origin": "OWN"
+        })
     );
+    let disable = "mutation {saveI2pListSettings(input:{builtInDisabled:true})}";
+    let alone = run(disable.into()).await;
+    assert_eq!(alone["release"], serde_json::Value::Null);
+    assert_eq!(alone["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(alone["signers"].as_array().unwrap().len(), 1);
+    // A setting left out stays as it was.
+    let update = "mutation {saveI2pListSettings(input:{autoUpdate:true})}";
+    let updating = run(update.into()).await;
+    assert_eq!(updating["autoUpdate"], true);
+    assert_eq!(updating["builtInDisabled"], true);
+    let none = run("mutation {removeI2pOwnList}".into()).await;
+    assert_eq!(none["ownList"], false);
+    assert_eq!(none["sources"], serde_json::json!([]));
+    assert_eq!(none["signers"], serde_json::json!([]));
+    runtime.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_file_that_is_no_list_is_refused_with_its_reason_and_changes_nothing() {
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let with = |field: &str, value: serde_json::Value| {
+        let mut list = own_list();
+        list[field] = value;
+        list
+    };
+    let name = |name: &str| serde_json::json!([{"name": name, "addressBase64": "AAAA"}]);
+    for (list, cause) in [
+        (serde_json::json!([]), "I2P_LIST_MALFORMED"),
+        (with("version", 2.into()), "I2P_LIST_VERSION_UNSUPPORTED"),
+        (
+            with("signers", serde_json::json!([])),
+            "I2P_LIST_INCOMPLETE",
+        ),
+        (
+            with("sources", serde_json::json!(["http://seed.invalid/"])),
+            "I2P_LIST_SOURCE_INVALID",
+        ),
+        (with("names", name("tracker.example")), "I2P_NAME_INVALID"),
+        (with("names", name("a.i2p")), "I2P_DESTINATION_INVALID"),
+    ] {
+        let refused = schema.execute(set_own(&list)).await;
+        assert_eq!(
+            code(&refused),
+            Some(&graphql_turbo::Value::from("INVALID_INPUT")),
+            "{list}"
+        );
+        assert_eq!(
+            reason(&refused),
+            Some(&graphql_turbo::Value::from(cause)),
+            "{list}"
+        );
+    }
+    assert_eq!(starter_list(&schema).await["ownList"], false);
+    runtime.stop_all().await;
 }
 
 #[tokio::test]
@@ -141,7 +249,7 @@ async fn failed_refresh_recovers_on_identical_edit_different_edit_or_regular_rel
         match index {
             0 => assert!(schema.execute(save.clone()).await.errors.is_empty()),
             1 => {
-                let clear = "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}";
+                let clear = "mutation {removeI2pOwnList}";
                 assert!(schema.execute(clear).await.errors.is_empty());
             }
             _ => runtime.reload().await.unwrap(),
@@ -205,7 +313,7 @@ async fn a_change_answers_before_its_refresh_and_a_second_change_conflicts() {
     } = admin();
     let store = runtime.network.i2p_store().unwrap();
     store
-        .accept_with_upload(
+        .replace_own_list(
             &Bootstrap {
                 sources: vec![Source {
                     id: SourceId(0),
@@ -224,10 +332,10 @@ async fn a_change_answers_before_its_refresh_and_a_second_change_conflicts() {
     let (resume, release) = oneshot::channel();
     *runtime.pause.lock().unwrap() = Some((read, release));
     let reloads = runtime.network.reloads();
-    let clear = "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}";
+    let clear = "mutation {removeI2pOwnList}";
     let first = schema.execute(clear).await;
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    assert!(!store.has_https_sources().await.unwrap());
+    assert!(store.own_list().await.unwrap().sources.is_empty());
     // The refresh is held inside the reload, well after the answer.
     reached.await.unwrap();
     assert!(runtime.network.i2p_reload_pending());
@@ -293,10 +401,7 @@ async fn a_change_during_shutdown_is_refused_as_stopping() {
         schema, runtime, ..
     } = admin();
     runtime.stop_all().await;
-    for change in [
-        "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}",
-        "mutation {resetI2pIdentity}",
-    ] {
+    for change in ["mutation {removeI2pOwnList}", "mutation {resetI2pIdentity}"] {
         let refused = schema.execute(change).await;
         assert_eq!(
             code(&refused),
@@ -373,128 +478,5 @@ async fn a_reset_is_pending_while_it_runs_and_reports_a_failed_clear() {
     let recovered = pending(&schema).await;
     assert_eq!(recovered["changePending"], false);
     assert_ne!(recovered["state"], "BLOCKED");
-    runtime.stop_all().await;
-}
-
-// The list screen resubmits an edited list as plain URLs. A URL the saved or
-// built-in list labels keeps its operator; a new URL has none.
-#[tokio::test]
-async fn an_edited_list_keeps_the_operators_of_the_sources_it_keeps() {
-    use graphql_turbo::{Request, Variables};
-    use serde_json::{Value, json};
-    use weaver_server_core::i2p_starter::PROPOSED;
-
-    use weaver_server_core::proxies::{
-        DnsProfile, DnsProfileKind, DnsTrust, DnsWho, ProxiesDnsPersistenceQueries,
-    };
-
-    let Admin {
-        schema,
-        runtime,
-        db,
-    } = admin();
-    // HTTPS sources need a proxy name profile for the router's lookups.
-    let profile = tokio::task::spawn_blocking(move || {
-        db.save_dns_profile(
-            DnsProfile {
-                id: 0,
-                name: "Host".into(),
-                kind: DnsProfileKind::ProxyName,
-                who: DnsWho::System,
-                transit: None,
-                trust: DnsTrust::AsSent,
-                server_list_id: None,
-                system_fallback: false,
-            },
-            true,
-        )
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    runtime.reload().await.unwrap();
-    let dns = schema
-        .execute(format!(
-            "mutation {{saveI2pRouterSettings(input:{{dnsProfileId:{}}})}}",
-            profile.id
-        ))
-        .await;
-    assert!(dns.errors.is_empty(), "{:?}", dns.errors);
-    settle(&runtime).await;
-    let accept = |doc: Value| {
-        let schema = &schema;
-        async move {
-            let text = doc.to_string();
-            let preview = schema
-                .execute(
-                    Request::new("query($t:String!){previewI2pList(json:$t){sha256}}").variables(
-                        serde_json::from_value::<Variables>(json!({ "t": text })).unwrap(),
-                    ),
-                )
-                .await;
-            assert!(preview.errors.is_empty(), "{:?}", preview.errors);
-            let hash =
-                serde_json::to_value(&preview.data).unwrap()["previewI2pList"]["sha256"].clone();
-            let saved = schema
-                .execute(
-                    Request::new(
-                        "mutation($t:String!,$h:String!){acceptI2pList(json:$t,sha256:$h,trusted:true)}",
-                    )
-                    .variables(serde_json::from_value::<Variables>(json!({ "t": text, "h": hash })).unwrap()),
-                )
-                .await;
-            assert!(saved.errors.is_empty(), "{:?}", saved.errors);
-        }
-    };
-    let built_in: Value = serde_json::from_str(PROPOSED).unwrap();
-    let label = |url: &str| -> Option<String> {
-        built_in["sources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find_map(|s| (s["url"] == url).then(|| s["operator"].as_str().unwrap().to_owned()))
-    };
-    let urls: Vec<String> = built_in["sources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s["url"].as_str().unwrap().to_owned())
-        .collect();
-    let added = "https://added-seed.invalid/i2pseeds.su3";
-    // Remove the first source and add one, as the screen sends it.
-    let mut edited: Vec<String> = urls[1..].to_vec();
-    edited.push(added.into());
-    let mut doc = built_in.clone();
-    doc["sources"] = json!(edited);
-    accept(doc.clone()).await;
-    settle(&runtime).await;
-    let store = runtime.network.i2p_store().unwrap();
-    let saved = store.bootstrap().await.unwrap().sources;
-    let locations: Vec<_> = saved.iter().map(|s| s.location.as_str()).collect();
-    assert_eq!(locations, edited);
-    for source in &saved[..saved.len() - 1] {
-        assert_eq!(
-            source.operator,
-            label(&source.location),
-            "{}",
-            source.location
-        );
-        assert!(source.operator.is_some());
-    }
-    assert_eq!(saved.last().unwrap().operator, None);
-    assert!(!locations.contains(&urls[0].as_str()));
-
-    // A label the saved list holds wins over the built-in one, and a plain
-    // resubmission keeps it.
-    let mut labelled = doc.clone();
-    labelled["sources"][0] = json!({"url": edited[0], "operator": "saved label"});
-    accept(labelled).await;
-    settle(&runtime).await;
-    accept(doc).await;
-    settle(&runtime).await;
-    let saved = store.bootstrap().await.unwrap().sources;
-    assert_eq!(saved[0].operator.as_deref(), Some("saved label"));
-    assert_eq!(saved[1].operator, label(&edited[1]));
-    assert_eq!(saved.last().unwrap().operator, None);
     runtime.stop_all().await;
 }

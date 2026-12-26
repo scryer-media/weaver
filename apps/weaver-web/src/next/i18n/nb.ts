@@ -1143,13 +1143,22 @@ export const nextNb: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Innebygd",
   "next.i2p.shared": "Delt I2P-ruter",
   "next.i2p.list": "I2P-startliste",
+  "next.i2p.autoUpdate": "Oppdater listen automatisk",
+  "next.i2p.disableBuiltIn": "Deaktiver den innebygde listen",
+  "next.i2p.builtInList": "Innebygd liste",
+  "next.i2p.updatedList": "Oppdatert liste",
+  "next.i2p.ownList": "Egen liste",
+  "next.i2p.sources": "Kilder",
+  "next.i2p.replaceList": "Erstatt",
+  "next.i2p.removeOwnList": "Fjern egen liste",
   "next.i2p.outboundOnly": "Bare utgående",
   "next.i2p.state.bootstrapping": "Henter ruteroppføringer",
   "next.i2p.state.connecting": "Kobler til",
   "next.i2p.state.building": "Bygger tunneler",
   "next.i2p.state.degraded": "Redusert",
   "next.i2p.state.stopping": "Stopper",
-  "next.i2p.blocked.needsSources": "Ingen startliste er godtatt",
+  "next.i2p.blocked.needsSources": "Ingen startliste konfigurert",
+  "next.i2p.blocked.needsDns": "Ingen DNS-profil valgt",
   "next.i2p.blocked.invalidSources": "Startlisten kan ikke brukes",
   "next.i2p.blocked.bootstrapFailed": "Alle kildene mislyktes",
   "next.i2p.blocked.unreadableIdentity": "Lagret identitet kan ikke leses",
@@ -1182,23 +1191,11 @@ export const nextNb: LocaleDictionary = {
     "Arkivet overstiger grensen for størrelse eller oppføringer",
   "next.i2p.issue.empty": "Ingen brukbare ruteroppføringer",
   "next.i2p.issue.duplicate": "Ingen nye ruteroppføringer",
-  "next.i2p.fetchList": "Hent signert liste fra GitHub",
-  "next.i2p.proposedList": "Bruk den innebygde startlisten",
-  "next.i2p.editSources": "Rediger HTTPS-kilder eller bruk en lokal SU3-fil",
-  "next.i2p.httpsLines": "HTTPS-kilder, én URL per linje",
-  "next.i2p.dnsHelp":
-    "Lagre samme egendefinerte DNS-profil for proxy og ruter før import.",
+  "next.i2p.dnsHelp": "Proxyen og ruteren må bruke samme DNS-profil.",
   "next.i2p.signers": "Betrodde underskrivere",
   "next.i2p.names": "Lokale I2P-navn",
   "next.i2p.nameAdd": "Lagt til",
-  "next.i2p.nameUpdate": "Oppdatert",
-  "next.i2p.nameSame": "Uendret",
-  "next.i2p.nameKeptEdited": "Redigering beholdt",
-  "next.i2p.nameKeptRemoved": "Fjerning beholdt",
-  "next.i2p.trust":
-    "Jeg har selv verifisert filen. Erstatt alle kilder og underskrivere, og oppdater navnene i listen.",
   "next.i2p.invalid": "Velg en gyldig UTF-8 JSON-liste på høyst 1 MiB.",
-  "next.i2p.revoke": "Fjern alle kilder og underskrivere",
   "next.i2p.routers": "Kjente rutere",
   "next.i2p.sockets": "Lagret sokkelgrense",
   "next.i2p.addresses": "I2P-adresser",
@@ -2293,6 +2290,22 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.fetch.signature": "I2P-startlisten besto ikke signaturkontrollen.",
   "next.i2p.fetch.older":
     "Den tilbudte I2P-startlisten er eldre enn en denne Weaver allerede har sett.",
+  "next.i2p.fetch.malformed":
+    "Den publiserte I2P-startlisten kunne ikke leses.",
+  "next.i2p.listFault.version":
+    "Denne versjonen av listeformatet støttes ikke.",
+  "next.i2p.listFault.incomplete":
+    "Listen har ingen kilder eller ingen underskrivere.",
+  "next.i2p.listFault.signer": "En underskriver i listen er ikke gyldig.",
+  "next.i2p.listFault.source":
+    "En kilde i listen er ikke en gyldig HTTPS-adresse.",
+  "next.i2p.listFault.upload": "SU3-filen i listen er ikke gyldig.",
+  "next.i2p.listFault.unsigned":
+    "SU3-filen i listen er ikke signert av en underskriver i listen.",
+  "next.i2p.listFault.repeated": "Listen gjentar et navn.",
+  "next.i2p.listFault.full": "Listen ville overskride grensen på 1000 navn.",
+  "next.i2p.listFault.destination":
+    "En adresse i listen er ikke et gyldig I2P-mål.",
   "next.i2p.conflict.changeInProgress":
     "En annen endring av I2P-ruteren pågår fortsatt. Prøv igjen når den er ferdig.",
   "next.i2p.conflict.stopping":
@@ -2325,8 +2338,6 @@ export const nextNb: LocaleDictionary = {
     "Den innebygde I2P-ruteren er ikke tilgjengelig på denne ruten.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Alle proxyer med innebygd I2P må bruke samme utgang, proxykjede og DNS-profil for oppstart.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Velg en DNS-profil for I2P-ruteren før du godtar HTTPS-kilder.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar ingen påloggingsdetaljer.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2916,6 +2927,8 @@ export const nextNb: LocaleDictionary = {
   "next.torrent.trackerI2pCause.routerFailed": "I2P-ruter kunne ikke starte",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P-ruter har ingen bootstrap-kilder",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "I2P-ruter har ingen DNS-profil",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "I2P-ruterens bootstrap-kilder er ugyldige",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

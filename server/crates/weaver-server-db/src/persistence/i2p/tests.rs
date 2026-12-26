@@ -8,20 +8,30 @@ use std::time::Duration;
 use weaver_i2p_router::{Family, HISTORY_CHECKPOINT_BATCH, RouteKey, SourceId, relay};
 use zeroize::Zeroizing;
 
-const SQLITE: [&str; 2] = [
+/// The table 0203 takes a row out of.
+const SETTINGS: &str = "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+const SQLITE: [&str; 4] = [
+    SETTINGS,
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/sqlite.sql"
     ),
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0201_i2p_source_kinds/sqlite.sql"
     ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0203_i2p_starter_list/sqlite.sql"
+    ),
 ];
-const POSTGRES: [&str; 2] = [
+const POSTGRES: [&str; 4] = [
+    SETTINGS,
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/postgres.sql"
     ),
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0201_i2p_source_kinds/postgres.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0203_i2p_starter_list/postgres.sql"
     ),
 ];
 
@@ -31,7 +41,7 @@ mod storage;
 
 /// Accepts `list` with `names`, each checked as an edit or a list is.
 async fn accept(s: &SqlRouterStore, list: &Bootstrap, names: Vec<Name>) -> I2pResult<ListChange> {
-    s.accept_with_upload(list, checked(&names), None).await
+    s.replace_own_list(list, checked(&names), None).await
 }
 
 fn checked(entries: &[Name]) -> Vec<CheckedName> {
@@ -738,41 +748,24 @@ async fn check_upload(s: &SqlRouterStore) {
             added_at: UnixSeconds(1),
         }],
     };
-    s.accept_with_upload(&accepted, vec![], Some(file.clone()))
+    s.replace_own_list(&accepted, vec![], Some(file.clone()))
         .await
         .unwrap();
     assert!(matches!(
-        s.accept_with_upload(&accepted, vec![], Some(file.clone()))
+        s.replace_own_list(&accepted, vec![], Some(file.clone()))
             .await
             .unwrap(),
         ListChange::Unchanged
     ));
     let reopened = SqlRouterStore::new(s.db.clone(), &s.key).unwrap();
-    for locations in [false, true] {
-        let (urls, hash, _) = reopened
-            .bootstrap_fields(locations, true, None)
-            .await
-            .unwrap();
-        assert!(urls.is_empty());
-        assert_eq!(hash.as_ref(), Some(&digest));
-    }
-    assert!(
-        reopened
-            .bootstrap_fields(true, false, None)
-            .await
-            .unwrap()
-            .0
-            .is_empty()
-    );
-    assert_eq!(
-        reopened.bootstrap().await.unwrap().sources[0].kind,
-        SourceKind::Upload
-    );
+    let sources = reopened.own_list().await.unwrap().sources;
+    assert_eq!(sources[0].kind, SourceKind::Upload);
+    assert_eq!(sources[0].location, digest);
     assert!(reopened.uploaded_su3(&"a".repeat(64)).await.is_err());
     for bad in [Vec::new(), vec![1; 512 * 1024 + 1], vec![2]] {
         assert!(
             reopened
-                .accept_with_upload(&accepted, vec![], Some(bad))
+                .replace_own_list(&accepted, vec![], Some(bad))
                 .await
                 .is_err()
         );
@@ -794,19 +787,19 @@ async fn check_upload(s: &SqlRouterStore) {
     retry.signers[0].added_at = UnixSeconds(55);
     assert!(matches!(
         reopened
-            .accept_with_upload(&retry, vec![], Some(file.clone()))
+            .replace_own_list(&retry, vec![], Some(file.clone()))
             .await
             .unwrap(),
         ListChange::Bootstrap
     ));
     assert_eq!(reopened.uploaded_su3(&digest).await.unwrap(), file);
     assert_eq!(
-        reopened.bootstrap().await.unwrap().signers[0].added_at,
+        reopened.own_list().await.unwrap().signers[0].added_at,
         UnixSeconds(1)
     );
     assert!(matches!(
         reopened
-            .accept_with_upload(&retry, vec![], Some(file))
+            .replace_own_list(&retry, vec![], Some(file))
             .await
             .unwrap(),
         ListChange::Unchanged
@@ -827,9 +820,9 @@ async fn trusted_sources_are_bounded_ordered_and_updated_as_a_set() {
 }
 
 async fn check_sources(s: &SqlRouterStore) {
-    assert!(s.bootstrap().await.unwrap().sources.is_empty());
+    assert!(s.own_list().await.unwrap().sources.is_empty());
     assert!(matches!(
-        s.accept_with_upload(&Bootstrap::default(), vec![], None)
+        s.replace_own_list(&Bootstrap::default(), vec![], None)
             .await
             .unwrap(),
         ListChange::Unchanged
@@ -853,16 +846,16 @@ async fn check_sources(s: &SqlRouterStore) {
     accept(s, &list, vec![]).await.unwrap();
     list.signers[0].added_at = UnixSeconds(2);
     assert!(matches!(
-        s.accept_with_upload(&list, vec![], None).await.unwrap(),
+        s.replace_own_list(&list, vec![], None).await.unwrap(),
         ListChange::Unchanged
     ));
     assert_eq!(
-        s.bootstrap().await.unwrap().signers[0].added_at,
+        s.own_list().await.unwrap().signers[0].added_at,
         UnixSeconds(1)
     );
     list.sources.swap(0, 1);
     assert!(matches!(
-        s.accept_with_upload(&list, vec![], None).await.unwrap(),
+        s.replace_own_list(&list, vec![], None).await.unwrap(),
         ListChange::Bootstrap
     ));
     list.sources.swap(0, 1);
@@ -882,12 +875,12 @@ async fn check_sources(s: &SqlRouterStore) {
     list.sources[0].location = "https://seed.invalid/other".into();
     list.sources.push(list.sources[0].clone());
     assert!(accept(s, &list, vec![]).await.is_err());
-    let valid = s.bootstrap().await.unwrap();
+    let valid = s.own_list().await.unwrap();
     assert_eq!(valid.sources[0].id, SourceId(31));
     assert_eq!(valid.sources[0].location, "https://seed.invalid/source31");
     assert!(valid.signers[0].trusted().is_ok());
     accept(s, &Bootstrap::default(), vec![]).await.unwrap();
-    assert!(s.bootstrap().await.unwrap().signers.is_empty());
+    assert!(s.own_list().await.unwrap().signers.is_empty());
 }
 
 #[tokio::test]
@@ -913,25 +906,25 @@ async fn check_names(s: &SqlRouterStore) {
     let targets = s.name_targets(None, 1).await.unwrap();
     assert_eq!(targets.more, page.more);
     assert_eq!(targets.rows.len(), 1);
-    assert_eq!(targets.rows[0].name, page.rows[0].name);
+    assert_eq!(targets.rows[0].0.name, page.rows[0].name);
     assert_eq!(
-        targets.rows[0].hash,
+        targets.rows[0].0.hash,
         destination(&page.rows[0].address).unwrap()
     );
     let next = s.name_targets(Some("OTHER.I2P"), 2).await.unwrap();
     assert!(!next.more);
     assert_eq!(next.rows.len(), 1);
-    assert_eq!(next.rows[0].name, "test.i2p");
+    assert_eq!(next.rows[0].0.name, "test.i2p");
     assert_eq!(
         s.names(Some("OTHER.I2P"), 2).await.unwrap().rows[0].name,
         "test.i2p"
     );
     assert!(matches!(
-        s.remove_name("Other.i2p").await.unwrap(),
+        s.remove_name("Other.i2p", None).await.unwrap(),
         ListChange::Names(edits) if edits == [("other.i2p".into(), None)]
     ));
     assert!(matches!(
-        s.remove_name("other.i2p").await.unwrap(),
+        s.remove_name("other.i2p", None).await.unwrap(),
         ListChange::Unchanged
     ));
     Sql::execute(
@@ -958,8 +951,8 @@ async fn check_names(s: &SqlRouterStore) {
         entry.address
     );
     let last = s.name_targets(Some("999.i2p"), 1).await.unwrap();
-    assert_eq!(last.rows[0].hash, destination(&entry.address).unwrap());
-    assert_ne!(last.rows[0].hash, next.rows[0].hash);
+    assert_eq!(last.rows[0].0.hash, destination(&entry.address).unwrap());
+    assert_ne!(last.rows[0].0.hash, next.rows[0].0.hash);
     entry.address.clear();
     assert_eq!(entry.check().err(), Some(NameRefusal::Destination));
 
@@ -998,7 +991,7 @@ async fn check_names(s: &SqlRouterStore) {
     .await
     .unwrap();
     assert_eq!(
-        s.remove_name("1.i2p").await.err(),
+        s.remove_name("1.i2p", None).await.err(),
         Some(I2pFault::RemovedFull)
     );
     let kept = s.name_keys(None, 1).await.unwrap();
@@ -1008,8 +1001,8 @@ async fn check_names(s: &SqlRouterStore) {
 #[tokio::test]
 async fn schemas_match_and_pruning_uses_the_covering_indexes() {
     assert_eq!(
-        SQLITE[0],
-        POSTGRES[0]
+        SQLITE[1],
+        POSTGRES[1]
             .replace("BYTEA", "BLOB")
             .replace(" COLLATE \"C\"", "")
     );
@@ -1059,48 +1052,38 @@ async fn check_accept_list(s: &SqlRouterStore) {
             added_at: UnixSeconds(4),
         }],
     };
-    assert!(!s.has_https_sources().await.unwrap());
     set(s, &row(0)).await.unwrap();
     accept(s, &list, (1..1000).map(row).collect())
         .await
         .unwrap();
-    assert!(s.has_https_sources().await.unwrap());
     let mut changed = row(1);
     changed.address[0] = 42;
     let names = vec![row(0), changed];
     assert!(matches!(
         accept(s, &list, names.clone()).await.unwrap(),
-        ListChange::Names(edits) if edits.len() == 1 && edits[0].0 == "node-0001.i2p"
+        ListChange::ListedNames
     ));
+    // The names only the last list gave are gone with it.
+    assert_eq!(
+        s.name_keys(None, 64).await.unwrap().rows,
+        ["node-0000.i2p", "node-0001.i2p"]
+    );
     assert!(matches!(
         accept(s, &list, names).await.unwrap(),
         ListChange::Unchanged
     ));
-    assert_eq!(s.name_keys(None, 1).await.unwrap().rows, ["node-0000.i2p"]);
-    assert!(s.more_names(None, 64).await.unwrap());
-    assert!(!s.more_names(Some("node-0998.i2p"), 1).await.unwrap());
-    let fields = SignerFields {
-        name: true,
-        ..Default::default()
-    };
-    let (urls, _, keys) = s
-        .bootstrap_fields(false, false, Some(fields))
-        .await
-        .unwrap();
-    assert!(urls.is_empty());
-    assert_eq!(keys[0].name.as_deref(), Some("fixture"));
-    assert!(keys[0].modulus.is_none() && keys[0].added_at.is_none());
     list.sources[0].location = "https://other.invalid/".into();
     list.signers[0].name = "replacement".into();
-    let mut replacement = row(0);
-    replacement.address[0] = 42;
-    assert!(
-        accept(s, &list, vec![replacement, row(1000)])
-            .await
-            .is_err()
+    // With the operator's own name this is one more than fits.
+    assert_eq!(
+        accept(s, &list, (1..=1000).map(row).collect()).await.err(),
+        Some(I2pFault::NamesFull)
     );
-    assert_eq!(s.names(None, 1).await.unwrap().rows[0].address, address);
-    let restored = s.bootstrap().await.unwrap();
+    let kept = s.names(None, 64).await.unwrap().rows;
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].address, address);
+    assert_eq!(kept[1].address[0], 42);
+    let restored = s.own_list().await.unwrap();
     assert_eq!(restored.signers[0].name, "fixture");
     assert_eq!(restored.sources[0].location, "https://seed.invalid/source");
     assert_eq!(restored.sources[0].operator, None);
@@ -1109,18 +1092,18 @@ async fn check_accept_list(s: &SqlRouterStore) {
     let mut labelled = restored;
     labelled.sources[0].operator = Some("seed operator".into());
     assert!(matches!(
-        s.accept_with_upload(&labelled, Vec::new(), None)
+        s.replace_own_list(&labelled, Vec::new(), None)
             .await
             .unwrap(),
         ListChange::Bootstrap
     ));
-    let restored = s.bootstrap().await.unwrap();
+    let restored = s.own_list().await.unwrap();
     assert_eq!(
         restored.sources[0].operator.as_deref(),
         Some("seed operator")
     );
     assert!(matches!(
-        s.accept_with_upload(&labelled, Vec::new(), None)
+        s.replace_own_list(&labelled, Vec::new(), None)
             .await
             .unwrap(),
         ListChange::Unchanged
@@ -1128,5 +1111,56 @@ async fn check_accept_list(s: &SqlRouterStore) {
     for bad in ["", " padded", "\u{7}", "x".repeat(65).as_str()] {
         labelled.sources[0].operator = Some(bad.into());
         assert!(labelled.validate().is_err(), "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_starter_list_choices_and_the_signed_list_are_kept() {
+    check_starter_list(&store().await).await;
+}
+
+async fn check_starter_list(s: &SqlRouterStore) {
+    use std::num::NonZeroU32;
+    let settings = s.list_settings().await.unwrap();
+    assert_eq!(settings, ListSettings::default());
+    assert!(!settings.auto_update && !settings.built_in_disabled);
+    for (auto_update, built_in_disabled) in [(true, false), (false, true)] {
+        let settings = ListSettings {
+            auto_update,
+            built_in_disabled,
+        };
+        s.save_list_settings(settings).await.unwrap();
+        assert_eq!(s.list_settings().await.unwrap(), settings);
+    }
+
+    let release = |n| NonZeroU32::new(n).unwrap();
+    let fetched = |n, byte| StoredSignedList {
+        release: release(n),
+        list: vec![byte; 3],
+        bundle: vec![byte; 2],
+    };
+    assert!(s.signed_list(release(1)).await.unwrap().is_none());
+    assert!(s.save_signed_list(fetched(5, 1)).await.unwrap());
+    // Only a newer one takes its place.
+    for same_or_older in [fetched(5, 2), fetched(4, 2)] {
+        assert!(!s.save_signed_list(same_or_older).await.unwrap());
+    }
+    assert!(s.signed_list(release(5)).await.unwrap().is_none());
+    let held = s.signed_list(release(4)).await.unwrap().unwrap();
+    assert_eq!(held.release, release(5));
+    assert_eq!((held.list, held.bundle), (vec![1; 3], vec![1; 2]));
+    assert!(s.save_signed_list(fetched(u32::MAX, 3)).await.unwrap());
+    for (list, bundle) in [
+        (0, 1),
+        (1, 0),
+        (MAX_LIST_BYTES + 1, 1),
+        (1, MAX_BUNDLE_BYTES + 1),
+    ] {
+        let bad = StoredSignedList {
+            release: release(u32::MAX),
+            list: vec![1; list],
+            bundle: vec![1; bundle],
+        };
+        assert_eq!(s.save_signed_list(bad).await.err(), Some(I2pFault::Refused));
     }
 }

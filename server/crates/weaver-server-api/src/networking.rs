@@ -1392,6 +1392,7 @@ fn router_health(
             LegState::Blocked,
             match reason {
                 Reason::NeedsSources => "needs a bootstrap source",
+                Reason::NeedsDns => "needs a DNS profile for its bootstrap sources",
                 Reason::InvalidSources => "invalid bootstrap sources",
                 Reason::BootstrapFailed => "bootstrap failed",
                 Reason::UnreadableIdentity => "unreadable identity",

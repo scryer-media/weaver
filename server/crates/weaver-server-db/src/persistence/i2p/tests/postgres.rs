@@ -155,6 +155,7 @@ async fn settings_sources_and_atomic_list_replacement() {
         check_upload(&s).await;
         check_sources(&s).await;
         check_accept_list(&s).await;
+        check_starter_list(&s).await;
     })
     .await;
 }

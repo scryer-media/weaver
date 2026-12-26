@@ -1134,13 +1134,22 @@ export const nextEn: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Built-in",
   "next.i2p.shared": "Shared I2P router",
   "next.i2p.list": "I2P starter list",
+  "next.i2p.autoUpdate": "Auto-update the list",
+  "next.i2p.disableBuiltIn": "Disable built-in list",
+  "next.i2p.builtInList": "Built-in list",
+  "next.i2p.updatedList": "Updated list",
+  "next.i2p.ownList": "Own list",
+  "next.i2p.sources": "Sources",
+  "next.i2p.replaceList": "Replace",
+  "next.i2p.removeOwnList": "Remove own list",
   "next.i2p.outboundOnly": "Outbound only",
   "next.i2p.state.bootstrapping": "Fetching router records",
   "next.i2p.state.connecting": "Connecting",
   "next.i2p.state.building": "Building tunnels",
   "next.i2p.state.degraded": "Degraded",
   "next.i2p.state.stopping": "Stopping",
-  "next.i2p.blocked.needsSources": "No starter list accepted",
+  "next.i2p.blocked.needsSources": "No starter list configured",
+  "next.i2p.blocked.needsDns": "No DNS profile chosen",
   "next.i2p.blocked.invalidSources": "Starter list not usable",
   "next.i2p.blocked.bootstrapFailed": "Every source failed",
   "next.i2p.blocked.unreadableIdentity": "Saved identity unreadable",
@@ -1171,23 +1180,11 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.issue.limit": "Archive exceeds size or record limit",
   "next.i2p.issue.empty": "No usable router records",
   "next.i2p.issue.duplicate": "No new router records",
-  "next.i2p.fetchList": "Fetch signed list from GitHub",
-  "next.i2p.proposedList": "Use the built-in starter list",
-  "next.i2p.editSources": "Edit HTTPS sources or use a local SU3 file",
-  "next.i2p.httpsLines": "HTTPS sources, one URL per line",
-  "next.i2p.dnsHelp":
-    "For HTTPS sources, save the same DNS profile on the proxy and router.",
+  "next.i2p.dnsHelp": "The proxy and the router must use the same DNS profile.",
   "next.i2p.signers": "Trusted signers",
   "next.i2p.names": "Local I2P names",
   "next.i2p.nameAdd": "Added",
-  "next.i2p.nameUpdate": "Updated",
-  "next.i2p.nameSame": "Unchanged",
-  "next.i2p.nameKeptEdited": "Kept as edited",
-  "next.i2p.nameKeptRemoved": "Kept removed",
-  "next.i2p.trust":
-    "I verified this file independently. Replace all sources and signers and update the listed names.",
   "next.i2p.invalid": "Choose a valid UTF-8 JSON list up to 1 MiB.",
-  "next.i2p.revoke": "Remove all sources and signers",
   "next.i2p.routers": "Known routers",
   "next.i2p.sockets": "Saved socket limit",
   "next.i2p.addresses": "I2P addresses",
@@ -2264,6 +2261,20 @@ export const nextEn: LocaleDictionary = {
     "The I2P starter list failed its signature check.",
   "next.i2p.fetch.older":
     "The I2P starter list offered is older than one this Weaver has already seen.",
+  "next.i2p.fetch.malformed":
+    "The published I2P starter list could not be read.",
+  "next.i2p.listFault.version": "This list format version is not supported.",
+  "next.i2p.listFault.incomplete": "The list has no sources or no signers.",
+  "next.i2p.listFault.signer": "A signer in the list is not valid.",
+  "next.i2p.listFault.source":
+    "A source in the list is not a valid HTTPS address.",
+  "next.i2p.listFault.upload": "The SU3 file in the list is not valid.",
+  "next.i2p.listFault.unsigned":
+    "The SU3 file in the list is not signed by a signer in the list.",
+  "next.i2p.listFault.repeated": "The list repeats a name.",
+  "next.i2p.listFault.full": "The list would exceed the 1,000-name limit.",
+  "next.i2p.listFault.destination":
+    "An address in the list is not a valid I2P destination.",
   "next.i2p.conflict.changeInProgress":
     "Another I2P router change is still applying. Try again when it finishes.",
   "next.i2p.conflict.stopping":
@@ -2295,8 +2306,6 @@ export const nextEn: LocaleDictionary = {
     "The built-in I2P router is unavailable on this route.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "All built-in I2P proxies must use the same egress, proxy chain and DNS profile for bootstrap.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Choose a DNS profile for the I2P router before accepting HTTPS sources.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "An I2P proxy takes no credentials.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2874,6 +2883,8 @@ export const nextEn: LocaleDictionary = {
   "next.torrent.trackerI2pCause.routerFailed": "I2P router failed to start",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P router has no bootstrap sources",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "I2P router has no DNS profile",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "I2P router bootstrap sources invalid",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

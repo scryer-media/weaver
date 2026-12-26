@@ -8,12 +8,13 @@ use super::super::NetworkRuntime;
 use super::router;
 use super::router::events::{Events, Role};
 use super::storage_handle;
+use crate::proxies::i2p_list::I2pLists;
 use std::sync::{Arc, Weak, atomic::Ordering};
 #[cfg(feature = "test-support")]
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{Diagnostics, Reason, State};
 use weaver_server_db::persistence::i2p::StoreFault;
-use weaver_server_db::persistence::i2p::{Settings, SqlRouterStore};
+use weaver_server_db::persistence::i2p::{ListChange, Settings, SqlRouterStore};
 
 #[derive(Clone, Copy)]
 enum Reset {
@@ -259,6 +260,70 @@ impl NetworkRuntime {
             }
         }
         applied
+    }
+
+    /// Give every running router the names now in effect.
+    async fn reload_i2p_names(&self) -> bool {
+        let Ok(store) = self.i2p_store() else {
+            return false;
+        };
+        let _guard = self.embedded.edits.lock().await;
+        let routes: Vec<_> = match self.embedded.routes.lock() {
+            Ok(routes) => routes.values().filter_map(Weak::upgrade).collect(),
+            Err(_poisoned) => return false,
+        };
+        let mut applied = true;
+        for instance in routes {
+            let _start = instance.starting.lock().await;
+            let Ok(table) = self.embedded.lists.name_table(&store).await else {
+                return false;
+            };
+            let Ok(running) = instance.running.lock() else {
+                return false;
+            };
+            if let Some(run) = running.as_ref() {
+                applied &= run.names.lock().replace(table).is_ok();
+            }
+        }
+        applied
+    }
+
+    /// The owner of the starter list in effect.
+    pub fn i2p_lists(&self) -> &I2pLists {
+        &self.embedded.lists
+    }
+
+    /// Give the running router a saved change of its lists or names. Call
+    /// with the permit of `lock_i2p_mutations`.
+    pub async fn apply_i2p_change(&self, change: ListChange) {
+        let applied = match change {
+            ListChange::Unchanged => true,
+            ListChange::Names(edits) => self.apply_i2p_names(&edits).await,
+            ListChange::ListedNames => self.reload_i2p_names().await,
+            ListChange::Bootstrap => false,
+        };
+        if !applied {
+            self.restart_i2p().await;
+        }
+    }
+
+    /// Give the running router a newer signed list. Call with the permit of
+    /// `lock_i2p_mutations`.
+    pub async fn apply_newer_i2p_list(&self) {
+        // A router that is up needs no source, so it takes the names alone
+        // and keeps its peers. One that is not starts again with the new
+        // sources, which may be what it lacked.
+        let change = match self.i2p_diagnostics().0 {
+            State::Ready | State::Degraded | State::Building => ListChange::ListedNames,
+            State::Off
+            | State::Idle
+            | State::Bootstrapping
+            | State::Connecting
+            | State::RouteDown
+            | State::Blocked(_)
+            | State::Stopping => ListChange::Bootstrap,
+        };
+        self.apply_i2p_change(change).await;
     }
 
     /// Whether every running router's names hold `name`.

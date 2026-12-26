@@ -75,71 +75,46 @@ export const I2P_SAVE_MUTATION = gql`
   }
 `;
 
-export const I2P_BOOTSTRAP_QUERY = gql`
-  query I2pBootstrap {
-    i2pBootstrap {
-      sources
-      su3Sha256
-      signers {
-        name
+export const I2P_STARTER_LIST_QUERY = gql`
+  query I2pStarterList {
+    i2pStarterList {
+      autoUpdate
+      autoUpdateOffered
+      builtInDisabled
+      builtInRelease
+      release
+      updateFailure
+      ownList
+      sources {
+        kind
+        location
+        operator
+        origin
       }
-    }
-  }
-`;
-
-export const I2P_PROPOSED_QUERY = gql`
-  query ProposedI2pList {
-    proposedI2pList
-  }
-`;
-
-export const I2P_SIGNED_QUERY = gql`
-  query I2pSignedList {
-    i2pSignedList {
-      release
-      json
-    }
-  }
-`;
-
-export const I2P_FETCH_MUTATION = gql`
-  mutation FetchI2pList {
-    fetchI2pList {
-      release
-      json
-    }
-  }
-`;
-
-export const I2P_PREVIEW_QUERY = gql`
-  query PreviewI2pList($json: String!) {
-    previewI2pList(json: $json) {
-      version
-      sha256
-      sources
-      su3Sha256
       signers {
         name
         fingerprintSha256
-      }
-      names
-      nameChanges {
-        name
-        change
+        origin
       }
     }
   }
 `;
 
-export const I2P_ACCEPT_MUTATION = gql`
-  mutation AcceptI2pList($json: String!, $sha256: String!, $trusted: Boolean!) {
-    acceptI2pList(json: $json, sha256: $sha256, trusted: $trusted)
+export const I2P_LIST_SETTINGS_MUTATION = gql`
+  mutation SaveI2pListSettings($input: I2pListSettingsInput!) {
+    saveI2pListSettings(input: $input)
   }
 `;
 
-export const I2P_REVOKE_MUTATION = gql`
-  mutation RevokeI2pSources {
-    replaceI2pBootstrap(input: { sources: [], signers: [] })
+export const I2P_OWN_LIST_MUTATION = gql`
+  mutation SetI2pOwnList($json: String!) {
+    setI2pOwnList(json: $json)
+  }
+`;
+
+export const I2P_REMOVE_OWN_LIST_MUTATION = gql`
+  mutation RemoveI2pOwnList {
+    removeI2pOwnList
   }
 `;
 

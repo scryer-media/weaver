@@ -1204,13 +1204,22 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Integrat",
   "next.i2p.shared": "Router I2P partajat",
   "next.i2p.list": "Listă inițială I2P",
+  "next.i2p.autoUpdate": "Actualizează lista automat",
+  "next.i2p.disableBuiltIn": "Dezactivează lista integrată",
+  "next.i2p.builtInList": "Listă integrată",
+  "next.i2p.updatedList": "Listă actualizată",
+  "next.i2p.ownList": "Listă proprie",
+  "next.i2p.sources": "Surse",
+  "next.i2p.replaceList": "Înlocuiește",
+  "next.i2p.removeOwnList": "Elimină lista proprie",
   "next.i2p.outboundOnly": "Doar conexiuni de ieșire",
   "next.i2p.state.bootstrapping": "Se preiau înregistrările routerelor",
   "next.i2p.state.connecting": "Se conectează",
   "next.i2p.state.building": "Se construiesc tuneluri",
   "next.i2p.state.degraded": "Degradat",
   "next.i2p.state.stopping": "Se oprește",
-  "next.i2p.blocked.needsSources": "Nicio listă inițială acceptată",
+  "next.i2p.blocked.needsSources": "Nicio listă inițială configurată",
+  "next.i2p.blocked.needsDns": "Niciun profil DNS ales",
   "next.i2p.blocked.invalidSources": "Lista inițială nu poate fi folosită",
   "next.i2p.blocked.bootstrapFailed": "Toate sursele au eșuat",
   "next.i2p.blocked.unreadableIdentity":
@@ -1245,24 +1254,12 @@ export const nextRo: LocaleDictionary = {
     "Arhiva depășește limita de dimensiune sau de înregistrări",
   "next.i2p.issue.empty": "Nicio înregistrare de router utilizabilă",
   "next.i2p.issue.duplicate": "Nicio înregistrare de router nouă",
-  "next.i2p.fetchList": "Descarcă lista semnată de pe GitHub",
-  "next.i2p.proposedList": "Folosește lista inițială integrată",
-  "next.i2p.editSources":
-    "Editează sursele HTTPS sau folosește un fișier SU3 local",
-  "next.i2p.httpsLines": "Surse HTTPS, câte un URL pe rând",
   "next.i2p.dnsHelp":
-    "Înainte de import, salvează același profil DNS personalizat pe proxy și pe router.",
+    "Proxy-ul și routerul trebuie să folosească același profil DNS.",
   "next.i2p.signers": "Semnatari de încredere",
   "next.i2p.names": "Nume I2P locale",
   "next.i2p.nameAdd": "Adăugat",
-  "next.i2p.nameUpdate": "Actualizat",
-  "next.i2p.nameSame": "Neschimbat",
-  "next.i2p.nameKeptEdited": "Editare păstrată",
-  "next.i2p.nameKeptRemoved": "Eliminare păstrată",
-  "next.i2p.trust":
-    "Am verificat independent fișierul. Înlocuiește toate sursele și semnatarii și actualizează numele listate.",
   "next.i2p.invalid": "Alege o listă JSON UTF-8 validă de cel mult 1 MiB.",
-  "next.i2p.revoke": "Elimină toate sursele și semnatarii",
   "next.i2p.routers": "Routere cunoscute",
   "next.i2p.sockets": "Limită de socketuri salvată",
   "next.i2p.addresses": "Adrese I2P",
@@ -2401,6 +2398,21 @@ export const nextRo: LocaleDictionary = {
     "Lista inițială I2P nu a trecut de verificarea semnăturii.",
   "next.i2p.fetch.older":
     "Lista inițială I2P oferită este mai veche decât una pe care acest Weaver a văzut-o deja.",
+  "next.i2p.fetch.malformed":
+    "Lista inițială I2P publicată nu a putut fi citită.",
+  "next.i2p.listFault.version":
+    "Această versiune a formatului listei nu este acceptată.",
+  "next.i2p.listFault.incomplete": "Lista nu are surse sau nu are semnatari.",
+  "next.i2p.listFault.signer": "Un semnatar din listă nu este valid.",
+  "next.i2p.listFault.source":
+    "O sursă din listă nu este o adresă HTTPS validă.",
+  "next.i2p.listFault.upload": "Fișierul SU3 din listă nu este valid.",
+  "next.i2p.listFault.unsigned":
+    "Fișierul SU3 din listă nu este semnat de un semnatar din listă.",
+  "next.i2p.listFault.repeated": "Lista repetă un nume.",
+  "next.i2p.listFault.full": "Lista ar depăși limita de 1.000 de nume.",
+  "next.i2p.listFault.destination":
+    "O adresă din listă nu este o destinație I2P validă.",
   "next.i2p.conflict.changeInProgress":
     "O altă modificare a routerului I2P este încă în curs. Încearcă din nou după ce se termină.",
   "next.i2p.conflict.stopping":
@@ -2433,8 +2445,6 @@ export const nextRo: LocaleDictionary = {
     "Routerul I2P integrat nu este disponibil pe această rută.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Toate proxy-urile cu I2P integrat trebuie să folosească aceeași ieșire, același lanț de proxy-uri și același profil DNS de pornire.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Alegeți un profil DNS pentru routerul I2P înainte de a accepta surse HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P nu acceptă date de autentificare.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3039,6 +3049,8 @@ export const nextRo: LocaleDictionary = {
   "next.torrent.trackerI2pCause.routerFailed": "Routerul I2P nu a putut porni",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "Routerul I2P nu are surse de bootstrap",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "Routerul I2P nu are profil DNS",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Sursele de bootstrap ale routerului I2P sunt nevalide",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

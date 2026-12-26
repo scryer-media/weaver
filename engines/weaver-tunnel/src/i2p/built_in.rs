@@ -127,6 +127,7 @@ impl RouterUnavailable {
 const fn blocked(reason: Reason) -> Option<Blocked> {
     Some(match reason {
         Reason::NeedsSources => Blocked::NeedsSources,
+        Reason::NeedsDns => Blocked::NeedsDns,
         Reason::InvalidSources => Blocked::InvalidSources,
         Reason::BootstrapFailed => Blocked::BootstrapFailed,
         Reason::UnreadableIdentity => Blocked::UnreadableIdentity,

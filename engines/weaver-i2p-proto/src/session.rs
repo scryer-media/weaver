@@ -598,6 +598,7 @@ impl fmt::Display for Protocol {
 pub enum Blocked {
     /// It has no bootstrap sources.
     NeedsSources,
+    NeedsDns,
     /// Its bootstrap sources are invalid.
     InvalidSources,
     /// Bootstrapping failed.
@@ -616,6 +617,7 @@ impl fmt::Display for Blocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NeedsSources => "it has no bootstrap sources",
+            Self::NeedsDns => "it has no DNS profile for its bootstrap sources",
             Self::InvalidSources => "its bootstrap sources are invalid",
             Self::BootstrapFailed => "bootstrapping failed",
             Self::UnreadableIdentity => "its identity cannot be read",

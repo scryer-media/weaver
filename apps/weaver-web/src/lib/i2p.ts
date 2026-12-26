@@ -158,6 +158,7 @@ export const i2pStateKey: Record<I2pState, string> = {
 /** Why the router is blocked. */
 export type I2pBlockedReason =
   | "NEEDS_SOURCES"
+  | "NEEDS_DNS"
   | "INVALID_SOURCES"
   | "BOOTSTRAP_FAILED"
   | "UNREADABLE_IDENTITY"
@@ -169,6 +170,7 @@ export type I2pBlockedReason =
 /** The dictionary key that words each blocked reason. */
 export const i2pBlockedKey: Record<I2pBlockedReason, string> = {
   NEEDS_SOURCES: "next.i2p.blocked.needsSources",
+  NEEDS_DNS: "next.i2p.blocked.needsDns",
   INVALID_SOURCES: "next.i2p.blocked.invalidSources",
   BOOTSTRAP_FAILED: "next.i2p.blocked.bootstrapFailed",
   UNREADABLE_IDENTITY: "next.i2p.blocked.unreadableIdentity",
@@ -178,7 +180,7 @@ export const i2pBlockedKey: Record<I2pBlockedReason, string> = {
   LOCAL_RECORD: "next.i2p.blocked.localRecord",
 };
 
-/** Why one accepted bootstrap source failed its last pass. */
+/** Why one bootstrap source failed its last pass. */
 export type I2pSourceIssueReason =
   | "UNKNOWN_SOURCE"
   | "ROUTE_DOWN"
@@ -289,27 +291,56 @@ export const i2pRouteKey: Record<I2pRouteReason, string> = {
   I2P_ROUTE_FIREWALLED: "next.i2p.route.firewalled",
 };
 
-/** The signed starter list, as the daemon holds or fetches it. */
-export interface I2pFetchedList {
-  release: number;
-  json: string;
-}
+/** Why the last update of the signed starter list gave no list. */
+export type I2pListUpdateFailure =
+  | "UNREACHABLE"
+  | "NOT_PUBLISHED"
+  | "STATUS"
+  | "SIGNATURE"
+  | "MALFORMED"
+  | "OLDER"
+  | "STORAGE";
 
-/** The codes a signed starter list is refused with. */
-export type I2pFetchCode =
-  | "I2P_LIST_FETCH"
-  | "I2P_LIST_NOT_PUBLISHED"
-  | "I2P_LIST_STATUS"
-  | "I2P_LIST_SIGNATURE"
-  | "I2P_LIST_OLDER";
+/** The dictionary key that words each update failure. */
+export const i2pUpdateFailureKey: Record<I2pListUpdateFailure, string> = {
+  UNREACHABLE: "next.i2p.fetch.unreachable",
+  NOT_PUBLISHED: "next.i2p.fetch.notPublished",
+  STATUS: "next.i2p.fetch.status",
+  SIGNATURE: "next.i2p.fetch.signature",
+  MALFORMED: "next.i2p.fetch.malformed",
+  OLDER: "next.i2p.fetch.older",
+  STORAGE: "next.i2p.blocked.storage",
+};
 
-/** Why the signed starter list was not fetched, by the refusal's code. */
-export const i2pFetchKey: Record<I2pFetchCode, string> = {
-  I2P_LIST_FETCH: "next.i2p.fetch.unreachable",
-  I2P_LIST_NOT_PUBLISHED: "next.i2p.fetch.notPublished",
-  I2P_LIST_STATUS: "next.i2p.fetch.status",
-  I2P_LIST_SIGNATURE: "next.i2p.fetch.signature",
-  I2P_LIST_OLDER: "next.i2p.fetch.older",
+/** Why the operator's own list file is refused with `INVALID_INPUT`. */
+export type I2pListFault =
+  | "I2P_LIST_TOO_LARGE"
+  | "I2P_LIST_MALFORMED"
+  | "I2P_LIST_VERSION_UNSUPPORTED"
+  | "I2P_LIST_INCOMPLETE"
+  | "I2P_LIST_SIGNER_INVALID"
+  | "I2P_LIST_SOURCE_INVALID"
+  | "I2P_LIST_UPLOAD_INVALID"
+  | "I2P_LIST_UPLOAD_UNSIGNED"
+  | "I2P_LIST_NAME_REPEATED"
+  | "I2P_LIST_NAMES_FULL"
+  | "I2P_NAME_INVALID"
+  | "I2P_DESTINATION_INVALID";
+
+/** The dictionary key that words each fault of the operator's own list. */
+export const i2pListFaultKey: Record<I2pListFault, string> = {
+  I2P_LIST_TOO_LARGE: "next.i2p.invalid",
+  I2P_LIST_MALFORMED: "next.i2p.invalid",
+  I2P_LIST_VERSION_UNSUPPORTED: "next.i2p.listFault.version",
+  I2P_LIST_INCOMPLETE: "next.i2p.listFault.incomplete",
+  I2P_LIST_SIGNER_INVALID: "next.i2p.listFault.signer",
+  I2P_LIST_SOURCE_INVALID: "next.i2p.listFault.source",
+  I2P_LIST_UPLOAD_INVALID: "next.i2p.listFault.upload",
+  I2P_LIST_UPLOAD_UNSIGNED: "next.i2p.listFault.unsigned",
+  I2P_LIST_NAME_REPEATED: "next.i2p.listFault.repeated",
+  I2P_LIST_NAMES_FULL: "next.i2p.listFault.full",
+  I2P_NAME_INVALID: "next.torrent.trackerI2pCause.nameInvalid",
+  I2P_DESTINATION_INVALID: "next.i2p.listFault.destination",
 };
 
 // The key `keys` holds for a value off the wire, when it is one it names.
@@ -323,23 +354,9 @@ function keyFor<K extends string>(
 }
 
 /**
- * What to show for a signed list that was not fetched, by the refusal's
- * code, never by the daemon's wording.
- */
-export function i2pFetchFailure(
-  t: Translate,
-  error: FailedRequest | undefined,
-  fallback: string,
-): string {
-  const code = error?.graphQLErrors[0]?.extensions?.code;
-  const key = keyFor(i2pFetchKey, code);
-  return key ? t(key) : fallback;
-}
-
-/**
  * What to show for a router change the daemon refused or failed. A busy
- * router or a path that does not fit is named by its code and reason, and
- * any other refusal by its code, never by the daemon's wording.
+ * router, a path that does not fit or a list with a fault is named by its
+ * code and reason, and any other refusal by its code, never by the daemon's wording.
  */
 export function i2pChangeFailure(
   t: Translate,
@@ -352,7 +369,7 @@ export function i2pChangeFailure(
     code === "CONFLICT"
       ? keyFor(i2pConflictKey, reason)
       : code === "INVALID_INPUT"
-        ? keyFor(i2pRouteKey, reason)
+        ? (keyFor(i2pRouteKey, reason) ?? keyFor(i2pListFaultKey, reason))
         : undefined;
   if (key) return t(key);
   if (!refusal) return fallback;
@@ -380,33 +397,48 @@ export interface I2pStatus {
   } | null;
 }
 
-export interface I2pBootstrap {
-  sources: string[];
-  su3Sha256: string | null;
-  signers: { name: string }[];
-}
+/** Which list an entry of the effective list comes from. */
+export type I2pListOrigin = "BUILT_IN" | "OWN";
 
-export interface I2pPreview {
-  version: number;
-  sha256: string;
-  sources: string[];
-  su3Sha256: string | null;
-  signers: { name: string; fingerprintSha256: string }[];
-  names: string[];
-  nameChanges: { name: string; change: I2pListNameChangeKind }[];
-}
-
-export type I2pListNameChangeKind =
-  "ADD" | "UPDATE" | "SAME" | "KEPT_EDITED" | "KEPT_REMOVED";
-
-// What accepting the list does to a name, as the review labels it.
-export const i2pNameChangeKey: Record<I2pListNameChangeKind, string> = {
-  ADD: "next.i2p.nameAdd",
-  UPDATE: "next.i2p.nameUpdate",
-  SAME: "next.i2p.nameSame",
-  KEPT_EDITED: "next.i2p.nameKeptEdited",
-  KEPT_REMOVED: "next.i2p.nameKeptRemoved",
+/** The dictionary key that words each origin. */
+export const i2pListOriginKey: Record<I2pListOrigin, string> = {
+  BUILT_IN: "next.i2p.builtInList",
+  OWN: "next.i2p.ownList",
 };
+
+export type I2pListSourceKind = "HTTPS" | "UPLOAD";
+
+/** The starter list in effect, and the choices that make it. */
+export interface I2pStarterListState {
+  autoUpdate: boolean;
+  /** False where this instance never checks for releases. */
+  autoUpdateOffered: boolean;
+  builtInDisabled: boolean;
+  builtInRelease: number;
+  /** The signed release in use. Null while the built-in list is disabled. */
+  release: number | null;
+  updateFailure: I2pListUpdateFailure | null;
+  ownList: boolean;
+  sources: {
+    kind: I2pListSourceKind;
+    /** The address, or the SHA-256 of an uploaded SU3 file. */
+    location: string;
+    operator: string | null;
+    origin: I2pListOrigin;
+  }[];
+  signers: {
+    name: string;
+    fingerprintSha256: string;
+    origin: I2pListOrigin;
+  }[];
+}
+
+/** The updated signed release in use in place of the built-in one, if any. */
+export function i2pUpdatedRelease(
+  list: Pick<I2pStarterListState, "release" | "builtInRelease">,
+): number | null {
+  return list.release === list.builtInRelease ? null : list.release;
+}
 
 export interface I2pName {
   name: string;
@@ -503,79 +535,8 @@ export function settingsPatch(
 export async function readI2pList(file: Blob): Promise<string> {
   if (!file.size || file.size > 1024 * 1024) throw new RangeError();
   const bytes = await file.arrayBuffer();
-  // A digest must cover exactly the uploaded bytes, including any BOM.
+  // The daemon judges exactly the bytes of the file, including any BOM.
   return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
     bytes,
   );
-}
-
-export interface ReviewedList {
-  json: string;
-  preview: I2pPreview;
-}
-
-// Keep the exact submitted destinations available for the admin's review.
-// The server validates the records and returns canonical names in input order.
-export function reviewedList(json: string, preview: I2pPreview) {
-  const { names } = JSON.parse(json) as { names: I2pName[] };
-  if (!Array.isArray(names) || names.length !== preview.names.length)
-    throw new TypeError();
-  const destinations = names.map(({ name, addressBase64 }, index) => {
-    if (
-      name.toLowerCase() !== preview.names[index] ||
-      typeof addressBase64 !== "string" ||
-      !addressBase64
-    )
-      throw new TypeError();
-    return addressBase64;
-  });
-  return { json, preview, destinations };
-}
-
-// Editing is only offered for an already parsed proposal. Keep the signer
-// keys and tracker destinations, then submit new bytes for a fresh review.
-export async function editI2pSources(
-  review: ReviewedList,
-  sources: string,
-  upload?: Blob,
-) {
-  const document = JSON.parse(review.json);
-  if (upload) {
-    if (!upload.size || upload.size > 512 * 1024) throw new RangeError();
-    const bytes = new Uint8Array(await upload.arrayBuffer());
-    let text = "";
-    for (let i = 0; i < bytes.length; i += 8192) {
-      text += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    }
-    document.sources = [];
-    document.su3Base64 = btoa(text);
-  } else {
-    delete document.su3Base64;
-    document.sources = sources
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (!document.sources.length || document.sources.length > 32)
-      throw new RangeError();
-  }
-  const json = JSON.stringify(document);
-  if (new TextEncoder().encode(json).length > 1024 * 1024)
-    throw new RangeError();
-  return json;
-}
-
-export function listConfirmation(
-  review: ReviewedList | null,
-  trustedDigest: string | null,
-  dnsProfileId: number | null,
-) {
-  if (
-    !review ||
-    (!review.preview.su3Sha256 &&
-      (dnsProfileId === null || dnsProfileId <= 0)) ||
-    !trustedDigest ||
-    trustedDigest !== review.preview.sha256
-  )
-    return null;
-  return { json: review.json, sha256: trustedDigest, trusted: true };
 }

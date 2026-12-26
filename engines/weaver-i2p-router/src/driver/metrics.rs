@@ -94,6 +94,9 @@ impl Links {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Reason {
     NeedsSources,
+    /// The sources are hosts, and no DNS profile was chosen to look them
+    /// up with. None is assumed: a lookup shows its resolver the host.
+    NeedsDns,
     InvalidSources,
     BootstrapFailed,
     UnreadableIdentity,

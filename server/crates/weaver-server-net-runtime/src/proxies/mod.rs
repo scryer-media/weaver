@@ -10,6 +10,7 @@ pub use weaver_server_net::proxies::fault;
 pub use weaver_server_net::proxies::interfaces;
 pub use weaver_server_net::proxies::model;
 pub use weaver_server_net::proxies::network;
+pub mod i2p_list;
 pub mod network_metrics;
 pub mod network_persistence;
 pub use network_persistence::ProxiesNetworkPersistenceQueries;

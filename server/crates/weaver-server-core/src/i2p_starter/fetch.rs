@@ -4,16 +4,16 @@
 //! Downloads the newest signed starter list and its signature through the
 //! outbound route. What it answers is not verified yet.
 
-use super::{Failure, MAX_BYTES, Release};
+use crate::proxies::i2p_list::{Failure, Release};
 use crate::proxies::{
     Consumer, FetchFailureKind, FetchOptions, ProxyRuntime, read_body, routed_fetch,
 };
 use reqwest::{Response, StatusCode, Url};
 use std::time::Duration;
+use weaver_server_db::persistence::i2p::{MAX_BUNDLE_BYTES, MAX_LIST_BYTES};
 
 const RELEASES: &str = "https://github.com/scryer-media/i2p-datasets/releases";
 const LIST: &str = "i2p-starter-list.json";
-const BUNDLE_MAX_BYTES: usize = 64 << 10;
 
 /// A release as downloaded, before its signature is checked.
 #[derive(Clone)]
@@ -91,20 +91,27 @@ async fn download(runtime: &ProxyRuntime, url: &str, limit: usize) -> Result<Vec
         .map_err(|_| Failure::Unreachable)
 }
 
-/// The newest release's list and signature bundle.
-pub(super) async fn newest(runtime: &ProxyRuntime) -> Result<Fetched, Failure> {
+/// The newest release's list and signature bundle, unless it is `in_use`
+/// already: then no file is downloaded.
+pub(super) async fn newer(
+    runtime: &ProxyRuntime,
+    in_use: Release,
+) -> Result<Option<Fetched>, Failure> {
     // The redirect to the release's page names it; the page is not read.
     let page = get(runtime, &format!("{RELEASES}/latest"), 1).await?;
     let release = latest(page.status(), page.url())?;
     drop(page);
+    if release == in_use {
+        return Ok(None);
+    }
     let url = format!("{RELEASES}/download/{}/{LIST}", release.tag());
-    let list = download(runtime, &url, MAX_BYTES).await?;
-    let bundle = download(runtime, &format!("{url}.sigstore.json"), BUNDLE_MAX_BYTES).await?;
-    Ok(Fetched {
+    let list = download(runtime, &url, MAX_LIST_BYTES).await?;
+    let bundle = download(runtime, &format!("{url}.sigstore.json"), MAX_BUNDLE_BYTES).await?;
+    Ok(Some(Fetched {
         release,
         list,
         bundle,
-    })
+    }))
 }
 
 #[cfg(test)]

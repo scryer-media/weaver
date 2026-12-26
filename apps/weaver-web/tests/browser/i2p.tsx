@@ -15,7 +15,6 @@ const client = new Client({
   exchanges: [fetchExchange],
   preferGetMethod: false,
 });
-const dns = new URLSearchParams(location.search).has("dns") ? 1 : null;
 
 // Counts the changes the follower has settled, so a test can wait for one.
 function Harness() {
@@ -23,7 +22,7 @@ function Harness() {
   const track = useChangeFollower(() => setSettled((n) => n + 1));
   return (
     <>
-      <I2pStarterList dnsProfileId={dns} onChanged={track} />
+      <I2pStarterList onChanged={track} />
       <output data-testid="i2p-settled">{settled}</output>
     </>
   );

@@ -1238,13 +1238,22 @@ export const nextPl: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Wbudowany",
   "next.i2p.shared": "Współdzielony router I2P",
   "next.i2p.list": "Lista startowa I2P",
+  "next.i2p.autoUpdate": "Automatycznie aktualizuj listę",
+  "next.i2p.disableBuiltIn": "Wyłącz wbudowaną listę",
+  "next.i2p.builtInList": "Wbudowana lista",
+  "next.i2p.updatedList": "Zaktualizowana lista",
+  "next.i2p.ownList": "Własna lista",
+  "next.i2p.sources": "Źródła",
+  "next.i2p.replaceList": "Zastąp",
+  "next.i2p.removeOwnList": "Usuń własną listę",
   "next.i2p.outboundOnly": "Tylko ruch wychodzący",
   "next.i2p.state.bootstrapping": "Pobieranie wpisów routerów",
   "next.i2p.state.connecting": "Łączenie",
   "next.i2p.state.building": "Budowanie tuneli",
   "next.i2p.state.degraded": "Ograniczone działanie",
   "next.i2p.state.stopping": "Zatrzymywanie",
-  "next.i2p.blocked.needsSources": "Nie zaakceptowano listy startowej",
+  "next.i2p.blocked.needsSources": "Nie skonfigurowano listy startowej",
+  "next.i2p.blocked.needsDns": "Nie wybrano profilu DNS",
   "next.i2p.blocked.invalidSources": "Lista startowa nie nadaje się do użycia",
   "next.i2p.blocked.bootstrapFailed": "Wszystkie źródła zawiodły",
   "next.i2p.blocked.unreadableIdentity":
@@ -1277,23 +1286,11 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.issue.limit": "Archiwum przekracza limit rozmiaru lub rekordów",
   "next.i2p.issue.empty": "Brak użytecznych rekordów routerów",
   "next.i2p.issue.duplicate": "Brak nowych rekordów routerów",
-  "next.i2p.fetchList": "Pobierz podpisaną listę z GitHub",
-  "next.i2p.proposedList": "Użyj wbudowanej listy startowej",
-  "next.i2p.editSources": "Edytuj źródła HTTPS lub użyj lokalnego pliku SU3",
-  "next.i2p.httpsLines": "Źródła HTTPS, jeden adres URL w wierszu",
-  "next.i2p.dnsHelp":
-    "Przed importem zapisz ten sam własny profil DNS dla proxy i routera.",
+  "next.i2p.dnsHelp": "Proxy i router muszą używać tego samego profilu DNS.",
   "next.i2p.signers": "Zaufani podpisujący",
   "next.i2p.names": "Lokalne nazwy I2P",
   "next.i2p.nameAdd": "Dodano",
-  "next.i2p.nameUpdate": "Zaktualizowano",
-  "next.i2p.nameSame": "Bez zmian",
-  "next.i2p.nameKeptEdited": "Edycja zachowana",
-  "next.i2p.nameKeptRemoved": "Usunięcie zachowane",
-  "next.i2p.trust":
-    "Potwierdzam niezależną weryfikację pliku. Zastąp wszystkie źródła i podpisujących oraz zaktualizuj wymienione nazwy.",
   "next.i2p.invalid": "Wybierz poprawną listę JSON w UTF-8 do 1 MiB.",
-  "next.i2p.revoke": "Usuń wszystkie źródła i podpisujących",
   "next.i2p.routers": "Znane routery",
   "next.i2p.sockets": "Zapisany limit gniazd",
   "next.i2p.addresses": "Adresy I2P",
@@ -2432,6 +2429,20 @@ export const nextPl: LocaleDictionary = {
     "Lista startowa I2P nie przeszła weryfikacji podpisu.",
   "next.i2p.fetch.older":
     "Oferowana lista startowa I2P jest starsza niż lista, którą ten Weaver już widział.",
+  "next.i2p.fetch.malformed":
+    "Nie można odczytać opublikowanej listy startowej I2P.",
+  "next.i2p.listFault.version": "Ta wersja formatu listy nie jest obsługiwana.",
+  "next.i2p.listFault.incomplete": "Lista nie ma źródeł lub podpisujących.",
+  "next.i2p.listFault.signer": "Podpisujący na liście jest nieprawidłowy.",
+  "next.i2p.listFault.source":
+    "Źródło na liście nie jest prawidłowym adresem HTTPS.",
+  "next.i2p.listFault.upload": "Plik SU3 na liście jest nieprawidłowy.",
+  "next.i2p.listFault.unsigned":
+    "Pliku SU3 na liście nie podpisał żaden podpisujący z listy.",
+  "next.i2p.listFault.repeated": "Nazwa powtarza się na liście.",
+  "next.i2p.listFault.full": "Lista przekroczyłaby limit 1000 nazw.",
+  "next.i2p.listFault.destination":
+    "Adres na liście nie jest prawidłowym celem I2P.",
   "next.i2p.conflict.changeInProgress":
     "Inna zmiana routera I2P jest jeszcze wprowadzana. Spróbuj ponownie po jej zakończeniu.",
   "next.i2p.conflict.stopping":
@@ -2464,8 +2475,6 @@ export const nextPl: LocaleDictionary = {
     "Wbudowany router I2P jest niedostępny na tej trasie.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Wszystkie proxy z wbudowanym I2P muszą używać tego samego wyjścia, łańcucha proxy i profilu DNS do rozruchu.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Przed zaakceptowaniem źródeł HTTPS wybierz profil DNS dla routera I2P.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Serwer proxy I2P nie przyjmuje danych logowania.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3072,6 +3081,8 @@ export const nextPl: LocaleDictionary = {
     "Nie udało się uruchomić routera I2P",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "Router I2P nie ma źródeł bootstrapu",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "Router I2P nie ma profilu DNS",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Źródła bootstrapu routera I2P są nieprawidłowe",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

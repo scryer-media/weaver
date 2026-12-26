@@ -256,6 +256,7 @@ pub fn tracker_view(tier: u32, announce: &TrackerAnnounce) -> TorrentTracker {
                             | RouterDownCause::NotRunning
                             | RouterDownCause::Blocked(
                                 Blocked::NeedsSources
+                                | Blocked::NeedsDns
                                 | Blocked::InvalidSources
                                 | Blocked::BootstrapFailed
                                 | Blocked::UnreadableIdentity
@@ -378,6 +379,7 @@ pub const fn i2p_cause(fault: Fault) -> TrackerI2pCause {
         Fault::Lost(Lost::RouterDown(RouterDownCause::Failed)) => TrackerI2pCause::RouterFailed,
         Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(blocked))) => match blocked {
             Blocked::NeedsSources => TrackerI2pCause::RouterNeedsSources,
+            Blocked::NeedsDns => TrackerI2pCause::RouterNeedsDns,
             Blocked::InvalidSources => TrackerI2pCause::RouterInvalidSources,
             Blocked::BootstrapFailed => TrackerI2pCause::RouterBootstrapFailed,
             Blocked::UnreadableIdentity => TrackerI2pCause::RouterUnreadableIdentity,
@@ -1059,6 +1061,9 @@ mod tests {
                 Blocked::NeedsSources,
             )))),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
+                Blocked::NeedsDns,
+            )))),
+            i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
                 Blocked::InvalidSources,
             )))),
             i2p(Fault::Lost(Lost::RouterDown(RouterDownCause::Blocked(
@@ -1175,6 +1180,7 @@ mod tests {
             (down(RouterDownCause::NotRunning), C::RouterStopped),
             (down(RouterDownCause::Failed), C::RouterFailed),
             (blocked(Blocked::NeedsSources), C::RouterNeedsSources),
+            (blocked(Blocked::NeedsDns), C::RouterNeedsDns),
             (blocked(Blocked::InvalidSources), C::RouterInvalidSources),
             (blocked(Blocked::BootstrapFailed), C::RouterBootstrapFailed),
             (

@@ -4,6 +4,7 @@
 //! HTTPS proves the identity of the source. The router independently
 //! verifies each SU3 file against the operator's accepted signer list.
 use super::*;
+use crate::proxies::i2p_list::MAX_ENTRIES;
 use crate::proxies::{AttemptError, FetchFailureKind, FetchOptions, FetchPath, fetch_on};
 use bytes::Bytes;
 use std::{collections::HashMap, time::Duration};
@@ -14,6 +15,9 @@ use weaver_tunnel::{
     pipe::{DialError, Names, NamesSlot, Resolution},
     resolution::record::{Explained, LookupFailure},
 };
+
+/// The sources of the signed list and of the operator's own.
+const MAX_SOURCES: usize = 2 * MAX_ENTRIES;
 
 enum Location {
     Https(reqwest::Url),
@@ -70,7 +74,7 @@ impl Sockets {
         sources: Vec<Source>,
         store: Option<Arc<SqlRouterStore>>,
     ) -> Result<Arc<dyn Bootstrap>, Error> {
-        if sources.len() > 32 {
+        if sources.len() > MAX_SOURCES {
             return Err(Error::UnknownSource);
         }
         let mut order = Vec::new();
@@ -108,7 +112,7 @@ impl Sockets {
             }
             order.push(id);
             // A source whose label and host belong to two groups joins
-            // them. At most 32 sources, so a merge walks both maps.
+            // them. At most `MAX_SOURCES`, so a merge walks both maps.
             let found: Vec<SourceId> = keys.iter().filter_map(|k| owners.get(k).copied()).collect();
             let group = found.first().copied().unwrap_or(id);
             for &other in found.iter().filter(|&&g| g != group) {

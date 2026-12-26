@@ -26,6 +26,7 @@ enum I2pState {
 #[graphql(name = "I2pBlockedReason")]
 enum I2pBlockedReason {
     NeedsSources,
+    NeedsDns,
     InvalidSources,
     BootstrapFailed,
     UnreadableIdentity,
@@ -39,6 +40,7 @@ impl From<Reason> for I2pBlockedReason {
     fn from(reason: Reason) -> Self {
         match reason {
             Reason::NeedsSources => Self::NeedsSources,
+            Reason::NeedsDns => Self::NeedsDns,
             Reason::InvalidSources => Self::InvalidSources,
             Reason::BootstrapFailed => Self::BootstrapFailed,
             Reason::UnreadableIdentity => Self::UnreadableIdentity,

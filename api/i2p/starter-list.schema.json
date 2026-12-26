@@ -1,7 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Weaver I2P starter list",
-  "description": "A UTF-8 JSON file of up to 1 MiB. Verify its origin independently before accepting the preview. All accepted SU3 signers are trusted for all sources. A list replaces the sources and signers and updates the named destinations.",
+  "description": "A UTF-8 JSON file of up to 1 MiB. All of its SU3 signers are trusted for all sources. An operator's own list adds to the built-in one; where both have a source, signer or name, the operator's is used.",
+  "$defs": {
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "description": "HTTPS reseed URL without credentials, query or fragment.",
+      "pattern": "^https://[^/@?#]+(?:/[^?#]*)?$",
+      "maxLength": 2048
+    }
+  },
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "sources", "signers", "names"],
@@ -22,11 +31,23 @@
       "maxItems": 32,
       "uniqueItems": true,
       "items": {
-        "type": "string",
-        "format": "uri",
-        "description": "HTTPS reseed URL without credentials, query or fragment.",
-        "pattern": "^https://[^/@?#]+(?:/[^?#]*)?$",
-        "maxLength": 2048
+        "oneOf": [
+          { "$ref": "#/$defs/url" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "operator"],
+            "properties": {
+              "url": { "$ref": "#/$defs/url" },
+              "operator": {
+                "type": "string",
+                "description": "Who runs the source. Sources that name one operator count as one.",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          }
+        ]
       }
     },
     "signers": {

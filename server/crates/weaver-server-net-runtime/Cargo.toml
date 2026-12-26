@@ -12,6 +12,7 @@ repository.workspace = true
 test-support = [
     "weaver-server-base/test-support",
     "weaver-server-db/test-support",
+    "weaver-server-i2p-list/test-support",
     "weaver-server-net/test-support",
     "weaver-server-postproc/test-support",
     "weaver-server-rss/test-support",
@@ -27,6 +28,7 @@ weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-history = { path = "../weaver-server-history" }
+weaver-server-i2p-list = { path = "../weaver-server-i2p-list" }
 weaver-server-ingest = { path = "../weaver-server-ingest" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
 weaver-server-net = { path = "../weaver-server-net" }

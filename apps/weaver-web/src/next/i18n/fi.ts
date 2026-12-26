@@ -1152,13 +1152,22 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Sisäänrakennettu",
   "next.i2p.shared": "Jaettu I2P-reititin",
   "next.i2p.list": "I2P-aloitusluettelo",
+  "next.i2p.autoUpdate": "Päivitä luettelo automaattisesti",
+  "next.i2p.disableBuiltIn": "Poista sisäinen luettelo käytöstä",
+  "next.i2p.builtInList": "Sisäinen luettelo",
+  "next.i2p.updatedList": "Päivitetty luettelo",
+  "next.i2p.ownList": "Oma luettelo",
+  "next.i2p.sources": "Lähteet",
+  "next.i2p.replaceList": "Korvaa",
+  "next.i2p.removeOwnList": "Poista oma luettelo",
   "next.i2p.outboundOnly": "Vain lähtevät",
   "next.i2p.state.bootstrapping": "Haetaan reititintietueita",
   "next.i2p.state.connecting": "Yhdistetään",
   "next.i2p.state.building": "Rakennetaan tunneleita",
   "next.i2p.state.degraded": "Heikentynyt",
   "next.i2p.state.stopping": "Pysäytetään",
-  "next.i2p.blocked.needsSources": "Aloitusluetteloa ei ole hyväksytty",
+  "next.i2p.blocked.needsSources": "Aloitusluetteloa ei ole määritetty",
+  "next.i2p.blocked.needsDns": "DNS-profiilia ei ole valittu",
   "next.i2p.blocked.invalidSources": "Aloitusluetteloa ei voi käyttää",
   "next.i2p.blocked.bootstrapFailed": "Kaikki lähteet epäonnistuivat",
   "next.i2p.blocked.unreadableIdentity":
@@ -1192,25 +1201,13 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.issue.limit": "Arkisto ylittää koko- tai tietueraja",
   "next.i2p.issue.empty": "Ei käyttökelpoisia reititintietueita",
   "next.i2p.issue.duplicate": "Ei uusia reititintietueita",
-  "next.i2p.fetchList": "Hae allekirjoitettu luettelo GitHubista",
-  "next.i2p.proposedList": "Käytä sisäänrakennettua aloituslistaa",
-  "next.i2p.editSources":
-    "Muokkaa HTTPS-lähteitä tai käytä paikallista SU3-tiedostoa",
-  "next.i2p.httpsLines": "HTTPS-lähteet, yksi URL-osoite riville",
   "next.i2p.dnsHelp":
-    "Tallenna sama mukautettu DNS-profiili välityspalvelimelle ja reitittimelle ennen tuontia.",
+    "Välityspalvelimen ja reitittimen on käytettävä samaa DNS-profiilia.",
   "next.i2p.signers": "Luotetut allekirjoittajat",
   "next.i2p.names": "Paikalliset I2P-nimet",
   "next.i2p.nameAdd": "Lisätty",
-  "next.i2p.nameUpdate": "Päivitetty",
-  "next.i2p.nameSame": "Ennallaan",
-  "next.i2p.nameKeptEdited": "Muokkaus säilytetty",
-  "next.i2p.nameKeptRemoved": "Poisto säilytetty",
-  "next.i2p.trust":
-    "Olen tarkistanut tiedoston itsenäisesti. Korvaa kaikki lähteet ja allekirjoittajat ja päivitä luetellut nimet.",
   "next.i2p.invalid":
     "Valitse kelvollinen UTF-8 JSON -luettelo, enintään 1 MiB.",
-  "next.i2p.revoke": "Poista kaikki lähteet ja allekirjoittajat",
   "next.i2p.routers": "Tunnetut reitittimet",
   "next.i2p.sockets": "Tallennettu pistokeraja",
   "next.i2p.addresses": "I2P-osoitteet",
@@ -2317,6 +2314,20 @@ export const nextFi: LocaleDictionary = {
     "I2P-aloituslistan allekirjoituksen tarkistus epäonnistui.",
   "next.i2p.fetch.older":
     "Tarjottu I2P-aloituslista on vanhempi kuin lista, jonka tämä Weaver on jo nähnyt.",
+  "next.i2p.fetch.malformed": "Julkaistua I2P-aloitusluetteloa ei voitu lukea.",
+  "next.i2p.listFault.version": "Tätä luettelomuodon versiota ei tueta.",
+  "next.i2p.listFault.incomplete":
+    "Luettelossa ei ole lähteitä tai allekirjoittajia.",
+  "next.i2p.listFault.signer": "Luettelon allekirjoittaja ei kelpaa.",
+  "next.i2p.listFault.source":
+    "Luettelon lähde ei ole kelvollinen HTTPS-osoite.",
+  "next.i2p.listFault.upload": "Luettelon SU3-tiedosto ei kelpaa.",
+  "next.i2p.listFault.unsigned":
+    "Luettelon SU3-tiedosto ei ole luettelon allekirjoittajan allekirjoittama.",
+  "next.i2p.listFault.repeated": "Sama nimi on luettelossa useasti.",
+  "next.i2p.listFault.full": "Luettelo ylittäisi 1 000 nimen rajan.",
+  "next.i2p.listFault.destination":
+    "Luettelon osoite ei ole kelvollinen I2P-kohde.",
   "next.i2p.conflict.changeInProgress":
     "Toinen I2P-reitittimen muutos on vielä käynnissä. Yritä uudelleen, kun se on valmis.",
   "next.i2p.conflict.stopping":
@@ -2349,8 +2360,6 @@ export const nextFi: LocaleDictionary = {
     "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Kaikkien sisäänrakennettua I2P:tä käyttävien välityspalvelinten on käytettävä samaa ulostuloa, välityspalvelinketjua ja käynnistyksen DNS-profiilia.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Valitse I2P-reitittimelle DNS-profiili ennen HTTPS-lähteiden hyväksymistä.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P-välityspalvelin ei ota tunnistetietoja.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2956,6 +2965,8 @@ export const nextFi: LocaleDictionary = {
     "I2P-reitittimen käynnistys epäonnistui",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P-reitittimellä ei ole käynnistyslähteitä",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "I2P-reitittimellä ei ole DNS-profiilia",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "I2P-reitittimen käynnistyslähteet virheelliset",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

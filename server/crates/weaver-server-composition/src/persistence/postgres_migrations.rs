@@ -604,6 +604,30 @@ mod tests {
         .await;
     }
 
+    // 0203: a list accepted before is the operator's own, and the release
+    // it was fetched as leaves the settings.
+    #[tokio::test]
+    async fn postgres_0203_keeps_an_accepted_list_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_starter_list_v203::{
+            an_accepted_list, it_is_the_own_list,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 202, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(an_accepted_list(
+                    "decode(repeat('01', 512), 'hex')",
+                )))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            it_is_the_own_list(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

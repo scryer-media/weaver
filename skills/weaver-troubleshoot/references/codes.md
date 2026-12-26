@@ -242,7 +242,7 @@ quote `message`).
 | `NO_SESSION` | No I2P session is up on the route | Check the route and its I2P proxy |
 | `ROUTER_STOPPED` | The I2P router is not running, stopped, or is stopping | Router state: `i2p-router.json` (`bundle.md`); the operator checks the I2P proxy in Settings → Proxies |
 | `ROUTER_FAILED` | The I2P router failed to start or to take new settings | `i2p-router.json` (`bundle.md`) and the logs |
-| `ROUTER_NEEDS_SOURCES`, `ROUTER_INVALID_SOURCES`, `ROUTER_BOOTSTRAP_FAILED`, `ROUTER_UNREADABLE_IDENTITY`, `ROUTER_NO_TRANSPORT`, `ROUTER_STORAGE` | The I2P router cannot start, for the reason named (`I2pBlockedReason`) | The operator fixes that reason in Settings → Torrents → I2P |
+| `ROUTER_NEEDS_SOURCES`, `ROUTER_NEEDS_DNS`, `ROUTER_INVALID_SOURCES`, `ROUTER_BOOTSTRAP_FAILED`, `ROUTER_UNREADABLE_IDENTITY`, `ROUTER_NO_TRANSPORT`, `ROUTER_STORAGE` | The I2P router cannot start, for the reason named (`I2pBlockedReason`) | The operator fixes that reason in Settings → Torrents → I2P |
 | `ROUTER_FULL` | The router has no room for another stream, lookup or session | Wait; lasting: more router memory |
 | `NAMES_FULL` | The router's name table is full | The operator removes names |
 | `PORT_IN_USE` | The tracker's datagram port is bound already | Report it |

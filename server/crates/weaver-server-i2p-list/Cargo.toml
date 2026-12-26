@@ -1,0 +1,17 @@
+[package]
+name = "weaver-server-i2p-list"
+description = "The signed I2P starter list: its releases, its signer and the one Weaver is built with"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[features]
+# The pinned bundle, for tests that need a list that really is signed.
+test-support = []
+
+[dependencies]
+artifact-trust = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
