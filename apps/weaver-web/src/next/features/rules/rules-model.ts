@@ -21,7 +21,8 @@ export type ActionKind =
   | "PAUSE"
   | "RESUME"
   | "STOP_SEEDING"
-  | "RUN_SCRIPT";
+  | "RUN_SCRIPT"
+  | "SEARCH_CROSS_SEEDS";
 export type ActionResult =
   | "APPLIED"
   | "NO_MATCH_AT_EXECUTION"
@@ -182,6 +183,7 @@ export function actionValueLabel(
     case "PAUSE":
     case "RESUME":
     case "STOP_SEEDING":
+    case "SEARCH_CROSS_SEEDS":
       return null;
     default: {
       const unhandled: never = kind;

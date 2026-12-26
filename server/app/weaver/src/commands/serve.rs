@@ -604,6 +604,7 @@ pub(crate) async fn run(
             posting: posting.clone(),
             creator: Some(torrent_create.clone()),
         }),
+        Some(rss.clone()),
         shared_config.clone(),
     )?;
     let starter_lists =

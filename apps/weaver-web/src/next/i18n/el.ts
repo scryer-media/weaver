@@ -4169,6 +4169,8 @@ export const nextEl: LocaleDictionary = {
   "next.rules.field.lastSeenComplete":
     "Χρόνος από την τελευταία πλήρη εμφάνιση",
   "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.crossSeedOrigin": "Cross-seed: Προέλευση",
+  "next.rules.field.crossSeedPartial": "Cross-seed: Μερική",
   "next.rules.field.infohash": "Info hash",
   "next.rules.field.originalName": "Αρχικό όνομα",
   "next.rules.field.trackerHosts": "Διακομιστές tracker",
@@ -4264,6 +4266,7 @@ export const nextEl: LocaleDictionary = {
   "next.rules.action.RESUME": "Συνέχιση",
   "next.rules.action.STOP_SEEDING": "Διακοπή seeding",
   "next.rules.action.RUN_SCRIPT": "Εκτέλεση σεναρίου",
+  "next.rules.action.SEARCH_CROSS_SEEDS": "Αναζήτηση για cross-seed",
   "next.rules.action.noLimit": "Χωρίς όριο",
   "next.rules.result.APPLIED": "Εφαρμόστηκε",
   "next.rules.result.NO_MATCH_AT_EXECUTION": "Δεν αντιστοιχεί πλέον",

@@ -159,6 +159,7 @@ fn the_first_word_on_a_job_stands() {
                 upload_limit: rate(20),
                 download_limit: Some(RateLimit::None),
                 stop_seeding: true,
+                search_cross_seeds: true,
                 run_script: Some("one".into()),
                 ..JobDecision::default()
             },
@@ -170,6 +171,7 @@ fn the_first_word_on_a_job_stands() {
                 download_limit: rate(30),
                 hold: Some(Hold::Pause),
                 stop_seeding: true,
+                search_cross_seeds: true,
                 run_script: Some("two".into()),
                 ..JobDecision::default()
             },
@@ -184,6 +186,7 @@ fn the_first_word_on_a_job_stands() {
             (2, Action::RemoveTag("b".into())),
             (2, Action::SetDownloadLimit(RateLimit::None)),
             (2, Action::StopSeeding),
+            (2, Action::SearchCrossSeeds),
             (3, Action::AddTag("c".into())),
             (3, Action::Pause),
             (3, Action::RunScript("two".into())),
@@ -194,7 +197,7 @@ fn the_first_word_on_a_job_stands() {
 #[test]
 fn an_action_is_recorded_with_the_value_its_kind_takes() {
     let text = |text: &str| ActionValue::Text(text.to_owned());
-    let recorded: [(Action, (ActionKind, ActionValue)); 9] = [
+    let recorded: [(Action, (ActionKind, ActionValue)); 10] = [
         (Action::AddTag("a".into()), (ActionKind::AddTag, text("a"))),
         (
             Action::RemoveTag("a".into()),
@@ -221,6 +224,10 @@ fn an_action_is_recorded_with_the_value_its_kind_takes() {
         (
             Action::RunScript("s".into()),
             (ActionKind::RunScript, text("s")),
+        ),
+        (
+            Action::SearchCrossSeeds,
+            (ActionKind::SearchCrossSeeds, ActionValue::None),
         ),
     ];
     for (action, expected) in recorded {

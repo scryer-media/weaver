@@ -12,6 +12,7 @@ use weaver_rules::job::RateLimit;
 use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_jobs::jobs::error::SchedulerError;
+use weaver_server_orchestration::rss::{RssService, SearchNow};
 use weaver_server_pipeline::SchedulerHandle;
 use weaver_server_posting::PostingError;
 use weaver_server_posting_store::{UploadKind, check_tags};
@@ -19,10 +20,41 @@ use weaver_server_rules::{Action, JobActions, Planned};
 use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
 use weaver_server_settings::tags::{TagsQueries, clean_tag};
 use weaver_server_torrent_create::TorrentCreateError;
+use weaver_server_torrents::torrents::model::CrossSeedSourceKind;
 use weaver_server_torrents::torrents::service::batch::Outcome;
 use weaver_server_torrents::torrents::service::{ActionError, TorrentService, TorrentSetting};
 
 use crate::{Uploads, queue_id};
+
+/// Has the cross-seed search sources search for jobs, for the rules that
+/// decided it.
+pub trait RuleSearches: Send + Sync + 'static {
+    /// One answer for all of `jobs`: each is searched for or passed over when
+    /// a source's turn comes.
+    fn search(
+        &self,
+        jobs: Vec<(CrossSeedSourceKind, JobId)>,
+    ) -> impl Future<Output = ActionResult> + Send;
+}
+
+impl RuleSearches for RssService {
+    async fn search(&self, jobs: Vec<(CrossSeedSourceKind, JobId)>) -> ActionResult {
+        match self.search_cross_seeds_for(&jobs).await {
+            Ok(SearchNow::Started) => ActionResult::Applied,
+            Ok(
+                SearchNow::Off
+                | SearchNow::TorrentsOff
+                | SearchNow::NoSource
+                | SearchNow::NotSearchedFor
+                | SearchNow::NotDue,
+            ) => ActionResult::NotApplicable,
+            Err(error) => {
+                tracing::warn!(%error, "a rule's cross-seed search could not be asked for");
+                ActionResult::Failed
+            }
+        }
+    }
+}
 
 /// Runs a script of the operator's for a job, for the rule that decided it.
 pub trait RuleScripts: Send + Sync + 'static {
@@ -34,7 +66,7 @@ pub trait RuleScripts: Send + Sync + 'static {
     ) -> impl Future<Output = ActionResult> + Send;
 }
 
-pub struct Actions<S> {
+pub struct Actions<S, X> {
     scheduler: SchedulerHandle,
     // None while torrents are off.
     torrents: Option<TorrentService>,
@@ -42,6 +74,8 @@ pub struct Actions<S> {
     uploads: Option<Uploads>,
     db: Database,
     scripts: S,
+    // None where nothing searches for cross-seeds.
+    searches: Option<X>,
 }
 
 // The upload jobs among those of one call.
@@ -61,6 +95,7 @@ struct Kinds {
     resumes: Vec<At>,
     stops: Vec<At>,
     scripts: Vec<(usize, RuleJobId, RuleId, Arc<str>)>,
+    searches: Vec<At>,
 }
 
 impl Kinds {
@@ -77,6 +112,7 @@ impl Kinds {
                 Action::Resume => kinds.resumes.push(at),
                 Action::StopSeeding => kinds.stops.push(at),
                 Action::RunScript(instance) => kinds.scripts.push((place, job, rule, instance)),
+                Action::SearchCrossSeeds => kinds.searches.push(at),
             }
         }
         kinds
@@ -178,13 +214,14 @@ impl UploadTags {
     }
 }
 
-impl<S: RuleScripts> Actions<S> {
+impl<S: RuleScripts, X: RuleSearches> Actions<S, X> {
     pub fn new(
         scheduler: SchedulerHandle,
         torrents: Option<TorrentService>,
         uploads: Option<Uploads>,
         db: Database,
         scripts: S,
+        searches: Option<X>,
     ) -> Self {
         Self {
             scheduler,
@@ -192,6 +229,7 @@ impl<S: RuleScripts> Actions<S> {
             uploads,
             db,
             scripts,
+            searches,
         }
     }
 
@@ -451,9 +489,47 @@ impl<S: RuleScripts> Actions<S> {
             }
         }
     }
+
+    // A torrent is searched for as one, a job of the queue as a finished
+    // Usenet job: a source passes over one that is none yet.
+    async fn search(&self, jobs: Vec<At>, uploads: &UploadKinds, answers: &mut Answers) {
+        if jobs.is_empty() {
+            return;
+        }
+        let queued = self.queued(jobs.iter().map(|(_, id)| *id));
+        let others = jobs.iter().map(|(_, id)| *id);
+        let torrents = self.torrents_in(&others.filter(|id| !queued.contains(id)).collect());
+        let mut asked = Vec::new();
+        let mut subjects = Vec::new();
+        for (place, id) in jobs {
+            let kind = if uploads.contains_key(&id) {
+                answers.put(place, ActionResult::NotApplicable);
+                continue;
+            } else if queued.contains(&id) {
+                CrossSeedSourceKind::Usenet
+            } else if torrents.contains(&id) {
+                CrossSeedSourceKind::Torrent
+            } else {
+                answers.put(place, ActionResult::JobGone);
+                continue;
+            };
+            asked.push(place);
+            subjects.push((kind, id));
+        }
+        if subjects.is_empty() {
+            return;
+        }
+        let result = match &self.searches {
+            Some(searches) => searches.search(subjects).await,
+            None => ActionResult::NotApplicable,
+        };
+        for place in asked {
+            answers.put(place, result);
+        }
+    }
 }
 
-impl<S: RuleScripts> JobActions for Actions<S> {
+impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
     async fn apply(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
         // One nothing answers for has failed.
         let mut answers = Answers(vec![ActionResult::Failed; planned.len()]);
@@ -488,6 +564,7 @@ impl<S: RuleScripts> JobActions for Actions<S> {
         self.pause(kinds.resumes, false, &uploads, &mut answers)
             .await;
         self.stop_seeding(kinds.stops, &uploads, &mut answers).await;
+        self.search(kinds.searches, &uploads, &mut answers).await;
         // Last, so a script finds the job as its rules left it.
         for (place, job, rule, instance) in kinds.scripts {
             answers.put(place, self.scripts.run(job, rule, instance).await);

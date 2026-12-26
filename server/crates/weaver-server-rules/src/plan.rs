@@ -34,6 +34,11 @@ pub(crate) fn plan<R: Copy + PartialEq>(decided: &[(R, JobDecision)]) -> Vec<(R,
         first(decided, |decision| {
             decision.stop_seeding.then_some(Action::StopSeeding)
         }),
+        first(decided, |decision| {
+            decision
+                .search_cross_seeds
+                .then_some(Action::SearchCrossSeeds)
+        }),
     ];
 
     let mut tags: Vec<&Arc<str>> = Vec::new();

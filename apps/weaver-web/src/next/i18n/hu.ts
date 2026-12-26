@@ -4074,6 +4074,8 @@ export const nextHu: LocaleDictionary = {
   "next.rules.field.lastSeenComplete":
     "Az utolsó teljes példány óta eltelt idő",
   "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.crossSeedOrigin": "Cross-seed: Eredet",
+  "next.rules.field.crossSeedPartial": "Cross-seed: Részleges",
   "next.rules.field.infohash": "Info hash",
   "next.rules.field.originalName": "Eredeti név",
   "next.rules.field.trackerHosts": "Trackerek címei",
@@ -4170,6 +4172,7 @@ export const nextHu: LocaleDictionary = {
   "next.rules.action.RESUME": "Folytatás",
   "next.rules.action.STOP_SEEDING": "Seedelés leállítása",
   "next.rules.action.RUN_SCRIPT": "Szkript futtatása",
+  "next.rules.action.SEARCH_CROSS_SEEDS": "Cross-seedek keresése",
   "next.rules.action.noLimit": "Nincs korlát",
   "next.rules.result.APPLIED": "Alkalmazva",
   "next.rules.result.NO_MATCH_AT_EXECUTION": "Már nem találat",

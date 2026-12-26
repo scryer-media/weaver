@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use weaver_rules::job::{
-    Job, JobFact, JobField, JobKind, JobPauser, JobSource, JobState, JobTorrentVersion,
-    JobTrackerStatus, Unmeasured,
+    Job, JobCrossSeedOrigin, JobCrossSeedSource, JobFact, JobField, JobKind, JobPauser, JobSource,
+    JobState, JobTorrentVersion, JobTrackerStatus, Unmeasured,
 };
 use weaver_rules::{Family, Observation, Scalar};
 use weaver_server_jobs::jobs::JobId;
@@ -21,6 +21,7 @@ use weaver_server_pipeline::pipeline::queue::{Globals, JobRow};
 use weaver_server_posting::LiveProgress;
 use weaver_server_posting_store::{UploadCounters, UploadKind, UploadOutline, UploadStatus};
 use weaver_server_rules::{FactMask, JobFacts};
+use weaver_server_torrents::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use weaver_server_torrents::torrents::service::snapshot::TorrentRow;
 use weaver_server_torrents::torrents::{
     TorrentSource, TorrentState, TorrentVersion, TrackerStatus,
@@ -212,6 +213,22 @@ pub(crate) fn source(source: TorrentSource) -> JobSource {
     match source {
         TorrentSource::Magnet => JobSource::Magnet,
         TorrentSource::Metainfo => JobSource::Metainfo,
+    }
+}
+
+pub(crate) fn cross_seed_source(kind: CrossSeedSourceKind) -> JobCrossSeedSource {
+    match kind {
+        CrossSeedSourceKind::Torrent => JobCrossSeedSource::Torrent,
+        CrossSeedSourceKind::Usenet => JobCrossSeedSource::Usenet,
+    }
+}
+
+pub(crate) fn cross_seed_origin(origin: CrossSeedOrigin) -> JobCrossSeedOrigin {
+    match origin {
+        CrossSeedOrigin::Operator => JobCrossSeedOrigin::Operator,
+        CrossSeedOrigin::Feed => JobCrossSeedOrigin::Feed,
+        CrossSeedOrigin::Search => JobCrossSeedOrigin::Search,
+        CrossSeedOrigin::Announce => JobCrossSeedOrigin::Announce,
     }
 }
 
@@ -410,6 +427,28 @@ pub(crate) const TORRENT: Table<TorrentRow> = Table {
         (JobFact::Reposts, |_, _| ABSENT),
         (JobFact::Profile, |_, _| ABSENT),
         (JobFact::ErrorCode, |_, _| ABSENT),
+        (JobFact::CrossSeedSource, |row, _| {
+            let made_from = row.view.cross_seed.as_ref();
+            text_or(
+                made_from
+                    .and_then(|made| made.source_kind)
+                    .map(|kind| cross_seed_source(kind).as_str()),
+                ABSENT,
+            )
+        }),
+        (JobFact::CrossSeedOrigin, |row, _| {
+            let made_from = row.view.cross_seed.as_ref();
+            text_or(
+                made_from
+                    .and_then(|made| made.origin)
+                    .map(|origin| cross_seed_origin(origin).as_str()),
+                ABSENT,
+            )
+        }),
+        (JobFact::CrossSeedPartial, |row, _| {
+            let made_from = row.view.cross_seed.as_ref();
+            made_from.map_or(ABSENT, |made| flag(made.linked_files.is_some()))
+        }),
     ],
 };
 
@@ -667,6 +706,9 @@ pub(crate) const QUEUE: Table<QueueJob> = Table {
         (JobFact::Reposts, |_, _| ABSENT),
         (JobFact::Profile, |_, _| ABSENT),
         (JobFact::ErrorCode, |_, _| ABSENT),
+        (JobFact::CrossSeedSource, |_, _| ABSENT),
+        (JobFact::CrossSeedOrigin, |_, _| ABSENT),
+        (JobFact::CrossSeedPartial, |_, _| ABSENT),
     ],
 };
 
@@ -877,5 +919,8 @@ pub(crate) const UPLOAD: Table<UploadJob> = Table {
                 ABSENT,
             )
         }),
+        (JobFact::CrossSeedSource, |_, _| ABSENT),
+        (JobFact::CrossSeedOrigin, |_, _| ABSENT),
+        (JobFact::CrossSeedPartial, |_, _| ABSENT),
     ],
 };

@@ -65,6 +65,7 @@ fn a_rule_asks_for_everything_at_once() {
         output(JobHead::Resume, ""),
         output(JobHead::StopSeeding, ""),
         output(JobHead::RunScript, "notify"),
+        output(JobHead::SearchCrossSeeds, ""),
     ]));
     let expected = JobDecision {
         add_tags: vec!["b".into(), "a".into()],
@@ -74,6 +75,7 @@ fn a_rule_asks_for_everything_at_once() {
         hold: Some(Hold::Resume),
         stop_seeding: true,
         run_script: Some("notify".into()),
+        search_cross_seeds: true,
     };
     assert_eq!(decision, expected);
 }

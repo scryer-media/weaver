@@ -681,7 +681,7 @@ fn an_output_is_stored_by_its_code() {
     every_output_is_stored::<Thing>();
     every_output_is_stored::<Job>();
     // What rules already stored say.
-    assert_eq!(JobHead::ALL.map(JobHead::code), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(JobHead::ALL.map(JobHead::code), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 }
 
 #[test]

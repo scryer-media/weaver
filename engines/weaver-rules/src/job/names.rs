@@ -160,6 +160,9 @@ names! {
         Reposts = 55 "reposts",
         Profile = 56 "profile",
         ErrorCode = 57 "error_code",
+        CrossSeedSource = 58 "cross_seed_source",
+        CrossSeedOrigin = 59 "cross_seed_origin",
+        CrossSeedPartial = 60 "cross_seed_partial",
     }
 }
 
@@ -174,6 +177,7 @@ names! {
         Resume = 6 "resume",
         StopSeeding = 7 "stop_seeding",
         RunScript = 8 "run_script",
+        SearchCrossSeeds = 9 "search_cross_seeds",
     }
 }
 
@@ -219,6 +223,25 @@ choices! {
     JobSource {
         Magnet "magnet",
         Metainfo "metainfo",
+    }
+}
+
+choices! {
+    /// What `input.facts.cross_seed_source` holds: what a cross-seed's files
+    /// were linked from.
+    JobCrossSeedSource {
+        Torrent "torrent",
+        Usenet "usenet",
+    }
+}
+
+choices! {
+    /// What `input.facts.cross_seed_origin` holds: who asked for a cross-seed.
+    JobCrossSeedOrigin {
+        Operator "operator",
+        Feed "feed",
+        Search "search",
+        Announce "announce",
     }
 }
 

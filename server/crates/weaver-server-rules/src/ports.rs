@@ -91,6 +91,7 @@ pub enum Action {
     Resume,
     StopSeeding,
     RunScript(Arc<str>),
+    SearchCrossSeeds,
 }
 
 // A limit taken away is recorded as 0.
@@ -113,6 +114,7 @@ impl From<Action> for (ActionKind, ActionValue) {
             Action::Resume => (ActionKind::Resume, ActionValue::None),
             Action::StopSeeding => (ActionKind::StopSeeding, ActionValue::None),
             Action::RunScript(name) => (ActionKind::RunScript, text(name)),
+            Action::SearchCrossSeeds => (ActionKind::SearchCrossSeeds, ActionValue::None),
         }
     }
 }

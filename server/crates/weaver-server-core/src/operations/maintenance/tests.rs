@@ -321,7 +321,7 @@ fn rules_over(db: &Database, config: &SharedConfig) -> weaver_server_rules_jobs:
         events,
         crate::SharedPipelineState::new(crate::PipelineMetrics::new(), Vec::new()),
     );
-    weaver_server_rules_jobs::RulesServer::start(db.clone(), handle, None, None, config.clone())
+    weaver_server_rules_jobs::RulesServer::start(db.clone(), handle, None, None, None, config.clone())
         .unwrap()
 }
 

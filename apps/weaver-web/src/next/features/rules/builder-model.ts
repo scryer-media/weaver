@@ -86,7 +86,10 @@ export type RuleFactName =
   | "FAILED_TRIES"
   | "REPOSTS"
   | "PROFILE"
-  | "ERROR_CODE";
+  | "ERROR_CODE"
+  | "CROSS_SEED_SOURCE"
+  | "CROSS_SEED_ORIGIN"
+  | "CROSS_SEED_PARTIAL";
 /** What a condition reads. The two sections have names of their own. */
 export type RuleEntry =
   | { section: "SUBJECT"; name: RuleFieldName | UnknownName }
@@ -128,7 +131,8 @@ export type RuleOutputName =
   | "PAUSE"
   | "RESUME"
   | "STOP_SEEDING"
-  | "RUN_SCRIPT";
+  | "RUN_SCRIPT"
+  | "SEARCH_CROSS_SEEDS";
 export type HeadKind = "FLAG" | "UINT" | "TEXT" | "TEXT_LIST";
 export type RuleJoin = "ALL" | "ANY";
 
@@ -724,6 +728,7 @@ function togetherProblem(
     case "SET_DOWNLOAD_LIMIT":
     case "STOP_SEEDING":
     case "RUN_SCRIPT":
+    case "SEARCH_CROSS_SEEDS":
       return null;
     default:
       // Only a name this page does not know is left: the server judges it.

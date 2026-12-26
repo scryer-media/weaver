@@ -202,7 +202,10 @@ impl Bucket {
             | JobFact::FailedTries
             | JobFact::Reposts
             | JobFact::Profile
-            | JobFact::ErrorCode => Self::Exact,
+            | JobFact::ErrorCode
+            | JobFact::CrossSeedSource
+            | JobFact::CrossSeedOrigin
+            | JobFact::CrossSeedPartial => Self::Exact,
         }
     }
 

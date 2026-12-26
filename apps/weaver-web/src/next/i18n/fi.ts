@@ -4069,6 +4069,8 @@ export const nextFi: LocaleDictionary = {
   "next.rules.field.lastSeenComplete":
     "Aika siitä, kun viimeksi nähty kokonaisena",
   "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.crossSeedOrigin": "Cross-seed: Alkuperä",
+  "next.rules.field.crossSeedPartial": "Cross-seed: Osittainen",
   "next.rules.field.infohash": "Info hash",
   "next.rules.field.originalName": "Alkuperäinen nimi",
   "next.rules.field.trackerHosts": "Seurantapalvelinten osoitteet",
@@ -4166,6 +4168,7 @@ export const nextFi: LocaleDictionary = {
   "next.rules.action.RESUME": "Jatka",
   "next.rules.action.STOP_SEEDING": "Lopeta jakaminen",
   "next.rules.action.RUN_SCRIPT": "Suorita skripti",
+  "next.rules.action.SEARCH_CROSS_SEEDS": "Hae cross-seedejä",
   "next.rules.action.noLimit": "Ei rajaa",
   "next.rules.result.APPLIED": "Käytetty",
   "next.rules.result.NO_MATCH_AT_EXECUTION": "Ei enää osumaa",
