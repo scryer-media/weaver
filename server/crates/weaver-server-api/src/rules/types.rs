@@ -99,6 +99,7 @@ pub enum RuleActionKindGql {
     Resume,
     StopSeeding,
     RunScript,
+    SearchCrossSeeds,
 }
 
 /// How an action came out.
@@ -258,6 +259,9 @@ pub enum RuleFactNameGql {
     Reposts,
     Profile,
     ErrorCode,
+    CrossSeedSource,
+    CrossSeedOrigin,
+    CrossSeedPartial,
 }
 
 /// Which rule to start from it is.
@@ -347,6 +351,7 @@ pub enum RuleOutputNameGql {
     Resume,
     StopSeeding,
     RunScript,
+    SearchCrossSeeds,
 }
 
 /// What is wrong with an output a rule set.
@@ -1394,6 +1399,9 @@ fn actions_of(decision: JobDecision) -> Vec<RuleDecidedActionGql> {
             .run_script
             .map(|script| action(RuleActionKindGql::RunScript, Some(script), None)),
     );
+    if decision.search_cross_seeds {
+        actions.push(action(RuleActionKindGql::SearchCrossSeeds, None, None));
+    }
     actions
 }
 

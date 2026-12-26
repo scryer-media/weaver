@@ -144,10 +144,11 @@ pub enum ActionKind {
     StopSeeding,
     // Its value is the script's name.
     RunScript,
+    SearchCrossSeeds,
 }
 
 impl ActionKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::AddTag,
         Self::RemoveTag,
         Self::SetUploadLimit,
@@ -156,6 +157,7 @@ impl ActionKind {
         Self::Resume,
         Self::StopSeeding,
         Self::RunScript,
+        Self::SearchCrossSeeds,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -168,6 +170,7 @@ impl ActionKind {
             Self::Resume => "resume",
             Self::StopSeeding => "stop_seeding",
             Self::RunScript => "run_script",
+            Self::SearchCrossSeeds => "search_cross_seeds",
         }
     }
 

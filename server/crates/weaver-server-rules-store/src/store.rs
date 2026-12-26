@@ -231,7 +231,10 @@ fn action_from_row(row: &SqlRow) -> Settled<Action> {
                 opt_number(row, column)?.ok_or_else(|| unknown(column, StoredValue::Missing))?,
             )
         }
-        ActionKind::Pause | ActionKind::Resume | ActionKind::StopSeeding => ActionValue::None,
+        ActionKind::Pause
+        | ActionKind::Resume
+        | ActionKind::StopSeeding
+        | ActionKind::SearchCrossSeeds => ActionValue::None,
     };
     Ok(Action {
         id: ActionId(number(row, StoredColumn::ActionId)?),
@@ -345,7 +348,10 @@ fn value_args(kind: ActionKind, value: &ActionValue) -> Settled<(SqlArg, SqlArg)
             )),
             ActionValue::None | ActionValue::Text(_) => mismatch,
         },
-        ActionKind::Pause | ActionKind::Resume | ActionKind::StopSeeding => match value {
+        ActionKind::Pause
+        | ActionKind::Resume
+        | ActionKind::StopSeeding
+        | ActionKind::SearchCrossSeeds => match value {
             ActionValue::None => Ok((SqlArg::OptI64(None), SqlArg::OptText(None))),
             ActionValue::Uint(_) | ActionValue::Text(_) => mismatch,
         },

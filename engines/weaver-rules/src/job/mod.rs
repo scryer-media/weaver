@@ -18,8 +18,8 @@ mod names;
 mod templates;
 
 pub use names::{
-    JobFact, JobField, JobHead, JobKind, JobPauser, JobSource, JobState, JobTorrentVersion,
-    JobTrackerStatus,
+    JobCrossSeedOrigin, JobCrossSeedSource, JobFact, JobField, JobHead, JobKind, JobPauser,
+    JobSource, JobState, JobTorrentVersion, JobTrackerStatus,
 };
 pub use templates::{Template, TemplateId, templates};
 
@@ -70,6 +70,8 @@ pub struct JobDecision {
     pub hold: Option<Hold>,
     pub stop_seeding: bool,
     pub run_script: Option<Arc<str>>,
+    /// Has the search sources searched for it before a sweep's others.
+    pub search_cross_seeds: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +244,16 @@ impl Family for Job {
         fact(JobFact::Reposts, ScalarKind::Uint),
         fact(JobFact::Profile, ScalarKind::Text),
         fact(JobFact::ErrorCode, ScalarKind::Text),
+        // Of a torrent made from another job's files alone.
+        FieldSpec {
+            choices: JobCrossSeedSource::NAMES,
+            ..fact(JobFact::CrossSeedSource, ScalarKind::Text)
+        },
+        FieldSpec {
+            choices: JobCrossSeedOrigin::NAMES,
+            ..fact(JobFact::CrossSeedOrigin, ScalarKind::Text)
+        },
+        fact(JobFact::CrossSeedPartial, ScalarKind::Bool),
     ];
     type Head = JobHead;
     const HEADS: &'static [HeadSpec<JobHead>] = &[
@@ -258,6 +270,7 @@ impl Family for Job {
                 max_len: MAX_SCRIPT_BYTES,
             },
         ),
+        head(JobHead::SearchCrossSeeds, HeadKind::Flag),
     ];
     type Reason = Unmeasured;
     type Decision = JobDecision;
@@ -299,6 +312,7 @@ impl Family for Job {
             hold,
             stop_seeding: heads.flag(JobHead::StopSeeding)?,
             run_script: heads.text(JobHead::RunScript)?.map(Arc::from),
+            search_cross_seeds: heads.flag(JobHead::SearchCrossSeeds)?,
         })
     }
 

@@ -468,6 +468,7 @@ impl TestHarness {
                         posting,
                         creator: torrent_create.clone(),
                     }),
+                Some(rss.clone()),
                 shared_config.clone(),
             )
             .expect("rules")

@@ -4065,6 +4065,8 @@ export const nextCs: LocaleDictionary = {
   "next.rules.field.lastSeenComplete":
     "Doba od posledního výskytu celého torrentu",
   "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.crossSeedOrigin": "Cross-seed: Původ",
+  "next.rules.field.crossSeedPartial": "Cross-seed: Částečné",
   "next.rules.field.infohash": "Info hash",
   "next.rules.field.originalName": "Původní název",
   "next.rules.field.trackerHosts": "Hostitelé trackerů",
@@ -4159,6 +4161,7 @@ export const nextCs: LocaleDictionary = {
   "next.rules.action.RESUME": "Pokračovat",
   "next.rules.action.STOP_SEEDING": "Ukončit seedování",
   "next.rules.action.RUN_SCRIPT": "Spustit skript",
+  "next.rules.action.SEARCH_CROSS_SEEDS": "Hledat cross-seedy",
   "next.rules.action.noLimit": "Bez limitu",
   "next.rules.result.APPLIED": "Použito",
   "next.rules.result.NO_MATCH_AT_EXECUTION": "Již neodpovídá",

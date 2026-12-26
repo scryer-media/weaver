@@ -4107,6 +4107,8 @@ export const nextPt: LocaleDictionary = {
   "next.rules.field.lastSeenComplete":
     "Tempo desde a última vez visto completo",
   "next.rules.field.crossSeed": "Cross-seed",
+  "next.rules.field.crossSeedOrigin": "Cross-seed: Origem",
+  "next.rules.field.crossSeedPartial": "Cross-seed: Parcial",
   "next.rules.field.infohash": "Info hash",
   "next.rules.field.originalName": "Nome original",
   "next.rules.field.trackerHosts": "Hosts dos rastreadores",
@@ -4202,6 +4204,7 @@ export const nextPt: LocaleDictionary = {
   "next.rules.action.RESUME": "Retomar",
   "next.rules.action.STOP_SEEDING": "Parar de semear",
   "next.rules.action.RUN_SCRIPT": "Executar script",
+  "next.rules.action.SEARCH_CROSS_SEEDS": "Pesquisar cross-seeds",
   "next.rules.action.noLimit": "Sem limite",
   "next.rules.result.APPLIED": "Aplicada",
   "next.rules.result.NO_MATCH_AT_EXECUTION": "Não corresponde mais",

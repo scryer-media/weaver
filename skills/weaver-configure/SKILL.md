@@ -399,7 +399,11 @@ yet; a rule that reads one not known yet waits for it. A model names them in
 upper case (`SIZE_BYTES`, `RATIO`), a text in lower case, as
 `input.job.size_bytes` and `input.facts.ratio`. Facts of an upload alone:
 `total_articles`, `posted_articles`, `accepted_articles`, `failed_tries` and
-`reposts` of a post, `profile` and `error_code`. The outputs:
+`reposts` of a post, `profile` and `error_code`. Facts of a cross-seed alone,
+missing on any other job: `cross_seed_source` (`torrent` or `usenet`: what its
+files came from), `cross_seed_origin` (`operator`, `feed`, `search` or
+`announce`: what asked for it) and `cross_seed_partial` (only some of its
+files came from the source). The outputs:
 
 | Output | Does |
 |---|---|
@@ -408,6 +412,7 @@ upper case (`SIZE_BYTES`, `RATIO`), a text in lower case, as
 | `pause`, `resume` | Pauses or resumes the job |
 | `stop_seeding` | Stops a torrent's seeding. `NOT_APPLICABLE` on an upload |
 | `run_script` | Starts a script on the job, by the name of its instance. The instance's trigger must be a rule |
+| `search_cross_seeds` | Has the cross-seed search sources search for the job: a torrent, or a finished Usenet job. No sweep is started. `NOT_APPLICABLE` on an upload, while cross-seed search is off or has no source, and for a job that is not searched for or was searched for lately |
 
 1. Write the rule as a `model` (join, conditions, outputs) or as a `rego`
    text, never both. A model names an output as `RuleSchema` lists it

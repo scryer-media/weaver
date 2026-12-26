@@ -12,6 +12,9 @@ use weaver_server_jobs::jobs::phase_progress::{JobPhase, JobPhaseProgress};
 use weaver_server_posting::LiveProgress;
 use weaver_server_posting_store::{UploadCounters, UploadKind, UploadOutline, UploadStatus};
 use weaver_server_rules::FactMask;
+use weaver_server_torrents::torrents::model::{
+    CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, LinkedFiles,
+};
 use weaver_server_torrents::torrents::service::TorrentView;
 use weaver_server_torrents::torrents::{
     TorrentSource, TorrentState, TorrentVersion, TrackerStatus,
@@ -20,8 +23,8 @@ use weaver_server_torrents::torrents::{
 use super::{NOT_READ, info, queue_of, rig};
 use crate::facts::{
     MAX_TEXT_BYTES, MAX_TRACKER_HOSTS, QUEUE, QueueJob, Run, TORRENT, Table, Texts, UPLOAD,
-    UploadJob, UploadRow, cut, pauser, queue_state, source, torrent_state, tracker_hosts,
-    tracker_status, upload_state, version,
+    UploadJob, UploadRow, cross_seed_origin, cross_seed_source, cut, pauser, queue_state, source,
+    torrent_state, tracker_hosts, tracker_status, upload_state, version,
 };
 
 const HOUR_MS: i64 = 3_600_000;
@@ -128,6 +131,12 @@ fn every_origin_source_version_and_tracker_state_is_one_the_catalog_names() {
     }
     for from in [TorrentSource::Magnet, TorrentSource::Metainfo] {
         assert!(choices(JobFact::Source).contains(&source(from).as_str()));
+    }
+    for kind in CrossSeedSourceKind::ALL {
+        assert!(choices(JobFact::CrossSeedSource).contains(&cross_seed_source(kind).as_str()));
+    }
+    for origin in CrossSeedOrigin::ALL {
+        assert!(choices(JobFact::CrossSeedOrigin).contains(&cross_seed_origin(origin).as_str()));
     }
     for held in [
         TorrentVersion::V1,
@@ -240,6 +249,71 @@ async fn a_torrents_row_gives_every_entry() {
         JobFact::CreatedBy,
     ] {
         assert_eq!(fact(&TORRENT, &*row, name), NOT_READ, "{name:?}");
+    }
+}
+
+// What a torrent was made from, who asked for it and whether it has all its
+// files from there are read of one made from another job's files alone.
+#[tokio::test]
+async fn a_cross_seeds_row_says_what_it_was_made_from() {
+    let rig = rig().await;
+    let id = rig.add("a torrent").await;
+    let snapshot = rig.torrents.snapshot();
+    let row = snapshot.row(id).unwrap();
+    for name in [
+        JobFact::CrossSeedSource,
+        JobFact::CrossSeedOrigin,
+        JobFact::CrossSeedPartial,
+    ] {
+        assert_eq!(fact(&TORRENT, &*row, name), Observation::Absent, "{name:?}");
+    }
+    let flag = |value| Observation::Known(Scalar::Bool(value));
+    assert_eq!(fact(&TORRENT, &*row, JobFact::CrossSeed), flag(false));
+
+    let made = CrossSeed {
+        source_kind: Some(CrossSeedSourceKind::Usenet),
+        source: None,
+        usenet_source: Some(JobId(7)),
+        link: None,
+        origin: Some(CrossSeedOrigin::Search),
+        origin_id: Some(1),
+        linked_files: Some(LinkedFiles::of(2, [0])),
+    };
+    let view = TorrentView {
+        cross_seed: Some(made.clone()),
+        ..row.view.clone()
+    };
+    snapshot.put_one(id, Some(&view), snapshot.stamp());
+    let row = snapshot.row(id).unwrap();
+    assert_in_catalog(&TORRENT, &*row);
+    for (name, value) in [
+        (JobFact::CrossSeed, flag(true)),
+        (JobFact::CrossSeedSource, text("usenet")),
+        (JobFact::CrossSeedOrigin, text("search")),
+        (JobFact::CrossSeedPartial, flag(true)),
+    ] {
+        assert_eq!(fact(&TORRENT, &*row, name), value, "{name:?}");
+    }
+
+    // One whose source and asker are not known, with every file.
+    let view = TorrentView {
+        cross_seed: Some(CrossSeed {
+            source_kind: None,
+            origin: None,
+            linked_files: None,
+            ..made
+        }),
+        ..view
+    };
+    snapshot.put_one(id, Some(&view), snapshot.stamp());
+    let row = snapshot.row(id).unwrap();
+    for (name, value) in [
+        (JobFact::CrossSeed, flag(true)),
+        (JobFact::CrossSeedSource, Observation::Absent),
+        (JobFact::CrossSeedOrigin, Observation::Absent),
+        (JobFact::CrossSeedPartial, flag(false)),
+    ] {
+        assert_eq!(fact(&TORRENT, &*row, name), value, "{name:?}");
     }
 }
 

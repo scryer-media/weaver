@@ -96,6 +96,9 @@ export const FIELD_LABELS: Record<RuleFieldName | RuleFactName, Label> = {
   REPOSTS: { key: "next.posting.reposts" },
   PROFILE: { key: "next.posting.profile" },
   ERROR_CODE: { key: "next.rules.field.errorCode" },
+  CROSS_SEED_SOURCE: { key: "next.crossSeed.source" },
+  CROSS_SEED_ORIGIN: { key: "next.rules.field.crossSeedOrigin" },
+  CROSS_SEED_PARTIAL: { key: "next.rules.field.crossSeedPartial" },
 };
 
 const KIND_LABELS: Record<
@@ -195,6 +198,22 @@ const STATE_LABELS: Record<
   created: { key: "next.rules.choice.state.created" },
 };
 
+const CROSS_SEED_SOURCE_LABELS: Record<"torrent" | "usenet", Label> = {
+  torrent: { key: "next.protocol.torrent" },
+  usenet: { key: "next.protocol.usenet" },
+};
+
+// The words of `crossSeedOriginKey`, as a rule reads them.
+const CROSS_SEED_ORIGIN_LABELS: Record<
+  "operator" | "feed" | "search" | "announce",
+  Label
+> = {
+  operator: { key: "next.backup.triggerManual" },
+  feed: { key: "next.rss.feed" },
+  search: { key: "next.crossSeed.searchSource" },
+  announce: { key: "next.crossSeed.announce" },
+};
+
 /** The fields whose value is one of a few, each with what they read as. */
 export const CHOICE_LABELS = {
   KIND: KIND_LABELS,
@@ -203,6 +222,8 @@ export const CHOICE_LABELS = {
   VERSION: VERSION_LABELS,
   TRACKER_STATUSES: TRACKER_STATUS_LABELS,
   PAUSED_BY: PAUSER_LABELS,
+  CROSS_SEED_SOURCE: CROSS_SEED_SOURCE_LABELS,
+  CROSS_SEED_ORIGIN: CROSS_SEED_ORIGIN_LABELS,
 } satisfies Partial<
   Record<RuleFieldName | RuleFactName, Readonly<Record<string, Label>>>
 >;
@@ -219,6 +240,7 @@ export const OUTPUT_LABELS: Record<RuleOutputName, Label> = {
   RESUME: { key: "next.rules.action.RESUME" },
   STOP_SEEDING: { key: "next.rules.action.STOP_SEEDING" },
   RUN_SCRIPT: { key: "next.rules.action.RUN_SCRIPT" },
+  SEARCH_CROSS_SEEDS: { key: "next.rules.action.SEARCH_CROSS_SEEDS" },
 };
 
 export const TEMPLATE_LABELS: Record<RuleTemplateId, Label> = {

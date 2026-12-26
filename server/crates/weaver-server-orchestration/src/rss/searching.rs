@@ -34,6 +34,7 @@ use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
 use crate::rss::search_request::{
     FillFault, RequestTemplate, SearchRequest, headers_hold_key, search_words,
 };
+use crate::settings::model::TorrentConfig;
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
     AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchParts, SearchSource,
@@ -497,8 +498,9 @@ impl Drop for Turn<'_> {
 struct Lane {
     // The request and secret it goes by.
     asked: Option<AskedSource>,
-    // Torrents whose download ended, searched for before a sweep's.
-    finished: VecDeque<JobId>,
+    // Torrents whose download ended and what a rule asked for, searched for
+    // before a sweep's and without one.
+    finished: VecDeque<Subject>,
     rung: Arc<Notify>,
     // The search whose results are not all fetched yet.
     under: Option<Under>,
@@ -580,12 +582,28 @@ impl Lane {
         self.rung.notify_one();
     }
 
+    // `asked` are searched for with no sweep, as far as there is room for
+    // them.
+    fn search_first(&mut self, asked: impl IntoIterator<Item = Subject>) {
+        let mut held: HashSet<Subject> = self.finished.iter().copied().collect();
+        for subject in asked {
+            if held.len() >= FINISHED_HELD {
+                break;
+            }
+            if held.insert(subject) {
+                self.finished.push_back(subject);
+            }
+        }
+        self.rung.notify_one();
+    }
+
     // `searchee` is searched for again before any other of its kind.
     fn put_back(&mut self, searchee: Searchee, from: Of) {
         match from {
             Of::Finished => {
-                if !self.finished.contains(&searchee.job_id) {
-                    self.finished.push_front(searchee.job_id);
+                let subject = (searchee.kind, searchee.job_id);
+                if !self.finished.contains(&subject) {
+                    self.finished.push_front(subject);
                 }
             }
             Of::Sweep => {
@@ -650,21 +668,10 @@ impl RssService {
         job_id: Option<JobId>,
     ) -> Result<SearchNow, StateError> {
         let settings = self.inner.config.read().await.torrent.clone();
-        if !settings.cross_seed_search {
-            return Ok(SearchNow::Off);
-        }
-        if !self.torrents_take_new() {
-            return Ok(SearchNow::TorrentsOff);
-        }
-        let mut ids: BTreeSet<_> = self
-            .searched_sources()
-            .await?
-            .iter()
-            .map(|source| source.id)
-            .collect();
-        if ids.is_empty() {
-            return Ok(SearchNow::NoSource);
-        }
+        let mut ids = match self.sources_to_search(&settings).await? {
+            Ok(ids) => ids,
+            Err(refused) => return Ok(refused),
+        };
         let first = match job_id {
             None => None,
             Some(job_id) => {
@@ -691,6 +698,60 @@ impl RssService {
             lane.sweep_now(first);
         }
         Ok(SearchNow::Started)
+    }
+
+    /// Has every source search for `jobs` before any sweep and without one,
+    /// with no read of any of them here: a source passes over one that is not
+    /// searched for, or was lately, when its turn comes. It is asked of the
+    /// searches, and not waited for.
+    pub async fn search_cross_seeds_for(
+        &self,
+        jobs: &[(CrossSeedSourceKind, JobId)],
+    ) -> Result<SearchNow, StateError> {
+        let settings = self.inner.config.read().await.torrent.clone();
+        let ids = match self.sources_to_search(&settings).await? {
+            Ok(ids) => ids,
+            Err(refused) => return Ok(refused),
+        };
+        let usenet = settings.cross_seeds_usenet_jobs();
+        let asked = || {
+            jobs.iter().copied().filter(move |(kind, _)| match kind {
+                CrossSeedSourceKind::Torrent => true,
+                CrossSeedSourceKind::Usenet => usenet,
+            })
+        };
+        if asked().next().is_none() {
+            return Ok(SearchNow::NotSearchedFor);
+        }
+        let mut lanes = self.inner.searching.lanes();
+        for (_, lane) in lanes.iter_mut().filter(|(id, _)| ids.contains(id)) {
+            lane.search_first(asked());
+        }
+        Ok(SearchNow::Started)
+    }
+
+    // The sources a search asked for now goes to, or why none is made.
+    async fn sources_to_search(
+        &self,
+        settings: &TorrentConfig,
+    ) -> Result<Result<BTreeSet<u32>, SearchNow>, StateError> {
+        if !settings.cross_seed_search {
+            return Ok(Err(SearchNow::Off));
+        }
+        if !self.torrents_take_new() {
+            return Ok(Err(SearchNow::TorrentsOff));
+        }
+        let ids: BTreeSet<_> = self
+            .searched_sources()
+            .await?
+            .iter()
+            .map(|source| source.id)
+            .collect();
+        Ok(if ids.is_empty() {
+            Err(SearchNow::NoSource)
+        } else {
+            Ok(ids)
+        })
     }
 
     // Searches the sources while that is enabled, there is one enabled and
@@ -816,8 +877,9 @@ impl RssService {
     // Puts a torrent whose download ended before the others on every source.
     pub(super) fn search_for(&self, job_id: JobId) {
         for lane in self.inner.searching.lanes().values_mut() {
-            if lane.finished.len() < FINISHED_HELD && !lane.finished.contains(&job_id) {
-                lane.finished.push_back(job_id);
+            let subject = (CrossSeedSourceKind::Torrent, job_id);
+            if lane.finished.len() < FINISHED_HELD && !lane.finished.contains(&subject) {
+                lane.finished.push_back(subject);
                 lane.rung.notify_one();
             }
         }
@@ -1025,8 +1087,8 @@ impl RssService {
         }
     }
 
-    // The next to search for on source `id`: a torrent whose download ended,
-    // then one of the sweep, which begins once it is due, with those the
+    // The next to search for on source `id`: a torrent whose download ended
+    // or what a rule asked for, then one of the sweep, which begins once it is due, with those the
     // operator asked for, and is of finished Usenet jobs too with `usenet`.
     async fn next_searchee(
         &self,
@@ -1037,14 +1099,16 @@ impl RssService {
     ) -> Result<Option<(Searchee, Of)>, SearchSourceFault> {
         let (id, asked) = (source.id, source.asked());
         let searching = &self.inner.searching;
-        while let Some(job_id) = searching
+        while let Some((kind, job_id)) = searching
             .lane(id, |lane| lane.finished.front().copied())
             .flatten()
         {
             // Taken off once it is read: a read that fails loses none.
-            let searchee = self
-                .searchee(id, CrossSeedSourceKind::Torrent, job_id, now)
-                .await?;
+            let searchee = if usenet || kind == CrossSeedSourceKind::Torrent {
+                self.searchee(id, kind, job_id, now).await?
+            } else {
+                None
+            };
             searching.lane(id, |lane| lane.finished.pop_front());
             if let Some(searchee) = searchee {
                 return Ok(Some((searchee, Of::Finished)));

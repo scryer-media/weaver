@@ -183,6 +183,7 @@ export const readActionKind = reader<ActionKind>("RuleActionKind", {
   RESUME: true,
   STOP_SEEDING: true,
   RUN_SCRIPT: true,
+  SEARCH_CROSS_SEEDS: true,
 });
 export const readActionOutcome = reader<ActionResult>("RuleActionOutcome", {
   APPLIED: true,
@@ -270,6 +271,9 @@ export const readFactName = nameReader<RuleFactName>("RuleFactName", {
   REPOSTS: true,
   PROFILE: true,
   ERROR_CODE: true,
+  CROSS_SEED_SOURCE: true,
+  CROSS_SEED_ORIGIN: true,
+  CROSS_SEED_PARTIAL: true,
 });
 export const readTemplateId = nameReader<RuleTemplateId>("RuleTemplateId", {
   TAG_PRIVATE: true,
@@ -321,6 +325,7 @@ export const readOutputName = nameReader<RuleOutputName>("RuleOutputName", {
   RESUME: true,
   STOP_SEEDING: true,
   RUN_SCRIPT: true,
+  SEARCH_CROSS_SEEDS: true,
 });
 export const readOutputKind = reader<HeadKind>("RuleOutputKind", {
   FLAG: true,

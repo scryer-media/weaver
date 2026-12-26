@@ -8040,6 +8040,7 @@ dependencies = [
  "weaver-server-composition",
  "weaver-server-disk",
  "weaver-server-jobs",
+ "weaver-server-orchestration",
  "weaver-server-pipeline",
  "weaver-server-posting",
  "weaver-server-posting-store",

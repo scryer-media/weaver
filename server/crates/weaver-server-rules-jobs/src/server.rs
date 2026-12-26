@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use weaver_server_composition::Database;
+use weaver_server_orchestration::rss::RssService;
 use weaver_server_pipeline::SchedulerHandle;
 use weaver_server_rules::{JobSource, RulesError, RulesService};
 use weaver_server_rules_store::RulesStore;
@@ -14,7 +15,7 @@ use weaver_server_torrents::torrents::service::TorrentService;
 
 use crate::{Actions, QueueSource, Scripts, SystemClock, TorrentSource, UploadSource, Uploads};
 
-pub type Rules = RulesService<Arc<dyn JobSource>, Actions<Scripts>, SystemClock, Database>;
+pub type Rules = RulesService<Arc<dyn JobSource>, Actions<Scripts, RssService>, SystemClock, Database>;
 
 /// The running rules service, and the scripts its rules started.
 #[derive(Clone)]
@@ -31,6 +32,7 @@ impl RulesServer {
         scheduler: SchedulerHandle,
         torrents: Option<TorrentService>,
         uploads: Option<Uploads>,
+        searches: Option<RssService>,
         config: SharedConfig,
     ) -> Result<Self, RulesError> {
         let state = scheduler.state().clone();
@@ -43,7 +45,10 @@ impl RulesServer {
             sources.push(Arc::new(UploadSource::new(uploads.clone(), db.clone())));
         }
         let scripts = Scripts::new(state, torrents.clone(), uploads.clone(), db.clone(), config);
-        let actions = Actions::new(scheduler, torrents, uploads, db.clone(), scripts.clone());
+        let actions = Actions::new(scheduler, torrents, uploads, db.clone(),
+            scripts.clone(),
+            searches,
+        );
         let rules = Rules::start(sources, actions, SystemClock::new(), RulesStore::new(db))?;
         Ok(Self {
             rules: Arc::new(rules),

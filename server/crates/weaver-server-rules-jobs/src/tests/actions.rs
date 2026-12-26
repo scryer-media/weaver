@@ -23,12 +23,13 @@ use weaver_server_torrent_create::{
     CopyFault, CopyNotAdded, JobAction, RequestFault, TorrentCreateError,
 };
 use weaver_server_torrents::torrents::TorrentState;
+use weaver_server_torrents::torrents::model::CrossSeedSourceKind;
 use weaver_server_torrents::torrents::rename::RenameCause;
 use weaver_server_torrents::torrents::service::{ActionError, AddError, TorrentService};
 
 use super::{Rig, known_to_tags, queue_of, rig, uploads};
 use crate::actions::{of_action, of_creation, of_posting, of_scheduler, of_state};
-use crate::{Actions, RuleScripts, rule_id};
+use crate::{Actions, RuleScripts, RuleSearches, rule_id};
 
 // The job a script was run for, the rule that asked, and which script.
 type Ran = (u64, RuleId, Arc<str>);
@@ -46,6 +47,20 @@ impl RuleScripts for Notes {
     }
 }
 
+// Notes what it is asked to search for, one entry for each call.
+#[derive(Default, Clone)]
+struct Asks(Arc<Mutex<Vec<Asked>>>);
+
+// The jobs of one ask.
+type Asked = Vec<(CrossSeedSourceKind, JobId)>;
+
+impl RuleSearches for Asks {
+    async fn search(&self, jobs: Vec<(CrossSeedSourceKind, JobId)>) -> ActionResult {
+        self.0.lock().unwrap().push(jobs);
+        ActionResult::Applied
+    }
+}
+
 fn scheduler(state: &SharedPipelineState) -> SchedulerHandle {
     let (events, _) = tokio::sync::broadcast::channel(16);
     SchedulerHandle::new(events, state.clone())
@@ -59,7 +74,8 @@ struct Whole {
     state: SharedPipelineState,
     torrent: JobId,
     notes: Notes,
-    actions: Actions<Notes>,
+    asks: Asks,
+    actions: Actions<Notes, Asks>,
 }
 
 // A queue with one job of its own and one torrent, each under its own
@@ -73,18 +89,21 @@ async fn whole() -> Whole {
     let torrent = rig.add("a torrent").await;
     rig.torrents.publish().await;
     let notes = Notes::default();
+    let asks = Asks::default();
     let actions = Actions::new(
         handle,
         Some(rig.torrents.clone()),
         None,
         rig.db.clone(),
         notes.clone(),
+        Some(asks.clone()),
     );
     Whole {
         rig,
         state,
         torrent,
         notes,
+        asks,
         actions,
     }
 }
@@ -232,10 +251,77 @@ async fn a_limit_refused_keeps_no_other_from_being_set() {
 }
 
 #[tokio::test]
+async fn a_search_is_asked_for_the_torrents_and_queue_jobs_of_a_call_at_once() {
+    let whole = whole().await;
+    let torrent = whole.torrent;
+    let results = whole
+        .actions
+        .apply(vec![
+            plan(torrent.0, Action::SearchCrossSeeds),
+            plan(NOBODY, Action::SearchCrossSeeds),
+            plan(JOB, Action::SearchCrossSeeds),
+        ])
+        .await;
+    assert_eq!(results, [Applied, JobGone, Applied]);
+    assert_eq!(
+        *whole.asks.0.lock().unwrap(),
+        [vec![
+            (CrossSeedSourceKind::Torrent, torrent),
+            (CrossSeedSourceKind::Usenet, JobId(JOB)),
+        ]]
+    );
+}
+
+#[tokio::test]
+async fn a_search_applies_to_no_upload_and_nowhere_without_searches() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), true).await;
+    let post = uploads.post("a post");
+    let state = queue_of([JOB]);
+    let asks = Asks::default();
+    let plans = || {
+        vec![
+            plan(post.0, Action::SearchCrossSeeds),
+            plan(JOB, Action::SearchCrossSeeds),
+        ]
+    };
+    let actions = Actions::new(
+        scheduler(&state),
+        None,
+        Some(uploads.clone()),
+        db.clone(),
+        Notes::default(),
+        Some(asks.clone()),
+    );
+    assert_eq!(actions.apply(plans()).await, [NotApplicable, Applied]);
+    assert_eq!(
+        *asks.0.lock().unwrap(),
+        [vec![(CrossSeedSourceKind::Usenet, JobId(JOB))]]
+    );
+    let actions = Actions::new(
+        scheduler(&state),
+        None,
+        Some(uploads),
+        db,
+        Notes::default(),
+        None::<Asks>,
+    );
+    assert_eq!(actions.apply(plans()).await, [NotApplicable, NotApplicable]);
+}
+
+#[tokio::test]
 async fn with_torrents_off_a_torrents_action_finds_no_job() {
     let db = Database::open_in_memory().unwrap();
     let state = queue_of([JOB]);
-    let actions = Actions::new(scheduler(&state), None, None, db, Notes::default());
+    let actions = Actions::new(
+        scheduler(&state),
+        None,
+        None,
+        db,
+        Notes::default(),
+        None::<Asks>,
+    );
     let results = actions
         .apply(vec![
             plan(NOBODY, Action::StopSeeding),
@@ -266,6 +352,7 @@ async fn an_upload_takes_what_an_upload_can() {
         Some(uploads.clone()),
         db.clone(),
         notes.clone(),
+        None::<Asks>,
     );
 
     let results = actions
@@ -372,6 +459,7 @@ async fn an_upload_takes_no_more_tags_than_it_may_carry() {
         Some(uploads),
         db.clone(),
         Notes::default(),
+        None::<Asks>,
     );
     let tag = |tag: &str| plan(post.0, Action::AddTag(tag.into()));
     // Room for one, whichever is written first; one it has takes none.
@@ -392,6 +480,7 @@ async fn with_posting_off_a_post_is_paused_and_not_resumed() {
         Some(uploads),
         db,
         Notes::default(),
+        None::<Asks>,
     );
     for (action, result) in [(Action::Pause, Applied), (Action::Resume, NotApplicable)] {
         assert_eq!(actions.apply(vec![plan(post.0, action)]).await, [result]);

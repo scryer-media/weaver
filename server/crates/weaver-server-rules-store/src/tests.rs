@@ -139,7 +139,10 @@ fn value_for(kind: ActionKind) -> ActionValue {
             ActionValue::Text("kept".to_owned())
         }
         ActionKind::SetUploadLimit | ActionKind::SetDownloadLimit => ActionValue::Uint(5_000),
-        ActionKind::Pause | ActionKind::Resume | ActionKind::StopSeeding => ActionValue::None,
+        ActionKind::Pause
+        | ActionKind::Resume
+        | ActionKind::StopSeeding
+        | ActionKind::SearchCrossSeeds => ActionValue::None,
     }
 }
 

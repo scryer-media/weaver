@@ -1890,6 +1890,51 @@ async fn a_sweep_asked_for_begins_at_once() {
     assert!(searched.state().swept_at.unwrap() >= began);
 }
 
+// Asked for by a rule, a torrent and a finished Usenet job are each searched
+// for once with no sweep: not one searched for lately, not one there is not,
+// and no other with them. A finished job is none while those are not
+// searched for.
+#[tokio::test]
+async fn jobs_asked_for_are_searched_for_with_no_sweep() {
+    let searched = Searched::new().await;
+    with_finished_jobs(&searched.service, true).await;
+    searched.swept();
+    for (id, name) in [(1, "One"), (2, "Two"), (3, "Three")] {
+        searched.holds(id, name);
+    }
+    finished_job(&searched.db, 5, "tool-1.2", SIZE);
+    searched.service.searched_sources().await.unwrap();
+    let noted = searched.db.note_cross_seed_search(
+        searched.asks(1),
+        CrossSeedSourceKind::Torrent,
+        JobId(2),
+        searched.service.now(),
+    );
+    noted.unwrap();
+    let swept_at = searched.state().swept_at;
+
+    let torrent = |id| (CrossSeedSourceKind::Torrent, JobId(id));
+    let job = (CrossSeedSourceKind::Usenet, JobId(5));
+    let asked = [torrent(3), job, torrent(2), torrent(9), torrent(3)];
+    let came = searched.service.search_cross_seeds_for(&asked).await;
+    assert_eq!(came.unwrap(), SearchNow::Started);
+    searched.run(10 * SEARCH_SPACING_SECS).await;
+    assert_eq!(searched.words(0), ["Three", "tool 1 2"]);
+    assert_eq!(searched.state().swept_at, swept_at);
+
+    with_finished_jobs(&searched.service, false).await;
+    let came = searched.service.search_cross_seeds_for(&[job]).await;
+    assert_eq!(came.unwrap(), SearchNow::NotSearchedFor);
+    let came = searched.service.search_cross_seeds_for(&[]).await;
+    assert_eq!(came.unwrap(), SearchNow::NotSearchedFor);
+    let mut config = searched.service.inner.config.write().await;
+    config.torrent.cross_seed_search = false;
+    drop(config);
+    let came = searched.service.search_cross_seeds_for(&[torrent(1)]).await;
+    assert_eq!(came.unwrap(), SearchNow::Off);
+    assert_eq!(searched.served.searches(), 2);
+}
+
 // Asked for, nothing is asked of a source that is left alone, until it may
 // be.
 #[tokio::test]

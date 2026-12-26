@@ -12,6 +12,7 @@ tracing = { workspace = true }
 weaver-rules = { workspace = true }
 weaver-server-composition = { path = "../weaver-server-composition" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
+weaver-server-orchestration = { path = "../weaver-server-orchestration" }
 weaver-server-pipeline = { path = "../weaver-server-pipeline" }
 weaver-server-posting = { path = "../weaver-server-posting" }
 weaver-server-posting-store = { path = "../weaver-server-posting-store" }
