@@ -4,6 +4,7 @@
 use super::*;
 use crate::rss::RssPersistenceQueries;
 use crate::rss::RssQueries;
+use crate::settings::model::CrossSeeding;
 use std::time::Duration;
 mod announcing;
 mod matching;
@@ -209,7 +210,7 @@ fn first_matching_rule_wins() {
         display_url: None,
         declared: None,
     };
-    let rules = compile_rules(vec![
+    let rules = vec![
         RssRuleRow {
             id: 1,
             feed_id: 1,
@@ -236,7 +237,8 @@ fn first_matching_rule_wins() {
             category_override: None,
             metadata: vec![],
         },
-    ]);
+    ];
+    let rules = compile_rules(rules, CrossSeeding::Built);
     let decision = evaluate_item(&rules, &item).unwrap();
     assert_eq!(decision.row.action, RssRuleAction::Reject);
 }
@@ -478,6 +480,72 @@ async fn an_item_past_the_attribute_bounds_fails_alone() {
     );
 
     server_task.abort();
+}
+
+// In a build without cross-seeding a rule that would make one is as a rule
+// that is off: the next in order decides the item, in a preview and in a sync.
+#[tokio::test]
+async fn a_match_rule_is_as_one_that_is_off_in_a_build_without_cross_seeding() {
+    use RssRuleAction::{Accept, Match, Reject};
+    use RssSeenDecision::{Accepted, Error, Rejected, Submitted};
+
+    for (built, rules, previewed, synced) in [
+        (CrossSeeding::LeftOut, [Match, Accept], Accepted, Submitted),
+        (CrossSeeding::LeftOut, [Match, Reject], Rejected, Rejected),
+        // The rule that matches decides, though this queue takes no torrents:
+        // the rule after it is not asked.
+        (CrossSeeding::Built, [Match, Accept], Accepted, Error),
+        (CrossSeeding::Built, [Match, Reject], Accepted, Error),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let state = TestHttpState {
+            feed_body: sample_rss_feed("guid-1", "Silver Horizon 01", "/download.nzb"),
+            nzb_body: sample_nzb_bytes(),
+            etag: None,
+            require_auth: false,
+            feed_hold: None,
+            feed_requests: Arc::new(AtomicUsize::new(0)),
+            nzb_requests: Arc::new(AtomicUsize::new(0)),
+            auth_failures: Arc::new(AtomicUsize::new(0)),
+            conditional_hits: Arc::new(AtomicUsize::new(0)),
+        };
+        let (base_url, server) = start_test_server(state.clone()).await;
+        let mut db = Database::open_in_memory().unwrap();
+        db.set_cross_seeding(built);
+        db.insert_rss_feed(&RssFeedRow {
+            url: format!("{base_url}/feed"),
+            ..scheduled_feed(1, None)
+        })
+        .unwrap();
+        for (order, action) in (0..).zip(rules) {
+            db.insert_rss_rule(&RssRuleRow {
+                id: order + 1,
+                feed_id: 1,
+                sort_order: order as i32,
+                enabled: true,
+                action,
+                title_regex: None,
+                item_categories: vec![],
+                min_size_bytes: None,
+                max_size_bytes: None,
+                category_override: None,
+                metadata: vec![],
+            })
+            .unwrap();
+        }
+        let service = build_service(temp.path(), db.clone());
+        let decided = |rows: Vec<crate::RssSeenItemRow>| -> Vec<_> {
+            rows.into_iter().map(|row| row.decision).collect()
+        };
+        let preview = service.preview_feed(1).await.unwrap();
+        assert_eq!(decided(preview), [previewed], "{built:?} {rules:?}");
+        service.run_all_sync().await.unwrap();
+        let seen = db.list_rss_seen_items(Some(1), None).unwrap();
+        let fetched = usize::from(synced == Submitted);
+        assert_eq!(decided(seen), [synced], "{built:?} {rules:?}");
+        assert_eq!(state.nzb_requests.load(Ordering::SeqCst), fetched);
+        server.abort();
+    }
 }
 
 #[tokio::test]

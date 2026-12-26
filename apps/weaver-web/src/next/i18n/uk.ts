@@ -3146,6 +3146,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Немає ввімкнених джерел пошуку",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Для нього крос-сиди не шукаються",
   "next.crossSeed.now.NOT_DUE": "Нещодавно шукали",
+  "next.crossSeed.notInBuild": "Немає в цій збірці",
   "next.crossSeed.wouldAdd": "Пробний запуск: став би крос-сидом #{{id}}",
   "next.crossSeed.nothingExcluded": "Немає",
   "next.crossSeed.search": "Шукати крос-сиди",

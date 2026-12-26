@@ -80,6 +80,7 @@ function rowMenu(
   job: { status: string; torrent: boolean; whole?: boolean },
   torrentsOn: boolean,
   handlers = recorder().handlers,
+  crossSeeds = true,
 ) {
   return queueRowMenu(
     {
@@ -87,6 +88,7 @@ function rowMenu(
       torrent: job.torrent,
       torrentsOn,
       whole: job.whole ?? false,
+      crossSeeds,
       postProcessing: job.status === "POST_PROCESSING",
       category: "",
     },
@@ -164,6 +166,13 @@ test("a whole torrent offers a search for its cross-seeds", () => {
   chooseAll(entries);
   assert.ok(calls.includes("search-cross-seeds"));
   assert.ok(!ids(rowMenu(whole, false)).includes("search-cross-seeds"));
+});
+
+test("a whole torrent offers no such search on a server built without cross-seeding", () => {
+  const whole = { status: "SEEDING", torrent: true, whole: true };
+  const entries = ids(rowMenu(whole, true, recorder().handlers, false));
+  assert.ok(entries.includes("copy-magnet"));
+  assert.ok(!entries.includes("search-cross-seeds"));
 });
 
 test("a job running its scripts offers to stop them", () => {

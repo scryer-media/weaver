@@ -275,6 +275,7 @@ const nextData: NextData = {
   torrents: torrentsStateFrom(presence),
   torrentPresence: presence,
   scriptsOffered: true,
+  crossSeedInBuild: true,
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

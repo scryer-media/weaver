@@ -2804,6 +2804,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "沒有啟用的搜尋來源",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "不會為其搜尋輔種",
   "next.crossSeed.now.NOT_DUE": "最近已搜尋過",
+  "next.crossSeed.notInBuild": "此組建中沒有",
   "next.crossSeed.wouldAdd": "試行：會成為 #{{id}} 的輔種",
   "next.crossSeed.nothingExcluded": "無",
   "next.crossSeed.search": "搜尋輔種",

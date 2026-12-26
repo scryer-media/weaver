@@ -34,6 +34,7 @@ import { SecondaryButton, Select } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RoutingState } from "../../../components/RoutingState";
 import { Cell } from "../../../components/rows";
+import { useCrossSeedInBuild } from "../../../data/use-cross-seed-in-build";
 import { useScriptsOffered } from "../../../data/use-scripts-offered";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
@@ -344,6 +345,7 @@ export function RssPanel() {
   const t = useTranslate();
   const torrents = useTorrentsShown();
   const scripts = useScriptsOffered();
+  const crossSeeds = useCrossSeedInBuild();
   const [{ data, fetching }, reexecute] = useQuery<RssData>({
     query: RSS_SETTINGS_QUERY,
   });
@@ -1115,10 +1117,12 @@ export function RssPanel() {
       control: {
         kind: "segmented",
         value: ruleForm.action,
-        // Match is of torrents alone; a rule that has it keeps it.
+        // Match makes cross-seeds of torrents alone; a rule that has it keeps it.
         options: ACTIONS.filter(
           (action) =>
-            action !== "MATCH" || torrents || ruleForm.action === "MATCH",
+            action !== "MATCH" ||
+            (torrents && crossSeeds) ||
+            ruleForm.action === "MATCH",
         ).map((action) => ({ value: action, label: t(ACTION_LABELS[action]) })),
         onChange: (next) => patchRule({ action: next as RuleAction }),
       },

@@ -721,3 +721,28 @@ async fn no_release_is_taken_while_torrents_take_none() {
     assert!(matches!(refused, Err(AnnounceRefusal::Off)), "{refused:?}");
     assert_eq!(writes(&told.db), 0);
 }
+
+// A build without cross-seeding takes no release, whether torrents are taken
+// or not, and keeps nothing of it.
+#[tokio::test]
+async fn no_release_is_taken_in_a_build_without_cross_seeding() {
+    let told = Told::new();
+    told.service
+        .inner
+        .config
+        .write()
+        .await
+        .torrent
+        .cross_seeding = crate::settings::model::CrossSeeding::LeftOut;
+    count_writes(&told.db);
+    for taking in [true, false] {
+        told.torrents.taking.store(taking, Ordering::SeqCst);
+        let refused = told.service.announce(release("a")).await;
+        assert!(
+            matches!(refused, Err(AnnounceRefusal::NotInBuild(_))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(writes(&told.db), 0);
+    assert_eq!(told.asked(), 0);
+}

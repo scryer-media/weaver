@@ -262,6 +262,9 @@ refusal_codes! {
     ConfirmationIdInvalid => "CONFIRMATION_ID_INVALID",
     // A new id past the most kept.
     ConfirmationsFull => "CONFIRMATIONS_FULL",
+
+    // This build was made without what was asked for.
+    NotInBuild => "NOT_IN_BUILD",
 }
 
 // What a refused network setting answers with.

@@ -27,6 +27,7 @@ import { testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
+import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import {
   useTorrentsEnabled,
@@ -669,15 +670,20 @@ function SettingsPeek() {
   const t = useTranslate();
   const torrents = useTorrentsState();
   const scripts = useScriptsOffered();
+  const crossSeeds = useCrossSeedInBuild();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   const items = useMemo(
     () =>
       settingsRail(
         t,
         serverCount,
-        settingsPanels({ torrents: torrentsAvailable(torrents), scripts }),
+        settingsPanels({
+          torrents: torrentsAvailable(torrents),
+          scripts,
+          crossSeeds,
+        }),
       ),
-    [t, scripts, serverCount, torrents],
+    [t, crossSeeds, scripts, serverCount, torrents],
   );
   return (
     <PanelListBlock

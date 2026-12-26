@@ -1719,6 +1719,13 @@ impl Database {
         self.connection.set_torrent_port_pin(pin);
     }
 
+    pub fn set_cross_seeding(
+        &mut self,
+        cross_seeding: weaver_server_db::persistence::cross_seeding::CrossSeeding,
+    ) {
+        self.connection.set_cross_seeding(cross_seeding);
+    }
+
     // Open (or create) the database at `path`.
     // Runs schema migrations and configures SQLite pragmas.
     pub fn open(path: &Path) -> Result<Self, StateError> {

@@ -956,6 +956,10 @@ enum CrossSeedRefusalCode {
 	Its files could not be made from the other torrent's.
 	"""
 	NOT_PLACED
+	"""
+	This build has no cross-seeding: the torrent was not looked at.
+	"""
+	NOT_IN_BUILD
 }
 
 """
@@ -1133,6 +1137,10 @@ enum CrossSeedRefusalReason {
 	`missingFile`, which is not here.
 	"""
 	SHARED_PIECE
+	"""
+	`NOT_IN_BUILD`: this build has no cross-seeding.
+	"""
+	NOT_IN_BUILD
 }
 
 """
@@ -1201,6 +1209,10 @@ enum CrossSeedSearchNow {
 	source.
 	"""
 	NOT_DUE
+	"""
+	This build has no cross-seeding.
+	"""
+	NOT_IN_BUILD
 }
 
 """
@@ -4698,11 +4710,12 @@ type MutationRoot {
 	"""
 	deleteRssFeed(id: Int!): Boolean!
 	"""
-	Add a new RSS rule.
+	Add a new RSS rule. A build without cross-seeding refuses one that is
+	enabled with the `MATCH` action (`NOT_IN_BUILD`).
 	"""
 	addRssRule(feedId: Int!, input: RssRuleInput!): RssRule!
 	"""
-	Update an RSS rule.
+	Update an RSS rule. Refused as `addRssRule` refuses one.
 	"""
 	updateRssRule(id: Int!, input: RssRuleInput!): RssRule!
 	"""
@@ -5493,7 +5506,9 @@ type MutationRoot {
 	removeTorrents(ids: [Int!]!, deleteFiles: Boolean! = false): QueueBatchResult!
 	"""
 	Add a source to search for cross-seeds. It is searched once the
-	`crossSeedSearch` setting is on.
+	`crossSeedSearch` setting is on. A build without cross-seeding refuses
+	this and every other change to a source, and a test of one
+	(`NOT_IN_BUILD`).
 	"""
 	addCrossSeedSearchSource(input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
@@ -5513,7 +5528,8 @@ type MutationRoot {
 	"""
 	testCrossSeedSearchSource(id: Int!): CrossSeedSearchSourceTest!
 	"""
-	Set what is left out of cross-seeding. Cross-seeds made before stay.
+	Set what is left out of cross-seeding. Cross-seeds made before stay. A
+	build without cross-seeding refuses it (`NOT_IN_BUILD`).
 	"""
 	setCrossSeedExclusions(input: CrossSeedExclusionsInput!): CrossSeedExclusions!
 	"""
@@ -13612,6 +13628,13 @@ type TorrentSettings {
 	nothing is placed on the disk or added.
 	"""
 	crossSeedDryRun: Boolean!
+	"""
+	Whether this build has cross-seeding. One without it makes no
+	cross-seed and searches for none: `crossSeedSearch` and
+	`crossSeedUsenetJobs` are off, and a save that turns either on is
+	refused (`NOT_IN_BUILD`).
+	"""
+	crossSeedInBuild: Boolean!
 	"""
 	Whether the search sources can be asked on the cross-seed search
 	route.

@@ -81,6 +81,36 @@ fn a_pinned_listen_port_over_a_saved_one_leaves_the_saved_row() {
     assert!(!torrent.base_port_pinned);
 }
 
+// In a build without cross-seeding what searches for them and what makes them
+// of finished jobs is off whatever is stored. Saving other settings leaves
+// what is stored, which a build that has it reads again.
+#[test]
+fn a_build_without_cross_seeding_loads_it_off_and_keeps_what_is_stored() {
+    use crate::settings::model::CrossSeeding;
+
+    let mut db = Database::open_in_memory().unwrap();
+    let rows = [
+        "torrent.cross_seed_search",
+        "torrent.cross_seed_usenet_jobs",
+    ];
+    for row in rows {
+        db.set_setting(row, "true").unwrap();
+    }
+    db.set_cross_seeding(CrossSeeding::LeftOut);
+    let mut torrent = db.load_config().unwrap().torrent;
+    assert_eq!(torrent.cross_seeding, CrossSeeding::LeftOut);
+    assert!(!torrent.cross_seed_search && !torrent.cross_seed_usenet_jobs);
+    torrent.cross_seed_full_check = true;
+    db.save_torrent_config(&torrent).unwrap();
+    for row in rows {
+        assert_eq!(db.get_setting(row).unwrap().as_deref(), Some("true"));
+    }
+    db.set_cross_seeding(CrossSeeding::Built);
+    let torrent = db.load_config().unwrap().torrent;
+    assert!(torrent.cross_seed_search && torrent.cross_seed_usenet_jobs);
+    assert!(torrent.cross_seed_full_check);
+}
+
 // Removing the pin from a database that never saved a port draws one, as
 // a database without a pin always does.
 #[test]
@@ -288,6 +318,7 @@ fn config_roundtrip() {
             cross_seed_dry_run: true,
             cross_seed_partial_max_missing_percent: 7,
             cross_seed_partial_max_missing_bytes: 123_456_789,
+            cross_seeding: crate::settings::model::CrossSeeding::Built,
             content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,

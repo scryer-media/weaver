@@ -24,6 +24,7 @@ use weaver_server_core::torrents::search_sources::{
     SecretEdit, SourceSecret,
 };
 
+use super::cross_seed_controls::{left_out, require_cross_seeding};
 use crate::auth::{AdminGuard, invalid_input, not_found};
 use crate::jobs::types::ms_to_datetime;
 use crate::observability::{spawn_blocking_with, state_error};
@@ -447,6 +448,7 @@ impl CrossSeedSearchSourceTestGql {
                 items = Some(u32::try_from(found).unwrap_or(u32::MAX));
                 Status::Ok
             }
+            Err(SearchSourceFault::NotInBuild(refused)) => return Err(left_out(refused)),
             Err(SearchSourceFault::Gone) => return Err(gone()),
             Err(SearchSourceFault::Store) => {
                 return Err(crate::auth::internal_error("the database did not answer"));
@@ -559,13 +561,16 @@ pub struct CrossSeedSearchSourcesMutation;
 #[Object]
 impl CrossSeedSearchSourcesMutation {
     /// Add a source to search for cross-seeds. It is searched once the
-    /// `crossSeedSearch` setting is on.
+    /// `crossSeedSearch` setting is on. A build without cross-seeding refuses
+    /// this and every other change to a source, and a test of one
+    /// (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
     async fn add_cross_seed_search_source(
         &self,
         ctx: &Context<'_>,
         input: CrossSeedSearchSourceInput,
     ) -> Result<CrossSeedSearchSourceGql> {
+        require_cross_seeding(ctx).await?;
         let edit = input.edit().map_err(SearchSourceReason::refusal)?;
         let db = ctx.data::<Database>()?.clone();
         let added = spawn_blocking_with(
@@ -590,6 +595,7 @@ impl CrossSeedSearchSourcesMutation {
         id: u32,
         input: CrossSeedSearchSourceInput,
     ) -> Result<CrossSeedSearchSourceGql> {
+        require_cross_seeding(ctx).await?;
         let edit = input.edit().map_err(SearchSourceReason::refusal)?;
         let db = ctx.data::<Database>()?.clone();
         let changed = spawn_blocking_with(
@@ -612,6 +618,7 @@ impl CrossSeedSearchSourcesMutation {
     /// found stay.
     #[graphql(guard = "AdminGuard")]
     async fn delete_cross_seed_search_source(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {
+        require_cross_seeding(ctx).await?;
         let db = ctx.data::<Database>()?.clone();
         let deleted =
             spawn_blocking_with(move || db.delete_cross_seed_search_source(id), state_error)

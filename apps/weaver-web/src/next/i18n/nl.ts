@@ -3062,6 +3062,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.now.NOT_SEARCHED_FOR":
     "Hiervoor wordt niet naar cross-seeds gezocht",
   "next.crossSeed.now.NOT_DUE": "Onlangs gezocht",
+  "next.crossSeed.notInBuild": "Niet in deze build",
   "next.crossSeed.wouldAdd":
     "Proefdraaien: zou een cross-seed van #{{id}} zijn",
   "next.crossSeed.nothingExcluded": "Geen",

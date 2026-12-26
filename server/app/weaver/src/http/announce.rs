@@ -5,7 +5,8 @@
 // here. The body and the answers are those such programs already send and
 // read: 200 for a release that is a torrent here, 202 for one that is to be
 // fetched or not settled yet, and 204 for one nothing comes of, none with a
-// body. The answer waits for no fetch.
+// body. The answer waits for no fetch. A build without cross-seeding refuses
+// every one, with 403.
 
 use std::net::SocketAddr;
 
@@ -72,6 +73,11 @@ pub(super) async fn announce_handler(
         Ok(Announced::Here) => StatusCode::OK.into_response(),
         Ok(Announced::Taken) => StatusCode::ACCEPTED.into_response(),
         Ok(Announced::Nothing) => StatusCode::NO_CONTENT.into_response(),
+        Err(refusal @ AnnounceRefusal::NotInBuild(_)) => super::coded_error_response(
+            StatusCode::FORBIDDEN,
+            RefusalCode::NotInBuild,
+            &refusal.to_string(),
+        ),
         Err(refusal @ AnnounceRefusal::Off) => not_now(
             RefusalCode::Disabled(Protocol::Torrent.names().disabled_code),
             &refusal,

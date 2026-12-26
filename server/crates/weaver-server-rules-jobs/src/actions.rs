@@ -42,7 +42,8 @@ impl RuleSearches for RssService {
         match self.search_cross_seeds_for(&jobs).await {
             Ok(SearchNow::Started) => ActionResult::Applied,
             Ok(
-                SearchNow::Off
+                SearchNow::NotInBuild
+                | SearchNow::Off
                 | SearchNow::TorrentsOff
                 | SearchNow::NoSource
                 | SearchNow::NotSearchedFor

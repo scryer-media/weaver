@@ -3125,6 +3125,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.now.NOT_SEARCHED_FOR":
     "Δεν γίνεται αναζήτηση cross-seed για αυτό",
   "next.crossSeed.now.NOT_DUE": "Αναζητήθηκε πρόσφατα",
+  "next.crossSeed.notInBuild": "Δεν υπάρχει σε αυτήν την έκδοση",
   "next.crossSeed.wouldAdd":
     "Δοκιμαστική εκτέλεση: θα ήταν cross-seed του #{{id}}",
   "next.crossSeed.nothingExcluded": "Καμία",

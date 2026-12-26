@@ -24,6 +24,7 @@ use crate::jobs::class::{AddRefusal, ClassIntake, Route};
 use crate::jobs::model::Protocol;
 use crate::rss::model::MATCHED_METAINFO_RETENTION_SECS;
 use crate::rss::persistence::announce_hash;
+use crate::settings::model::CrossSeedingLeftOut;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, Snatch, SnatchDecision, SnatchKey, SnatchState,
@@ -72,6 +73,9 @@ pub enum Announced {
 /// Why an announce was not looked at: it may be made again.
 #[derive(Debug, thiserror::Error)]
 pub enum AnnounceRefusal {
+    /// This one may not: the build is what it is.
+    #[error(transparent)]
+    NotInBuild(#[from] CrossSeedingLeftOut),
     #[error("torrents take no new torrents now")]
     Off,
     #[error("too many announced releases wait to be fetched")]
@@ -193,6 +197,7 @@ impl RssService {
     /// Takes a release announced, or says why nothing comes of it. Waits on
     /// no fetch.
     pub async fn announce(&self, release: Announcement) -> Result<Announced, AnnounceRefusal> {
+        self.may_cross_seed().await?;
         if !self.torrents_take_new() {
             return Err(AnnounceRefusal::Off);
         }
@@ -464,7 +469,8 @@ impl RssService {
                     // Its row says it is being fetched still. It is asked
                     // for again as if it had been cut short: that counts.
                     Unmatched::Store(_) => self.park(next, STORE_WAIT_SECS, Again::Store),
-                    Unmatched::Cancelled
+                    Unmatched::NotInBuild(_)
+                    | Unmatched::Cancelled
                     | Unmatched::Refused(_)
                     | Unmatched::NoTorrent
                     | Unmatched::NoSize

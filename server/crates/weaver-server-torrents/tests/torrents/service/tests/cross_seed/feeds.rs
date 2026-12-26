@@ -676,3 +676,33 @@ async fn an_item_that_fails_is_told_of_once() {
     );
     fed.held.rig.service.stop().await;
 }
+
+// In a build without cross-seeding a rule that matches is as one that is off:
+// alone, it leaves the item to be judged by a rule added later, and its
+// .torrent is not asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_is_not_asked_for_in_a_build_without_cross_seeding() {
+    let mut fed = Fed::new().await;
+    let mut db = fed.held.rig.db.clone();
+    db.set_cross_seeding(crate::settings::model::CrossSeeding::LeftOut);
+    fed.rss = build_service(fed.held.rig.dir.path(), db);
+    fed.served.put("/a.torrent", StatusCode::OK, matching(None));
+    fed.lists(&[("/a.torrent", Some(100_000))]);
+    let previewed = fed.rss.preview_feed(FEED).await.unwrap();
+    assert_eq!(
+        previewed
+            .into_iter()
+            .map(|row| row.decision)
+            .collect::<Vec<_>>(),
+        [RssSeenDecision::Ignored]
+    );
+    for _ in 0..2 {
+        let report = fed.poll().await;
+        assert_eq!((report.items_accepted, report.items_ignored), (0, 1));
+        assert_eq!(fed.seen(), []);
+    }
+    assert_eq!(fed.snatch("/a.torrent"), None);
+    assert!(fed.served.asked().is_empty());
+    fed.held.assert_nothing_added().await;
+    fed.held.rig.service.stop().await;
+}

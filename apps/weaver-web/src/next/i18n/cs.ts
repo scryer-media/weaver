@@ -3042,6 +3042,7 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Žádný zdroj hledání není zapnutý",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Cross-seedy se pro něj nehledají",
   "next.crossSeed.now.NOT_DUE": "Nedávno hledáno",
+  "next.crossSeed.notInBuild": "Není v tomto sestavení",
   "next.crossSeed.wouldAdd": "Zkušební běh: byl by cross-seedem #{{id}}",
   "next.crossSeed.nothingExcluded": "Žádné",
   "next.crossSeed.search": "Hledat cross-seedy",

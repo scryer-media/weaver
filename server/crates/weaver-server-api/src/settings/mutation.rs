@@ -218,7 +218,7 @@ pub(crate) async fn save_general_settings(
             update.apply(&mut torrent);
             let torrent = torrent
                 .checked()
-                .map_err(|faults| invalid_input(joined(&faults)))?;
+                .map_err(|faults| torrent_refused(&faults))?;
             Some(torrent)
         }
         None => None,
@@ -1068,6 +1068,28 @@ async fn tracker_rules_saved(
         torrents.apply_tracker_rules(saved).await;
     }
     routes.map(|_| response)
+}
+
+// What cannot be saved in this build is refused by its own code.
+fn torrent_refused(
+    faults: &[weaver_server_core::settings::faults::TorrentSettingsFault],
+) -> graphql_turbo::Error {
+    use weaver_server_core::settings::faults::TorrentSettingsFault;
+    let left_out = faults.iter().find_map(|fault| match fault {
+        TorrentSettingsFault::CrossSeeding(left_out) => Some(*left_out),
+        TorrentSettingsFault::TransportsOff
+        | TorrentSettingsFault::StunServer
+        | TorrentSettingsFault::SendBuffer
+        | TorrentSettingsFault::BootstrapNode(_)
+        | TorrentSettingsFault::IncompleteDir
+        | TorrentSettingsFault::BannedEntry(_)
+        | TorrentSettingsFault::PartialMissingPercent
+        | TorrentSettingsFault::PartialMissingBytes => None,
+    });
+    match left_out {
+        Some(refused) => crate::torrents::cross_seed_controls::left_out(refused),
+        None => invalid_input(joined(faults)),
+    }
 }
 
 // Every fault of the torrent settings, as one sentence.

@@ -7,6 +7,7 @@ use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
 use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
+use weaver_server_core::settings::model::CrossSeeding;
 use weaver_server_core::settings::{Leaf, Level};
 
 use crate::jobs::types::{DuplicateActionGql, ProtocolGql};
@@ -2101,6 +2102,11 @@ pub struct TorrentSettings {
     /// Whether cross-seeds are only told of: each is matched and proven, and
     /// nothing is placed on the disk or added.
     pub cross_seed_dry_run: bool,
+    /// Whether this build has cross-seeding. One without it makes no
+    /// cross-seed and searches for none: `crossSeedSearch` and
+    /// `crossSeedUsenetJobs` are off, and a save that turns either on is
+    /// refused (`NOT_IN_BUILD`).
+    pub cross_seed_in_build: bool,
 }
 
 #[graphql_turbo::ComplexObject]
@@ -2172,6 +2178,10 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             cross_seed_partial_max_missing_percent: value.cross_seed_partial_max_missing_percent,
             cross_seed_partial_max_missing_bytes: value.cross_seed_partial_max_missing_bytes,
             cross_seed_dry_run: value.cross_seed_dry_run,
+            cross_seed_in_build: match value.cross_seeding {
+                CrossSeeding::Built => true,
+                CrossSeeding::LeftOut => false,
+            },
         }
     }
 }

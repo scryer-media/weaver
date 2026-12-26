@@ -51,7 +51,7 @@ use crate::persistence::Database;
 use crate::post_processing::facts::{CrossSeedAddedFacts, CrossSeedFailedFacts, CrossSeedStarted};
 use crate::post_processing::hooks::cross_seed_failed;
 use crate::post_processing::model::QueueEvent;
-use crate::settings::model::CrossSeedMatch;
+use crate::settings::model::{CrossSeedMatch, CrossSeedingLeftOut};
 use crate::torrents::admission;
 use crate::torrents::model::{
     CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, KeptIntent, LinkKind, LinkedFiles, Renamed,
@@ -238,6 +238,9 @@ pub enum CrossSeedRefusal {
     NotAllSeen(Unseen),
     #[error("{0}")]
     Failed(CrossSeedFailure),
+    /// Whatever the torrent is: it was not looked at.
+    #[error("{0}")]
+    NotInBuild(#[from] CrossSeedingLeftOut),
 }
 
 /// Why torrents that may have a candidate's files were not looked at.
@@ -290,7 +293,8 @@ impl CrossSeedRefusal {
             | Self::Add(_)
             | Self::NothingAlike { .. }
             | Self::NotAllSeen(_)
-            | Self::Failed(_) => None,
+            | Self::Failed(_)
+            | Self::NotInBuild(_) => None,
         }
     }
 
@@ -301,7 +305,8 @@ impl CrossSeedRefusal {
             Self::AlreadyHeld(_)
             | Self::NothingAlike { .. }
             | Self::NoMatch { .. }
-            | Self::NotAllSeen(Unseen::Unread) => None,
+            | Self::NotAllSeen(Unseen::Unread)
+            | Self::NotInBuild(_) => None,
             Self::Add(error) => match error {
                 AddError::NoNetwork(_) => Some(CrossSeedWait::NoNetwork),
                 AddError::Refused(
@@ -683,6 +688,8 @@ impl TorrentService {
                 | CrossSeedOutcome::TrackersAdded { .. }
                 | CrossSeedOutcome::TrackersLeftOut { .. },
             ) => {}
+            // Nothing of the torrent failed, and nothing of it is kept.
+            Err(CrossSeedRefusal::NotInBuild(_)) => {}
             Err(refused) => self.raise_cross_seed_failed(&asked, refused, asker).await,
         }
         asked
@@ -849,10 +856,17 @@ impl TorrentService {
         }
     }
 
+    /// Refuses in a build without cross-seeding, before anything of a torrent
+    /// is read.
+    pub fn may_cross_seed(&self) -> Result<(), CrossSeedRefusal> {
+        Ok(self.settings().torrent.cross_seeding.required()?)
+    }
+
     async fn cross_seed_read(
         &self,
         metainfo: Vec<u8>,
     ) -> Result<(Bytes, Parsed), CrossSeedRefusal> {
+        self.may_cross_seed()?;
         if !self.takes_new() {
             return Err(AddError::Off.into());
         }

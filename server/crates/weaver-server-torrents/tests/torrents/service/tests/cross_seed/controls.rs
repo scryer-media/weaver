@@ -199,3 +199,35 @@ async fn a_torrent_left_out_is_no_source() {
     held.assert_nothing_added().await;
     held.rig.service.stop().await;
 }
+
+// A build without cross-seeding makes none for any asker and tells of no
+// failure: nothing of the torrent was looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_build_without_cross_seeding_makes_none_for_any_asker() {
+    let held = Held::with(|settings| {
+        settings.torrent.cross_seeding = crate::settings::model::CrossSeeding::LeftOut;
+    })
+    .await;
+    held.rig
+        .db
+        .enable_queue_scripts_for_test(held.rig.dir.path());
+    let downloads = held.dir.parent().unwrap().to_path_buf();
+    let before = tree(&downloads);
+    let [a, b] = content();
+    let candidate = renamed(&a, &b, false, None);
+    for asker in [
+        CrossSeedAsker::OPERATOR,
+        CrossSeedAsker::feed(1),
+        CrossSeedAsker::ANNOUNCE,
+    ] {
+        let came = asked_for(&held.rig.service, candidate.clone(), asker).await;
+        assert!(
+            matches!(came, Err(CrossSeedRefusal::NotInBuild(_))),
+            "{asker:?}: {came:?}"
+        );
+    }
+    held.assert_nothing_added().await;
+    assert_eq!(tree(&downloads), before);
+    assert!(raised(&held, QueueEvent::CrossSeedFailed).await.is_empty());
+    held.rig.service.stop().await;
+}

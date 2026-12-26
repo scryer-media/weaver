@@ -23,6 +23,7 @@ use weaver_server_core::SchedulerHandle;
 use weaver_server_core::auth::ApiKeyCache;
 use weaver_server_core::jobs::handle::SharedPipelineState;
 use weaver_server_core::operations::metrics::PipelineMetrics;
+use weaver_server_core::settings::model::CrossSeeding;
 use weaver_server_core::settings::service::SettingsServiceQueries;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, JobHistoryRow};
@@ -178,6 +179,24 @@ impl TestHarness {
             false,
             None,
             Default::default(),
+            CrossSeeding::Built,
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but as a build without cross-seeding.
+    pub async fn new_without_cross_seeding() -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            Default::default(),
+            CrossSeeding::LeftOut,
         )
         .await
     }
@@ -197,6 +216,7 @@ impl TestHarness {
             false,
             None,
             offer,
+            CrossSeeding::Built,
         )
         .await
     }
@@ -214,6 +234,7 @@ impl TestHarness {
             true,
             None,
             Default::default(),
+            CrossSeeding::Built,
         )
         .await
     }
@@ -231,6 +252,7 @@ impl TestHarness {
             true,
             None,
             Default::default(),
+            CrossSeeding::Built,
         )
         .await
     }
@@ -257,6 +279,7 @@ impl TestHarness {
                 installed,
             }),
             Default::default(),
+            CrossSeeding::Built,
         )
         .await
     }
@@ -278,6 +301,7 @@ impl TestHarness {
             false,
             None,
             Default::default(),
+            CrossSeeding::Built,
         )
         .await
     }
@@ -293,6 +317,7 @@ impl TestHarness {
         with_rules: bool,
         script_runtime_setup: Option<ScriptRuntimeSetup>,
         script_offer: weaver_server_core::post_processing::offer::ScriptOffer,
+        cross_seeding: CrossSeeding,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
         let mut db = Database::open_in_memory_offering_scripts(script_offer)
@@ -300,12 +325,13 @@ impl TestHarness {
         db.set_encryption_key(
             weaver_server_core::persistence::encryption::EncryptionKey::generate(),
         );
+        db.set_cross_seeding(cross_seeding);
         let torrent = match torrent_port_pin {
             Some(pin) => {
                 db.set_torrent_port_pin(Some(pin));
                 db.load_config().expect("load pinned settings").torrent
             }
-            None => Default::default(),
+            None => weaver_server_core::settings::TorrentConfig::default().under(cross_seeding),
         };
 
         let config = Config {

@@ -46,6 +46,8 @@ export interface PanelEntry {
   icon: IconName;
   /** A torrents' panel: there only while the server has torrents. */
   torrentOnly?: true;
+  /** There only while the server's build has cross-seeding. */
+  crossSeedOnly?: true;
   /** A screen of the TV app, which no other browser has. */
   tvOnly?: true;
   /** The TV app leaves the panel out: it works on files chosen in the browser. */
@@ -60,6 +62,8 @@ export interface PanelsFor {
   torrents: boolean;
   /** The server offers scripts. */
   scripts: boolean;
+  /** The server's build has cross-seeding. */
+  crossSeeds: boolean;
 }
 
 export const PANEL_ENTRIES = [
@@ -115,6 +119,7 @@ export const PANEL_ENTRIES = [
     label: "next.nav.crossSeeds",
     icon: "compare",
     torrentOnly: true,
+    crossSeedOnly: true,
   },
   {
     slug: "torrents/import",
@@ -253,8 +258,8 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
 
 /**
  * The panels there are: all but the torrents' own while the server lacks
- * torrents or has not said, and all but the Scripts group's on a server that
- * offers no scripts. The rail, the search and a direct visit all go by this
+ * torrents or has not said, all but the Scripts group's on a server that
+ * offers no scripts, and all but Cross-seeds on one built without them. The rail, the search and a direct visit all go by this
  * list, so a panel left out of it is, to each of them, a panel that does not
  * exist. The TV app's own are there only in it (`tv`).
  */
@@ -267,7 +272,8 @@ export function availablePanels<T extends PanelEntry>(
     (panel) =>
       (tv ? panel.notOnTv !== true : panel.tvOnly !== true) &&
       (server.torrents || panel.torrentOnly !== true) &&
-      (server.scripts || panel.group !== "scripts"),
+      (server.scripts || panel.group !== "scripts") &&
+      (server.crossSeeds || panel.crossSeedOnly !== true),
   );
 }
 

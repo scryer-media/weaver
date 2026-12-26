@@ -383,15 +383,28 @@ export function setJoin(model: BuilderModel, join: RuleJoin): BuilderModel {
 
 /* ------------------------------------------------------------------ outputs */
 
+/** What the server has that some heads are there for. */
+export interface HeadsFor {
+  /** The server offers scripts. */
+  scripts: boolean;
+  /** The server's build has cross-seeding. */
+  crossSeeds: boolean;
+}
+
+/** Whether the server has what the head is there for. */
+const headOffered = (name: BuilderHead["name"], server: HeadsFor): boolean =>
+  (server.scripts || name !== "RUN_SCRIPT") &&
+  (server.crossSeeds || name !== "SEARCH_CROSS_SEEDS");
+
 /**
  * The heads a row may set: those no other row has, in the schema's order.
- * Where scripts are not offered, only a row that runs one keeps that head.
+ * One the server has no use for is kept only by a row that has it.
  */
 export function availableHeads(
   model: BuilderModel,
   schema: BuilderSchema,
   row: number,
-  scriptsOffered: boolean,
+  server: HeadsFor,
 ): BuilderHead[] {
   const taken = new Set(
     model.outputs.filter((_, at) => at !== row).map((output) => output.head),
@@ -399,9 +412,7 @@ export function availableHeads(
   return schema.heads.filter(
     ({ name }) =>
       !taken.has(name) &&
-      (scriptsOffered ||
-        name !== "RUN_SCRIPT" ||
-        model.outputs[row]?.head === "RUN_SCRIPT"),
+      (headOffered(name, server) || model.outputs[row]?.head === name),
   );
 }
 
@@ -409,12 +420,11 @@ export function availableHeads(
 export function everyHeadChosen(
   model: BuilderModel,
   schema: BuilderSchema,
-  scriptsOffered: boolean,
+  server: HeadsFor,
 ): boolean {
   const chosen = new Set(model.outputs.map((output) => output.head));
   return schema.heads.every(
-    ({ name }) =>
-      chosen.has(name) || (!scriptsOffered && name === "RUN_SCRIPT"),
+    ({ name }) => chosen.has(name) || !headOffered(name, server),
   );
 }
 
@@ -471,9 +481,9 @@ export function setOutputValues(
 export function addOutput(
   model: BuilderModel,
   schema: BuilderSchema,
-  scriptsOffered: boolean,
+  server: HeadsFor,
 ): BuilderModel {
-  return everyHeadChosen(model, schema, scriptsOffered)
+  return everyHeadChosen(model, schema, server)
     ? model
     : { ...model, outputs: [...model.outputs, emptyOutput()] };
 }

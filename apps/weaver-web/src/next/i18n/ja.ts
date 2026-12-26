@@ -3035,6 +3035,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "有効な検索元がありません",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "クロスシード検索の対象外です",
   "next.crossSeed.now.NOT_DUE": "最近検索済みです",
+  "next.crossSeed.notInBuild": "このビルドにはありません",
   "next.crossSeed.wouldAdd": "試行モード: #{{id}} のクロスシードになります",
   "next.crossSeed.nothingExcluded": "なし",
   "next.crossSeed.search": "クロスシードを検索",

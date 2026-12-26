@@ -27,7 +27,11 @@ test("with torrents, General, I2P and Import are listed under one Torrents row",
   const rail = settingsRail(
     key,
     0,
-    availablePanels(PANEL_ENTRIES, { torrents: true, scripts: true }),
+    availablePanels(PANEL_ENTRIES, {
+      torrents: true,
+      scripts: true,
+      crossSeeds: true,
+    }),
   );
   const rows = rail.filter((row) => groupOf(row.to) === "torrents");
   assert.equal(rows.length, 1);
@@ -68,6 +72,7 @@ test("without torrents, or before the server says, neither torrent panel is list
   const panels = availablePanels(PANEL_ENTRIES, {
     torrents: false,
     scripts: true,
+    crossSeeds: true,
   });
   assert.deepEqual(
     panels.filter((panel) => panel.slug.startsWith("torrents/")),
@@ -123,7 +128,11 @@ test("Webhooks is a section of its own, tagged beta, with its list and its deliv
   const rail = settingsRail(
     key,
     0,
-    availablePanels(PANEL_ENTRIES, { torrents: false, scripts: true }),
+    availablePanels(PANEL_ENTRIES, {
+      torrents: false,
+      scripts: true,
+      crossSeeds: true,
+    }),
   );
   const rows = rail.filter((row) => groupOf(row.to) === "webhooks");
   assert.equal(rows.length, 1);
@@ -173,9 +182,11 @@ test("the webhooks panels are listed right after Scripts, and their section's ad
 
 test("the TV app alone has Devices and apps, and has no import of chosen files", () => {
   const slugs = (tv: boolean) =>
-    availablePanels(PANEL_ENTRIES, { torrents: true, scripts: true }, tv).map(
-      (panel) => panel.slug,
-    );
+    availablePanels(
+      PANEL_ENTRIES,
+      { torrents: true, scripts: true, crossSeeds: true },
+      tv,
+    ).map((panel) => panel.slug);
   assert.equal(slugs(false).includes("devices"), false);
   assert.equal(slugs(true).includes("devices"), true);
   assert.deepEqual(
@@ -186,10 +197,15 @@ test("the TV app alone has Devices and apps, and has no import of chosen files",
 });
 
 test("without scripts, the Scripts group is no row and none of its addresses is a panel", () => {
-  const all = availablePanels(PANEL_ENTRIES, { torrents: true, scripts: true });
+  const all = availablePanels(PANEL_ENTRIES, {
+    torrents: true,
+    scripts: true,
+    crossSeeds: true,
+  });
   const panels = availablePanels(PANEL_ENTRIES, {
     torrents: true,
     scripts: false,
+    crossSeeds: true,
   });
   assert.deepEqual(
     all.filter((panel) => !panels.includes(panel)).map((panel) => panel.slug),
@@ -212,4 +228,17 @@ test("without scripts, the Scripts group is no row and none of its addresses is 
     assert.ok(to);
     assert.equal(slugs.has(to), false);
   }
+});
+
+test("on a server built without cross-seeding, Cross-seeds alone is no panel", () => {
+  const server = { torrents: true, scripts: true };
+  const all = availablePanels(PANEL_ENTRIES, { ...server, crossSeeds: true });
+  const panels = availablePanels(PANEL_ENTRIES, {
+    ...server,
+    crossSeeds: false,
+  });
+  assert.deepEqual(
+    all.filter((panel) => !panels.includes(panel)).map((panel) => panel.slug),
+    ["torrents/cross-seeds"],
+  );
 });

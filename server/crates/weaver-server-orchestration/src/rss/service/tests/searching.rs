@@ -32,6 +32,7 @@ use crate::rss::searching::{
     SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, SearchNow, SearchSourceFault, Step, TEST_WORDS,
     Turn,
 };
+use crate::settings::model::CrossSeeding;
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
@@ -2015,5 +2016,29 @@ async fn a_sweep_that_cannot_be_is_told_why() {
     config.torrent.cross_seed_search = false;
     drop(config);
     assert_eq!(searched.now(None).await, SearchNow::Off);
+    assert_eq!(searched.served.requests(), 0);
+}
+
+// A build without cross-seeding asks no source for anything, be it a sweep, a
+// job asked for or a test, and says why.
+#[tokio::test]
+async fn a_build_without_cross_seeding_asks_no_source() {
+    let searched = Searched::new().await;
+    searched.holds(1, "One");
+    {
+        let mut config = searched.service.inner.config.write().await;
+        config.torrent = config.torrent.clone().under(CrossSeeding::LeftOut);
+    }
+    super::matching::count_writes(&searched.db);
+    assert_eq!(searched.service.searched_sources().await.unwrap(), []);
+    for job in [None, Some(1)] {
+        assert_eq!(searched.now(job).await, SearchNow::NotInBuild);
+    }
+    let tested = searched.service.test_source(1).await;
+    assert!(
+        matches!(tested, Err(SearchSourceFault::NotInBuild(_))),
+        "{tested:?}"
+    );
+    assert_eq!(super::matching::writes(&searched.db), 0);
     assert_eq!(searched.served.requests(), 0);
 }

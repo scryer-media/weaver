@@ -356,7 +356,8 @@ export type CrossSeedRefusalCode =
   | "NOT_ALL_SEEN"
   | "NO_MATCH"
   | "NOT_PROVEN"
-  | "NOT_PLACED";
+  | "NOT_PLACED"
+  | "NOT_IN_BUILD";
 
 const CODE_LABELS: Record<CrossSeedRefusalCode, string> = {
   ALREADY_HELD: "next.crossSeed.decision.ALREADY_HELD",
@@ -368,14 +369,16 @@ const CODE_LABELS: Record<CrossSeedRefusalCode, string> = {
   NO_MATCH: "next.crossSeed.decision.NO_MATCH",
   NOT_PROVEN: "next.crossSeed.decision.NOT_PROVEN",
   NOT_PLACED: "next.crossSeed.decision.NOT_PLACED",
+  NOT_IN_BUILD: "next.crossSeed.notInBuild",
 };
 
-/** Why, for each code; the first four say no more than their code does. */
+/** Why, for each code; the first five say no more than their code does. */
 const REASON_LABELS = {
   ALREADY_HELD: null,
   TORRENTS_OFF: null,
   NOT_A_TORRENT: null,
   NO_FILE_ALIKE: null,
+  NOT_IN_BUILD: null,
   FILES_BEING_INDEXED: "next.crossSeed.reason.FILES_BEING_INDEXED",
   TORRENT_UNREAD: "next.crossSeed.reason.TORRENT_UNREAD",
   EXECUTABLE_FILE: "next.crossSeed.reason.EXECUTABLE_FILE",
@@ -451,7 +454,8 @@ export type CrossSeedSearchNow =
   | "TORRENTS_OFF"
   | "NO_SOURCE"
   | "NOT_SEARCHED_FOR"
-  | "NOT_DUE";
+  | "NOT_DUE"
+  | "NOT_IN_BUILD";
 
 const SEARCH_NOW_LABELS: Record<CrossSeedSearchNow, string> = {
   STARTED: "next.crossSeed.now.STARTED",
@@ -460,6 +464,7 @@ const SEARCH_NOW_LABELS: Record<CrossSeedSearchNow, string> = {
   NO_SOURCE: "next.crossSeed.now.NO_SOURCE",
   NOT_SEARCHED_FOR: "next.crossSeed.now.NOT_SEARCHED_FOR",
   NOT_DUE: "next.crossSeed.now.NOT_DUE",
+  NOT_IN_BUILD: "next.crossSeed.notInBuild",
 };
 
 export const crossSeedSearchNowKey = (answer: CrossSeedSearchNow): string =>

@@ -2792,6 +2792,7 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "没有启用的搜索源",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "不会为其搜索辅种",
   "next.crossSeed.now.NOT_DUE": "最近已搜索过",
+  "next.crossSeed.notInBuild": "此构建中没有",
   "next.crossSeed.wouldAdd": "试运行：将作为 #{{id}} 的辅种",
   "next.crossSeed.nothingExcluded": "无",
   "next.crossSeed.search": "搜索辅种",

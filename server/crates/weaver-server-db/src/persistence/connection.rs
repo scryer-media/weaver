@@ -14,6 +14,8 @@ use std::sync::atomic::AtomicUsize;
 use weaver_server_base::operations::instrumentation::DbRuntimeMetricsSnapshot;
 use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 
+use crate::persistence::cross_seeding::CrossSeeding;
+
 #[derive(Clone)]
 pub struct Database {
     target: DatabaseTarget,
@@ -26,6 +28,8 @@ pub struct Database {
     // The torrent listen port the environment pins for this run, handed
     // over once at start-up. A database never handed one has none.
     torrent_port_pin: Option<u16>,
+    // Whether the build can make cross-seeds, handed over the same way.
+    cross_seeding: CrossSeeding,
     _ephemeral_dir: Option<Arc<tempfile::TempDir>>,
     // How many times the datastore was taken for a statement, read or write.
     #[cfg(any(test, feature = "test-support"))]
@@ -51,6 +55,7 @@ impl Database {
             datastore_takes: Arc::default(),
             encryption_key: Arc::default(),
             torrent_port_pin: None,
+            cross_seeding: CrossSeeding::default(),
             _ephemeral_dir: None,
         })
     }
@@ -225,6 +230,16 @@ impl Database {
     // The torrent listen port the environment pins, if it pins one.
     pub fn torrent_port_pin(&self) -> Option<u16> {
         self.torrent_port_pin
+    }
+
+    // Say whether this build can make cross-seeds. The settings load goes by
+    // it.
+    pub fn set_cross_seeding(&mut self, cross_seeding: CrossSeeding) {
+        self.cross_seeding = cross_seeding;
+    }
+
+    pub fn cross_seeding(&self) -> CrossSeeding {
+        self.cross_seeding
     }
 
     // Get a reference to the encryption key, if set.

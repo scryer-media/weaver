@@ -73,9 +73,12 @@ impl RssService {
         .map_err(|error| RssServiceError::Parse(FeedUnread::Script(Box::new(error))))?;
         let items = parse_feed_items(&body)?;
         let db = self.inner.db.clone();
-        let rules =
-            tokio::task::spawn_blocking(move || db.list_rss_rules(feed_id).map(compile_rules))
-                .await??;
+        let cross_seeding = self.inner.config.read().await.torrent.cross_seeding;
+        let rules = tokio::task::spawn_blocking(move || {
+            db.list_rss_rules(feed_id)
+                .map(|rules| compile_rules(rules, cross_seeding))
+        })
+        .await??;
         Ok(items
             .into_iter()
             .map(|item| {
@@ -500,7 +503,8 @@ impl RssService {
         let items = parse_feed_items(&body)?;
 
         let rules = self.inner.db.list_rss_rules(feed.id)?;
-        let compiled_rules = compile_rules(rules);
+        let cross_seeding = self.inner.config.read().await.torrent.cross_seeding;
+        let compiled_rules = compile_rules(rules, cross_seeding);
         let accepts_any = compiled_rules.iter().any(|rule| match rule.row.action {
             RssRuleAction::Accept | RssRuleAction::Match => true,
             RssRuleAction::Reject => false,

@@ -3064,6 +3064,7 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Nessuna fonte di ricerca è attiva",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Per questo non si cercano cross-seed",
   "next.crossSeed.now.NOT_DUE": "Cercato di recente",
+  "next.crossSeed.notInBuild": "Non presente in questa build",
   "next.crossSeed.wouldAdd": "Prova a vuoto: sarebbe un cross-seed di #{{id}}",
   "next.crossSeed.nothingExcluded": "Nessuna",
   "next.crossSeed.search": "Cerca cross-seed",

@@ -5,6 +5,7 @@
 // sentence, or the end of one, that the operator reads.
 
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::cross_seeding::CrossSeedingLeftOut;
 use weaver_server_net::servers::model::DownloadLimitsFault;
 use weaver_torrent::SslIdentityFault;
 
@@ -144,6 +145,9 @@ pub enum TorrentSettingsFault {
         TorrentConfig::MOST_PARTIAL_MISSING_BYTES
     )]
     PartialMissingBytes,
+    // Searching for cross-seeds, or listing Usenet jobs for them, turned on.
+    #[error("{0}")]
+    CrossSeeding(#[from] CrossSeedingLeftOut),
 }
 
 // One thing wrong with the configuration. A server is named by its place and
@@ -243,6 +247,10 @@ mod tests {
             (
                 TorrentSettingsFault::PartialMissingBytes.into(),
                 "torrent.cross_seed_partial_max_missing_bytes must be at most 1073741824",
+            ),
+            (
+                TorrentSettingsFault::CrossSeeding(CrossSeedingLeftOut).into(),
+                "this build has no cross-seeding",
             ),
         ] {
             assert_eq!(fault.to_string(), words);

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+pub use weaver_server_db::persistence::cross_seeding::{CrossSeeding, CrossSeedingLeftOut};
 use weaver_torrent::tracker::qbittorrent;
 // Operator-facing limits on the graph engine's holds: decoded bytes whose
 // place in an output is not yet known, kept in RAM and paged to scratch.
@@ -889,6 +890,10 @@ pub struct TorrentConfig {
     // and the stored port is kept as it is. Never stored.
     #[serde(skip)]
     pub base_port_pinned: bool,
+    // Whether this build can make cross-seeds, as the binary said at start-up.
+    // Never stored.
+    #[serde(skip)]
+    pub cross_seeding: CrossSeeding,
     // The port announced to trackers, when it differs from the one listened
     // on (a forwarded port).
     pub announce_port: Option<u16>,
@@ -1006,6 +1011,22 @@ impl TorrentConfig {
     pub const MOST_PARTIAL_MISSING_PERCENT: u8 = 10;
     pub const MOST_PARTIAL_MISSING_BYTES: u32 = 1 << 30;
 
+    // The settings as a build that has cross-seeding or not runs with them:
+    // one without it neither searches for cross-seeds nor lists Usenet jobs
+    // for them, whatever is stored.
+    pub fn under(self, cross_seeding: CrossSeeding) -> Self {
+        let (search, usenet_jobs) = match cross_seeding {
+            CrossSeeding::Built => (self.cross_seed_search, self.cross_seed_usenet_jobs),
+            CrossSeeding::LeftOut => (false, false),
+        };
+        Self {
+            cross_seeding,
+            cross_seed_search: search,
+            cross_seed_usenet_jobs: usenet_jobs,
+            ..self
+        }
+    }
+
     // Whether a cross-seed may be made of a finished Usenet job: torrents
     // are on, and so is that.
     pub fn cross_seeds_usenet_jobs(&self) -> bool {
@@ -1118,6 +1139,11 @@ impl TorrentConfig {
         if self.cross_seed_partial_max_missing_bytes > Self::MOST_PARTIAL_MISSING_BYTES {
             errors.push(TorrentSettingsFault::PartialMissingBytes);
         }
+        if (self.cross_seed_search || self.cross_seed_usenet_jobs)
+            && let Err(left_out) = self.cross_seeding.required()
+        {
+            errors.push(TorrentSettingsFault::CrossSeeding(left_out));
+        }
         for entry in &self.banned_ips {
             if banned_range(entry).is_none() {
                 errors.push(TorrentSettingsFault::BannedEntry(entry.clone()));
@@ -1166,6 +1192,7 @@ impl Default for TorrentConfig {
             enabled: false,
             base_port: 6881,
             base_port_pinned: false,
+            cross_seeding: CrossSeeding::default(),
             announce_port: None,
             upnp: true,
             encryption: TorrentEncryption::Allowed,

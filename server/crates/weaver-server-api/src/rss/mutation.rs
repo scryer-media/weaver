@@ -172,7 +172,8 @@ impl RssMutation {
         crate::proxies::refresh(ctx).await?;
         Ok(deleted)
     }
-    /// Add a new RSS rule.
+    /// Add a new RSS rule. A build without cross-seeding refuses one that is
+    /// enabled with the `MATCH` action (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
     async fn add_rss_rule(
         &self,
@@ -181,6 +182,7 @@ impl RssMutation {
         input: RssRuleInput,
     ) -> Result<RssRule> {
         validate_rule_input(&input)?;
+        check_rule_in_build(ctx, &input).await?;
         check_template_input(&[], input.metadata.as_deref())?;
 
         let db = ctx.data::<Database>()?.clone();
@@ -200,7 +202,7 @@ impl RssMutation {
         )
         .await
     }
-    /// Update an RSS rule.
+    /// Update an RSS rule. Refused as `addRssRule` refuses one.
     #[graphql(guard = "AdminGuard")]
     async fn update_rss_rule(
         &self,
@@ -209,6 +211,7 @@ impl RssMutation {
         input: RssRuleInput,
     ) -> Result<RssRule> {
         validate_rule_input(&input)?;
+        check_rule_in_build(ctx, &input).await?;
 
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
@@ -319,6 +322,17 @@ fn validate_rule_input(input: &RssRuleInput) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+// One stored by a build with cross-seeding can be turned off, edited while off
+// or deleted.
+async fn check_rule_in_build(ctx: &Context<'_>, input: &RssRuleInput) -> Result<()> {
+    match input.action {
+        RssRuleActionGql::Match if input.enabled => {
+            crate::torrents::cross_seed_controls::require_cross_seeding(ctx).await
+        }
+        RssRuleActionGql::Match | RssRuleActionGql::Accept | RssRuleActionGql::Reject => Ok(()),
+    }
 }
 
 fn rss_feed_row_from_create(id: u32, input: RssFeedInput) -> RssFeedRow {

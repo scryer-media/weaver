@@ -3048,6 +3048,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Ниједан извор претраге није укључен",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "За њега се не траже крос-сидови",
   "next.crossSeed.now.NOT_DUE": "Недавно претражено",
+  "next.crossSeed.notInBuild": "Није у овој верзији изградње",
   "next.crossSeed.wouldAdd": "Пробно покретање: био би крос-сид од #{{id}}",
   "next.crossSeed.nothingExcluded": "Нема",
   "next.crossSeed.search": "Тражи крос-сидове",
