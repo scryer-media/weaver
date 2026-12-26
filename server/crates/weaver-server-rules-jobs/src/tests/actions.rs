@@ -444,6 +444,79 @@ async fn an_upload_takes_what_an_upload_can() {
     assert_eq!(results, [JobGone, JobGone, JobGone]);
 }
 
+// The uploads of one decision are paused by one call to each service: one
+// write and one change told, however many there are, each answered at its
+// place.
+#[tokio::test]
+async fn the_uploads_of_one_decision_are_paused_together() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), true).await;
+    let posts = ["one", "two", "three"].map(|name| uploads.post(name));
+    let made = ["four", "five", "six"].map(|name| uploads.make(name));
+    let store = uploads.posting.store().clone();
+    for id in [posts[2], made[2]] {
+        assert!(
+            store
+                .set_status(id.0, &[UploadStatus::Queued], UploadStatus::Paused, None)
+                .unwrap()
+        );
+    }
+    let creator = uploads.creator.clone().unwrap();
+    let actions = Actions::new(
+        scheduler(&queue_of([JOB])),
+        None,
+        Some(uploads.clone()),
+        db.clone(),
+        Notes::default(),
+        None::<Asks>,
+    );
+    let told = || {
+        (
+            *uploads.posting.subscribe().borrow(),
+            *creator.subscribe().borrow(),
+        )
+    };
+    let (writes, made_writes) = (store.writes(), creator.store().writes());
+    let (posting, creating) = told();
+
+    let pause = |id: JobId| plan(id.0, Action::Pause);
+    let results = actions
+        .apply(vec![
+            pause(posts[0]),
+            pause(made[0]),
+            pause(JobId(JOB)),
+            pause(made[2]),
+            pause(posts[2]),
+            pause(JobId(NOBODY)),
+            pause(posts[1]),
+            pause(made[1]),
+            pause(posts[0]),
+        ])
+        .await;
+    assert_eq!(
+        results,
+        [
+            Applied,
+            Applied,
+            Applied,
+            NotApplicable,
+            NotApplicable,
+            JobGone,
+            Applied,
+            Applied,
+            NotApplicable,
+        ]
+    );
+    for id in posts.into_iter().chain(made) {
+        let status = store.job(id.0).unwrap().unwrap().status;
+        assert_eq!(status, UploadStatus::Paused);
+    }
+    assert_eq!(told(), (posting + 1, creating + 1));
+    assert_eq!(store.writes(), writes + 1);
+    assert_eq!(creator.store().writes(), made_writes + 1);
+}
+
 #[tokio::test]
 async fn an_upload_takes_no_more_tags_than_it_may_carry() {
     let db = Database::open_in_memory().unwrap();

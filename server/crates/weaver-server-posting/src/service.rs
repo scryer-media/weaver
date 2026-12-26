@@ -33,8 +33,8 @@ use weaver_server_disk::scratch::SPARE_DIR;
 use weaver_server_posting_store::{
     JobFailure, JobFailureReason, JobPassword, LastTry, NewUploadJob, PostingCode, PostingProfile,
     PostingSettings, PostingStore, RecoverySetting, ResolvedSettings, RunTotals, ServerChoiceError,
-    Settle, StoreError, UploadCounters, UploadErrorCode, UploadJobRow, UploadKind, UploadStatus,
-    check_layer, check_servers, check_tags, resolve,
+    Settle, StatusMove, StoreError, UploadCounters, UploadErrorCode, UploadJobRow, UploadKind,
+    UploadStatus, check_layer, check_servers, check_tags, resolve,
 };
 
 use crate::activity::UploadActivity;
@@ -1025,51 +1025,78 @@ impl PostingService {
     // Pause job `id`: a run under way stops after the article in flight,
     // its staging kept; a queued or held job waits for a resume.
     pub async fn pause(&self, id: u64) -> Result<(), PostingError> {
-        let inner = Arc::clone(&self.inner);
-        blocking(move || {
-            let control = inner.control();
-            if let Some(live) = control.running.as_ref().filter(|live| live.id == id) {
-                live.stop(StopReason::Pause);
-                return Ok(());
-            }
-            let moved = inner.store.set_status(
-                id,
-                &[UploadStatus::Queued, UploadStatus::Held],
-                UploadStatus::Paused,
-                None,
-            )?;
-            if !moved {
-                return Err(refused(&inner, id, PostingAction::Pause));
-            }
-            Ok(())
-        })
-        .await?;
-        self.inner.changed();
-        self.inner.wake.notify_one();
-        Ok(())
+        self.set_paused(vec![id], true).await?.into_iter().collect()
     }
 
     // Resume job `id`, paused or held: it goes back to the queue.
     pub async fn resume(&self, id: u64) -> Result<(), PostingError> {
-        self.check_enabled()?;
-        let inner = Arc::clone(&self.inner);
-        blocking(move || {
-            let _control = inner.control();
-            let moved = inner.store.set_status(
-                id,
-                &[UploadStatus::Paused, UploadStatus::Held],
-                UploadStatus::Queued,
-                None,
-            )?;
-            if !moved {
-                return Err(refused(&inner, id, PostingAction::Resume));
+        self.set_paused(vec![id], false)
+            .await?
+            .into_iter()
+            .collect()
+    }
+
+    // Pause each job of `ids`, or resume it: what came of each, in the
+    // order given, with every row written in one transaction, one change
+    // told and one ring of the runner. The outer error is of them all, and
+    // none of them moved.
+    pub async fn set_paused(
+        &self,
+        ids: Vec<u64>,
+        paused: bool,
+    ) -> Result<Vec<Result<(), PostingError>>, PostingError> {
+        let (action, from, to) = match paused {
+            true => (
+                PostingAction::Pause,
+                [UploadStatus::Queued, UploadStatus::Held],
+                UploadStatus::Paused,
+            ),
+            false => {
+                self.check_enabled()?;
+                (
+                    PostingAction::Resume,
+                    [UploadStatus::Paused, UploadStatus::Held],
+                    UploadStatus::Queued,
+                )
             }
-            Ok(())
+        };
+        let inner = Arc::clone(&self.inner);
+        let answers = blocking(move || {
+            let control = inner.control();
+            let running = control.running.as_ref().filter(|_| paused);
+            let stopping = running.filter(|live| ids.contains(&live.id));
+            let rest: Vec<u64> = ids
+                .iter()
+                .copied()
+                .filter(|id| stopping.is_none_or(|live| live.id != *id))
+                .collect();
+            let mut moves = inner.store.move_each(&rest, None, &from, to)?.into_iter();
+            if let Some(live) = stopping {
+                live.stop(StopReason::Pause);
+            }
+            Ok(ids
+                .into_iter()
+                .map(|id| {
+                    if stopping.is_some_and(|live| live.id == id) {
+                        return Ok(());
+                    }
+                    match moves.next() {
+                        Some(StatusMove::Moved) => Ok(()),
+                        Some(StatusMove::Stands { status, .. }) => {
+                            Err(PostingError::JobState { id, status, action })
+                        }
+                        Some(StatusMove::Gone) => Err(PostingError::JobNotFound(id)),
+                        Some(StatusMove::Passed) | None => Err(refused(&inner, id, action)),
+                    }
+                })
+                .collect::<Vec<_>>())
         })
         .await?;
-        self.inner.changed();
-        self.inner.wake.notify_one();
-        Ok(())
+        if answers.iter().any(Result::is_ok) {
+            self.inner.changed();
+            self.inner.wake.notify_one();
+        }
+        Ok(answers)
     }
 
     // Cancel job `id`: a run under way stops; the staging its state lists

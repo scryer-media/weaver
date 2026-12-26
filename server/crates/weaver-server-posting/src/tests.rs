@@ -19,12 +19,13 @@ use weaver_nntp::route_dialer::RouteDialer;
 use weaver_posting::RenameReason;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
+use weaver_server_db::persistence::sql_runtime::SqlArg;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::start_rule::StartRule;
 use weaver_server_posting_store::{
-    NewUploadJob, PackagingSetting, PostingCode, PostingSettings, PostingStore, RecoverySetting,
-    Settle, TorrentJobFormat, TorrentOptions, UploadCounters, UploadJobRow, UploadKind,
-    UploadStatus,
+    NewUploadJob, PackagingSetting, PasswordUnreadable, PostingCode, PostingSettings, PostingStore,
+    RecoverySetting, Settle, TorrentJobFormat, TorrentOptions, UploadCounters, UploadJobRow,
+    UploadKind, UploadStatus,
 };
 use weaver_server_settings::tags::TagsQueries;
 
@@ -3103,6 +3104,14 @@ fn an_unreadable_saved_state_reads_as_its_cause_says() {
             StateUnreadable::Checkpoint(ResumeError::Magic("checkpoint")),
             "the saved checkpoint: the value is not a posting job's checkpoint",
         ),
+        (
+            StateUnreadable::Password(PasswordUnreadable::Place(Some(9))),
+            "the saved archive password: the place it is given in is not known: 9",
+        ),
+        (
+            StateUnreadable::Password(PasswordUnreadable::NoKey),
+            "the saved archive password: there is no encryption key to open it with",
+        ),
     ] {
         assert_eq!(why.to_string(), text);
     }
@@ -3184,6 +3193,104 @@ async fn a_saved_state_that_does_not_decode_fails_its_job_as_unreadable() {
     }
     assert!(server.posted().is_empty());
     service.shutdown().await;
+}
+
+// A stored archive password that cannot be opened fails its job with
+// POSTING_STATE_UNREADABLE when the job is picked, and the next queued job
+// is picked after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_that_cannot_be_opened_fails_its_job_and_the_next_one_posts() {
+    let why = spoilt_password_fails_its_job(
+        "UPDATE upload_job_passwords SET password = {} WHERE job_id = {}",
+        SqlArg::Text("enc:v1:corrupted".to_owned()),
+    )
+    .await;
+    assert!(matches!(why, PasswordUnreadable::Sealed(_)));
+}
+
+// So does one given in a place this version does not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_password_in_an_unknown_place_fails_its_job_and_the_next_one_posts() {
+    let why = spoilt_password_fails_its_job(
+        "UPDATE upload_jobs SET password_in_nzb = {} WHERE id = {}",
+        SqlArg::I64(9),
+    )
+    .await;
+    assert_eq!(why, PasswordUnreadable::Place(Some(9)));
+}
+
+// Two queued jobs with a password, the first's spoilt by `spoil`, whose
+// binds are `value` and the job: the first fails, the second posts. Why the
+// first's does not read.
+async fn spoilt_password_fails_its_job(spoil: &'static str, value: SqlArg) -> PasswordUnreadable {
+    use weaver_server_db::persistence::WriteLabel;
+    use weaver_server_db::persistence::sql_runtime::SqlRuntime;
+    use weaver_server_posting_store::PasswordPlace;
+
+    let root = temp();
+    let files = inputs(root.path());
+    let server = Server::start();
+    let instance = Instance::new(memory_db(), None);
+    let client = Arc::new(Mutex::new(None::<Arc<NntpClient>>));
+    let mut env = instance.env();
+    let source = Arc::clone(&client);
+    env.nntp = Arc::new(move || source.lock().unwrap().clone());
+    let db = instance.db.clone();
+    blocking(move || PostingStore::new(db).save_defaults(&defaults()).unwrap()).await;
+    let service = PostingService::start(instance.db.clone(), env, true).await;
+    let mut jobs = Vec::new();
+    for _ in 0..2 {
+        let request = with_password(
+            root.path(),
+            &files,
+            PackagingSetting::SevenZ,
+            "secret",
+            PasswordPlace::Apart,
+        );
+        let id = service.create(request).await.unwrap().id;
+        wait_status(&service, id, UploadStatus::Held).await;
+        jobs.push(id);
+    }
+    let [unreadable, next] = jobs[..] else {
+        unreachable!("two jobs were made");
+    };
+
+    // Both are queued when the runner is next woken.
+    *client.lock().unwrap() = Some(server.client());
+    let store = service.store().clone();
+    let db = instance.db.clone();
+    let read = blocking(move || {
+        let datastore = db.datastore();
+        db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
+                let args = [
+                    value.clone(),
+                    SqlArg::I64(i64::try_from(unreadable).unwrap()),
+                ];
+                Box::pin(async move { tx.execute(spoil, &args).await })
+            })
+            .await
+        })
+        .unwrap();
+        store
+            .set_status(
+                unreadable,
+                &[UploadStatus::Held],
+                UploadStatus::Queued,
+                None,
+            )
+            .unwrap();
+        store.archive_password(unreadable).unwrap().unwrap()
+    })
+    .await;
+    service.resume(next).await.unwrap();
+
+    let failed = wait_for(&service, unreadable, |row| row.status.settled()).await;
+    assert_eq!(failed.status, UploadStatus::Failed);
+    assert_eq!(failed.error_code, Some(PostingCode::StateUnreadable.into()));
+    wait_status(&service, next, UploadStatus::Posted).await;
+    service.shutdown().await;
+    read.unwrap_err()
 }
 
 // A job cancelled after it was picked keeps its cancel when its saved
@@ -5280,7 +5387,7 @@ async fn an_unusable_archive_password_is_refused() {
 // gone with the job.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_password_is_sealed_put_in_the_nzb_when_asked_and_removed_with_its_job() {
-    use weaver_server_posting_store::PasswordPlace;
+    use weaver_server_posting_store::{PasswordPlace, StoredPlace};
 
     let root = temp();
     let files = inputs(root.path());
@@ -5292,17 +5399,15 @@ async fn a_password_is_sealed_put_in_the_nzb_when_asked_and_removed_with_its_job
     for place in [PasswordPlace::InNzb, PasswordPlace::Apart] {
         let request = with_password(root.path(), &files, PackagingSetting::SevenZ, secret, place);
         let job = service.create(request).await.unwrap();
-        assert_eq!(job.password, Some(place));
+        assert_eq!(job.password, Some(StoredPlace::Known(place)));
         let row = wait_status(&service, job.id, UploadStatus::Posted).await;
         let nzb = weaver_nzb::parse_nzb(&read_nzb(&row)).unwrap();
         let expected = (place == PasswordPlace::InNzb).then(|| secret.to_owned());
         assert_eq!(nzb.meta.password, expected);
         let store = service.clone();
         let read = blocking(move || store.store().archive_password(job.id).unwrap()).await;
-        assert_eq!(
-            read.map(|password| (password.text, password.place)),
-            Some((secret.to_owned(), place))
-        );
+        let read = read.unwrap().unwrap();
+        assert_eq!((read.text, read.place), (secret.to_owned(), place));
         posted.push(job.id);
     }
     let stored = stored_passwords(&instance.db);

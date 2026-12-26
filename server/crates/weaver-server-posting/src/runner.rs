@@ -27,8 +27,8 @@ use weaver_server_disk::operations::room_wait::Disk;
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule, StartWait};
 use weaver_server_posting_store::store::StartedQueued;
 use weaver_server_posting_store::{
-    JobFailure, JobFailureReason, PostingCode, Settle, UploadCounters, UploadErrorCode, UploadKind,
-    UploadStatus,
+    JobFailure, JobFailureReason, PasswordUnreadable, PostingCode, Settle, UploadCounters,
+    UploadErrorCode, UploadKind, UploadStatus,
 };
 
 use crate::files;
@@ -928,15 +928,18 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
     };
     // Read by the job's key, only for an archive that needs it.
     let password = match &plan.archive {
-        Some(archive) if archive.encrypted => {
-            inner
-                .store
-                .archive_password(id)?
-                .map(|password| ArchivePassword {
-                    in_nzb: password.place.in_nzb(),
-                    text: password.text,
-                })
-        }
+        Some(archive) if archive.encrypted => match inner.store.archive_password(id)? {
+            None => None,
+            Some(Ok(password)) => Some(ArchivePassword {
+                in_nzb: password.place.in_nzb(),
+                text: password.text,
+            }),
+            // No later look reads it: the queue goes on to the next job.
+            Some(Err(why)) => {
+                settle_unreadable(inner, id, &StateUnreadable::Password(why))?;
+                return Ok(Pick::Again);
+            }
+        },
         _ => None,
     };
     let (base, staging, recorded) = row
@@ -970,7 +973,7 @@ fn pick(inner: &Inner, id: u64) -> Result<Pick, StateError> {
     })))
 }
 
-// Job `id`, picked, has a saved state that does not decode: it fails as
+// Job `id`, picked, has a saved state that cannot be read: it fails as
 // POSTING_STATE_UNREADABLE. A job cancelled, paused or removed since it
 // was picked is no longer the pick's to settle, and is left as it is.
 pub(crate) fn settle_unreadable(
@@ -1006,7 +1009,7 @@ pub(crate) fn settle_unreadable(
 }
 
 // Why a job's saved state cannot be resumed from.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub(crate) enum StateUnreadable {
     #[error("the job has no saved state")]
     Missing,
@@ -1018,6 +1021,8 @@ pub(crate) enum StateUnreadable {
     CheckpointFormat(i64),
     #[error("the saved checkpoint: {0}")]
     Checkpoint(#[source] ResumeError),
+    #[error("the saved archive password: {0}")]
+    Password(#[source] PasswordUnreadable),
 }
 
 // A job's saved plan and checkpoint, each decoded under its own format
