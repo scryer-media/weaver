@@ -529,9 +529,15 @@ async fn unused_session_is_kept_until_live_streams_allow_retirement() {
         .sessions
         .lock()
         .unwrap()
-        .insert("fixture".into(), Arc::new(Busy(idle.clone())));
+        .insert(session_key(1), Arc::new(Busy(idle.clone())));
     runtime.retire_unused_sessions().await;
-    assert!(runtime.sessions.lock().unwrap().contains_key("fixture"));
+    assert!(
+        runtime
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&session_key(1))
+    );
     idle.store(true, std::sync::atomic::Ordering::SeqCst);
     runtime.retire_unused_sessions().await;
     assert!(runtime.sessions.lock().unwrap().is_empty());
@@ -690,6 +696,16 @@ impl Dialer for UnreachableMember {
     }
 }
 
+// A session of proxy 1 on the system egress, at `revision`.
+fn session_key(revision: u64) -> SessionKey {
+    SessionKey {
+        egress: SYSTEM_EGRESS_ID,
+        binding: Default::default(),
+        proxies: vec![(1, Some(revision))],
+        built_in_epoch: None,
+    }
+}
+
 // A feed route of one leg, "pool 7, then direct", whose pool members are
 // `members` in place of real proxy sessions.
 fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc<ConsumerRoute>) {
@@ -705,12 +721,14 @@ fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc
         profile.name = format!("fixture-{id}");
         profile.kind = ProxyKind::Ssh;
         profile.revision = u64::from(*id);
-        let revisions = vec![(*id, Some(profile.revision))];
+        let key = SessionKey {
+            egress: bottom.id(),
+            binding: bottom.binding().clone(),
+            proxies: vec![(*id, Some(profile.revision))],
+            built_in_epoch: None,
+        };
         config.profiles.insert(*id, profile);
-        runtime.sessions.lock().unwrap().insert(
-            format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding()),
-            member,
-        );
+        runtime.sessions.lock().unwrap().insert(key, member);
     }
     config.pools.insert(
         7,
@@ -3294,7 +3312,7 @@ async fn two_sessions_on_one_path_are_one_tunnels_bytes() {
     };
     let path: SessionPath = (0, vec![1]);
     let mut held = Vec::new();
-    for (key, streams) in [("1:old", 2), ("1:new", 3)] {
+    for (key, streams) in [(session_key(1), 2), (session_key(2), 3)] {
         let sockets = Arc::new(SessionSockets::new(
             budget,
             Arc::new(super::SplitDivider::InForce),
@@ -3316,7 +3334,7 @@ async fn two_sessions_on_one_path_are_one_tunnels_bytes() {
             .session_sockets
             .lock()
             .unwrap()
-            .insert(key.into(), (path.clone(), sockets, task));
+            .insert(key, (path.clone(), sockets, task));
     }
     let sessions: Vec<_> = runtime
         .session_sockets

@@ -52,7 +52,7 @@ fn storage_handle(slot: &Store, db: &NetDb) -> Result<Arc<SqlRouterStore>, Store
 }
 
 pub(super) struct Route {
-    pub session: String,
+    pub session: super::SessionKey,
     pub db: NetDb,
     pub key: RouteKey,
     pub inner: Arc<dyn Dialer>,
@@ -112,7 +112,7 @@ struct Instance {
     sockets: Mutex<Weak<router::Sockets>>,
     // Only a fresh test from this exact saved route can supply a candidate.
     observed: Mutex<Option<std::net::SocketAddr>>,
-    sessions: Mutex<std::collections::HashSet<String>>,
+    sessions: Mutex<std::collections::HashSet<super::SessionKey>>,
     route: Route,
     gate: Arc<Semaphore>,
     starting: tokio::sync::Mutex<()>,
@@ -241,7 +241,7 @@ impl Registry {
     pub fn reconcile(
         &self,
         next: &super::Configuration,
-        sessions: &mut HashMap<String, Arc<dyn Dialer>>,
+        sessions: &mut HashMap<super::SessionKey, Arc<dyn Dialer>>,
         handle: &tokio::runtime::Handle,
     ) {
         let mut routes = self.routes.lock().expect("router routes");

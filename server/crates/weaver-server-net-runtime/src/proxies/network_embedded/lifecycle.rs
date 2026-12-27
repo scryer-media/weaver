@@ -176,7 +176,7 @@ impl NetworkRuntime {
         {
             let _configuration = self.configuration.write().expect("network configuration");
             let mut sessions = self.sessions.lock().expect("network sessions");
-            sessions.retain(|key, _| !key.contains(":built-in:"));
+            sessions.retain(|key, _| key.built_in_epoch.is_none());
             self.embedded.epoch.fetch_add(1, Ordering::AcqRel);
         }
         self.embedded.changed();
