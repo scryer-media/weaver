@@ -67,6 +67,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("i2p_bootstrap_signer", Export, Replace),
     table!("i2p_name", Export, Replace),
     table!("i2p_list_settings", Export, Replace),
+    // Found again by the next release check.
+    table!("release_check", Rebuild, Replace),
     // Fetched again, or the built-in list serves.
     table!("i2p_signed_list", Rebuild, Replace),
     // A logical restore may run alongside its source. Never clone the

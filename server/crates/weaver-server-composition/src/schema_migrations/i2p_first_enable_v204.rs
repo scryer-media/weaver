@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Migration 204 is SQL alone; its tests are here, beside those of the steps
-//! written in Rust.
+//! Migrations 204 and 205 are SQL alone; their tests are here, beside those
+//! of the steps written in Rust.
 
 use super::i2p_source_kinds_v201::upgraded_from;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
@@ -15,6 +15,10 @@ pub(crate) fn an_i2p_proxy(mode: &str, enabled: bool) -> String {
     )
 }
 
+/// What 204 held of a release check.
+pub(crate) const A_RELEASE_CHECK: &str = r#"INSERT INTO settings (key, value) VALUES
+    ('update_check_state', '{"latest_version":"9.8.7","release_url":"https://example.invalid/r","published_at_epoch_ms":5,"last_successful_check_at_epoch_ms":6,"etag":"\"x\""}')"#;
+
 pub(crate) async fn confirmed(db: &StoreDatastore) -> bool {
     SqlRuntime::fetch_optional(
         db.read_exec(),
@@ -24,6 +28,28 @@ pub(crate) async fn confirmed(db: &StoreDatastore) -> bool {
     .await
     .unwrap()
     .is_some()
+}
+
+pub(crate) async fn the_check_has_its_row(db: &StoreDatastore) {
+    let row = SqlRuntime::fetch_optional(db.read_exec(), "SELECT * FROM release_check", &[])
+        .await
+        .unwrap()
+        .unwrap();
+    let text = |column: &str| row.opt_text(column).unwrap();
+    assert_eq!(text("latest_version").as_deref(), Some("9.8.7"));
+    assert_eq!(
+        text("release_url").as_deref(),
+        Some("https://example.invalid/r")
+    );
+    assert_eq!(text("etag"), None);
+    assert_eq!(row.opt_i64("published_at_ms").unwrap(), Some(5));
+    assert_eq!(row.opt_i64("succeeded_at_ms").unwrap(), Some(6));
+    let left = SqlRuntime::fetch_optional(
+        db.read_exec(),
+        "SELECT key FROM settings WHERE key = 'update_check_state'",
+        &[],
+    );
+    assert!(left.await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -76,4 +102,11 @@ async fn the_routers_settings_outlive_the_wider_dns_choice() {
     SqlRuntime::execute(db.write_exec(), system, &[])
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_release_check_moves_out_of_the_settings() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = upgraded_from(204, &directory, A_RELEASE_CHECK).await;
+    the_check_has_its_row(&db.datastore()).await;
 }

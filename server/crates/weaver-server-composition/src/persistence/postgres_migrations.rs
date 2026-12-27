@@ -662,6 +662,24 @@ mod tests {
         }
     }
 
+    // 0205: what a release check found moves to a row of its own.
+    #[tokio::test]
+    async fn postgres_0205_moves_a_release_check_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_first_enable_v204::{
+            A_RELEASE_CHECK, the_check_has_its_row,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 204, |pool| async move {
+                sqlx::raw_sql(A_RELEASE_CHECK).execute(&pool).await.unwrap();
+            })
+            .await;
+            the_check_has_its_row(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

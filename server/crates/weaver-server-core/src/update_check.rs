@@ -20,8 +20,8 @@
 //   tags are ignored, and `update_available` is set only when the discovered
 //   version is strictly greater than the running one.
 
-use crate::settings::persistence::SettingsPersistenceQueries;
-use crate::settings::queries::SettingsQueries;
+mod store;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -114,9 +114,6 @@ fn release_checks_off_here() -> Option<ChecksOffReason> {
     )
 }
 
-// Settings key holding the JSON-encoded [`PersistedUpdateState`].
-const UPDATE_CHECK_SETTING_KEY: &str = "update_check_state";
-
 // Steady-state gap between checks.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -168,27 +165,6 @@ impl UpdateStatus {
             last_error: None,
         }
     }
-}
-
-// The subset of [`UpdateStatus`] that survives a restart.
-//
-// Transient fields (`checking`, `last_error`) are deliberately excluded, and
-// `update_available` is recomputed against the running binary on load so an
-// upgraded install does not come back up still advertising the version it now
-// runs. The conditional-request validator rides along so a restart revalidates
-// with a `304` instead of spending a fresh rate-limit unit.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct PersistedUpdateState {
-    #[serde(default)]
-    latest_version: Option<String>,
-    #[serde(default)]
-    release_url: Option<String>,
-    #[serde(default)]
-    published_at_epoch_ms: Option<i64>,
-    #[serde(default)]
-    last_successful_check_at_epoch_ms: Option<i64>,
-    #[serde(default)]
-    etag: Option<String>,
 }
 
 // What a single fetch attempt produced.
@@ -286,7 +262,7 @@ impl UpdateCheckService {
         // check recorded is not offered either.
         let persisted = match off {
             Some(ChecksOffReason::NotOfferedOnPlatform) => None,
-            Some(ChecksOffReason::TurnedOffByEnvironment) | None => load_persisted_state(&db),
+            Some(ChecksOffReason::TurnedOffByEnvironment) | None => store::load(&db),
         };
         let mut status = UpdateStatus::initial(current_version);
         let mut etag = None;
@@ -527,7 +503,7 @@ impl UpdateCheckService {
 
     fn persist(&self) {
         let status = self.inner.status.borrow().clone();
-        let state = PersistedUpdateState {
+        let state = store::Found {
             latest_version: status.latest_version,
             release_url: status.release_url,
             published_at_epoch_ms: status.published_at_epoch_ms,
@@ -539,34 +515,10 @@ impl UpdateCheckService {
                 .expect("update-check etag poisoned")
                 .clone(),
         };
-        let Ok(encoded) = weaver_json::to_string(&state) else {
-            return;
-        };
-        // Best-effort: a settings-write failure must not take down the loop or
-        // discard the in-memory result.
-        if let Err(error) = self
-            .inner
-            .db
-            .set_setting(UPDATE_CHECK_SETTING_KEY, &encoded)
-        {
+        // Best-effort: a failed write must not take down the loop or discard
+        // the in-memory result.
+        if let Err(error) = store::save(&self.inner.db, state) {
             warn!(error = %error, "failed to persist release-check state");
-        }
-    }
-}
-
-fn load_persisted_state(db: &Database) -> Option<PersistedUpdateState> {
-    match db.get_setting(UPDATE_CHECK_SETTING_KEY) {
-        Ok(Some(raw)) => match weaver_json::from_str(&raw) {
-            Ok(state) => Some(state),
-            Err(error) => {
-                warn!(error = %error, "ignoring unreadable persisted release-check state");
-                None
-            }
-        },
-        Ok(None) => None,
-        Err(error) => {
-            warn!(error = %error, "failed to read persisted release-check state");
-            None
         }
     }
 }
