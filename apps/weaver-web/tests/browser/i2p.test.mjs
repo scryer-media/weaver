@@ -25,16 +25,6 @@ const schema = buildSchema(
   ),
 );
 
-const source = (location, origin, operator = null) => ({
-  kind: "HTTPS",
-  location,
-  operator,
-  origin,
-});
-const signer = (name, origin) => ({
-  name,
-  origin,
-});
 const BUILT_IN = {
   autoUpdate: false,
   autoUpdateOffered: true,
@@ -43,8 +33,6 @@ const BUILT_IN = {
   release: 2,
   updateFailure: null,
   ownList: false,
-  sources: [source("https://seed.invalid/", "BUILT_IN", "keeper")],
-  signers: [signer("fixture", "BUILT_IN")],
 };
 
 async function open(t, state = {}) {
@@ -108,8 +96,10 @@ async function open(t, state = {}) {
         });
       case "SaveI2pListSettings":
         list = { ...list, ...variables.input };
-        if (list.builtInDisabled)
-          list = { ...list, release: null, sources: [], signers: [] };
+        list = {
+          ...list,
+          release: list.builtInDisabled ? null : list.builtInRelease,
+        };
         return reply({ saveI2pListSettings: true });
       case "SetI2pOwnList": {
         if (router.refuse)
@@ -123,23 +113,11 @@ async function open(t, state = {}) {
               ],
             },
           });
-        const own = JSON.parse(variables.json);
-        list = {
-          ...list,
-          ownList: true,
-          sources: [
-            ...own.sources.map((url) => source(url, "OWN")),
-            ...list.sources.filter(({ origin }) => origin === "BUILT_IN"),
-          ],
-        };
+        list = { ...list, ownList: true };
         return reply({ setI2pOwnList: true });
       }
       case "RemoveI2pOwnList":
-        list = {
-          ...list,
-          ownList: false,
-          sources: list.sources.filter(({ origin }) => origin === "BUILT_IN"),
-        };
+        list = { ...list, ownList: false };
         return reply({ removeI2pOwnList: true });
       default:
         errors.push(`Unexpected operation ${operationName}`);
@@ -149,10 +127,9 @@ async function open(t, state = {}) {
   await page.goto(root + "/tests/browser/i2p.html");
   const action = (name) => page.getByTestId(testIds.tableAction("i2p-" + name));
   const field = (name) => page.getByTestId(testIds.field("i2p-" + name));
-  const listed = (position) =>
-    page.getByTestId(testIds.row("i2p-sources", String(position)));
+  const empty = page.getByTestId(testIds.tableEmpty("i2p-sources"));
   await field("built-in-release").waitFor();
-  return { page, action, field, listed, calls, router };
+  return { page, action, field, empty, calls, router };
 }
 
 const file = (urls) => ({
@@ -164,17 +141,13 @@ const file = (urls) => ({
 });
 
 test("a fresh page shows the built-in list in use, with no action", async (t) => {
-  const { page, action, field, listed, calls } = await open(t);
+  const { action, field, empty, calls } = await open(t);
   await expect(field("built-in-release")).toHaveText("v2");
   await expect(field("updated-release")).toHaveCount(0);
-  await expect(listed(1)).toContainText("https://seed.invalid/");
-  await expect(listed(1)).toContainText("keeper");
   await expect(field("auto-update")).not.toBeChecked();
-  await expect(field("disable-built-in")).not.toBeChecked();
+  await expect(field("enable-built-in")).toBeChecked();
   await expect(action("own-list-remove")).toHaveCount(0);
-  await expect(page.getByTestId(testIds.tableEmpty("i2p-sources"))).toHaveCount(
-    0,
-  );
+  await expect(empty).toHaveCount(0);
   assert.deepEqual(
     calls.map((c) => c.operationName),
     ["I2pStarterList"],
@@ -200,37 +173,44 @@ test("a failed update is told while updates are on", async (t) => {
 
 test("an instance that never checks for releases offers no update", async (t) => {
   const { field } = await open(t, { autoUpdateOffered: false });
-  await expect(field("disable-built-in")).toBeVisible();
+  await expect(field("enable-built-in")).toBeVisible();
   await expect(field("auto-update")).toHaveCount(0);
 });
 
 test("each setting is saved alone", async (t) => {
-  const { page, field, calls } = await open(t);
+  const { field, empty, calls } = await open(t);
   await field("auto-update").click();
   await expect(field("auto-update")).toBeChecked();
   await expect(field("list-saved")).toBeVisible();
-  await field("disable-built-in").click();
-  await expect(field("disable-built-in")).toBeChecked();
-  await expect(
-    page.getByTestId(testIds.tableEmpty("i2p-sources")),
-    "no list is in use",
-  ).toBeVisible();
+  await field("enable-built-in").click();
+  await expect(field("enable-built-in")).not.toBeChecked();
+  await expect(empty, "no list is in use").toBeVisible();
+  await field("enable-built-in").click();
+  await expect(field("enable-built-in")).toBeChecked();
+  await expect(empty, "the built-in list is back in use").toHaveCount(0);
   // Secondary evidence: a setting left out stays as it is.
   assert.deepEqual(
     calls
       .filter((c) => c.operationName === "SaveI2pListSettings")
       .map((c) => c.variables.input),
-    [{ autoUpdate: true }, { builtInDisabled: true }],
+    [
+      { autoUpdate: true },
+      { builtInDisabled: true },
+      { builtInDisabled: false },
+    ],
   );
 });
 
-test("the operator's file adds to the list, and can be removed", async (t) => {
-  const { page, action, field, listed, calls } = await open(t);
+test("the operator's file is enough on its own, and can be removed", async (t) => {
+  const { page, action, field, empty, calls } = await open(t, {
+    builtInDisabled: true,
+    release: null,
+  });
+  await expect(empty).toBeVisible();
   const own = file(["https://own.invalid/"]);
   await field("own-list").setInputFiles(own);
-  await expect(listed(1)).toContainText("https://own.invalid/");
-  await expect(listed(1)).toContainText(nextEn["next.i2p.ownList"]);
-  await expect(listed(2)).toContainText("https://seed.invalid/");
+  await expect(action("own-list-remove")).toBeVisible();
+  await expect(empty).toHaveCount(0);
   // Secondary evidence: the file's exact text was sent.
   assert.equal(
     calls.find((c) => c.operationName === "SetI2pOwnList").variables.json,
@@ -241,18 +221,18 @@ test("the operator's file adds to the list, and can be removed", async (t) => {
     .getByTestId(testIds.dialog("i2p-own-list-remove"))
     .getByTestId(testIds.confirmAccept)
     .click();
-  await expect(listed(1)).toContainText("https://seed.invalid/");
   await expect(action("own-list-remove")).toHaveCount(0);
+  await expect(empty).toBeVisible();
 });
 
 test("a refused file is named by its fault and changes nothing", async (t) => {
-  const { field, listed, router } = await open(t);
+  const { action, field, router } = await open(t);
   router.refuse = "I2P_LIST_SOURCE_INVALID";
   await field("own-list").setInputFiles(file(["http://plain.invalid/"]));
   await expect(field("list-error")).toHaveText(
     nextEn["next.i2p.listFault.source"],
   );
-  await expect(listed(1)).toContainText("https://seed.invalid/");
+  await expect(action("own-list-remove")).toHaveCount(0);
 });
 
 test("a file that is not text is refused before it is sent", async (t) => {

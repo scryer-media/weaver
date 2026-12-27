@@ -85,16 +85,6 @@ export const I2P_STARTER_LIST_QUERY = gql`
       release
       updateFailure
       ownList
-      sources {
-        kind
-        location
-        operator
-        origin
-      }
-      signers {
-        name
-        origin
-      }
     }
   }
 `;

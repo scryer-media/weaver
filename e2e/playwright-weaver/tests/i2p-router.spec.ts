@@ -72,7 +72,7 @@ test("the built-in I2P list is in use at first and survives the router's setting
     const action = (id: string) => page.getByTestId(testIds.tableAction(id));
     await expect(list.getByTestId(field("i2p-built-in-release")), "the release Weaver was built with is told")
       .toContainText(`v${before.i2pStarterList.builtInRelease}`); // copy-is-claim: the release number in use
-    await expect(list.getByTestId(testIds.row("i2p-sources", "1")), "the built-in list has a source").toBeVisible();
+    await expect(list.getByTestId(field("i2p-enable-built-in")), "the built-in list is on at first").toBeChecked();
     await expect(list.getByTestId(testIds.tableEmpty("i2p-sources")), "sources need no action").toHaveCount(0);
     const settings = section("i2p-settings");
     const resources = section("i2p-resources");
@@ -114,7 +114,7 @@ test("the built-in I2P list is in use at first and survives the router's setting
     await action("i2p-save").click();
     await resumed;
     await expect(action("i2p-save"), "automatic mode was saved").toBeDisabled();
-    await expect(list.getByTestId(testIds.row("i2p-sources", "1")), "the built-in list is still in use").toBeVisible();
+    await expect(list.getByTestId(field("i2p-enable-built-in")), "the built-in list is still in use").toBeChecked();
   } finally {
     if (proxyId !== undefined) await deleteProxyProfile(request, proxyId);
     await graphql(request, "mutation($input:I2pRouterSettingsInput!){ saveI2pRouterSettings(input:$input) }",
@@ -126,7 +126,7 @@ test("the built-in I2P list is in use at first and survives the router's setting
   }
 });
 
-test("with the built-in I2P list disabled only the operator's file is in use", async ({ cleanPage: page, request }) => {
+test("with the built-in I2P list off only the operator's file is in use", async ({ cleanPage: page, request }) => {
   test.skip(process.env.E2E_WEAVER_EMPTY_I2P !== "1", "Requires a fresh, isolated Weaver database");
   // Secondary evidence: never change a list the operator set up.
   const before = await graphql<ListState>(request, LIST_STATE);
@@ -136,9 +136,11 @@ test("with the built-in I2P list disabled only the operator's file is in use", a
   // Fixture setup only.
   await graphql(request, "mutation { finishFirstRunSetup { pending } }");
   const list = page.getByTestId(testIds.section("i2p-list"));
-  const disable = list.getByTestId(testIds.field("i2p-disable-built-in"));
-  const first = list.getByTestId(testIds.row("i2p-sources", "1"));
-  const second = list.getByTestId(testIds.row("i2p-sources", "2"));
+  const builtIn = list.getByTestId(testIds.field("i2p-enable-built-in"));
+  const removeOwn = list.getByTestId(testIds.tableAction("i2p-own-list-remove"));
+  const inUse = async () => (await graphql<{
+    i2pStarterList: { sources: { location: string | null }[]; signers: { name: string }[] };
+  }>(request, "{ i2pStarterList { sources { location } signers { name } } }")).i2pStarterList;
   const empty = list.getByTestId(testIds.tableEmpty("i2p-sources"));
   try {
     // The built-in router row's Edit opens the router's own page.
@@ -152,19 +154,25 @@ test("with the built-in I2P list disabled only the operator's file is in use", a
         signers: [{ name: signer, modulusBase64: Buffer.alloc(512, 255).toString("base64") }],
       })),
     });
-    await expect(first, "the operator's source is asked first").toContainText(own); // copy-is-claim: the source's URL
-    await expect(second, "the file adds to the built-in list").toBeVisible();
-    await disable.click();
-    await expect(second, "no built-in source is left").toHaveCount(0);
+    await expect(removeOwn, "the operator's file is in use").toBeVisible();
+    // Secondary evidence: the page does not list the sources.
+    const both = await inUse();
+    expect(both.sources[0].location, "the operator's source is asked first").toBe(own);
+    expect(both.sources.length, "the file adds to the built-in list").toBeGreaterThan(1);
+    await builtIn.click();
+    await expect(builtIn, "the built-in list is off").not.toBeChecked();
     await page.reload();
-    await expect(disable, "the choice survived a reload").toBeChecked();
-    await expect(first, "the operator's file survived a reload").toContainText(own); // copy-is-claim: the source's URL
-    await expect(list.getByTestId(testIds.row("i2p-signers", signer)), "the operator's signer is trusted").toBeVisible();
-    await list.getByTestId(testIds.tableAction("i2p-own-list-remove")).click();
+    await expect(builtIn, "the choice survived a reload").not.toBeChecked();
+    await expect(removeOwn, "the operator's file survived a reload").toBeVisible();
+    expect(await inUse(), "only the operator's file is in use").toEqual({
+      sources: [{ location: own }], signers: [{ name: signer }],
+    });
+    await removeOwn.click();
     await confirmDialog(page, "i2p-own-list-remove");
     await expect(empty, "nothing is configured without either list").toBeVisible();
-    await disable.click();
-    await expect(first, "the built-in list is back in use").toBeVisible();
+    await builtIn.click();
+    await expect(builtIn, "the built-in list is on again").toBeChecked();
+    await expect(empty, "the built-in list is back in use").toHaveCount(0);
   } finally {
     await graphql(request, "mutation { removeI2pOwnList }");
     await graphql(request, SAVE_LIST_SETTINGS, { input: { builtInDisabled: false } });

@@ -1153,11 +1153,10 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.shared": "Jaettu I2P-reititin",
   "next.i2p.list": "I2P-aloitusluettelo",
   "next.i2p.autoUpdate": "Päivitä luettelo automaattisesti",
-  "next.i2p.disableBuiltIn": "Poista sisäinen luettelo käytöstä",
+  "next.i2p.enableBuiltIn": "Ota sisäinen luettelo käyttöön",
   "next.i2p.builtInList": "Sisäinen luettelo",
   "next.i2p.updatedList": "Päivitetty luettelo",
   "next.i2p.ownList": "Oma luettelo",
-  "next.i2p.sources": "Lähteet",
   "next.i2p.replaceList": "Korvaa",
   "next.i2p.removeOwnList": "Poista oma luettelo",
   "next.i2p.outboundOnly": "Vain lähtevät",
@@ -1203,7 +1202,6 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Ei uusia reititintietueita",
   "next.i2p.dnsHelp":
     "Välityspalvelimen ja reitittimen on käytettävä samaa DNS-profiilia.",
-  "next.i2p.signers": "Luotetut allekirjoittajat",
   "next.i2p.names": "Paikalliset I2P-nimet",
   "next.i2p.nameAdd": "Lisätty",
   "next.i2p.invalid":

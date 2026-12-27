@@ -1144,11 +1144,10 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.shared": "Paylaşılan I2P yönlendiricisi",
   "next.i2p.list": "I2P başlangıç listesi",
   "next.i2p.autoUpdate": "Listeyi otomatik güncelle",
-  "next.i2p.disableBuiltIn": "Yerleşik listeyi devre dışı bırak",
+  "next.i2p.enableBuiltIn": "Yerleşik listeyi etkinleştir",
   "next.i2p.builtInList": "Yerleşik liste",
   "next.i2p.updatedList": "Güncellenmiş liste",
   "next.i2p.ownList": "Kendi listeniz",
-  "next.i2p.sources": "Kaynaklar",
   "next.i2p.replaceList": "Değiştir",
   "next.i2p.removeOwnList": "Kendi listenizi kaldır",
   "next.i2p.outboundOnly": "Yalnızca giden",
@@ -1192,7 +1191,6 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Yeni yönlendirici kaydı yok",
   "next.i2p.dnsHelp":
     "Vekil sunucu ve yönlendirici aynı DNS profilini kullanmalıdır.",
-  "next.i2p.signers": "Güvenilir imzalayanlar",
   "next.i2p.names": "Yerel I2P adları",
   "next.i2p.nameAdd": "Eklendi",
   "next.i2p.invalid":

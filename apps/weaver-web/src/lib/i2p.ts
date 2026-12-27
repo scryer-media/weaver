@@ -434,17 +434,6 @@ export interface I2pStatus {
   } | null;
 }
 
-/** Which list an entry of the effective list comes from. */
-export type I2pListOrigin = "BUILT_IN" | "OWN";
-
-/** The dictionary key that words each origin. */
-export const i2pListOriginKey: Record<I2pListOrigin, string> = {
-  BUILT_IN: "next.i2p.builtInList",
-  OWN: "next.i2p.ownList",
-};
-
-export type I2pListSourceKind = "HTTPS" | "UPLOAD";
-
 /** The starter list in effect, and the choices that make it. */
 export interface I2pStarterListState {
   autoUpdate: boolean;
@@ -456,17 +445,6 @@ export interface I2pStarterListState {
   release: number | null;
   updateFailure: I2pListUpdateFailure | null;
   ownList: boolean;
-  sources: {
-    kind: I2pListSourceKind;
-    /** The address. Null for an SU3 file the operator's list carries. */
-    location: string | null;
-    operator: string | null;
-    origin: I2pListOrigin;
-  }[];
-  signers: {
-    name: string;
-    origin: I2pListOrigin;
-  }[];
 }
 
 /** The updated signed release in use in place of the built-in one, if any. */
