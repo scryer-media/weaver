@@ -14,7 +14,6 @@ import {
 } from "@/graphql/i2p";
 import {
   i2pChangeFailure,
-  i2pListOriginKey,
   i2pUpdatedRelease,
   i2pUpdateFailureKey,
   readI2pList,
@@ -33,59 +32,6 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { testIds } from "@/next/testids";
-
-// List contents are untrusted. Display inert text and isolate each value
-// from surrounding labels, including when the text direction changes.
-function Entries({ list }: { list: I2pStarterListState }) {
-  const t = useTranslate();
-  return (
-    <div className="max-h-72 overflow-auto border border-wv-hairline p-3 text-[12px]">
-      <h4 className="font-medium">
-        {t("next.i2p.sources")} · {list.sources.length}
-      </h4>
-      <ul>
-        {list.sources.map(({ kind, location, operator, origin }, index) => (
-          <li
-            key={index}
-            data-testid={testIds.row("i2p-sources", String(index + 1))}
-            className="py-1"
-          >
-            <span className="font-mono break-all">
-              #{index + 1} ·{" "}
-              {kind === "UPLOAD" ? "SU3" : <bdi dir="ltr">{location}</bdi>}
-            </span>
-            <div className="text-wv-secondary">
-              {t(i2pListOriginKey[origin])}
-              {operator && (
-                <>
-                  {" · "}
-                  <bdi>{operator}</bdi>
-                </>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-      <h4 className="mt-3 font-medium">
-        {t("next.i2p.signers")} · {list.signers.length}
-      </h4>
-      <ul>
-        {list.signers.map(({ name, origin }) => (
-          <li
-            key={name}
-            data-testid={testIds.row("i2p-signers", name)}
-            className="py-1"
-          >
-            <bdi className="font-mono break-all">{name}</bdi>
-            <div className="text-wv-secondary">
-              {t(i2pListOriginKey[origin])}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
 
 /** The starter list in effect, and the three choices that make it. */
 export function I2pStarterList({
@@ -197,14 +143,16 @@ export function I2pStarterList({
         </p>
       )}
       <div className={row}>
-        <span>{t("next.i2p.disableBuiltIn")}</span>
+        <span>{t("next.i2p.enableBuiltIn")}</span>
         <Toggle
-          testId={testIds.field("i2p-disable-built-in")}
-          label={t("next.i2p.disableBuiltIn")}
-          checked={list.builtInDisabled}
+          testId={testIds.field("i2p-enable-built-in")}
+          label={t("next.i2p.enableBuiltIn")}
+          checked={!list.builtInDisabled}
           disabled={busy}
-          onChange={(builtInDisabled) =>
-            void change(() => saveSettings({ input: { builtInDisabled } }))
+          onChange={(enabled) =>
+            void change(() =>
+              saveSettings({ input: { builtInDisabled: !enabled } }),
+            )
           }
         />
       </div>
@@ -252,9 +200,7 @@ export function I2pStarterList({
           )}
         </div>
       </div>
-      {list.sources.length > 0 || list.signers.length > 0 ? (
-        <Entries list={list} />
-      ) : (
+      {list.release === null && !list.ownList && (
         <p data-testid={testIds.tableEmpty("i2p-sources")}>
           {t("next.i2p.blocked.needsSources")}
         </p>

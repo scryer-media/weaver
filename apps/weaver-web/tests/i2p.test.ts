@@ -19,7 +19,6 @@ import {
   i2pChangeOutcome,
   i2pConflictKey,
   i2pListFaultKey,
-  i2pListOriginKey,
   i2pUpdatedRelease,
   i2pUpdateFailureKey,
   i2pIssueKey,
@@ -449,7 +448,6 @@ test("every state, reason and list value the server serves has its own words", (
   for (const [name, keys] of [
     ["I2pState", i2pStateKey],
     ["I2pBlockedReason", i2pBlockedKey],
-    ["I2pListOrigin", i2pListOriginKey],
     ["I2pListUpdateFailure", i2pUpdateFailureKey],
   ] as const) {
     const served = schema

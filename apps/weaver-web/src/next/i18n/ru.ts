@@ -1204,11 +1204,10 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.shared": "Общий маршрутизатор I2P",
   "next.i2p.list": "Начальный список I2P",
   "next.i2p.autoUpdate": "Автоматически обновлять список",
-  "next.i2p.disableBuiltIn": "Отключить встроенный список",
+  "next.i2p.enableBuiltIn": "Включить встроенный список",
   "next.i2p.builtInList": "Встроенный список",
   "next.i2p.updatedList": "Обновлённый список",
   "next.i2p.ownList": "Свой список",
-  "next.i2p.sources": "Источники",
   "next.i2p.replaceList": "Заменить",
   "next.i2p.removeOwnList": "Удалить свой список",
   "next.i2p.outboundOnly": "Только исходящие",
@@ -1253,7 +1252,6 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Нет новых записей маршрутизаторов",
   "next.i2p.dnsHelp":
     "Прокси и маршрутизатор должны использовать один и тот же профиль DNS.",
-  "next.i2p.signers": "Доверенные подписанты",
   "next.i2p.names": "Локальные имена I2P",
   "next.i2p.nameAdd": "Добавлено",
   "next.i2p.invalid":

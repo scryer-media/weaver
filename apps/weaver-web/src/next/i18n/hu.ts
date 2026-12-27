@@ -1155,11 +1155,10 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.shared": "Közös I2P-útválasztó",
   "next.i2p.list": "I2P-indítólista",
   "next.i2p.autoUpdate": "Lista automatikus frissítése",
-  "next.i2p.disableBuiltIn": "Beépített lista letiltása",
+  "next.i2p.enableBuiltIn": "Beépített lista engedélyezése",
   "next.i2p.builtInList": "Beépített lista",
   "next.i2p.updatedList": "Frissített lista",
   "next.i2p.ownList": "Saját lista",
-  "next.i2p.sources": "Források",
   "next.i2p.replaceList": "Csere",
   "next.i2p.removeOwnList": "Saját lista eltávolítása",
   "next.i2p.outboundOnly": "Csak kimenő",
@@ -1203,7 +1202,6 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Nincs új routerrekord",
   "next.i2p.dnsHelp":
     "A proxynak és az útválasztónak ugyanazt a DNS-profilt kell használnia.",
-  "next.i2p.signers": "Megbízható aláírók",
   "next.i2p.names": "Helyi I2P-nevek",
   "next.i2p.nameAdd": "Hozzáadva",
   "next.i2p.invalid":

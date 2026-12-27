@@ -1142,11 +1142,10 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.shared": "共有 I2P ルーター",
   "next.i2p.list": "I2P 初期リスト",
   "next.i2p.autoUpdate": "リストを自動更新",
-  "next.i2p.disableBuiltIn": "内蔵リストを無効化",
+  "next.i2p.enableBuiltIn": "内蔵リストを有効化",
   "next.i2p.builtInList": "内蔵リスト",
   "next.i2p.updatedList": "更新済みリスト",
   "next.i2p.ownList": "独自リスト",
-  "next.i2p.sources": "取得元",
   "next.i2p.replaceList": "置き換え",
   "next.i2p.removeOwnList": "独自リストを削除",
   "next.i2p.outboundOnly": "送信のみ",
@@ -1190,7 +1189,6 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
   "next.i2p.dnsHelp":
     "プロキシとルーターは同じ DNS プロファイルを使用する必要があります。",
-  "next.i2p.signers": "信頼する署名者",
   "next.i2p.names": "ローカル I2P 名",
   "next.i2p.nameAdd": "追加",
   "next.i2p.invalid":

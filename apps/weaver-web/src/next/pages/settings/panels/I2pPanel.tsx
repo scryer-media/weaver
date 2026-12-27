@@ -667,7 +667,7 @@ function RouterForm({
             kind: "custom",
             id: "i2p-list",
             title: t("next.i2p.list"),
-            searchText: `I2P ${t("next.i2p.list")} ${t("next.i2p.autoUpdate")} ${t("next.i2p.disableBuiltIn")} ${t("next.i2p.ownList")} HTTPS SU3`,
+            searchText: `I2P ${t("next.i2p.list")} ${t("next.i2p.autoUpdate")} ${t("next.i2p.enableBuiltIn")} ${t("next.i2p.ownList")} HTTPS SU3`,
             body: (
               <I2pStarterList
                 onChanged={() => {

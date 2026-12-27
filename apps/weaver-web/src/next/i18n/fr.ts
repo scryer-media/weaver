@@ -1161,11 +1161,10 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.shared": "Routeur I2P partagé",
   "next.i2p.list": "Liste de démarrage I2P",
   "next.i2p.autoUpdate": "Mettre à jour la liste automatiquement",
-  "next.i2p.disableBuiltIn": "Désactiver la liste intégrée",
+  "next.i2p.enableBuiltIn": "Activer la liste intégrée",
   "next.i2p.builtInList": "Liste intégrée",
   "next.i2p.updatedList": "Liste mise à jour",
   "next.i2p.ownList": "Liste personnelle",
-  "next.i2p.sources": "Sources",
   "next.i2p.replaceList": "Remplacer",
   "next.i2p.removeOwnList": "Retirer la liste personnelle",
   "next.i2p.outboundOnly": "Sortant uniquement",
@@ -1209,7 +1208,6 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Aucune nouvelle entrée de routeur",
   "next.i2p.dnsHelp":
     "Le proxy et le routeur doivent utiliser le même profil DNS.",
-  "next.i2p.signers": "Signataires de confiance",
   "next.i2p.names": "Noms I2P locaux",
   "next.i2p.nameAdd": "Ajouté",
   "next.i2p.invalid":
