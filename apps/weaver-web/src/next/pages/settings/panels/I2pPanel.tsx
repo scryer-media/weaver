@@ -749,7 +749,12 @@ function Maintenance({
     setResult(outcome === "done" ? t("next.settings.saved") : "");
   };
   return (
-    <div className="flex flex-wrap gap-2 px-4 py-4 sm:px-6">
+    <div className="flex flex-wrap items-center justify-end gap-2 px-4 py-4 sm:px-6">
+      {result && (
+        <p role="status" className="text-[13px]">
+          {result}
+        </p>
+      )}
       {actions.map(({ label }, index) => (
         <DangerButton
           key={label}
@@ -759,11 +764,6 @@ function Maintenance({
           {label}
         </DangerButton>
       ))}
-      {result && (
-        <p role="status" className="text-[13px]">
-          {result}
-        </p>
-      )}
       <ConfirmDialog
         open={pending !== null}
         busy={busy}
