@@ -3073,6 +3073,7 @@ type HttpUploadResult {
 
 enum I2pBlockedReason {
 	NEEDS_SOURCES
+	NEEDS_DNS
 	INVALID_SOURCES
 	BOOTSTRAP_FAILED
 	UNREADABLE_IDENTITY
@@ -3082,66 +3083,98 @@ enum I2pBlockedReason {
 	LOCAL_RECORD
 }
 
-type I2pBootstrap {
-	sources: [String!]!
-	su3Sha256: String
-	signers: [I2pSigner!]!
+"""
+The route and the DNS profile the operator confirms when the built-in I2P
+router is enabled for the first time.
+"""
+input I2pFirstEnableInput {
+	"""
+	The egress the router leaves on.
+	"""
+	egressId: Int!
+	"""
+	The proxies the router is reached through, outermost first. Empty is
+	the egress itself.
+	"""
+	proxyIds: [Int!]!
+	"""
+	Who answers the router's own lookups. 0 is System.
+	"""
+	dnsProfileId: Int!
 }
 
 """
-Replace both lists together. Empty lists revoke all sources and signers.
+Which list an entry comes from.
 """
-input I2pBootstrapInput {
-	sources: [String!]!
-	signers: [I2pSignerInput!]!
+enum I2pListOrigin {
+	"""
+	The signed list, built in or updated since.
+	"""
+	BUILT_IN
+	"""
+	The operator's own list, which is used where both have an entry.
+	"""
+	OWN
 }
 
 """
-A signed starter list whose signature holds. Nothing in it is trusted yet.
+A setting left out stays as it is.
 """
-type I2pFetchedList {
-	"""
-	The number of the release the list was signed for.
-	"""
-	release: Int!
-	"""
-	The exact text to preview and accept.
-	"""
-	json: String!
+input I2pListSettingsInput {
+	autoUpdate: Boolean
+	builtInDisabled: Boolean
 }
 
-type I2pListNameChange {
+type I2pListSigner {
 	name: String!
-	change: I2pListNameChangeKind!
+	origin: I2pListOrigin!
 }
 
-"""
-`KEPT_EDITED` and `KEPT_REMOVED` are the operator's: the list does not
-change them.
-"""
-enum I2pListNameChangeKind {
-	ADD
-	UPDATE
-	SAME
-	KEPT_EDITED
-	KEPT_REMOVED
+type I2pListSource {
+	kind: I2pListSourceKind!
+	"""
+	The address. Null for an SU3 file.
+	"""
+	location: String
+	"""
+	Who runs the source, as its list says. Sources that name one operator
+	count as one.
+	"""
+	operator: String
+	origin: I2pListOrigin!
 }
 
-type I2pListPreview {
-	version: Int!
+enum I2pListSourceKind {
+	HTTPS
 	"""
-	Lowercase SHA-256 over the submitted UTF-8 text.
+	An SU3 file the operator's list carries.
 	"""
-	sha256: String!
-	sources: [String!]!
-	su3Sha256: String
-	signers: [I2pSignerPreview!]!
-	names: [String!]!
+	UPLOAD
+}
+
+enum I2pListUpdateFailure {
 	"""
-	What accepting the list would do to each of its names, in list
-	order. Read from the saved names only when selected.
+	The outbound route did not reach the host.
 	"""
-	nameChanges: [I2pListNameChange!]!
+	UNREACHABLE
+	NOT_PUBLISHED
+	"""
+	The host answered something else than a release.
+	"""
+	STATUS
+	"""
+	The list is not signed for its release.
+	"""
+	SIGNATURE
+	"""
+	What was signed is not a starter list.
+	"""
+	MALFORMED
+	"""
+	The published release is older than the one in use.
+	"""
+	OLDER
+	STORAGE
 }
 
 enum I2pMemoryClass {
@@ -3361,31 +3394,6 @@ type I2pRouterStatus {
 	counters: I2pRouterCounters
 }
 
-type I2pSigner {
-	name: String!
-	"""
-	RSA-4096 modulus in standard padded Base64.
-	"""
-	modulusBase64: String!
-	addedAt: Int!
-}
-
-input I2pSignerInput {
-	name: String!
-	"""
-	RSA-4096 public modulus in standard padded Base64.
-	"""
-	modulusBase64: String!
-}
-
-type I2pSignerPreview {
-	name: String!
-	"""
-	SHA-256 of the 512-byte public RSA modulus.
-	"""
-	fingerprintSha256: String!
-}
-
 type I2pSourceIssue {
 	"""
 	One-based position in the accepted list.
@@ -3418,6 +3426,45 @@ enum I2pSourceIssueReason {
 	LIMIT
 	EMPTY
 	DUPLICATE
+}
+
+"""
+The reseed sources and SU3 signers in effect: those of the signed list
+with the operator's own added.
+"""
+type I2pStarterList {
+	"""
+	Whether newer signed lists are fetched and used.
+	"""
+	autoUpdate: Boolean!
+	"""
+	Whether this instance checks for releases at all. Where it does not,
+	a newer list comes with a newer Weaver.
+	"""
+	autoUpdateOffered: Boolean!
+	builtInDisabled: Boolean!
+	"""
+	The release of the signed list Weaver was built with.
+	"""
+	builtInRelease: Int!
+	"""
+	The release in use. Null while the built-in list is disabled.
+	"""
+	release: Int
+	"""
+	Why the last update gave no list. Null once one succeeds.
+	"""
+	updateFailure: I2pListUpdateFailure
+	"""
+	Whether the operator has a list of their own.
+	"""
+	ownList: Boolean!
+	"""
+	In the order they are asked. A source issue of the router's status
+	names its position here.
+	"""
+	sources: [I2pListSource!]!
+	signers: [I2pListSigner!]!
 }
 
 enum I2pState {
@@ -4529,23 +4576,31 @@ type MutationRoot {
 	legPublicAddress(consumer: String!, position: Int!): LegPublicAddress!
 	testEgressInterface(id: Int!, proxyId: Int, host: String!, port: Int!): EgressTestResult! @deprecated(reason: "Use testVia with a direct route on the egress.")
 	testProxyPool(id: Int!, egressId: Int!, host: String, port: Int): [EgressTestResult!]! @deprecated(reason: "Use testVia with a direct route on the egress.")
-	saveProxyProfile(id: Int, input: ProxyProfileInput!): ProxyProfile!
+	"""
+	Save a proxy. The first built-in I2P router enabled needs
+	`i2pFirstEnable`, and is refused with I2P_ROUTE_AND_DNS_UNCONFIRMED
+	without it.
+	"""
+	saveProxyProfile(id: Int, input: ProxyProfileInput!, i2pFirstEnable: I2pFirstEnableInput): ProxyProfile!
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
-	"""
-	Download and authenticate the signed starter list through the outbound
-	route. Nothing is accepted until the operator previews and confirms
-	these exact bytes. A list older than one verified before is refused.
-	"""
-	fetchI2pList: I2pFetchedList!
 	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
-	replaceI2pBootstrap(input: I2pBootstrapInput!): Boolean!
 	"""
-	Replace trusted sources and signers and update the listed names.
-	The digest must match the preview exactly. Other names are kept.
+	Whether the signed starter list is kept current, and whether it is
+	used at all. A newer list is looked for with the next release check.
 	"""
-	acceptI2pList(json: String!, sha256: String!, trusted: Boolean!): Boolean!
+	saveI2pListSettings(input: I2pListSettingsInput!): Boolean!
+	"""
+	Set the operator's own list, in the v1 list format, in place of the
+	one before. It adds to the built-in list, and is used where both have
+	an entry. Names set or removed one by one are kept.
+	"""
+	setI2pOwnList(json: String!): Boolean!
+	"""
+	Remove the operator's own list and the names only it gave.
+	"""
+	removeI2pOwnList: Boolean!
 	setI2pName(input: I2pNameInput!): Boolean!
 	removeI2pName(name: String!): Boolean!
 	clearI2pHistory: Boolean!
@@ -7074,25 +7129,11 @@ type QueryRoot {
 	proxyProfiles: [ProxyProfile!]!
 	i2pRouterSettings: I2pRouterSettings!
 	i2pRouterStatus: I2pRouterStatus!
-	i2pBootstrap: I2pBootstrap!
+	"""
+	The starter list in effect. No host is contacted.
+	"""
+	i2pStarterList: I2pStarterList!
 	i2pNames(after: String, limit: Int! = 32): I2pNamesPage!
-	"""
-	The starter list built into this release: the reseed hosts and SU3
-	signers i2pd ships. No host is contacted and nothing is trusted until
-	the operator previews and accepts these exact bytes.
-	"""
-	proposedI2pList: String!
-	"""
-	The newest signed starter list downloaded and authenticated since
-	Weaver started, if any. No host is contacted and nothing is trusted
-	until the operator previews and accepts these exact bytes.
-	"""
-	i2pSignedList: I2pFetchedList
-	"""
-	Inspect a locally supplied JSON list. No host is contacted and no
-	changes are saved. The operator must verify the source of the list.
-	"""
-	previewI2pList(json: String!): I2pListPreview!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!
@@ -14011,6 +14052,7 @@ enum TorrentTrackerI2pCause {
 	The I2P router cannot start: it has no bootstrap sources.
 	"""
 	ROUTER_NEEDS_SOURCES
+	ROUTER_NEEDS_DNS
 	"""
 	The I2P router cannot start: its bootstrap sources are invalid.
 	"""

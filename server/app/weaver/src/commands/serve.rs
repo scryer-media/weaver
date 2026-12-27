@@ -607,8 +607,6 @@ pub(crate) async fn run(
         Some(rss.clone()),
         shared_config.clone(),
     )?;
-    let starter_lists =
-        weaver_server_core::i2p_starter::StarterListService::new(db.clone(), proxies.clone());
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     // Linked VPN provider accounts. Nothing is contacted until an account
@@ -699,7 +697,6 @@ pub(crate) async fn run(
             rss: rss.clone(),
             watch_folder: watch_folder.clone(),
             update_check: update_check.clone(),
-            starter_lists: starter_lists.clone(),
             application_upgrade: application_upgrade.clone(),
             schedules: shared_schedules.clone(),
             log_buffer: log_ring_buffer.clone(),
@@ -750,14 +747,10 @@ pub(crate) async fn run(
         Err(error) => error!(%error, "schedule evaluator stopped before initial replay"),
     }
     let rss_task = rss.start_background_loop();
-    // The signed I2P starter list is fetched on the update check's schedule,
-    // while a saved route uses the built-in I2P router.
-    let starter_lists_task = {
-        let proxies = proxies.clone();
-        starter_lists.start_background_loop(update_check.ticks(), move || {
-            proxies.network.i2p_route_key().is_ok()
-        })
-    };
+    // The signed I2P starter list is updated on the update check's schedule.
+    let starter_lists_task =
+        weaver_server_core::i2p_starter::StarterListService::new(proxies.clone())
+            .start_background_loop(update_check.ticks());
     let update_check_task = update_check.start_background_loop(Some(script_runtimes));
     let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;

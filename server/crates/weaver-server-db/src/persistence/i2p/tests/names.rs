@@ -30,7 +30,7 @@ pub(super) async fn check_paging(s: SqlRouterStore) {
     let first = s.name_targets(None, usize::MAX).await.unwrap();
     assert_eq!(first.rows.len(), 64);
     assert!(first.more);
-    assert!(first.rows.iter().all(|row| row.hash == hash));
+    assert!(first.rows.iter().all(|(row, _)| row.hash == hash));
     let last = s.names(Some("227.i2p"), 64).await.unwrap();
     assert_eq!(last.rows.len(), 2);
     assert!(!last.more);
@@ -50,7 +50,7 @@ pub(super) async fn check_paging(s: SqlRouterStore) {
     .await
     .unwrap();
     assert!(s.names(None, 1).await.is_err());
-    assert_eq!(s.name_targets(None, 1).await.unwrap().rows[0].hash, hash);
+    assert_eq!(s.name_targets(None, 1).await.unwrap().rows[0].0.hash, hash);
     let entry = Name {
         name: "100.i2p".into(),
         address: sample(),
@@ -118,18 +118,18 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
     // The operator repoints one listed name and removes another.
     set(&s, &named("edited.i2p", 2)).await.unwrap();
     assert!(matches!(
-        s.remove_name("removed.i2p").await.unwrap(),
+        s.remove_name("removed.i2p", None).await.unwrap(),
         ListChange::Names(edits) if edits == [("removed.i2p".into(), None)]
     ));
     assert_eq!(address_of(&s, "removed.i2p").await, None);
-    assert!(
-        s.name_targets(None, 64)
-            .await
-            .unwrap()
-            .rows
-            .iter()
-            .all(|row| row.name != "removed.i2p")
-    );
+    // The router is told of the removal, which holds over the signed list.
+    let origin = |rows: &[(NameTarget, NameOrigin)], name: &str| {
+        let held = rows.iter().find(|(target, _)| target.name == name);
+        held.map(|(_, origin)| *origin)
+    };
+    let targets = s.name_targets(None, 64).await.unwrap().rows;
+    assert_eq!(origin(&targets, "removed.i2p"), Some(NameOrigin::Removed));
+    assert_eq!(origin(&targets, "listed.i2p"), Some(NameOrigin::Listed));
 
     // The list changes every entry and adds one.
     let second = vec![
@@ -139,27 +139,13 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
         named("mine.i2p", 3),
         named("new.i2p", 3),
     ];
+    assert!(matches!(
+        accept(&s, &list, second.clone()).await.unwrap(),
+        ListChange::ListedNames
+    ));
     assert_eq!(
-        s.list_changes(&checked(&second)).await.unwrap(),
-        [
-            ListNameChange::KeptEdited,
-            ListNameChange::KeptRemoved,
-            ListNameChange::Updated,
-            ListNameChange::KeptEdited,
-            ListNameChange::Added,
-        ]
-    );
-    let ListChange::Names(mut edits) = accept(&s, &list, second.clone()).await.unwrap() else {
-        panic!("expected live name edits");
-    };
-    edits.sort_by(|a, b| a.0.cmp(&b.0));
-    let moved = destination(&named("listed.i2p", 3).address).unwrap();
-    assert_eq!(
-        edits,
-        [
-            ("listed.i2p".into(), Some(moved)),
-            ("new.i2p".into(), Some(moved)),
-        ]
+        address_of(&s, "new.i2p").await,
+        Some(named("new.i2p", 3).address)
     );
     assert_eq!(
         address_of(&s, "edited.i2p").await,
@@ -174,16 +160,6 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
         address_of(&s, "mine.i2p").await,
         Some(named("mine.i2p", 9).address)
     );
-    assert_eq!(
-        s.list_changes(&checked(&second)).await.unwrap(),
-        [
-            ListNameChange::KeptEdited,
-            ListNameChange::KeptRemoved,
-            ListNameChange::Unchanged,
-            ListNameChange::KeptEdited,
-            ListNameChange::Unchanged,
-        ]
-    );
     assert!(matches!(
         accept(&s, &list, second.clone()).await.unwrap(),
         ListChange::Unchanged
@@ -191,7 +167,7 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
 
     // A name a list named stays removed once the operator removes it, even
     // one the operator set first; the operator may set it again.
-    s.remove_name("mine.i2p").await.unwrap();
+    s.remove_name("mine.i2p", None).await.unwrap();
     accept(&s, &list, second).await.unwrap();
     assert_eq!(address_of(&s, "mine.i2p").await, None);
     set(&s, &named("removed.i2p", 4)).await.unwrap();
@@ -202,7 +178,7 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
 
     // One only the operator ever set leaves no trace when removed.
     set(&s, &named("only.i2p", 5)).await.unwrap();
-    s.remove_name("only.i2p").await.unwrap();
+    s.remove_name("only.i2p", None).await.unwrap();
     let held = Sql::fetch_optional(
         s.db.read_exec(),
         "SELECT COUNT(*) AS held FROM i2p_name WHERE name = 'only.i2p'",
@@ -214,4 +190,26 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
     .i64("held")
     .unwrap();
     assert_eq!(held, 0);
+
+    // One only the signed list has gets a row once it is removed, and the
+    // operator may set it again.
+    let signed = named("signed.i2p", 6).check().unwrap();
+    for change in [
+        ListChange::Names(vec![("signed.i2p".into(), None)]),
+        ListChange::Unchanged,
+    ] {
+        let removed = s.remove_name("signed.i2p", Some(&signed)).await.unwrap();
+        assert_eq!(removed, change);
+    }
+    let targets = s.name_targets(None, 64).await.unwrap().rows;
+    assert_eq!(origin(&targets, "signed.i2p"), Some(NameOrigin::Removed));
+    set(&s, &named("signed.i2p", 6)).await.unwrap();
+    assert!(address_of(&s, "signed.i2p").await.is_some());
+
+    // Without a list its own names are gone, and the operator's are not.
+    accept(&s, &Bootstrap::default(), vec![]).await.unwrap();
+    assert_eq!(
+        s.name_keys(None, 64).await.unwrap().rows,
+        ["edited.i2p", "removed.i2p", "signed.i2p"]
+    );
 }

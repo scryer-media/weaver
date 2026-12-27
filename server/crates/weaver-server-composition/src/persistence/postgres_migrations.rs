@@ -604,6 +604,82 @@ mod tests {
         .await;
     }
 
+    // 0203: a list accepted before is the operator's own, and the release
+    // it was fetched as leaves the settings.
+    #[tokio::test]
+    async fn postgres_0203_keeps_an_accepted_list_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_starter_list_v203::{
+            an_accepted_list, it_is_the_own_list,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 202, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(an_accepted_list(
+                    "decode(repeat('01', 512), 'hex')",
+                )))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            it_is_the_own_list(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0204: a router already enabled is not asked to confirm, and System is a
+    // DNS profile the router may have.
+    #[tokio::test]
+    async fn postgres_0204_counts_an_enabled_router_as_confirmed_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_first_enable_v204::{an_i2p_proxy, confirmed};
+
+        for (mode, enabled, expected) in [("BuiltIn", true, true), ("BuiltIn", false, false)] {
+            in_scoped_schema(|pool| async move {
+                upgrade_from(&pool, 203, |pool| async move {
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(an_i2p_proxy(mode, enabled)))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                })
+                .await;
+                let system = sqlx::query_scalar::<_, String>(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                      WHERE conrelid = 'i2p_router_settings'::regclass
+                        AND conname = 'i2p_router_settings_dns_profile_id_check'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(system.contains(">= 0"), "{system}");
+                assert_eq!(
+                    confirmed(&StoreDatastore::Postgres { pool }).await,
+                    expected
+                );
+            })
+            .await;
+        }
+    }
+
+    // 0205: what a release check found moves to a row of its own.
+    #[tokio::test]
+    async fn postgres_0205_moves_a_release_check_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_first_enable_v204::{
+            A_RELEASE_CHECK, the_check_has_its_row,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 204, |pool| async move {
+                sqlx::raw_sql(A_RELEASE_CHECK).execute(&pool).await.unwrap();
+            })
+            .await;
+            the_check_has_its_row(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

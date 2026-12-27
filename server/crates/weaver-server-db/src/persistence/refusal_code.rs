@@ -248,11 +248,6 @@ refusal_codes! {
     ScriptRuntimeDiskFailed => "SCRIPT_RUNTIME_DISK_FAILED",
 
     // The I2P starter list and what the router stores.
-    I2pListFetch => "I2P_LIST_FETCH",
-    I2pListNotPublished => "I2P_LIST_NOT_PUBLISHED",
-    I2pListStatus => "I2P_LIST_STATUS",
-    I2pListSignature => "I2P_LIST_SIGNATURE",
-    I2pListOlder => "I2P_LIST_OLDER",
     I2pStorage => "I2P_STORAGE",
 
     // The confirmations kept dismissed.
@@ -345,7 +340,7 @@ codes! { NetworkRefusalCode:
     ProxyI2pVarianceRange => "PROXY_I2P_VARIANCE_RANGE",
     I2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
     I2pBuiltinPathConflict => "I2P_BUILTIN_PATH_CONFLICT",
-    I2pBootstrapDnsRequired => "I2P_BOOTSTRAP_DNS_REQUIRED",
+    I2pRouteAndDnsUnconfirmed => "I2P_ROUTE_AND_DNS_UNCONFIRMED",
     ProxyTunnelConfiguration => "PROXY_TUNNEL_CONFIGURATION",
     ProxyKindImmutable => "PROXY_KIND_IMMUTABLE",
     ProxyKindLockedByPool => "PROXY_KIND_LOCKED_BY_POOL",

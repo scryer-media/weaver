@@ -640,9 +640,9 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "built-in I2P proxies must share one egress, proxy chain and bootstrap DNS profile",
         ),
         (
-            R::I2pBootstrapDnsRequired,
-            "I2P_BOOTSTRAP_DNS_REQUIRED",
-            "save an I2P DNS profile before accepting HTTPS bootstrap sources",
+            R::BuiltInRouterUnconfirmed,
+            "I2P_ROUTE_AND_DNS_UNCONFIRMED",
+            "choose a route and a DNS profile to enable the built-in I2P router for the first time",
         ),
     ]
 }
@@ -772,9 +772,9 @@ fn slot(refusal: &R) -> usize {
         R::RouteI2pNotMixed => 118,
         R::ProxyI2pBuiltinUnavailable => 119,
         R::BuiltInRouterPathConflict => 120,
-        R::I2pBootstrapDnsRequired => 121,
-        R::SpeedTestOverI2p => 122,
-        R::FeedRouteInUse { .. } => 123,
+        R::SpeedTestOverI2p => 121,
+        R::FeedRouteInUse { .. } => 122,
+        R::BuiltInRouterUnconfirmed => 123,
     }
 }
 const SLOTS: usize = 124;

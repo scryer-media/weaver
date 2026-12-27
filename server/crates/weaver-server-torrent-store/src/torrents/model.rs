@@ -857,6 +857,7 @@ pub enum TrackerI2pCause {
     RouterFailed,
     /// The router cannot start: it has no bootstrap sources.
     RouterNeedsSources,
+    RouterNeedsDns,
     /// The router cannot start: its bootstrap sources are invalid.
     RouterInvalidSources,
     /// The router cannot start: bootstrapping failed.

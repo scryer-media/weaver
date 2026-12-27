@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -19,7 +18,6 @@ const { expect } = await import(
     ? join(dirname(process.env.PLAYWRIGHT_MODULE_PATH), "test.mjs")
     : "playwright/test"
 );
-const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const schema = buildSchema(
   await readFile(
     new URL("../../../../api/graphql/schema.graphql", import.meta.url),
@@ -27,7 +25,29 @@ const schema = buildSchema(
   ),
 );
 
-async function open(t, dns) {
+const source = (location, origin, operator = null) => ({
+  kind: "HTTPS",
+  location,
+  operator,
+  origin,
+});
+const signer = (name, origin) => ({
+  name,
+  origin,
+});
+const BUILT_IN = {
+  autoUpdate: false,
+  autoUpdateOffered: true,
+  builtInDisabled: false,
+  builtInRelease: 2,
+  release: 2,
+  updateFailure: null,
+  ownList: false,
+  sources: [source("https://seed.invalid/", "BUILT_IN", "keeper")],
+  signers: [signer("fixture", "BUILT_IN")],
+};
+
+async function open(t, state = {}) {
   const server = await createServer({
     cacheDir: "node_modules/.vite/browser-i2p",
     server: { host: "127.0.0.1", port: 0 },
@@ -45,24 +65,9 @@ async function open(t, dns) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  const destination = Buffer.alloc(391, 7);
-  destination.set([5, 0, 4, 0, 7, 0, 0], 384);
-  const proposal = {
-    version: 1,
-    sources: ["https://seed.invalid/"],
-    names: [
-      { name: "TEST.i2p", addressBase64: destination.toString("base64") },
-    ],
-    signers: [
-      {
-        name: "fixture",
-        modulusBase64: Buffer.alloc(512, 129).toString("base64"),
-      },
-    ],
-  };
-  let saved = { sources: [], signers: [], su3Sha256: null };
+  let list = { ...BUILT_IN, ...state };
   // What the router reports after a change; a test moves it on.
-  const router = { changePending: false, reason: null };
+  const router = { changePending: false, reason: null, refuse: null };
   await page.route("**/*", (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -74,7 +79,7 @@ async function open(t, dns) {
     const { query, operationName, variables } = req.postDataJSON();
     calls.push({ operationName, variables });
     // Exercise production selection sets against the checked-in schema.
-    // Verification and storage are covered separately by the daemon tests.
+    // The lists themselves are covered by the daemon's tests.
     const reply = async (rootValue) => {
       const result = await graphql({
         schema,
@@ -86,177 +91,217 @@ async function open(t, dns) {
       if (result.errors) errors.push(...result.errors.map((e) => e.message));
       return route.fulfill({ json: result });
     };
-    if (operationName === "I2pBootstrap") return reply({ i2pBootstrap: saved });
-    if (operationName === "I2pStatus")
-      return reply({
-        i2pRouterStatus: {
-          state: router.reason ? "BLOCKED" : "READY",
-          reason: router.reason,
-          supported: true,
-          changePending: router.changePending,
-          outboundOnly: false,
-          sourceIssues: [],
-          counters: null,
-        },
-      });
-    if (operationName === "ProposedI2pList")
-      return reply({ proposedI2pList: JSON.stringify(proposal) });
-    if (operationName === "I2pSignedList")
-      return reply({ i2pSignedList: null });
-    const doc = JSON.parse(variables.json);
-    const view = {
-      version: doc.version,
-      sources: doc.sources,
-      names: doc.names.map(({ name }) => name.toLowerCase()),
-      // The saved table holds an edit of each name the list carries.
-      nameChanges: doc.names.map(({ name }) => ({
-        name: name.toLowerCase(),
-        change: "KEPT_EDITED",
-      })),
-      signers: doc.signers.map(({ name, modulusBase64 }) => ({
-        name,
-        fingerprintSha256: digest(Buffer.from(modulusBase64, "base64")),
-      })),
-      sha256: digest(variables.json),
-      su3Sha256: doc.su3Base64
-        ? digest(Buffer.from(doc.su3Base64, "base64"))
-        : null,
-    };
-    if (operationName === "PreviewI2pList")
-      return reply({ previewI2pList: view });
-    assert.equal(operationName, "AcceptI2pList");
-    assert.equal(variables.sha256, view.sha256);
-    assert.equal(variables.trusted, true);
-    saved = view;
-    return reply({ acceptI2pList: true });
+    switch (operationName) {
+      case "I2pStarterList":
+        return reply({ i2pStarterList: list });
+      case "I2pStatus":
+        return reply({
+          i2pRouterStatus: {
+            state: router.reason ? "BLOCKED" : "READY",
+            reason: router.reason,
+            supported: true,
+            changePending: router.changePending,
+            outboundOnly: false,
+            sourceIssues: [],
+            counters: null,
+          },
+        });
+      case "SaveI2pListSettings":
+        list = { ...list, ...variables.input };
+        if (list.builtInDisabled)
+          list = { ...list, release: null, sources: [], signers: [] };
+        return reply({ saveI2pListSettings: true });
+      case "SetI2pOwnList": {
+        if (router.refuse)
+          return route.fulfill({
+            json: {
+              errors: [
+                {
+                  message: "daemon words",
+                  extensions: { code: "INVALID_INPUT", reason: router.refuse },
+                },
+              ],
+            },
+          });
+        const own = JSON.parse(variables.json);
+        list = {
+          ...list,
+          ownList: true,
+          sources: [
+            ...own.sources.map((url) => source(url, "OWN")),
+            ...list.sources.filter(({ origin }) => origin === "BUILT_IN"),
+          ],
+        };
+        return reply({ setI2pOwnList: true });
+      }
+      case "RemoveI2pOwnList":
+        list = {
+          ...list,
+          ownList: false,
+          sources: list.sources.filter(({ origin }) => origin === "BUILT_IN"),
+        };
+        return reply({ removeI2pOwnList: true });
+      default:
+        errors.push(`Unexpected operation ${operationName}`);
+        return route.abort();
+    }
   });
-  await page.goto(root + "/tests/browser/i2p.html" + (dns ? "?dns" : ""));
+  await page.goto(root + "/tests/browser/i2p.html");
   const action = (name) => page.getByTestId(testIds.tableAction("i2p-" + name));
   const field = (name) => page.getByTestId(testIds.field("i2p-" + name));
-  await page.getByTestId(testIds.tableEmpty("i2p-sources")).waitFor();
-  assert.deepEqual(calls.map((c) => c.operationName).sort(), [
-    "I2pBootstrap",
-    "I2pSignedList",
-  ]);
-  await action("proposed-list").click();
-  // The proposed list shows its one source.
-  await page.getByTestId(testIds.row("i2p-proposal-sources", "1")).waitFor();
-  await field("trust").click();
-  await action("edit-sources").click();
-  return { page, action, field, calls, proposal, router };
+  const listed = (position) =>
+    page.getByTestId(testIds.row("i2p-sources", String(position)));
+  await field("built-in-release").waitFor();
+  return { page, action, field, listed, calls, router };
 }
 
-test("a changed proposal requires a fresh review before replacing trust", async (t) => {
-  const { page, action, field, calls, proposal } = await open(t, true);
-  await field("https-sources").fill(
-    "https://other.invalid/\nhttps://second.invalid/",
+const file = (urls) => ({
+  name: "own.json",
+  mimeType: "application/json",
+  buffer: Buffer.from(
+    JSON.stringify({ version: 1, sources: urls, signers: [], names: [] }),
+  ),
+});
+
+test("a fresh page shows the built-in list in use, with no action", async (t) => {
+  const { page, action, field, listed, calls } = await open(t);
+  await expect(field("built-in-release")).toHaveText("v2");
+  await expect(field("updated-release")).toHaveCount(0);
+  await expect(listed(1)).toContainText("https://seed.invalid/");
+  await expect(listed(1)).toContainText("keeper");
+  await expect(field("auto-update")).not.toBeChecked();
+  await expect(field("disable-built-in")).not.toBeChecked();
+  await expect(action("own-list-remove")).toHaveCount(0);
+  await expect(page.getByTestId(testIds.tableEmpty("i2p-sources"))).toHaveCount(
+    0,
   );
-  await action("preview-edits").click();
-  // The preview now lists both edited sources.
-  await page.getByTestId(testIds.row("i2p-proposal-sources", "2")).waitFor();
+  assert.deepEqual(
+    calls.map((c) => c.operationName),
+    ["I2pStarterList"],
+  );
+});
+
+test("an updated list shows its release beside the built-in one", async (t) => {
+  const { field } = await open(t, { autoUpdate: true, release: 3 });
+  await expect(field("built-in-release")).toHaveText("v2");
+  await expect(field("updated-release")).toHaveText("v3");
+  await expect(field("auto-update")).toBeChecked();
+});
+
+test("a failed update is told while updates are on", async (t) => {
+  const { field } = await open(t, {
+    autoUpdate: true,
+    updateFailure: "SIGNATURE",
+  });
+  await expect(field("update-failure")).toHaveText(
+    nextEn["next.i2p.fetch.signature"],
+  );
+});
+
+test("an instance that never checks for releases offers no update", async (t) => {
+  const { field } = await open(t, { autoUpdateOffered: false });
+  await expect(field("disable-built-in")).toBeVisible();
+  await expect(field("auto-update")).toHaveCount(0);
+});
+
+test("each setting is saved alone", async (t) => {
+  const { page, field, calls } = await open(t);
+  await field("auto-update").click();
+  await expect(field("auto-update")).toBeChecked();
+  await expect(field("list-saved")).toBeVisible();
+  await field("disable-built-in").click();
+  await expect(field("disable-built-in")).toBeChecked();
   await expect(
-    action("accept"),
-    "a new source set needs fresh consent",
-  ).toBeDisabled();
+    page.getByTestId(testIds.tableEmpty("i2p-sources")),
+    "no list is in use",
+  ).toBeVisible();
+  // Secondary evidence: a setting left out stays as it is.
+  assert.deepEqual(
+    calls
+      .filter((c) => c.operationName === "SaveI2pListSettings")
+      .map((c) => c.variables.input),
+    [{ autoUpdate: true }, { builtInDisabled: true }],
+  );
+});
+
+test("the operator's file adds to the list, and can be removed", async (t) => {
+  const { page, action, field, listed, calls } = await open(t);
+  const own = file(["https://own.invalid/"]);
+  await field("own-list").setInputFiles(own);
+  await expect(listed(1)).toContainText("https://own.invalid/");
+  await expect(listed(1)).toContainText(nextEn["next.i2p.ownList"]);
+  await expect(listed(2)).toContainText("https://seed.invalid/");
+  // Secondary evidence: the file's exact text was sent.
   assert.equal(
-    calls.some((c) => c.operationName === "AcceptI2pList"),
+    calls.find((c) => c.operationName === "SetI2pOwnList").variables.json,
+    own.buffer.toString(),
+  );
+  await action("own-list-remove").click();
+  await page
+    .getByTestId(testIds.dialog("i2p-own-list-remove"))
+    .getByTestId(testIds.confirmAccept)
+    .click();
+  await expect(listed(1)).toContainText("https://seed.invalid/");
+  await expect(action("own-list-remove")).toHaveCount(0);
+});
+
+test("a refused file is named by its fault and changes nothing", async (t) => {
+  const { field, listed, router } = await open(t);
+  router.refuse = "I2P_LIST_SOURCE_INVALID";
+  await field("own-list").setInputFiles(file(["http://plain.invalid/"]));
+  await expect(field("list-error")).toHaveText(
+    nextEn["next.i2p.listFault.source"],
+  );
+  await expect(listed(1)).toContainText("https://seed.invalid/");
+});
+
+test("a file that is not text is refused before it is sent", async (t) => {
+  const { field, calls } = await open(t);
+  await field("own-list").setInputFiles({
+    name: "own.json",
+    mimeType: "application/json",
+    buffer: Buffer.from([255]),
+  });
+  await expect(field("list-error")).toHaveText(nextEn["next.i2p.invalid"]);
+  assert.equal(
+    calls.some((c) => c.operationName === "SetI2pOwnList"),
     false,
   );
-  await field("trust").click();
-  await action("accept").click();
-  await action("sources").waitFor();
-  // Secondary evidence: editing the sources preserved all destination bindings.
-  const accepted = calls.find((c) => c.operationName === "AcceptI2pList");
-  assert.deepEqual(JSON.parse(accepted.variables.json).names, proposal.names);
-  assert.deepEqual(
-    JSON.parse(accepted.variables.json).signers,
-    proposal.signers,
-  );
-  assert.deepEqual(JSON.parse(accepted.variables.json).sources, [
-    "https://other.invalid/",
-    "https://second.invalid/",
-  ]);
 });
 
-test("a local SU3 replaces HTTPS and can be accepted without DNS", async (t) => {
-  const { action, field, calls } = await open(t, false);
-  const buffer = Buffer.from([0, 1, 2, 255]);
-  await field("su3").setInputFiles({
-    name: "file.su3",
-    mimeType: "application/octet-stream",
-    buffer,
-  });
-  await action("edit-sources").waitFor();
-  await field("trust").click();
-  await action("accept").click();
-  await action("sources").waitFor();
-  // Secondary evidence: the exact bytes replaced every remote source.
-  const accepted = calls.find((c) => c.operationName === "AcceptI2pList");
-  const doc = JSON.parse(accepted.variables.json);
-  assert.equal(doc.su3Base64, buffer.toString("base64"));
-  assert.deepEqual(doc.sources, []);
-});
-
-async function acceptWhilePending(t) {
-  const { page, action, field, calls, router } = await open(t, true);
-  await field("https-sources").fill("https://other.invalid/");
-  await action("preview-edits").click();
-  await action("edit-sources").waitFor();
-  await field("trust").click();
+async function changeWhilePending(t) {
+  const opened = await open(t);
+  const { field, calls, router } = opened;
   router.changePending = true;
-  await action("accept").click();
-  await action("sources").waitFor();
+  await field("own-list").setInputFiles(file(["https://own.invalid/"]));
   // The router has answered at least once that the change is still applying.
   await expect
     .poll(() => calls.filter((c) => c.operationName === "I2pStatus").length)
     .toBeGreaterThan(0);
   await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
+    field("list-saved"),
     "nothing is saved while the router still applies the change",
   ).toHaveCount(0);
-  return { page, router };
+  return opened;
 }
 
-test("an accepted list reads saved only once the router has applied it", async (t) => {
-  const { page, router } = await acceptWhilePending(t);
+test("a changed list reads saved only once the router has applied it", async (t) => {
+  const { page, field, router } = await changeWhilePending(t);
   router.changePending = false;
   await expect(page.getByTestId("i2p-settled")).toHaveText("1");
   await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
+    field("list-saved"),
     "the applied change reads saved",
   ).toHaveCount(1);
 });
 
 test("a change that leaves the router blocked never reads saved", async (t) => {
-  const { page, router } = await acceptWhilePending(t);
+  const { page, field, router } = await changeWhilePending(t);
   router.changePending = false;
-  router.reason = "STORAGE";
+  router.reason = "NEEDS_DNS";
   await expect(page.getByTestId("i2p-settled")).toHaveText("1");
   await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
+    field("list-saved"),
     "a blocked change is not reported saved",
   ).toHaveCount(0);
-});
-
-test("a reviewed list shows its labels, counts and values only", async (t) => {
-  const { page } = await open(t, true);
-  // One source and one name: the case that once carried notes.
-  const block = page
-    .getByTestId(testIds.row("i2p-proposal-sources", "1"))
-    .locator("xpath=../..");
-  const lines = await block.locator("xpath=./p").allInnerTexts();
-  assert.deepEqual(lines, [
-    "HTTPS · 1",
-    `${nextEn["next.i2p.signers"]} · 1`,
-    `${nextEn["next.i2p.names"]} · 1`,
-  ]);
-});
-
-test("a reviewed list says which names stay the operator's", async (t) => {
-  const { page } = await open(t, true);
-  // The reply is executed against the schema, so the label shows only
-  // when the review selects the field.
-  await expect(
-    page.getByTestId(testIds.row("i2p-proposal-names", "test.i2p")),
-  ).toContainText(`test.i2p · ${nextEn["next.i2p.nameKeptEdited"]}`);
 });

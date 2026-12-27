@@ -1143,13 +1143,22 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Yerleşik",
   "next.i2p.shared": "Paylaşılan I2P yönlendiricisi",
   "next.i2p.list": "I2P başlangıç listesi",
+  "next.i2p.autoUpdate": "Listeyi otomatik güncelle",
+  "next.i2p.disableBuiltIn": "Yerleşik listeyi devre dışı bırak",
+  "next.i2p.builtInList": "Yerleşik liste",
+  "next.i2p.updatedList": "Güncellenmiş liste",
+  "next.i2p.ownList": "Kendi listeniz",
+  "next.i2p.sources": "Kaynaklar",
+  "next.i2p.replaceList": "Değiştir",
+  "next.i2p.removeOwnList": "Kendi listenizi kaldır",
   "next.i2p.outboundOnly": "Yalnızca giden",
   "next.i2p.state.bootstrapping": "Yönlendirici kayıtları alınıyor",
   "next.i2p.state.connecting": "Bağlanıyor",
   "next.i2p.state.building": "Tüneller kuruluyor",
   "next.i2p.state.degraded": "Kısıtlı",
   "next.i2p.state.stopping": "Durduruluyor",
-  "next.i2p.blocked.needsSources": "Kabul edilmiş başlangıç listesi yok",
+  "next.i2p.blocked.needsSources": "Yapılandırılmış başlangıç listesi yok",
+  "next.i2p.blocked.needsDns": "DNS profili seçilmedi",
   "next.i2p.blocked.invalidSources": "Başlangıç listesi kullanılamıyor",
   "next.i2p.blocked.bootstrapFailed": "Tüm kaynaklar başarısız oldu",
   "next.i2p.blocked.unreadableIdentity": "Kayıtlı kimlik okunamıyor",
@@ -1181,25 +1190,13 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.issue.limit": "Arşiv boyut veya kayıt sınırını aşıyor",
   "next.i2p.issue.empty": "Kullanılabilir yönlendirici kaydı yok",
   "next.i2p.issue.duplicate": "Yeni yönlendirici kaydı yok",
-  "next.i2p.fetchList": "İmzalı listeyi GitHub’dan al",
-  "next.i2p.proposedList": "Yerleşik başlangıç listesini kullan",
-  "next.i2p.editSources":
-    "HTTPS kaynaklarını düzenle veya yerel SU3 dosyası kullan",
-  "next.i2p.httpsLines": "HTTPS kaynakları, satır başına bir URL",
   "next.i2p.dnsHelp":
-    "İçe aktarmadan önce aynı özel DNS profilini hem vekil sunucuda hem de yönlendiricide kaydedin.",
+    "Vekil sunucu ve yönlendirici aynı DNS profilini kullanmalıdır.",
   "next.i2p.signers": "Güvenilir imzalayanlar",
   "next.i2p.names": "Yerel I2P adları",
   "next.i2p.nameAdd": "Eklendi",
-  "next.i2p.nameUpdate": "Güncellendi",
-  "next.i2p.nameSame": "Değişmedi",
-  "next.i2p.nameKeptEdited": "Düzenleme korundu",
-  "next.i2p.nameKeptRemoved": "Kaldırma korundu",
-  "next.i2p.trust":
-    "Bu dosyayı bağımsız olarak doğruladım. Tüm kaynakları ve imzalayanları değiştir ve listedeki adları güncelle.",
   "next.i2p.invalid":
     "En fazla 1 MiB boyutunda geçerli bir UTF-8 JSON listesi seçin.",
-  "next.i2p.revoke": "Tüm kaynakları ve imzalayanları kaldır",
   "next.i2p.routers": "Bilinen yönlendiriciler",
   "next.i2p.sockets": "Kayıtlı soket sınırı",
   "next.i2p.addresses": "I2P adresleri",
@@ -2280,13 +2277,24 @@ export const nextTr: LocaleDictionary = {
     "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
-  "next.i2p.fetch.unreachable": "Giden rota I2P başlangıç listesine ulaşamadı.",
-  "next.i2p.fetch.notPublished": "I2P başlangıç listesi yayımlanmamış.",
-  "next.i2p.fetch.status":
-    "I2P başlangıç listesi sunucusu beklenmeyen bir HTTP durumu döndürdü.",
-  "next.i2p.fetch.signature": "I2P başlangıç listesi imza denetimini geçemedi.",
-  "next.i2p.fetch.older":
-    "Sunulan I2P başlangıç listesi, bu Weaver’ın daha önce gördüğü bir listeden daha eski.",
+  "next.i2p.fetch.unreachable": "Ulaşılamıyor",
+  "next.i2p.fetch.notPublished": "Yayımlanmamış",
+  "next.i2p.fetch.status": "Beklenmeyen yanıt",
+  "next.i2p.fetch.signature": "Doğrulanmadı",
+  "next.i2p.fetch.older": "Kullanılan listeden eski",
+  "next.i2p.fetch.malformed": "Okunamıyor",
+  "next.i2p.listFault.version": "Bu liste biçimi sürümü desteklenmiyor.",
+  "next.i2p.listFault.incomplete": "Listede kaynak veya imzalayan yok.",
+  "next.i2p.listFault.signer": "Listedeki bir imzalayan geçerli değil.",
+  "next.i2p.listFault.source":
+    "Listedeki bir kaynak geçerli bir HTTPS adresi değil.",
+  "next.i2p.listFault.upload": "Listedeki SU3 dosyası geçerli değil.",
+  "next.i2p.listFault.unsigned":
+    "Listedeki SU3 dosyası, listedeki bir imzalayan tarafından imzalanmamış.",
+  "next.i2p.listFault.repeated": "Listede bir ad yineleniyor.",
+  "next.i2p.listFault.full": "Liste 1.000 ad sınırını aşar.",
+  "next.i2p.listFault.destination":
+    "Listedeki bir adres geçerli bir I2P hedefi değil.",
   "next.i2p.conflict.changeInProgress":
     "Başka bir I2P yönlendirici değişikliği hâlâ uygulanıyor. Tamamlandığında yeniden deneyin.",
   "next.i2p.conflict.stopping":
@@ -2317,10 +2325,10 @@ export const nextTr: LocaleDictionary = {
     "Güvenlik duvarı arkasındaki bir yönlendirici aktarıcı yayımlayamaz.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Yerleşik I2P yönlendiricisini ilk kez açmak için bir rota ve bir DNS profili seçin.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Yerleşik I2P kullanan tüm vekil sunucular aynı çıkışı, vekil sunucu zincirini ve başlangıç DNS profilini kullanmalıdır.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "HTTPS kaynaklarını kabul etmeden önce I2P yönlendiricisi için bir DNS profili seçin.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Bir I2P proksi kimlik bilgisi almaz.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2904,6 +2912,8 @@ export const nextTr: LocaleDictionary = {
     "I2P yönlendiricisi başlatılamadı",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P yönlendiricisinin önyükleme kaynağı yok",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "I2P yönlendiricisinin DNS profili yok",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "I2P yönlendiricisinin önyükleme kaynakları geçersiz",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

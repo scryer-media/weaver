@@ -131,6 +131,7 @@ export type TrackerI2pCause =
   | "ROUTER_STOPPED"
   | "ROUTER_FAILED"
   | "ROUTER_NEEDS_SOURCES"
+  | "ROUTER_NEEDS_DNS"
   | "ROUTER_INVALID_SOURCES"
   | "ROUTER_BOOTSTRAP_FAILED"
   | "ROUTER_UNREADABLE_IDENTITY"
@@ -159,6 +160,7 @@ export const trackerI2pCauseKey: Record<TrackerI2pCause, string> = {
   ROUTER_STOPPED: "next.torrent.trackerI2pCause.routerStopped",
   ROUTER_FAILED: "next.torrent.trackerI2pCause.routerFailed",
   ROUTER_NEEDS_SOURCES: "next.torrent.trackerI2pCause.routerNeedsSources",
+  ROUTER_NEEDS_DNS: "next.torrent.trackerI2pCause.routerNeedsDns",
   ROUTER_INVALID_SOURCES: "next.torrent.trackerI2pCause.routerInvalidSources",
   ROUTER_BOOTSTRAP_FAILED: "next.torrent.trackerI2pCause.routerBootstrapFailed",
   ROUTER_UNREADABLE_IDENTITY:

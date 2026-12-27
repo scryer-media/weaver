@@ -58,11 +58,8 @@ mod tests {
     use crate::history::types::{HistoryAttributeField, HistoryItemField};
     use crate::posting::servers::PostingServerField;
     use crate::posting::types::{UploadJobField, UploadJobPageField, UploadTorrentTextField};
-    use crate::proxies::i2p::accepted::{I2pNameField, I2pNamesPageField};
-    use crate::proxies::i2p::{
-        I2pBootstrapField, I2pListPreviewField, I2pRouterDetailField, I2pRouterStatusField,
-        I2pSignerField,
-    };
+    use crate::proxies::i2p::names::I2pNameField;
+    use crate::proxies::i2p::{I2pRouterDetailField, I2pRouterStatusField};
     use crate::schema::history_query::{HistoryPageField, JobDetailField};
     use crate::schema::jobs_query::{
         JobOutputTotalsField, QueueItemField, QueuePageField, QueueSnapshotField,
@@ -116,13 +113,9 @@ mod tests {
             HistoryAttributeField,
             HistoryItemField,
             HistoryPageField,
-            I2pBootstrapField,
-            I2pListPreviewField,
             I2pNameField,
-            I2pNamesPageField,
             I2pRouterDetailField,
             I2pRouterStatusField,
-            I2pSignerField,
             JobDetailField,
             JobOutputTotalsField,
             OtherDevicesField,

@@ -6,9 +6,9 @@
 //! saved; stopping or updating the router follows in the background, and
 //! a relay can drain independently of unrelated proxy edits.
 
-pub(crate) mod accepted;
+pub(crate) mod names;
 mod settings;
-mod signed_list;
+mod starter_list;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -17,13 +17,10 @@ use super::{AdminGuard, runtime};
 use crate::auth::{graphql_error, invalid_input};
 use crate::observability::refusal_error;
 use crate::refusal_code::RefusalCode;
-use accepted::{
-    I2pBootstrap, I2pBootstrapInput, I2pNameInput, I2pNamesPage,
-    list::{I2pListPreview, Parsed},
-};
 use graphql_turbo::{Context, Object, Result};
+use names::{I2pNameInput, I2pNamesPage};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
-use signed_list::I2pFetchedList;
+use starter_list::{I2pListSettingsInput, I2pStarterList};
 use status::I2pRouterStatus;
 use std::{
     pin::Pin,
@@ -32,11 +29,11 @@ use std::{
 };
 use tokio::sync::TryAcquireError;
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
-use weaver_server_core::i2p_starter::StarterListService;
 use weaver_server_core::proxies::{
-    I2pRouteMismatch, I2pSettingsRefusal, NetworkRefusal, ProxyRuntime,
+    I2pRouteMismatch, I2pSettingsRefusal, ProxyRuntime, i2p_list::List,
     network_runtime::router::public_endpoint,
 };
+use weaver_server_core::update_check::UpdateCheckService;
 use weaver_server_db::persistence::i2p as store;
 
 // A store fault or a list's I/O error: either way the storage did not answer.
@@ -78,6 +75,16 @@ crate::wire_word::wire_words! {
         Stopping => "I2P_STOPPING",
         NameInvalid => "I2P_NAME_INVALID",
         DestinationInvalid => "I2P_DESTINATION_INVALID",
+        ListTooLarge => "I2P_LIST_TOO_LARGE",
+        ListMalformed => "I2P_LIST_MALFORMED",
+        ListVersionUnsupported => "I2P_LIST_VERSION_UNSUPPORTED",
+        ListIncomplete => "I2P_LIST_INCOMPLETE",
+        ListSignerInvalid => "I2P_LIST_SIGNER_INVALID",
+        ListSourceInvalid => "I2P_LIST_SOURCE_INVALID",
+        ListUploadInvalid => "I2P_LIST_UPLOAD_INVALID",
+        ListUploadUnsigned => "I2P_LIST_UPLOAD_UNSIGNED",
+        ListNameRepeated => "I2P_LIST_NAME_REPEATED",
+        ListNamesFull => "I2P_LIST_NAMES_FULL",
     }
 }
 
@@ -273,54 +280,33 @@ fn apply_list_change(
     };
     match change {
         store::ListChange::Unchanged => Saved::done(),
-        store::ListChange::Names(edits) => {
+        change @ (store::ListChange::Names(_)
+        | store::ListChange::ListedNames
+        | store::ListChange::Bootstrap) => {
             let runtime = runtime.clone();
-            Saved::then(async move {
-                // A table inconsistent with durable storage must be rebuilt.
-                if !runtime.network.apply_i2p_names(&edits).await {
-                    runtime.network.restart_i2p().await;
-                }
-            })
+            Saved::then(async move { runtime.network.apply_i2p_change(change).await })
         }
-        store::ListChange::Bootstrap => Saved(Ok(()), Some(restart(runtime))),
     }
 }
 
-async fn save_list(
-    ctx: &Context<'_>,
-    mut accepted: store::Bootstrap,
-    names: Vec<store::CheckedName>,
-    upload: Option<Vec<u8>>,
-) -> Result<bool> {
+// Replace the operator's own list, or remove it with an empty one.
+async fn save_own_list(ctx: &Context<'_>, list: Option<List>) -> Result<bool> {
+    let List {
+        bootstrap,
+        names,
+        upload,
+    } = list.unwrap_or_else(|| List {
+        bootstrap: store::Bootstrap::default(),
+        names: Vec::new(),
+        upload: None,
+    });
     mutate(runtime(ctx)?, move |runtime| async move {
-        let guard = runtime.mutations.lock().await;
         let db = runtime.network.i2p_store().map_err(unavailable)?;
-        if accepted
-            .sources
-            .iter()
-            .any(|s| s.kind == store::SourceKind::Https && s.operator.is_none())
-        {
-            let saved = db.source_operators().await.map_err(unavailable)?;
-            accepted::list::keep_operators(&mut accepted, &saved)?;
-        }
-        if accepted
-            .sources
-            .iter()
-            .any(|s| s.kind == store::SourceKind::Https)
-        {
-            let settings = db.settings().await.map_err(unavailable)?;
-            if settings.dns_profile_id.is_none() {
-                return Err(refusal_error(NetworkRefusal::I2pBootstrapDnsRequired));
-            }
-            runtime
-                .network
-                .validate_i2p_settings(&settings)
-                .map_err(rejected)?;
-        }
-        let change = db.accept_with_upload(&accepted, names, upload).await;
-        drop(guard);
-        if change.as_ref().is_err_and(|fault| fault.wrote_nothing()) {
-            return Err(invalid_input("The list would exceed the 1,000-name limit."));
+        let change = db.replace_own_list(&bootstrap, names, upload).await;
+        if matches!(change, Err(store::I2pFault::NamesFull)) {
+            use graphql_turbo::ErrorExtensions;
+            return Err(invalid_input("The list would exceed the 1,000-name limit.")
+                .extend_with(|_, extensions| extensions.set("reason", I2pReason::ListNamesFull)));
         }
         Ok(apply_list_change(&runtime, change))
     })
@@ -342,31 +328,6 @@ crate::selected_field::selected_fields! {
         OutboundOnly => "outboundOnly",
         Counters => "counters",
         SourceIssues => "sourceIssues",
-    }
-}
-
-// What the bootstrap list is read for.
-crate::selected_field::selected_fields! {
-    I2pBootstrapField of "I2pBootstrap" {
-        Sources => "sources",
-        Su3Sha256 => "su3Sha256",
-        Signers => "signers",
-    }
-}
-
-// What a bootstrap signer is read for.
-crate::selected_field::selected_fields! {
-    I2pSignerField of "I2pSigner" {
-        Name => "name",
-        ModulusBase64 => "modulusBase64",
-        AddedAt => "addedAt",
-    }
-}
-
-// What a list preview compares the stored names for.
-crate::selected_field::selected_fields! {
-    I2pListPreviewField of "I2pListPreview" {
-        NameChanges => "nameChanges",
     }
 }
 
@@ -416,24 +377,15 @@ impl I2pQuery {
         ))
     }
 
-    #[graphql(name = "i2pBootstrap", guard = "AdminGuard")]
-    async fn bootstrap(&self, ctx: &Context<'_>) -> Result<I2pBootstrap> {
-        let store = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
-        let fields = ctx.look_ahead();
-        let signers = I2pBootstrapField::Signers.within(&fields);
-        let value = store
-            .bootstrap_fields(
-                I2pBootstrapField::Sources.asked(&fields),
-                I2pBootstrapField::Su3Sha256.asked(&fields),
-                signers.exists().then(|| store::SignerFields {
-                    name: I2pSignerField::Name.asked(&signers),
-                    modulus: I2pSignerField::ModulusBase64.asked(&signers),
-                    added_at: I2pSignerField::AddedAt.asked(&signers),
-                }),
-            )
-            .await
-            .map_err(unavailable)?;
-        Ok(value.into())
+    /// The starter list in effect. No host is contacted.
+    #[graphql(name = "i2pStarterList", guard = "AdminGuard")]
+    async fn starter_list(&self, ctx: &Context<'_>) -> Result<I2pStarterList> {
+        let runtime = runtime(ctx)?;
+        let store = runtime.network.i2p_store().map_err(unavailable)?;
+        let lists = runtime.network.i2p_lists();
+        let list = lists.effective(&store).await.map_err(unavailable)?;
+        let offered = ctx.data::<UpdateCheckService>()?.enabled();
+        Ok(I2pStarterList::new(lists, list, offered))
     }
 
     #[graphql(name = "i2pNames", guard = "AdminGuard")]
@@ -443,38 +395,7 @@ impl I2pQuery {
         after: Option<String>,
         #[graphql(default = 32, validator(minimum = 1, maximum = 64))] limit: u32,
     ) -> Result<I2pNamesPage> {
-        accepted::read_names(ctx, after, limit).await
-    }
-
-    /// The starter list built into this release: the reseed hosts and SU3
-    /// signers i2pd ships. No host is contacted and nothing is trusted until
-    /// the operator previews and accepts these exact bytes.
-    #[graphql(name = "proposedI2pList", guard = "AdminGuard")]
-    async fn proposed_list(&self) -> &'static str {
-        weaver_server_core::i2p_starter::PROPOSED
-    }
-
-    /// The newest signed starter list downloaded and authenticated since
-    /// Weaver started, if any. No host is contacted and nothing is trusted
-    /// until the operator previews and accepts these exact bytes.
-    #[graphql(name = "i2pSignedList", guard = "AdminGuard")]
-    async fn signed_list(&self, ctx: &Context<'_>) -> Result<Option<I2pFetchedList>> {
-        let latest = ctx.data::<StarterListService>()?.latest();
-        Ok(latest.map(|list| list.as_ref().into()))
-    }
-
-    /// Inspect a locally supplied JSON list. No host is contacted and no
-    /// changes are saved. The operator must verify the source of the list.
-    #[graphql(name = "previewI2pList", guard = "AdminGuard")]
-    async fn preview_list(&self, ctx: &Context<'_>, json: String) -> Result<I2pListPreview> {
-        let parsed = Parsed::read(json, now()?).await?;
-        let changes = if I2pListPreviewField::NameChanges.asked(&ctx.look_ahead()) {
-            let db = runtime(ctx)?.network.i2p_store().map_err(unavailable)?;
-            Some(db.list_changes(parsed.names()).await.map_err(unavailable)?)
-        } else {
-            None
-        };
-        Ok(parsed.preview(changes))
+        names::read_names(ctx, after, limit).await
     }
 }
 
@@ -483,15 +404,6 @@ pub(super) struct I2pMutation;
 
 #[Object]
 impl I2pMutation {
-    /// Download and authenticate the signed starter list through the outbound
-    /// route. Nothing is accepted until the operator previews and confirms
-    /// these exact bytes. A list older than one verified before is refused.
-    #[graphql(name = "fetchI2pList", guard = "AdminGuard")]
-    async fn fetch_list(&self, ctx: &Context<'_>) -> Result<I2pFetchedList> {
-        let list = ctx.data::<StarterListService>()?.fetch_now().await;
-        Ok(list.map_err(signed_list::refused)?.as_ref().into())
-    }
-
     #[graphql(name = "saveI2pRouterSettings", guard = "AdminGuard")]
     async fn save_settings(
         &self,
@@ -517,13 +429,6 @@ impl I2pMutation {
                 .network
                 .validate_i2p_settings(&value)
                 .map_err(rejected)?;
-            if value.dns_profile_id.is_none()
-                && db.has_https_sources().await.map_err(unavailable)?
-            {
-                return Err(invalid_input(
-                    "Remove HTTPS bootstrap sources before clearing I2P DNS.",
-                ));
-            }
             let saved = db.save_settings(&value).await;
             drop(guard);
             if let (Err(error), retire) = write_result(&runtime, saved) {
@@ -539,25 +444,50 @@ impl I2pMutation {
         .await
     }
 
-    #[graphql(name = "replaceI2pBootstrap", guard = "AdminGuard")]
-    async fn replace_bootstrap(&self, ctx: &Context<'_>, input: I2pBootstrapInput) -> Result<bool> {
-        save_list(ctx, input.accepted(now()?)?, Vec::new(), None).await
-    }
-
-    /// Replace trusted sources and signers and update the listed names.
-    /// The digest must match the preview exactly. Other names are kept.
-    #[graphql(name = "acceptI2pList", guard = "AdminGuard")]
-    async fn accept_list(
+    /// Whether the signed starter list is kept current, and whether it is
+    /// used at all. A newer list is looked for with the next release check.
+    #[graphql(name = "saveI2pListSettings", guard = "AdminGuard")]
+    async fn save_list_settings(
         &self,
         ctx: &Context<'_>,
-        json: String,
-        sha256: String,
-        trusted: bool,
+        input: I2pListSettingsInput,
     ) -> Result<bool> {
-        let (accepted, names, upload) = Parsed::read(json, now()?)
-            .await?
-            .confirm(&sha256, trusted)?;
-        save_list(ctx, accepted, names, upload).await
+        mutate(runtime(ctx)?, move |runtime| async move {
+            let db = runtime.network.i2p_store().map_err(unavailable)?;
+            let saved = db.list_settings().await.map_err(unavailable)?;
+            let next = input.over(saved);
+            if next == saved {
+                return Ok(Saved::done());
+            }
+            let change = db.save_list_settings(next).await.map(|()| {
+                if next.built_in_disabled == saved.built_in_disabled {
+                    store::ListChange::Unchanged
+                } else {
+                    store::ListChange::Bootstrap
+                }
+            });
+            Ok(apply_list_change(&runtime, change))
+        })
+        .await
+    }
+
+    /// Set the operator's own list, in the v1 list format, in place of the
+    /// one before. It adds to the built-in list, and is used where both have
+    /// an entry. Names set or removed one by one are kept.
+    #[graphql(name = "setI2pOwnList", guard = "AdminGuard")]
+    async fn set_own_list(&self, ctx: &Context<'_>, json: String) -> Result<bool> {
+        let now = now()?;
+        let list = tokio::task::spawn_blocking(move || List::parse(json.as_bytes(), now))
+            .await
+            .map_err(|_| graphql_error(RefusalCode::Internal, "I2P list check interrupted."))?
+            .map_err(starter_list::refused)?;
+        save_own_list(ctx, Some(list)).await
+    }
+
+    /// Remove the operator's own list and the names only it gave.
+    #[graphql(name = "removeI2pOwnList", guard = "AdminGuard")]
+    async fn remove_own_list(&self, ctx: &Context<'_>) -> Result<bool> {
+        save_own_list(ctx, None).await
     }
 
     #[graphql(name = "setI2pName", guard = "AdminGuard")]
@@ -573,10 +503,11 @@ impl I2pMutation {
 
     #[graphql(name = "removeI2pName", guard = "AdminGuard")]
     async fn remove_name(&self, ctx: &Context<'_>, name: String) -> Result<bool> {
-        let name = accepted::canonical(&name)?;
+        let name = names::canonical(&name)?;
         mutate(runtime(ctx)?, move |runtime| async move {
             let db = runtime.network.i2p_store().map_err(unavailable)?;
-            let change = db.remove_name(&name).await;
+            let lists = runtime.network.i2p_lists();
+            let change = lists.remove_name(&db, &name).await;
             Ok(apply_list_change(&runtime, change))
         })
         .await

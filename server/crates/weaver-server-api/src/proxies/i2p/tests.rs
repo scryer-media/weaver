@@ -3,7 +3,6 @@
 
 use super::super::{ProxiesMutation, ProxiesQuery};
 use crate::auth::CallerScope;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use graphql_turbo::{EmptySubscription, Request, Schema, Value, Variables};
 use serde_json::json;
 
@@ -26,16 +25,13 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
     for document in [
         "{ i2pRouterSettings { inheritInbound inboundKib outboundKib memoryMib tcpMaxLinks udpMaxLinks maxAddresses socketCeiling ipv4 ipv6 listenPort reachability publicEndpoint dnsProfileId relay {family sharePercent maxTunnels stopAfterMs} } }",
         "{ i2pRouterStatus {state reason supported outboundOnly sourceIssues {position reason} counters {knownRouters currentRouters tcpLinks udpLinks sentBytes acceptedBytes discardedBytes memory {class highWaterBytes refusals}}} }",
-        "{ i2pBootstrap { sources su3Sha256 signers {name modulusBase64 addedAt} } }",
+        "{ i2pStarterList { autoUpdate autoUpdateOffered builtInDisabled builtInRelease release updateFailure ownList sources {kind location operator origin} signers {name origin} } }",
         "{ i2pNames(limit:8){items {name addressBase64} more} }",
-        r#"{ previewI2pList(json:"{}") {sha256} }"#,
-        "{ proposedI2pList }",
-        "{ i2pSignedList {release json} }",
-        "mutation {fetchI2pList {release json}}",
         "mutation {saveI2pRouterSettings(input:{ipv4:true,relay:{family:IPV4}})}",
         "mutation($input:I2pRouterSettingsInput!) {saveI2pRouterSettings(input:$input)}",
-        "mutation {replaceI2pBootstrap(input:{sources:[],signers:[]})}",
-        r#"mutation {acceptI2pList(json:"{}",sha256:"",trusted:false)}"#,
+        "mutation {saveI2pListSettings(input:{autoUpdate:true})}",
+        r#"mutation {setI2pOwnList(json:"{}")}"#,
+        "mutation {removeI2pOwnList}",
         r#"mutation {setI2pName(input:{name:"x.i2p",addressBase64:""})}"#,
         "mutation($input:I2pNameInput!) {setI2pName(input:$input)}",
         r#"mutation {removeI2pName(name:"x.i2p")}"#,
@@ -75,73 +71,6 @@ async fn platform_support_does_not_start_or_read_the_router() {
     );
 }
 
-#[tokio::test]
-async fn preview_needs_no_runtime_and_changed_bytes_cannot_be_confirmed() {
-    let schema = schema();
-    let text = json!({
-        "version":1,
-        "sources":["https://seed.invalid/list"],
-        "signers":[{"name":"seed","modulusBase64":STANDARD.encode([129;512])}],
-        "names":[]
-    })
-    .to_string();
-    let req = Request::new(
-        "query($text:String!){previewI2pList(json:$text){
-            version sha256 sources names signers{name fingerprintSha256}
-        }}",
-    )
-    .data(CallerScope::Admin)
-    .variables(serde_json::from_value::<Variables>(json!({"text":text})).unwrap());
-    let answer = schema.execute(req).await;
-    assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-    let data = serde_json::to_value(&answer.data).unwrap();
-    let preview = &data["previewI2pList"];
-    assert_eq!(preview["sources"][0], "https://seed.invalid/list");
-    assert_eq!(preview["sha256"].as_str().unwrap().len(), 64);
-    let req = Request::new(
-        "mutation($text:String!,$hash:String!){
-            acceptI2pList(json:$text,sha256:$hash,trusted:true)
-        }",
-    )
-    .data(CallerScope::Admin)
-    .variables(
-        serde_json::from_value::<Variables>(json!({
-            "text":format!("{text} "), "hash":preview["sha256"]
-        }))
-        .unwrap(),
-    );
-    let answer = schema.execute(req).await;
-    assert_eq!(
-        answer.errors[0].extensions().get("code"),
-        Some(&Value::from("INVALID_INPUT"))
-    );
-}
-
-#[tokio::test]
-async fn the_proposed_list_is_built_in_and_previews_without_the_runtime() {
-    // No proxy runtime is attached, so nothing here can reach a route.
-    let schema = schema();
-    let answer = schema
-        .execute(Request::new("{proposedI2pList}").data(CallerScope::Admin))
-        .await;
-    assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-    let data = serde_json::to_value(&answer.data).unwrap();
-    let text = data["proposedI2pList"].as_str().unwrap();
-    assert_eq!(text, weaver_server_core::i2p_starter::PROPOSED);
-    let req = Request::new(
-        "query($text:String!){previewI2pList(json:$text){sources signers{name} names}}",
-    )
-    .data(CallerScope::Admin)
-    .variables(serde_json::from_value::<Variables>(json!({"text":text})).unwrap());
-    let answer = schema.execute(req).await;
-    assert!(answer.errors.is_empty(), "{:?}", answer.errors);
-    let data = serde_json::to_value(&answer.data).unwrap();
-    let preview = &data["previewI2pList"];
-    assert_eq!(preview["sources"].as_array().unwrap().len(), 18);
-    assert_eq!(preview["signers"].as_array().unwrap().len(), 19);
-    assert_eq!(preview["names"].as_array().unwrap().len(), 8);
-}
-
 #[test]
 fn served_schema_retains_profile_fields_and_exposes_only_redacted_status() {
     let sdl = crate::export_schema_sdl().unwrap();
@@ -149,11 +78,10 @@ fn served_schema_retains_profile_fields_and_exposes_only_redacted_status() {
         "proxyProfiles:",
         "saveProxyProfile(",
         "i2pRouterSettings:",
-        "previewI2pList(",
-        "acceptI2pList(",
-        "nameChanges: [I2pListNameChange!]!",
-        "change: I2pListNameChangeKind!",
-        "KEPT_REMOVED",
+        "i2pStarterList: I2pStarterList!",
+        "saveI2pListSettings(",
+        "setI2pOwnList(",
+        "removeI2pOwnList:",
     ] {
         assert!(sdl.contains(field), "missing {field}");
     }

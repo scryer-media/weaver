@@ -3210,3 +3210,54 @@ kind = "sql"
 file = "migrations/0202_cross_seed_usenet_jobs/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 203
+description = "The built-in I2P starter list in use by default, beside the operator's own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0203_i2p_starter_list/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0203_i2p_starter_list/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 204
+description = "The first enable of the built-in I2P router confirmed by the operator, and System as its DNS profile"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0204_i2p_first_enable/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0204_i2p_first_enable/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 205
+description = "What the last release check found in a row of its own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0205_release_check/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0205_release_check/postgres.sql"
+engine = "postgres"
+scope = "all"

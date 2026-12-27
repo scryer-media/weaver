@@ -1167,13 +1167,22 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Vestavěný",
   "next.i2p.shared": "Sdílený směrovač I2P",
   "next.i2p.list": "Počáteční seznam I2P",
+  "next.i2p.autoUpdate": "Automaticky aktualizovat seznam",
+  "next.i2p.disableBuiltIn": "Vypnout vestavěný seznam",
+  "next.i2p.builtInList": "Vestavěný seznam",
+  "next.i2p.updatedList": "Aktualizovaný seznam",
+  "next.i2p.ownList": "Vlastní seznam",
+  "next.i2p.sources": "Zdroje",
+  "next.i2p.replaceList": "Nahradit",
+  "next.i2p.removeOwnList": "Odebrat vlastní seznam",
   "next.i2p.outboundOnly": "Pouze odchozí",
   "next.i2p.state.bootstrapping": "Načítání záznamů routerů",
   "next.i2p.state.connecting": "Připojování",
   "next.i2p.state.building": "Sestavování tunelů",
   "next.i2p.state.degraded": "Zhoršený stav",
   "next.i2p.state.stopping": "Zastavování",
-  "next.i2p.blocked.needsSources": "Není přijat žádný počáteční seznam",
+  "next.i2p.blocked.needsSources": "Není nastaven žádný počáteční seznam",
+  "next.i2p.blocked.needsDns": "Není vybrán profil DNS",
   "next.i2p.blocked.invalidSources": "Počáteční seznam nelze použít",
   "next.i2p.blocked.bootstrapFailed": "Všechny zdroje selhaly",
   "next.i2p.blocked.unreadableIdentity": "Uloženou identitu nelze přečíst",
@@ -1205,23 +1214,11 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.issue.limit": "Archiv překračuje limit velikosti nebo záznamů",
   "next.i2p.issue.empty": "Žádné použitelné záznamy routerů",
   "next.i2p.issue.duplicate": "Žádné nové záznamy routerů",
-  "next.i2p.fetchList": "Stáhnout podepsaný seznam z GitHubu",
-  "next.i2p.proposedList": "Použít vestavěný startovní seznam",
-  "next.i2p.editSources": "Upravit zdroje HTTPS nebo použít místní soubor SU3",
-  "next.i2p.httpsLines": "Zdroje HTTPS, jedna adresa URL na řádek",
-  "next.i2p.dnsHelp":
-    "Před importem uložte pro proxy i směrovač stejný vlastní profil DNS.",
+  "next.i2p.dnsHelp": "Proxy i směrovač musí používat stejný profil DNS.",
   "next.i2p.signers": "Důvěryhodní podepisující",
   "next.i2p.names": "Místní názvy I2P",
   "next.i2p.nameAdd": "Přidáno",
-  "next.i2p.nameUpdate": "Aktualizováno",
-  "next.i2p.nameSame": "Beze změny",
-  "next.i2p.nameKeptEdited": "Úprava zachována",
-  "next.i2p.nameKeptRemoved": "Odebrání zachováno",
-  "next.i2p.trust":
-    "Potvrzuji nezávislé ověření souboru. Nahradit všechny zdroje a podepisující a aktualizovat uvedené názvy.",
   "next.i2p.invalid": "Vyberte platný seznam JSON v UTF-8 do 1 MiB.",
-  "next.i2p.revoke": "Odstranit všechny zdroje a podepisující",
   "next.i2p.routers": "Známé směrovače",
   "next.i2p.sockets": "Uložený limit soketů",
   "next.i2p.addresses": "Adresy I2P",
@@ -2313,15 +2310,23 @@ export const nextCs: LocaleDictionary = {
     "Proxy I2P může používat jen torrentová trasa.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
-  "next.i2p.fetch.unreachable":
-    "Odchozí trasa nedosáhla na počáteční seznam I2P.",
-  "next.i2p.fetch.notPublished": "Počáteční seznam I2P není zveřejněn.",
-  "next.i2p.fetch.status":
-    "Server počátečního seznamu I2P vrátil neočekávaný stav HTTP.",
-  "next.i2p.fetch.signature":
-    "Počáteční seznam I2P neprošel kontrolou podpisu.",
-  "next.i2p.fetch.older":
-    "Nabízený počáteční seznam I2P je starší než ten, který už tento Weaver viděl.",
+  "next.i2p.fetch.unreachable": "Nedostupné",
+  "next.i2p.fetch.notPublished": "Nezveřejněno",
+  "next.i2p.fetch.status": "Neočekávaná odpověď",
+  "next.i2p.fetch.signature": "Neověřeno",
+  "next.i2p.fetch.older": "Starší než používaný seznam",
+  "next.i2p.fetch.malformed": "Nečitelné",
+  "next.i2p.listFault.version": "Tato verze formátu seznamu není podporována.",
+  "next.i2p.listFault.incomplete":
+    "Seznam nemá žádné zdroje nebo podepisující.",
+  "next.i2p.listFault.signer": "Podepisující v seznamu není platný.",
+  "next.i2p.listFault.source": "Zdroj v seznamu není platná adresa HTTPS.",
+  "next.i2p.listFault.upload": "Soubor SU3 v seznamu není platný.",
+  "next.i2p.listFault.unsigned":
+    "Soubor SU3 v seznamu nepodepsal žádný podepisující ze seznamu.",
+  "next.i2p.listFault.repeated": "Seznam opakuje název.",
+  "next.i2p.listFault.full": "Seznam by překročil limit 1 000 názvů.",
+  "next.i2p.listFault.destination": "Adresa v seznamu není platný cíl I2P.",
   "next.i2p.conflict.changeInProgress":
     "Jiná změna routeru I2P se ještě provádí. Zkuste to znovu, až skončí.",
   "next.i2p.conflict.stopping":
@@ -2351,10 +2356,10 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.route.firewalled": "Router za firewallem nemůže zveřejnit relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Vestavěný směrovač I2P není na této trase dostupný.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Pro první zapnutí vestavěného směrovače I2P vyberte trasu a profil DNS.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Všechny proxy s vestavěným I2P musí používat stejný výstup, řetězec proxy a profil DNS pro spuštění.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Před přijetím zdrojů HTTPS vyberte pro směrovač I2P profil DNS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Proxy I2P nepřijímá přihlašovací údaje.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2947,6 +2952,7 @@ export const nextCs: LocaleDictionary = {
     "Směrovač I2P se nepodařilo spustit",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "Směrovač I2P nemá zdroje pro bootstrap",
+  "next.torrent.trackerI2pCause.routerNeedsDns": "Směrovač I2P nemá profil DNS",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Zdroje bootstrapu směrovače I2P jsou neplatné",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

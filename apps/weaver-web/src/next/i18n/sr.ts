@@ -1169,13 +1169,22 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Уграђени",
   "next.i2p.shared": "Дељени I2P рутер",
   "next.i2p.list": "Почетни I2P списак",
+  "next.i2p.autoUpdate": "Аутоматски ажурирај списак",
+  "next.i2p.disableBuiltIn": "Искључи уграђени списак",
+  "next.i2p.builtInList": "Уграђени списак",
+  "next.i2p.updatedList": "Ажурирани списак",
+  "next.i2p.ownList": "Сопствени списак",
+  "next.i2p.sources": "Извори",
+  "next.i2p.replaceList": "Замени",
+  "next.i2p.removeOwnList": "Уклони сопствени списак",
   "next.i2p.outboundOnly": "Само одлазне везе",
   "next.i2p.state.bootstrapping": "Преузимање записа рутера",
   "next.i2p.state.connecting": "Повезивање",
   "next.i2p.state.building": "Изградња тунела",
   "next.i2p.state.degraded": "Ограничен рад",
   "next.i2p.state.stopping": "Заустављање",
-  "next.i2p.blocked.needsSources": "Почетна листа није прихваћена",
+  "next.i2p.blocked.needsSources": "Почетни списак није подешен",
+  "next.i2p.blocked.needsDns": "DNS профил није изабран",
   "next.i2p.blocked.invalidSources": "Почетна листа није употребљива",
   "next.i2p.blocked.bootstrapFailed": "Сви извори су неуспешни",
   "next.i2p.blocked.unreadableIdentity": "Сачувани идентитет није читљив",
@@ -1207,23 +1216,11 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.issue.limit": "Архива прелази ограничење величине или броја записа",
   "next.i2p.issue.empty": "Нема употребљивих записа рутера",
   "next.i2p.issue.duplicate": "Нема нових записа рутера",
-  "next.i2p.fetchList": "Преузми потписани списак са GitHub-а",
-  "next.i2p.proposedList": "Користи уграђени почетни списак",
-  "next.i2p.editSources": "Уреди HTTPS изворе или користи локалну SU3 датотеку",
-  "next.i2p.httpsLines": "HTTPS извори, један URL по реду",
-  "next.i2p.dnsHelp":
-    "Пре увоза сачувајте исти прилагођени DNS профил за прокси и рутер.",
+  "next.i2p.dnsHelp": "Прокси и рутер морају да користе исти DNS профил.",
   "next.i2p.signers": "Поуздани потписници",
   "next.i2p.names": "Локална I2P имена",
   "next.i2p.nameAdd": "Додато",
-  "next.i2p.nameUpdate": "Ажурирано",
-  "next.i2p.nameSame": "Непромењено",
-  "next.i2p.nameKeptEdited": "Измена задржана",
-  "next.i2p.nameKeptRemoved": "Уклањање задржано",
-  "next.i2p.trust":
-    "Потврђујем независну проверу датотеке. Замени све изворе и потписнике и ажурирај наведена имена.",
   "next.i2p.invalid": "Изаберите исправан JSON списак у UTF-8 до 1 MiB.",
-  "next.i2p.revoke": "Уклони све изворе и потписнике",
   "next.i2p.routers": "Познати рутери",
   "next.i2p.sockets": "Сачувано ограничење сокета",
   "next.i2p.addresses": "I2P адресе",
@@ -2321,14 +2318,23 @@ export const nextSr: LocaleDictionary = {
     "Само торент рута може да користи I2P прокси.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
-  "next.i2p.fetch.unreachable":
-    "Одлазна рута није стигла до почетног I2P списка.",
-  "next.i2p.fetch.notPublished": "Почетни I2P списак није објављен.",
-  "next.i2p.fetch.status":
-    "Сервер почетног I2P списка је вратио неочекиван HTTP статус.",
-  "next.i2p.fetch.signature": "Почетни I2P списак није прошао проверу потписа.",
-  "next.i2p.fetch.older":
-    "Понуђени почетни I2P списак је старији од оног који је овај Weaver већ видео.",
+  "next.i2p.fetch.unreachable": "Недоступан",
+  "next.i2p.fetch.notPublished": "Није објављен",
+  "next.i2p.fetch.status": "Неочекиван одговор",
+  "next.i2p.fetch.signature": "Није потврђен",
+  "next.i2p.fetch.older": "Старији од списка у употреби",
+  "next.i2p.fetch.malformed": "Није читљив",
+  "next.i2p.listFault.version": "Ова верзија формата списка није подржана.",
+  "next.i2p.listFault.incomplete": "Списак нема изворе или потписнике.",
+  "next.i2p.listFault.signer": "Потписник на списку није исправан.",
+  "next.i2p.listFault.source": "Извор на списку није исправна HTTPS адреса.",
+  "next.i2p.listFault.upload": "SU3 датотека на списку није исправна.",
+  "next.i2p.listFault.unsigned":
+    "SU3 датотеку на списку није потписао ниједан потписник са списка.",
+  "next.i2p.listFault.repeated": "Списак понавља име.",
+  "next.i2p.listFault.full": "Списак би премашио ограничење од 1.000 имена.",
+  "next.i2p.listFault.destination":
+    "Адреса на списку није исправно I2P одредиште.",
   "next.i2p.conflict.changeInProgress":
     "Друга измена I2P рутера се још примењује. Покушајте поново када се заврши.",
   "next.i2p.conflict.stopping":
@@ -2359,10 +2365,10 @@ export const nextSr: LocaleDictionary = {
     "Ruter iza zaštitnog zida ne može da objavi relej.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Уграђени I2P рутер није доступан на овој рути.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Изаберите руту и DNS профил да бисте први пут укључили уграђени I2P рутер.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Сви проксији са уграђеним I2P морају користити исти излаз, ланац проксија и DNS профил за покретање.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Изаберите DNS профил за I2P рутер пре прихватања HTTPS извора.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P прокси не прима акредитиве.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2956,6 +2962,7 @@ export const nextSr: LocaleDictionary = {
     "I2P рутер није успео да се покрене",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P рутер нема изворе за покретање",
+  "next.torrent.trackerI2pCause.routerNeedsDns": "I2P рутер нема DNS профил",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Извори за покретање I2P рутера су неважећи",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

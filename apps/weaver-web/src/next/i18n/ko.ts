@@ -1122,13 +1122,22 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "내장",
   "next.i2p.shared": "공유 I2P 라우터",
   "next.i2p.list": "I2P 시작 목록",
+  "next.i2p.autoUpdate": "목록 자동 업데이트",
+  "next.i2p.disableBuiltIn": "내장 목록 사용 안 함",
+  "next.i2p.builtInList": "내장 목록",
+  "next.i2p.updatedList": "업데이트된 목록",
+  "next.i2p.ownList": "사용자 목록",
+  "next.i2p.sources": "출처",
+  "next.i2p.replaceList": "교체",
+  "next.i2p.removeOwnList": "사용자 목록 제거",
   "next.i2p.outboundOnly": "발신 전용",
   "next.i2p.state.bootstrapping": "라우터 기록 가져오는 중",
   "next.i2p.state.connecting": "연결 중",
   "next.i2p.state.building": "터널 구성 중",
   "next.i2p.state.degraded": "성능 저하",
   "next.i2p.state.stopping": "중지 중",
-  "next.i2p.blocked.needsSources": "승인된 시작 목록 없음",
+  "next.i2p.blocked.needsSources": "구성된 시작 목록 없음",
+  "next.i2p.blocked.needsDns": "선택된 DNS 프로필 없음",
   "next.i2p.blocked.invalidSources": "시작 목록을 사용할 수 없음",
   "next.i2p.blocked.bootstrapFailed": "모든 소스 실패",
   "next.i2p.blocked.unreadableIdentity": "저장된 ID를 읽을 수 없음",
@@ -1159,23 +1168,11 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.issue.limit": "아카이브가 크기 또는 레코드 한도를 초과함",
   "next.i2p.issue.empty": "사용할 수 있는 라우터 레코드 없음",
   "next.i2p.issue.duplicate": "새 라우터 레코드 없음",
-  "next.i2p.fetchList": "GitHub에서 서명된 목록 가져오기",
-  "next.i2p.proposedList": "내장 시작 목록 사용",
-  "next.i2p.editSources": "HTTPS 소스 편집 또는 로컬 SU3 파일 사용",
-  "next.i2p.httpsLines": "HTTPS 소스, 한 줄에 URL 하나",
-  "next.i2p.dnsHelp":
-    "가져오기 전에 같은 사용자 지정 DNS 프로필을 프록시와 라우터에 저장하세요.",
+  "next.i2p.dnsHelp": "프록시와 라우터는 같은 DNS 프로필을 사용해야 합니다.",
   "next.i2p.signers": "신뢰하는 서명자",
   "next.i2p.names": "로컬 I2P 이름",
   "next.i2p.nameAdd": "추가됨",
-  "next.i2p.nameUpdate": "업데이트됨",
-  "next.i2p.nameSame": "변경 없음",
-  "next.i2p.nameKeptEdited": "편집 유지",
-  "next.i2p.nameKeptRemoved": "삭제 유지",
-  "next.i2p.trust":
-    "이 파일을 별도로 확인했습니다. 모든 출처와 서명자를 교체하고 목록의 이름을 업데이트합니다.",
   "next.i2p.invalid": "1 MiB 이하의 올바른 UTF-8 JSON 목록을 선택하세요.",
-  "next.i2p.revoke": "모든 출처와 서명자 삭제",
   "next.i2p.routers": "알려진 라우터",
   "next.i2p.sockets": "저장된 소켓 한도",
   "next.i2p.addresses": "I2P 주소",
@@ -2249,15 +2246,22 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
-  "next.i2p.fetch.unreachable":
-    "발신 경로가 I2P 시작 목록에 도달하지 못했습니다.",
-  "next.i2p.fetch.notPublished": "I2P 시작 목록이 게시되지 않았습니다.",
-  "next.i2p.fetch.status":
-    "I2P 시작 목록 호스트가 예기치 않은 HTTP 상태를 반환했습니다.",
-  "next.i2p.fetch.signature":
-    "I2P 시작 목록이 서명 검사를 통과하지 못했습니다.",
-  "next.i2p.fetch.older":
-    "제공된 I2P 시작 목록이 이 Weaver가 이미 확인한 목록보다 오래되었습니다.",
+  "next.i2p.fetch.unreachable": "연결할 수 없음",
+  "next.i2p.fetch.notPublished": "게시되지 않음",
+  "next.i2p.fetch.status": "예기치 않은 응답",
+  "next.i2p.fetch.signature": "확인되지 않음",
+  "next.i2p.fetch.older": "사용 중인 목록보다 오래됨",
+  "next.i2p.fetch.malformed": "읽을 수 없음",
+  "next.i2p.listFault.version": "이 목록 형식 버전은 지원되지 않습니다.",
+  "next.i2p.listFault.incomplete": "목록에 출처 또는 서명자가 없습니다.",
+  "next.i2p.listFault.signer": "목록의 서명자가 올바르지 않습니다.",
+  "next.i2p.listFault.source": "목록의 출처가 올바른 HTTPS 주소가 아닙니다.",
+  "next.i2p.listFault.upload": "목록의 SU3 파일이 올바르지 않습니다.",
+  "next.i2p.listFault.unsigned":
+    "목록의 SU3 파일이 목록의 서명자가 서명한 것이 아닙니다.",
+  "next.i2p.listFault.repeated": "목록에 이름이 중복되어 있습니다.",
+  "next.i2p.listFault.full": "목록이 이름 1,000개 제한을 초과합니다.",
+  "next.i2p.listFault.destination": "목록의 주소가 올바른 I2P 대상이 아닙니다.",
   "next.i2p.conflict.changeInProgress":
     "다른 I2P 라우터 변경 사항을 아직 적용하는 중입니다. 완료된 후 다시 시도하세요.",
   "next.i2p.conflict.stopping":
@@ -2288,10 +2292,10 @@ export const nextKo: LocaleDictionary = {
     "방화벽 뒤의 라우터는 릴레이를 게시할 수 없습니다.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "이 경로에서는 내장 I2P 라우터를 사용할 수 없습니다.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "내장 I2P 라우터를 처음 켜려면 경로와 DNS 프로필을 선택하세요.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "내장 I2P를 사용하는 모든 프록시는 동일한 송신 인터페이스, 프록시 체인 및 시작용 DNS 프로필을 사용해야 합니다.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "HTTPS 소스를 수락하기 전에 I2P 라우터의 DNS 프로필을 선택하세요.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P 프록시는 자격 증명을 받지 않습니다.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2868,6 +2872,8 @@ export const nextKo: LocaleDictionary = {
   "next.torrent.trackerI2pCause.routerFailed": "I2P 라우터를 시작하지 못함",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P 라우터에 부트스트랩 소스가 없음",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "I2P 라우터에 DNS 프로필이 없음",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "I2P 라우터의 부트스트랩 소스가 잘못됨",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

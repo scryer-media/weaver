@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { createHash, generateKeyPairSync, privateEncrypt, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, graphql, test } from "./helpers";
-import { PROXIES_PAGE, saveEditor, savedId } from "./support/dns-page";
+import { PROXIES_PAGE, savedId } from "./support/dns-page";
 import { operationResponse } from "./support/graphql-operations";
 import {
   deleteDnsProfile, deleteDnsServerList, deleteProxyProfile,
@@ -12,29 +12,34 @@ import {
 } from "./support/network-flow";
 import { choose, confirmDialog } from "./support/settings-locators";
 import { withTorrentsOn } from "./support/setup/torrent-switch";
-import { postingIds, testIds } from "./support/testids";
+import { networkIds, postingIds, testIds } from "./support/testids";
 
 const I2P_PAGE = "/settings/torrents/i2p";
 
-// A list replaces global trust. Only run against a disposable, unconfigured daemon.
-test("built-in I2P binds trust to the reviewed file and saved DNS profile", async ({ cleanPage: page, request }) => {
+interface ListState {
+  i2pStarterList: { autoUpdate: boolean; builtInDisabled: boolean; ownList: boolean; builtInRelease: number };
+}
+const LIST_STATE = "{ i2pStarterList { autoUpdate builtInDisabled ownList builtInRelease } }";
+const SAVE_LIST_SETTINGS = "mutation($input:I2pListSettingsInput!){ saveI2pListSettings(input:$input) }";
+
+// The list belongs to the whole instance. Only run against a disposable, unconfigured daemon.
+test("the built-in I2P list is in use at first and survives the router's settings", async ({ cleanPage: page, request }) => {
   test.skip(process.env.E2E_WEAVER_EMPTY_I2P !== "1", "Requires a fresh, isolated Weaver database");
   const key = randomUUID();
-  // Secondary evidence: never replace pre-existing bootstrap trust.
-  const before = await graphql<{
+  // Secondary evidence: never change a list the operator set up.
+  const before = await graphql<ListState & {
     i2pRouterSettings: { dnsProfileId: number | null; memoryMib: number; autoMemory: boolean; reachability: string };
-    i2pBootstrap: { sources: string[]; signers: unknown[]; su3Sha256: string | null };
-  }>(request, "{ i2pRouterSettings { dnsProfileId memoryMib autoMemory reachability } i2pBootstrap { sources su3Sha256 signers { name } } }");
-  expect(before.i2pBootstrap).toEqual({ sources: [], signers: [], su3Sha256: null });
+  }>(request, `{ i2pRouterSettings { dnsProfileId memoryMib autoMemory reachability } ${LIST_STATE.slice(1, -1)} }`);
+  expect(before.i2pStarterList).toMatchObject({ autoUpdate: false, builtInDisabled: false, ownList: false });
   expect(before.i2pRouterSettings.dnsProfileId).toBeNull();
   // Fixture setup: dismiss the unrelated first-run Usenet provider wizard.
   await graphql(request, "mutation { finishFirstRunSetup { pending } }");
-  const list = await saveDnsServerList(request, { name: key, servers: plainDnsServers(["127.0.0.1:5353"]) });
+  const servers = await saveDnsServerList(request, { name: key, servers: plainDnsServers(["127.0.0.1:5353"]) });
   let profileId: number | undefined;
   let proxyId: number | undefined;
   try {
     const profile = await saveDnsProfile(request, {
-      name: key, kind: "PROXY_NAME", who: "WEAVER", transit: "EGRESS", trust: "AS_SENT", serverListId: list.id,
+      name: key, kind: "PROXY_NAME", who: "WEAVER", transit: "EGRESS", trust: "AS_SENT", serverListId: servers.id,
     });
     profileId = profile.id;
     await page.goto(PROXIES_PAGE);
@@ -46,35 +51,33 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await choose(page, proxy, field("i2pMode"), "BUILT_IN");
     await expect(proxy.getByTestId(field("host")), "a built-in proxy has no SAM host").toHaveCount(0);
     await choose(page, proxy, field("proxyDnsProfile"), String(profileId));
-    proxyId = await saveEditor(page, proxy, "SaveProxyProfile", "saveProxyProfile");
+    await proxy.getByTestId(testIds.editorSave).click();
+    // The first enable asks for a route and a DNS profile, and offers neither beforehand.
+    const first = page.getByTestId(testIds.dialog("i2p-first-enable"));
+    const turnOn = first.getByTestId(testIds.confirmAccept);
+    await expect(turnOn, "nothing is chosen beforehand").toBeDisabled();
+    await choose(page, first, networkIds.routeLegEgress(0), "0");
+    await choose(page, first, field("i2p-first-hop"), "direct");
+    await expect(turnOn, "a route alone does not turn the router on").toBeDisabled();
+    await choose(page, first, field("i2p-first-dns"), String(profileId));
+    const enabled = operationResponse(page, "SaveProxyProfile");
+    await turnOn.click();
+    proxyId = await savedId(await enabled, "saveProxyProfile");
+    await expect(first, "the confirmed save closed the question").toBeHidden();
 
     // Saving a built-in proxy opens the router's own page.
     await expect(page).toHaveURL(new RegExp(I2P_PAGE + "$"));
     const section = (id: string) => page.getByTestId(testIds.section(id));
     const list = section("i2p-list");
     const action = (id: string) => page.getByTestId(testIds.tableAction(id));
-    const file = list.getByTestId(field("i2p-list"));
-    const accept = action("i2p-accept");
-    const empty = list.getByTestId(testIds.tableEmpty("i2p-sources"));
-    await expect(empty, "first use has no trusted sources").toBeVisible();
-    const review = async (source: string) => {
-      const buffer = Buffer.from(JSON.stringify({
-        version: 1, sources: [source], names: [],
-        signers: [{ name: "fixture", modulusBase64: Buffer.alloc(512, 255).toString("base64") }],
-      }));
-      const digest = createHash("sha256").update(buffer).digest("hex");
-      await file.setInputFiles({ name: "starter.json", mimeType: "application/json", buffer });
-      await expect(list.getByTestId(field("i2p-digest")), "digest covers exactly the uploaded bytes").toContainText(digest); // copy-is-claim: the displayed hash identifies the review
-      await expect(accept, "a new digest needs fresh consent").toBeDisabled();
-      await list.getByTestId(field("i2p-trust")).click();
-    };
-    await review("https://first.invalid/");
-    await expect(accept, "consent alone cannot substitute for a saved DNS profile").toBeDisabled();
+    await expect(list.getByTestId(field("i2p-built-in-release")), "the release Weaver was built with is told")
+      .toContainText(`v${before.i2pStarterList.builtInRelease}`); // copy-is-claim: the release number in use
+    await expect(list.getByTestId(testIds.row("i2p-sources", "1")), "the built-in list has a source").toBeVisible();
+    await expect(list.getByTestId(testIds.tableEmpty("i2p-sources")), "sources need no action").toHaveCount(0);
     const settings = section("i2p-settings");
     const resources = section("i2p-resources");
     const addresses = section("i2p-addresses");
-    await choose(page, settings, field("routerDns"), String(profileId));
-    await expect(accept, "an unsaved DNS draft cannot enable bootstrap").toBeDisabled();
+    await expect(settings.getByTestId(testIds.selected(field("routerDns"), String(profileId))), "the router has the DNS profile confirmed").toBeVisible();
     const memory = resources.getByTestId(field("memoryMib"));
     const auto = resources.getByTestId(field("autoMemory"));
     const relay = section("i2p-relay").getByTestId(field("relay"));
@@ -94,12 +97,6 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await save;
     await refreshed;
     await expect(action("i2p-save"), "no changes left to save").toBeDisabled();
-    await expect(accept, "the reviewed file can be accepted after saving DNS").toBeEnabled();
-    await review("https://second.invalid/");
-    const committed = operationResponse(page, "AcceptI2pList");
-    await accept.click();
-    await committed;
-    await expect(action("i2p-sources"), "the accepted list is active").toBeVisible();
     await page.reload();
     await expect(memory, "the shared memory limit survived a reload").toHaveValue(changed);
     await expect(relay, "a firewalled client stays out of transit service").not.toBeChecked();
@@ -117,93 +114,60 @@ test("built-in I2P binds trust to the reviewed file and saved DNS profile", asyn
     await action("i2p-save").click();
     await resumed;
     await expect(action("i2p-save"), "automatic mode was saved").toBeDisabled();
-    await action("i2p-sources").click();
-    await expect(list.getByTestId(testIds.row("i2p-saved-sources", "1")), "the saved list holds source #1").toBeVisible();
-    await expect(list.getByTestId(testIds.row("i2p-saved-sources", "2")), "the saved list holds exactly one source").toHaveCount(0);
-    await expect(list, "only the confirmed source was saved").toContainText("https://second.invalid/"); // copy-is-claim: stored source URL
-    await expect(list).not.toContainText("https://first.invalid/"); // copy-is-claim: superseded source URL
-    await action("i2p-revoke").click();
-    await confirmDialog(page, "i2p-revoke");
-    await expect(empty, "revocation removes bootstrap trust").toBeVisible();
+    await expect(list.getByTestId(testIds.row("i2p-sources", "1")), "the built-in list is still in use").toBeVisible();
   } finally {
     if (proxyId !== undefined) await deleteProxyProfile(request, proxyId);
-    // Restore the empty fixture even if an assertion failed after acceptance.
-    await graphql(request, "mutation { replaceI2pBootstrap(input:{sources:[],signers:[]}) }");
     await graphql(request, "mutation($input:I2pRouterSettingsInput!){ saveI2pRouterSettings(input:$input) }",
       { input: { dnsProfileId: before.i2pRouterSettings.dnsProfileId,
         reachability: before.i2pRouterSettings.reachability,
         memoryMib: before.i2pRouterSettings.autoMemory ? null : before.i2pRouterSettings.memoryMib } });
     if (profileId !== undefined) await deleteDnsProfile(request, profileId);
-    await deleteDnsServerList(request, list.id);
+    await deleteDnsServerList(request, servers.id);
   }
 });
 
-test("a local SU3 replaces proposed HTTPS sources without a DNS profile", async ({ cleanPage: page, request }) => {
+test("with the built-in I2P list disabled only the operator's file is in use", async ({ cleanPage: page, request }) => {
   test.skip(process.env.E2E_WEAVER_EMPTY_I2P !== "1", "Requires a fresh, isolated Weaver database");
-  // Secondary evidence: do not change an existing trust configuration.
-  const before = await graphql(request, "{ i2pRouterSettings { dnsProfileId } i2pBootstrap { sources su3Sha256 signers { name } } }");
-  expect(before).toEqual({
-    i2pRouterSettings: { dnsProfileId: null },
-    i2pBootstrap: { sources: [], su3Sha256: null, signers: [] },
-  });
-  // Test-only signer and empty ZIP. No router identities or reachable hosts.
-  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 4096 });
-  const modulusBase64 = Buffer.from(publicKey.export({ format: "jwk" }).n!, "base64url").toString("base64");
+  // Secondary evidence: never change a list the operator set up.
+  const before = await graphql<ListState>(request, LIST_STATE);
+  expect(before.i2pStarterList).toMatchObject({ autoUpdate: false, builtInDisabled: false, ownList: false });
   const signer = randomUUID();
-  const header = Buffer.alloc(40);
-  header.write("I2Psu3");
-  header.writeUInt16BE(6, 8);
-  header.writeUInt16BE(512, 10);
-  header[13] = 16;
-  header[15] = signer.length;
-  const zip = Buffer.alloc(22);
-  zip.writeUInt32BE(0x504b0506);
-  header.writeBigUInt64BE(BigInt(zip.length), 16);
-  header[27] = 3;
-  const version = Buffer.alloc(16);
-  version.write(String(Math.floor(Date.now() / 1000)));
-  const signed = Buffer.concat([header, version, Buffer.from(signer), zip]);
-  // SU3 type 6 signs the raw SHA-512 digest with PKCS#1 v1.5 padding.
-  const buffer = Buffer.concat([signed, privateEncrypt(privateKey, createHash("sha512").update(signed).digest())]);
-  const digest = createHash("sha256").update(buffer).digest("hex");
+  const own = `https://${randomUUID()}.invalid/`;
   // Fixture setup only.
   await graphql(request, "mutation { finishFirstRunSetup { pending } }");
   const list = page.getByTestId(testIds.section("i2p-list"));
-  const action = (id: string) => list.getByTestId(testIds.tableAction(id));
-  const accept = action("i2p-accept");
+  const disable = list.getByTestId(testIds.field("i2p-disable-built-in"));
+  const first = list.getByTestId(testIds.row("i2p-sources", "1"));
+  const second = list.getByTestId(testIds.row("i2p-sources", "2"));
+  const empty = list.getByTestId(testIds.tableEmpty("i2p-sources"));
   try {
     // The built-in router row's Edit opens the router's own page.
     await page.goto(PROXIES_PAGE);
     await page.getByTestId(testIds.tableAction("i2p-router")).click();
     await expect(page).toHaveURL(new RegExp(I2P_PAGE + "$"));
-    await list.getByTestId(testIds.field("i2p-list")).setInputFiles({
-      name: "proposal.json", mimeType: "application/json",
+    await list.getByTestId(testIds.field("i2p-own-list")).setInputFiles({
+      name: "own.json", mimeType: "application/json",
       buffer: Buffer.from(JSON.stringify({
-        version: 1, sources: ["https://unused.invalid/"], names: [], signers: [{ name: signer, modulusBase64 }],
+        version: 1, sources: [own], names: [],
+        signers: [{ name: signer, modulusBase64: Buffer.alloc(512, 255).toString("base64") }],
       })),
     });
-    await expect(list.getByTestId(testIds.row("i2p-proposal-sources", "1")), "the proposal lists source #1").toBeVisible();
-    await expect(list.getByTestId(testIds.row("i2p-proposal-sources", "2")), "the proposal lists exactly one source").toHaveCount(0);
-    await action("i2p-edit-sources").click();
-    await list.getByTestId(testIds.field("i2p-su3")).setInputFiles({
-      name: "local.su3", mimeType: "application/octet-stream", buffer,
-    });
-    await expect(list, "the new review identifies the selected file").toContainText(digest); // copy-is-claim: digest of the upload
-    await expect(accept, "upload requires explicit trust").toBeDisabled();
-    await list.getByTestId(testIds.field("i2p-trust")).click();
-    const committed = operationResponse(page, "AcceptI2pList");
-    await accept.click();
-    await committed;
-    await expect(action("i2p-sources"), "the upload was accepted").toBeVisible();
+    await expect(first, "the operator's source is asked first").toContainText(own); // copy-is-claim: the source's URL
+    await expect(second, "the file adds to the built-in list").toBeVisible();
+    await disable.click();
+    await expect(second, "no built-in source is left").toHaveCount(0);
     await page.reload();
-    await action("i2p-sources").click();
-    await expect(list, "the same upload survived a reload").toContainText(digest); // copy-is-claim: digest of the saved file
-    await expect(list).not.toContainText("https://unused.invalid/"); // copy-is-claim: the HTTPS proposal was replaced
-    await action("i2p-revoke").click();
-    await confirmDialog(page, "i2p-revoke");
-    await expect(list.getByTestId(testIds.tableEmpty("i2p-sources")), "the local trust was removed").toBeVisible();
+    await expect(disable, "the choice survived a reload").toBeChecked();
+    await expect(first, "the operator's file survived a reload").toContainText(own); // copy-is-claim: the source's URL
+    await expect(list.getByTestId(testIds.row("i2p-signers", signer)), "the operator's signer is trusted").toBeVisible();
+    await list.getByTestId(testIds.tableAction("i2p-own-list-remove")).click();
+    await confirmDialog(page, "i2p-own-list-remove");
+    await expect(empty, "nothing is configured without either list").toBeVisible();
+    await disable.click();
+    await expect(first, "the built-in list is back in use").toBeVisible();
   } finally {
-    await graphql(request, "mutation { replaceI2pBootstrap(input:{sources:[],signers:[]}) }");
+    await graphql(request, "mutation { removeI2pOwnList }");
+    await graphql(request, SAVE_LIST_SETTINGS, { input: { builtInDisabled: false } });
   }
 });
 
@@ -217,7 +181,7 @@ test("I2P torrent creation keeps only selected local and base32 trackers in the 
   // Fixture setup only. The browser chooses the destination and creates the torrent.
   await graphql(request, "mutation { finishFirstRunSetup { pending } }");
   const created = await graphql<{ saveProxyProfile: { id: number } }>(request,
-    'mutation($name:String!) {saveProxyProfile(input:{name:$name,kind:I2P,enabled:true,host:"",port:0,i2pMode:BUILT_IN}){id}}',
+    'mutation($name:String!) {saveProxyProfile(input:{name:$name,kind:I2P,enabled:true,host:"",port:0,i2pMode:BUILT_IN},i2pFirstEnable:{egressId:0,proxyIds:[],dnsProfileId:0}){id}}',
     { name: key });
   let job: number | undefined;
   try {

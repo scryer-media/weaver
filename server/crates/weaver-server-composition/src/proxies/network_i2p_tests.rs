@@ -493,9 +493,96 @@ async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
     runtime.shutdown().await;
 }
 
+// System is asked for a reseed host once it is confirmed, and nothing is
+// looked up or dialled before.
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
+async fn a_router_confirmed_on_system_dns_asks_the_host_for_its_reseed_names() {
+    use crate::settings::repository::SettingsRepositoryQueries;
+    use i2p_fixture::{IssueReason, SourceId, UnixSeconds};
+    use weaver_server_db::persistence::encryption::EncryptionKey;
+    use weaver_server_db::persistence::i2p::{
+        Bootstrap, Reachability, Settings, Signer, Source, SourceKind,
+    };
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    let proxies =
+        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let runtime = &proxies.network;
+    let store = runtime.i2p_store().unwrap();
+    without_built_in_list(runtime).await;
+    let bootstrap = Bootstrap {
+        sources: vec![Source {
+            id: SourceId(0),
+            kind: SourceKind::Https,
+            location: "https://localhost/".into(),
+            operator: None,
+        }],
+        signers: vec![Signer {
+            name: "fixture".into(),
+            modulus: [129; 512],
+            added_at: UnixSeconds(1),
+        }],
+    };
+    store
+        .replace_own_list(&bootstrap, Vec::new(), None)
+        .await
+        .unwrap();
+    let settings = Settings {
+        reachability: Reachability::Firewalled,
+        ..Default::default()
+    };
+    store.save_settings(&settings).await.unwrap();
+
+    let mut profile = i2p_at(0);
+    profile.host.clear();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    assert!(db.save_proxy_profile(&profile).is_err());
+    proxies.reload().await.unwrap();
+    assert!(runtime.i2p_route_key().is_err());
+    assert_eq!(runtime.i2p_diagnostics().0, i2p_fixture::State::Off);
+
+    let confirmed = crate::proxies::I2pFirstEnable {
+        egress_id: SYSTEM_EGRESS_ID,
+        proxy_ids: vec![],
+        dns_profile_id: SYSTEM_DNS_PROFILE_ID,
+    };
+    db.save_first_i2p_router(&profile, &confirmed).unwrap();
+    proxies.reload().await.unwrap();
+    let rule = db.list_tracker_rules().unwrap().remove(0).id;
+    let leg = runtime
+        .torrent_leg(TorrentScope::TrackerRule(rule), 0, 1, WAIT)
+        .unwrap();
+    let handle = leg.i2p().unwrap();
+    // Only the host's own resolver answers this name, with an address of this
+    // machine, which is refused before anything is dialled.
+    let answered = async {
+        while !runtime
+            .i2p_events()
+            .iter()
+            .any(|(_, events)| events.reseed_failures(IssueReason::AddressRefused) > 0)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        () = answered => {}
+        _ = handle.listen() => panic!("the router ended before its reseed name was answered"),
+    }
+    let names = runtime.route_names.lock().unwrap().slots
+        [&("i2p-bootstrap".to_owned(), SYSTEM_EGRESS_ID)]
+        .clone();
+    assert_eq!(
+        names.get().unwrap().choice(),
+        &weaver_tunnel::pipe::DnsChoice::System
+    );
+    proxies.stop_all().await;
+}
+
 // TCP-only, with no router records. No proxy association or DNS is needed.
 #[cfg(all(feature = "test-support", target_pointer_width = "64"))]
-fn local_router() -> (Database, Arc<NetworkRuntime>) {
+async fn local_router() -> (Database, Arc<NetworkRuntime>) {
     use weaver_server_db::persistence::encryption::EncryptionKey;
 
     let mut db = Database::open_in_memory().unwrap();
@@ -527,7 +614,19 @@ fn local_router() -> (Database, Arc<NetworkRuntime>) {
         .unwrap()
         .download_bps = Some(1024);
     runtime.apply_configuration(config).unwrap();
+    without_built_in_list(&runtime).await;
     (db, runtime)
+}
+
+// A router with the built-in list would ask its real hosts.
+async fn without_built_in_list(runtime: &NetworkRuntime) {
+    use weaver_server_db::persistence::i2p::ListSettings;
+    let settings = ListSettings {
+        built_in_disabled: true,
+        ..Default::default()
+    };
+    let store = runtime.i2p_store().unwrap();
+    store.save_list_settings(settings).await.unwrap();
 }
 
 #[cfg(all(feature = "test-support", target_pointer_width = "64"))]
@@ -536,7 +635,7 @@ async fn built_in_dns_cutover_keeps_session_generation_and_identity() {
     use i2p_fixture::RouterStore;
     use weaver_server_db::persistence::i2p::Settings;
 
-    let (_db, runtime) = local_router();
+    let (_db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     let settings = Settings {
         inherit_inbound: false,
@@ -606,7 +705,7 @@ async fn built_in_route_replacement_fences_old_sessions_and_rotates_identity() {
     use i2p_fixture::{Reason, RouterStore, State};
     use weaver_server_db::persistence::i2p::Settings;
 
-    let (_db, runtime) = local_router();
+    let (_db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     store
         .save_settings(&Settings {
@@ -656,7 +755,7 @@ async fn built_in_restart_retires_a_leg_joined_during_the_final_checkpoint() {
     use i2p_fixture::{Reason, State};
     use weaver_server_db::persistence::{i2p::Settings, sql_runtime::StoreDatastore};
 
-    let (db, runtime) = local_router();
+    let (db, runtime) = local_router().await;
     let joining = TorrentScope::Category(2);
     let mut saved = runtime.configuration.read().unwrap().clone();
     let policy = saved.policies[&Consumer::Torrent(SCOPE).key()].clone();
@@ -715,7 +814,7 @@ async fn built_in_restart_retires_a_leg_joined_during_the_final_checkpoint() {
 async fn built_in_identity_reset_excludes_starts_until_the_delete_commits() {
     use weaver_server_db::persistence::sql_runtime::StoreDatastore;
 
-    let (db, runtime) = local_router();
+    let (db, runtime) = local_router().await;
     let StoreDatastore::Sqlite { writer_gate, .. } = db.datastore() else {
         unreachable!()
     };
@@ -744,7 +843,7 @@ async fn built_in_failed_identity_reset_blocks_reuse_until_explicit_retry() {
     use i2p_fixture::{Reason, RouterStore, State};
     use weaver_server_db::persistence::{i2p::Settings, sql_runtime::SqlRuntime};
 
-    let (db, runtime) = local_router();
+    let (db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     store
         .save_settings(&Settings {
@@ -796,7 +895,7 @@ async fn built_in_route_replacement_revokes_while_a_checkpoint_is_pending() {
     use i2p_fixture::RouterStore;
     use weaver_server_db::persistence::{i2p::Settings, sql_runtime::StoreDatastore};
 
-    let (db, runtime) = local_router();
+    let (db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     store
         .save_settings(&Settings {
@@ -849,7 +948,7 @@ async fn built_in_failed_final_checkpoint_is_visible_and_recoverable() {
     use i2p_fixture::{Reason, RouterStore, State};
     use weaver_server_db::persistence::{i2p::Settings, sql_runtime::SqlRuntime};
 
-    let (db, runtime) = local_router();
+    let (db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     store
         .save_settings(&Settings {
@@ -903,7 +1002,12 @@ async fn built_in_reservation_follows_saved_memory_and_disabled_profiles() {
     let mut profile = i2p_at(0);
     profile.host.clear();
     profile.i2p_mode = I2pMode::BuiltIn;
-    db.save_proxy_profile(&profile).unwrap();
+    let confirmed = crate::proxies::I2pFirstEnable {
+        egress_id: SYSTEM_EGRESS_ID,
+        proxy_ids: vec![],
+        dns_profile_id: SYSTEM_DNS_PROFILE_ID,
+    };
+    db.save_first_i2p_router(&profile, &confirmed).unwrap();
     let policy = I2pAllowance {
         memory_mib: 128,
         ..Default::default()
@@ -954,7 +1058,7 @@ async fn built_in_hardware_changes_resize_only_automatic_limits_and_retain_ident
     use weaver_server_base::runtime::hardware_profile::I2pAllowance;
     use weaver_server_db::persistence::i2p::Settings;
 
-    let (_db, runtime) = local_router();
+    let (_db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     let mut saved = Settings {
         inherit_inbound: false,
@@ -1029,7 +1133,7 @@ async fn built_in_hardware_changes_resize_only_automatic_limits_and_retain_ident
 async fn built_in_inherited_limits_follow_edits_and_recover() {
     use crate::proxies::Bandwidth;
     use i2p_fixture::{Reason, RouterStore, State};
-    let (_db, runtime) = local_router();
+    let (_db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     let set_egress = |download: u64| {
         let mut config = runtime.configuration.read().unwrap().clone();
@@ -1102,10 +1206,12 @@ async fn built_in_inherited_limits_follow_edits_and_recover() {
 #[tokio::test]
 async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
     use i2p_fixture::{Reason, RouterStore, SourceId, State, UnixSeconds};
-    use weaver_server_db::persistence::i2p::{Bootstrap, Settings, Signer, Source, SourceKind};
+    use weaver_server_db::persistence::i2p::{
+        Bootstrap, ListChange, Settings, Signer, Source, SourceKind,
+    };
     use weaver_tunnel::i2p::SessionState;
 
-    let (_db, runtime) = local_router();
+    let (_db, runtime) = local_router().await;
     let store = runtime.i2p_store().unwrap();
     let leg = runtime.torrent_leg(SCOPE, 0, 1, WAIT).unwrap();
     let handle = leg.i2p().unwrap();
@@ -1134,6 +1240,16 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
         State::Blocked(Reason::NeedsSources)
     );
     runtime.interrupt_i2p_transport().await;
+    // With the built-in list and no DNS profile chosen for its hosts, none
+    // is looked up over any other.
+    let built_in = weaver_server_db::persistence::i2p::ListSettings::default();
+    store.save_list_settings(built_in).await.unwrap();
+    assert!(handle.listen().await.is_err());
+    assert_eq!(
+        runtime.i2p_diagnostics().0,
+        State::Blocked(Reason::NeedsDns)
+    );
+    without_built_in_list(&runtime).await;
 
     // An upload no signer signed: the router starts with it and adds nothing.
     let upload = b"not a starter file".to_vec();
@@ -1151,7 +1267,7 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
         }],
     };
     store
-        .accept_with_upload(&bootstrap, Vec::new(), Some(upload.clone()))
+        .replace_own_list(&bootstrap, Vec::new(), Some(upload.clone()))
         .await
         .unwrap();
     // Whether the running router's names hold `host`.
@@ -1182,50 +1298,29 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
                 .await
                 .unwrap()
         } else {
-            store.remove_name(&entry.name).await.unwrap()
+            store.remove_name(&entry.name, None).await.unwrap()
         };
-        let weaver_server_db::persistence::i2p::ListChange::Names(edits) = change else {
-            panic!("expected a live name edit");
-        };
-        assert!(runtime.apply_i2p_names(&edits).await);
+        assert!(matches!(change, ListChange::Names(_)));
+        runtime.apply_i2p_change(change).await;
         assert_eq!(known("tracker.i2p"), adding);
         assert!(caps.borrow().route.is_some());
         assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
     }
-    // The built-in list's names, accepted as the list's confirmation saves
-    // them, name a torrent's tracker on the same leg.
-    assert!(!known("tracker2.postman.i2p"));
-    let list: weaver_json::Value =
-        weaver_json::from_str(include_str!("../../../../../api/i2p/starter-list.json")).unwrap();
-    let names = list["names"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| {
-            let text = entry["addressBase64"].as_str().unwrap();
-            weaver_server_db::persistence::i2p::Name {
-                name: entry["name"].as_str().unwrap().into(),
-                address: base64::Engine::decode(
-                    &base64::engine::general_purpose::STANDARD,
-                    text.replace('-', "+").replace('~', "/"),
-                )
-                .unwrap(),
-            }
-            .check()
-            .unwrap()
-        })
-        .collect();
-    let weaver_server_db::persistence::i2p::ListChange::Names(edits) = store
-        .accept_with_upload(&bootstrap, names, Some(upload))
-        .await
-        .unwrap()
-    else {
-        panic!("expected a live name edit");
-    };
-    assert!(runtime.apply_i2p_names(&edits).await);
-    assert!(known("tracker2.postman.i2p"));
-    assert!(!known("tracker.thebland.i2p"));
-    assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
+    // Names alone of a new own list reach the same leg, and so does their
+    // leaving with it.
+    let mut listed = entry;
+    listed.name = "listed.i2p".into();
+    for names in [vec![listed.check().unwrap()], Vec::new()] {
+        let held = !names.is_empty();
+        let change = store
+            .replace_own_list(&bootstrap, names, Some(upload.clone()))
+            .await
+            .unwrap();
+        assert!(matches!(change, ListChange::ListedNames));
+        runtime.apply_i2p_change(change).await;
+        assert_eq!(known("listed.i2p"), held);
+        assert_eq!(runtime.i2p_capabilities().borrow().generation, generation);
+    }
     let before = store.load_identity().await.unwrap().unwrap();
     assert!(before.last_shutdown_at.is_none());
     let mut limited = settings;
@@ -1251,13 +1346,13 @@ async fn built_in_driver_restarts_on_demand_and_records_a_clean_stop() {
 
 #[tokio::test]
 async fn shutdown_rejects_a_first_built_in_leg_created_after_the_drain() {
-    let (_db, runtime) = local_router();
+    let (_db, runtime) = local_router().await;
     runtime.shutdown().await;
     assert!(runtime.torrent_leg(SCOPE, 0, 1, WAIT).is_err());
     assert!(runtime.i2p_diagnostics().1.is_none());
 }
 
-// Without accepted sources a built-in leg fails closed. A draft cannot
+// With no list in effect a built-in leg fails closed. A draft cannot
 // start a second router with the installed identity.
 #[tokio::test]
 async fn a_built_in_i2p_proxy_without_sources_never_uses_sam() {
@@ -1272,6 +1367,7 @@ async fn a_built_in_i2p_proxy_without_sources_never_uses_sam() {
     profile.port = 0;
     profile.revision += 1;
     runtime.apply_configuration(config).unwrap();
+    without_built_in_list(&runtime).await;
 
     let direct = Route {
         legs: vec![RouteLeg {

@@ -1136,13 +1136,22 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Inbyggd",
   "next.i2p.shared": "Delad I2P-router",
   "next.i2p.list": "I2P-startlista",
+  "next.i2p.autoUpdate": "Uppdatera listan automatiskt",
+  "next.i2p.disableBuiltIn": "Inaktivera den inbyggda listan",
+  "next.i2p.builtInList": "Inbyggd lista",
+  "next.i2p.updatedList": "Uppdaterad lista",
+  "next.i2p.ownList": "Egen lista",
+  "next.i2p.sources": "Källor",
+  "next.i2p.replaceList": "Ersätt",
+  "next.i2p.removeOwnList": "Ta bort egen lista",
   "next.i2p.outboundOnly": "Endast utgående",
   "next.i2p.state.bootstrapping": "Hämtar routerposter",
   "next.i2p.state.connecting": "Ansluter",
   "next.i2p.state.building": "Bygger tunnlar",
   "next.i2p.state.degraded": "Försämrad",
   "next.i2p.state.stopping": "Stoppas",
-  "next.i2p.blocked.needsSources": "Ingen startlista godkänd",
+  "next.i2p.blocked.needsSources": "Ingen startlista konfigurerad",
+  "next.i2p.blocked.needsDns": "Ingen DNS-profil vald",
   "next.i2p.blocked.invalidSources": "Startlistan kan inte användas",
   "next.i2p.blocked.bootstrapFailed": "Alla källor misslyckades",
   "next.i2p.blocked.unreadableIdentity": "Sparad identitet kan inte läsas",
@@ -1174,23 +1183,11 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.issue.limit": "Arkivet överskrider storleks- eller postgränsen",
   "next.i2p.issue.empty": "Inga användbara routerposter",
   "next.i2p.issue.duplicate": "Inga nya routerposter",
-  "next.i2p.fetchList": "Hämta signerad lista från GitHub",
-  "next.i2p.proposedList": "Använd den inbyggda startlistan",
-  "next.i2p.editSources": "Redigera HTTPS-källor eller använd en lokal SU3-fil",
-  "next.i2p.httpsLines": "HTTPS-källor, en URL per rad",
-  "next.i2p.dnsHelp":
-    "Spara samma anpassade DNS-profil för proxyn och routern före import.",
+  "next.i2p.dnsHelp": "Proxyn och routern måste använda samma DNS-profil.",
   "next.i2p.signers": "Betrodda undertecknare",
   "next.i2p.names": "Lokala I2P-namn",
   "next.i2p.nameAdd": "Tillagd",
-  "next.i2p.nameUpdate": "Uppdaterad",
-  "next.i2p.nameSame": "Oförändrad",
-  "next.i2p.nameKeptEdited": "Redigering behålls",
-  "next.i2p.nameKeptRemoved": "Borttagning behålls",
-  "next.i2p.trust":
-    "Jag har själv verifierat filen. Ersätt alla källor och undertecknare och uppdatera de angivna namnen.",
   "next.i2p.invalid": "Välj en giltig JSON-lista i UTF-8 på högst 1 MiB.",
-  "next.i2p.revoke": "Ta bort alla källor och undertecknare",
   "next.i2p.routers": "Kända routrar",
   "next.i2p.sockets": "Sparad socketgräns",
   "next.i2p.addresses": "I2P-adresser",
@@ -2282,15 +2279,24 @@ export const nextSv: LocaleDictionary = {
     "Bara en torrentrutt kan använda en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
-  "next.i2p.fetch.unreachable":
-    "Den utgående rutten nådde inte I2P-startlistan.",
-  "next.i2p.fetch.notPublished": "I2P-startlistan är inte publicerad.",
-  "next.i2p.fetch.status":
-    "Värden för I2P-startlistan svarade med en oväntad HTTP-status.",
-  "next.i2p.fetch.signature":
-    "I2P-startlistan klarade inte signaturkontrollen.",
-  "next.i2p.fetch.older":
-    "Den erbjudna I2P-startlistan är äldre än en som denna Weaver redan har sett.",
+  "next.i2p.fetch.unreachable": "Kan inte nås",
+  "next.i2p.fetch.notPublished": "Inte publicerad",
+  "next.i2p.fetch.status": "Oväntat svar",
+  "next.i2p.fetch.signature": "Inte verifierad",
+  "next.i2p.fetch.older": "Äldre än listan som används",
+  "next.i2p.fetch.malformed": "Oläslig",
+  "next.i2p.listFault.version": "Den här versionen av listformatet stöds inte.",
+  "next.i2p.listFault.incomplete": "Listan saknar källor eller undertecknare.",
+  "next.i2p.listFault.signer": "En undertecknare i listan är inte giltig.",
+  "next.i2p.listFault.source":
+    "En källa i listan är inte en giltig HTTPS-adress.",
+  "next.i2p.listFault.upload": "SU3-filen i listan är inte giltig.",
+  "next.i2p.listFault.unsigned":
+    "SU3-filen i listan är inte signerad av en undertecknare i listan.",
+  "next.i2p.listFault.repeated": "Listan upprepar ett namn.",
+  "next.i2p.listFault.full": "Listan skulle överskrida gränsen på 1 000 namn.",
+  "next.i2p.listFault.destination":
+    "En adress i listan är inte en giltig I2P-destination.",
   "next.i2p.conflict.changeInProgress":
     "En annan ändring av I2P-routern tillämpas fortfarande. Försök igen när den är klar.",
   "next.i2p.conflict.stopping":
@@ -2321,10 +2327,10 @@ export const nextSv: LocaleDictionary = {
     "En router bakom brandvägg kan inte publicera ett relä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Välj en rutt och en DNS-profil för att slå på den inbyggda I2P-routern för första gången.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Alla proxyservrar med inbyggd I2P måste använda samma utgång, proxykedja och DNS-profil för uppstart.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Välj en DNS-profil för I2P-routern innan du godkänner HTTPS-källor.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "En I2P-proxy tar inga inloggningsuppgifter.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2915,6 +2921,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrent.trackerI2pCause.routerFailed": "I2P-router kunde inte starta",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P-router saknar bootstrap-källor",
+  "next.torrent.trackerI2pCause.routerNeedsDns": "I2P-router saknar DNS-profil",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "I2P-routerns bootstrap-källor är ogiltiga",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

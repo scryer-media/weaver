@@ -112,6 +112,7 @@ WriteLabel {
     I2pRemoveName => "i2p_remove_name",
     I2pReplaceBootstrap => "i2p_replace_bootstrap",
     I2pSaveDirectory => "i2p_save_directory",
+    I2pSaveSignedList => "i2p_save_signed_list",
     I2pSetName => "i2p_set_name",
     ImportStableState => "import_stable_state",
     IndexStoredTorrentFiles => "index_stored_torrent_files",

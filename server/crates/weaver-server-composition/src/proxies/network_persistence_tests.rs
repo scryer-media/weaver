@@ -947,14 +947,21 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
     let archive = source.export_logical_backup().unwrap();
     for name in [
         "i2p_router_settings",
+        "i2p_first_enable",
         "i2p_bootstrap_source",
         "i2p_bootstrap_file",
         "i2p_bootstrap_signer",
         "i2p_name",
+        "i2p_list_settings",
     ] {
         assert!(archive.tables.contains_key(name), "{name}");
     }
-    for name in ["i2p_router", "i2p_router_info", "i2p_router_history"] {
+    for name in [
+        "i2p_router",
+        "i2p_router_info",
+        "i2p_router_history",
+        "i2p_signed_list",
+    ] {
         assert!(!archive.tables.contains_key(name), "{name}");
     }
     let mut target = Database::open_in_memory().unwrap();
@@ -975,7 +982,7 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
 // still leaves the operator's edits and removals alone.
 #[test]
 fn a_backup_keeps_which_i2p_names_are_the_operators() {
-    use weaver_server_db::persistence::i2p::{Bootstrap, ListNameChange, Name, SqlRouterStore};
+    use weaver_server_db::persistence::i2p::{Bootstrap, Name, NameOrigin, SqlRouterStore};
     let named = |name: &str, first: u8| {
         let mut address = vec![first; 391];
         address[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
@@ -989,7 +996,6 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
         named("listed.i2p", 1),
         named("edited.i2p", 1),
         named("removed.i2p", 1),
-        named("mine.i2p", 1),
     ];
     let run = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1000,14 +1006,14 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
         |db: &Database| SqlRouterStore::new(db.datastore(), db.encryption_key().unwrap()).unwrap();
     run.block_on(async {
         let s = store(&source);
-        let listed = entries[..3].iter().map(|e| e.clone().check().unwrap());
-        s.accept_with_upload(&list, listed.collect(), None)
+        let listed = entries.iter().map(|e| e.clone().check().unwrap());
+        s.replace_own_list(&list, listed.collect(), None)
             .await
             .unwrap();
         s.set_name(named("edited.i2p", 2).check().unwrap())
             .await
             .unwrap();
-        s.remove_name("removed.i2p").await.unwrap();
+        s.remove_name("removed.i2p", None).await.unwrap();
         s.set_name(named("mine.i2p", 2).check().unwrap())
             .await
             .unwrap();
@@ -1025,20 +1031,18 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
         .unwrap();
     run.block_on(async {
         let s = store(&target);
+        let targets = s.name_targets(None, 8).await.unwrap().rows;
+        let origins: Vec<_> = targets
+            .iter()
+            .map(|(target, origin)| (target.name.as_str(), *origin))
+            .collect();
         assert_eq!(
-            s.list_changes(
-                &entries
-                    .iter()
-                    .map(|e| e.clone().check().unwrap())
-                    .collect::<Vec<_>>()
-            )
-            .await
-            .unwrap(),
+            origins,
             [
-                ListNameChange::Unchanged,
-                ListNameChange::KeptEdited,
-                ListNameChange::KeptRemoved,
-                ListNameChange::KeptEdited,
+                ("edited.i2p", NameOrigin::Edited),
+                ("listed.i2p", NameOrigin::Listed),
+                ("mine.i2p", NameOrigin::Operator),
+                ("removed.i2p", NameOrigin::Removed),
             ]
         );
         let names: Vec<_> = s.names(None, 8).await.unwrap().rows;

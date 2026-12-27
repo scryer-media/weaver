@@ -37,6 +37,7 @@ members = [
     "server/crates/weaver-server-torrent-create",
     "server/crates/weaver-server-cross-seed",
     "server/crates/weaver-server-webhook-message",
+    "server/crates/weaver-server-i2p-list",
     "server/crates/weaver-server-webhooks",
     "server/crates/weaver-server-api",
     "engines/weaver-nntp",
@@ -65,6 +66,9 @@ license-file = "LICENSE"
 repository = "https://github.com/scryer-media/weaver"
 
 [workspace.dependencies]
+artifact-trust = { git = "https://github.com/scryer-media/artifact-trust", tag = "v0.1.4", default-features = false, features = [
+    "verification",
+] }
 tokio = { version = "1.54", default-features = false, features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 serde = { version = "1.0", default-features = false, features = ["derive", "rc", "std"] }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }

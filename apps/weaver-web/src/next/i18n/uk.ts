@@ -1231,13 +1231,22 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Вбудований",
   "next.i2p.shared": "Спільний маршрутизатор I2P",
   "next.i2p.list": "Початковий список I2P",
+  "next.i2p.autoUpdate": "Автоматично оновлювати список",
+  "next.i2p.disableBuiltIn": "Вимкнути вбудований список",
+  "next.i2p.builtInList": "Вбудований список",
+  "next.i2p.updatedList": "Оновлений список",
+  "next.i2p.ownList": "Власний список",
+  "next.i2p.sources": "Джерела",
+  "next.i2p.replaceList": "Замінити",
+  "next.i2p.removeOwnList": "Видалити власний список",
   "next.i2p.outboundOnly": "Лише вихідні з’єднання",
   "next.i2p.state.bootstrapping": "Отримання записів маршрутизаторів",
   "next.i2p.state.connecting": "Підключення",
   "next.i2p.state.building": "Побудова тунелів",
   "next.i2p.state.degraded": "Обмежена робота",
   "next.i2p.state.stopping": "Зупинення",
-  "next.i2p.blocked.needsSources": "Початковий список не прийнято",
+  "next.i2p.blocked.needsSources": "Початковий список не налаштовано",
+  "next.i2p.blocked.needsDns": "Профіль DNS не вибрано",
   "next.i2p.blocked.invalidSources": "Початковий список непридатний",
   "next.i2p.blocked.bootstrapFailed": "Усі джерела дали збій",
   "next.i2p.blocked.unreadableIdentity":
@@ -1271,24 +1280,12 @@ export const nextUk: LocaleDictionary = {
     "Архів перевищує обмеження розміру або кількості записів",
   "next.i2p.issue.empty": "Немає придатних записів маршрутизаторів",
   "next.i2p.issue.duplicate": "Немає нових записів маршрутизаторів",
-  "next.i2p.fetchList": "Отримати підписаний список з GitHub",
-  "next.i2p.proposedList": "Використати вбудований стартовий список",
-  "next.i2p.editSources":
-    "Редагувати джерела HTTPS або використати локальний файл SU3",
-  "next.i2p.httpsLines": "Джерела HTTPS, одна URL-адреса на рядок",
   "next.i2p.dnsHelp":
-    "Перед імпортом збережіть однаковий власний профіль DNS для проксі й маршрутизатора.",
+    "Проксі й маршрутизатор мають використовувати той самий профіль DNS.",
   "next.i2p.signers": "Довірені підписувачі",
   "next.i2p.names": "Локальні імена I2P",
   "next.i2p.nameAdd": "Додано",
-  "next.i2p.nameUpdate": "Оновлено",
-  "next.i2p.nameSame": "Без змін",
-  "next.i2p.nameKeptEdited": "Редагування збережено",
-  "next.i2p.nameKeptRemoved": "Видалення збережено",
-  "next.i2p.trust":
-    "Підтверджую незалежну перевірку файлу. Замінити всі джерела й підписувачів та оновити вказані імена.",
   "next.i2p.invalid": "Виберіть коректний список JSON у UTF-8 до 1 МіБ.",
-  "next.i2p.revoke": "Видалити всі джерела й підписувачів",
   "next.i2p.routers": "Відомі маршрутизатори",
   "next.i2p.sockets": "Збережений ліміт сокетів",
   "next.i2p.addresses": "Адреси I2P",
@@ -2406,15 +2403,23 @@ export const nextUk: LocaleDictionary = {
     "Проксі I2P може використовувати лише торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
-  "next.i2p.fetch.unreachable":
-    "Вихідний маршрут не досяг початкового списку I2P.",
-  "next.i2p.fetch.notPublished": "Початковий список I2P не опубліковано.",
-  "next.i2p.fetch.status":
-    "Сервер початкового списку I2P повернув неочікуваний статус HTTP.",
-  "next.i2p.fetch.signature":
-    "Початковий список I2P не пройшов перевірку підпису.",
-  "next.i2p.fetch.older":
-    "Запропонований початковий список I2P старіший за той, який цей Weaver уже бачив.",
+  "next.i2p.fetch.unreachable": "Недоступний",
+  "next.i2p.fetch.notPublished": "Не опубліковано",
+  "next.i2p.fetch.status": "Неочікувана відповідь",
+  "next.i2p.fetch.signature": "Не підтверджено",
+  "next.i2p.fetch.older": "Старіший за список у використанні",
+  "next.i2p.fetch.malformed": "Не читається",
+  "next.i2p.listFault.version": "Ця версія формату списку не підтримується.",
+  "next.i2p.listFault.incomplete": "У списку немає джерел або підписувачів.",
+  "next.i2p.listFault.signer": "Підписувач у списку недійсний.",
+  "next.i2p.listFault.source": "Джерело у списку не є коректною адресою HTTPS.",
+  "next.i2p.listFault.upload": "Файл SU3 у списку недійсний.",
+  "next.i2p.listFault.unsigned":
+    "Файл SU3 у списку не підписано жодним підписувачем зі списку.",
+  "next.i2p.listFault.repeated": "Ім’я повторюється у списку.",
+  "next.i2p.listFault.full": "Список перевищить ліміт у 1000 імен.",
+  "next.i2p.listFault.destination":
+    "Адреса у списку не є коректним призначенням I2P.",
   "next.i2p.conflict.changeInProgress":
     "Інша зміна маршрутизатора I2P ще застосовується. Спробуйте ще раз, коли вона завершиться.",
   "next.i2p.conflict.stopping":
@@ -2445,10 +2450,10 @@ export const nextUk: LocaleDictionary = {
     "Маршрутизатор за брандмауером не може публікувати ретранслятор.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Вбудований маршрутизатор I2P недоступний на цьому маршруті.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Щоб уперше ввімкнути вбудований маршрутизатор I2P, виберіть маршрут і профіль DNS.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Усі проксі з вбудованим I2P мають використовувати однаковий вихід, ланцюжок проксі та профіль DNS для початкового завантаження.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Виберіть профіль DNS для маршрутизатора I2P, перш ніж приймати джерела HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Проксі I2P не приймає облікових даних.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3052,6 +3057,8 @@ export const nextUk: LocaleDictionary = {
     "Не вдалося запустити маршрутизатор I2P",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "Маршрутизатор I2P не має джерел завантаження",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "Маршрутизатор I2P не має профілю DNS",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Джерела завантаження маршрутизатора I2P недійсні",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

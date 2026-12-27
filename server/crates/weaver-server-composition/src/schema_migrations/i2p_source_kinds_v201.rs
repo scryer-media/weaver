@@ -32,7 +32,11 @@ pub(crate) fn an_upload(bytes: &str) -> String {
     )
 }
 
-async fn upgraded_from_200(directory: &tempfile::TempDir, rows: &str) -> Database {
+pub(super) async fn upgraded_from(
+    version: i64,
+    directory: &tempfile::TempDir,
+    rows: &str,
+) -> Database {
     let path = directory.path().join("weaver.db");
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -45,7 +49,7 @@ async fn upgraded_from_200(directory: &tempfile::TempDir, rows: &str) -> Databas
         .unwrap();
     let catalog = embedded_catalog().unwrap();
     let payload = embedded_payload_bytes().unwrap();
-    replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(200), true)
+    replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version), true)
         .await
         .unwrap();
     sqlx::raw_sql(sqlx::AssertSqlSafe(rows))
@@ -108,13 +112,13 @@ pub(crate) async fn an_upload_is_kept(db: &StoreDatastore) {
 #[tokio::test]
 async fn a_source_that_is_a_server_path_leaves() {
     let directory = tempfile::tempdir().unwrap();
-    let db = upgraded_from_200(&directory, &a_path()).await;
+    let db = upgraded_from(200, &directory, &a_path()).await;
     a_path_is_gone(&db.datastore()).await;
 }
 
 #[tokio::test]
 async fn an_uploaded_file_keeps_its_source_and_its_bytes() {
     let directory = tempfile::tempdir().unwrap();
-    let db = upgraded_from_200(&directory, &an_upload("X'010203'")).await;
+    let db = upgraded_from(200, &directory, &an_upload("X'010203'")).await;
     an_upload_is_kept(&db.datastore()).await;
 }

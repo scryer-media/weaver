@@ -31,6 +31,8 @@ on:
       - "server/crates/weaver-server-migrations/**"
       - "server/crates/weaver-server-net/src/proxies/**"
       - "server/crates/weaver-server-net-runtime/**"
+      - "server/crates/weaver-server-i2p-list/**"
+      - "api/i2p/**"
       - "server/crates/weaver-server-torrents/**"
       - "server/crates/weaver-server-torrent-store/src/torrents/**"
       - "server/crates/weaver-server-base/src/runtime/hardware_profile.rs"

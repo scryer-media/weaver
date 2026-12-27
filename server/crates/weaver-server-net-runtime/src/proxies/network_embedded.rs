@@ -52,7 +52,7 @@ fn storage_handle(slot: &Store, db: &NetDb) -> Result<Arc<SqlRouterStore>, Store
 }
 
 pub(super) struct Route {
-    pub session: String,
+    pub session: super::SessionKey,
     pub db: NetDb,
     pub key: RouteKey,
     pub inner: Arc<dyn Dialer>,
@@ -79,6 +79,7 @@ pub(super) struct Registry {
     routes: Arc<Mutex<HashMap<RouteKey, Weak<Instance>>>>,
     checkpoint_failed: Arc<AtomicBool>,
     gate: Arc<Semaphore>,
+    lists: Arc<super::i2p_list::I2pLists>,
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -97,19 +98,21 @@ impl Default for Registry {
             routes: Default::default(),
             checkpoint_failed: Default::default(),
             gate: Arc::new(Semaphore::new(1)),
+            lists: Default::default(),
         }
     }
 }
 struct Instance {
     global: Arc<Mutex<rates::Global>>,
     store: Store,
+    lists: Arc<super::i2p_list::I2pLists>,
     state: Mutex<State>,
     checkpoint_failed: Arc<AtomicBool>,
     pending_resets: Arc<AtomicU8>,
     sockets: Mutex<Weak<router::Sockets>>,
     // Only a fresh test from this exact saved route can supply a candidate.
     observed: Mutex<Option<std::net::SocketAddr>>,
-    sessions: Mutex<std::collections::HashSet<String>>,
+    sessions: Mutex<std::collections::HashSet<super::SessionKey>>,
     route: Route,
     gate: Arc<Semaphore>,
     starting: tokio::sync::Mutex<()>,
@@ -213,6 +216,7 @@ impl Registry {
                 checkpoint_failed: self.checkpoint_failed.clone(),
                 pending_resets: self.pending_resets.clone(),
                 store: self.store.clone(),
+                lists: self.lists.clone(),
                 sockets: Default::default(),
                 observed: Default::default(),
                 sessions: Default::default(),
@@ -237,7 +241,7 @@ impl Registry {
     pub fn reconcile(
         &self,
         next: &super::Configuration,
-        sessions: &mut HashMap<String, Arc<dyn Dialer>>,
+        sessions: &mut HashMap<super::SessionKey, Arc<dyn Dialer>>,
         handle: &tokio::runtime::Handle,
     ) {
         let mut routes = self.routes.lock().expect("router routes");

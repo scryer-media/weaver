@@ -10,14 +10,18 @@ mod identity;
 pub mod name_storage;
 mod settings;
 mod sources;
+mod starter_list;
 #[cfg(test)]
 mod tests;
 
-pub use settings::{Automatic, Reachability, Settings};
-pub use sources::{
-    Bootstrap, CheckedName, ListChange, ListNameChange, Name, NameOrigin, NameRefusal, NameTarget,
-    Signer, SignerFields, SignerView, Source, SourceKind, canonical,
+pub use settings::{
+    Automatic, Reachability, Settings, confirm_first_enable, first_enable_confirmed,
 };
+pub use sources::{
+    Bootstrap, CheckedName, ListChange, Name, NameOrigin, NameRefusal, NameTarget, Signer, Source,
+    SourceKind, canonical,
+};
+pub use starter_list::{ListSettings, MAX_BUNDLE_BYTES, MAX_LIST_BYTES, StoredSignedList};
 pub use weaver_i2p_router::StoreFault;
 
 use super::{

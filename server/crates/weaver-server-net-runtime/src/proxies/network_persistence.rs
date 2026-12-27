@@ -259,33 +259,19 @@ pub(super) async fn validate_stored_network(
     super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await?;
     // checked_routes proved that all enabled built-in proxies agree. Keep
     // the operator's explicit bootstrap selection in the same transaction.
-    // System cannot replace the resolver required by HTTPS sources.
     if let super::dns_persistence::Touched::Proxies(ids) = touched
         && let Some(proxy) = ids
             .iter()
             .filter_map(|id| profiles.get(id))
             .find(|p| p.enabled && p.i2p_mode == super::I2pMode::BuiltIn)
     {
-        if proxy.dns_profile_id == super::SYSTEM_DNS_PROFILE_ID {
-            if tx
-                .fetch_optional(
-                    "SELECT 1 FROM i2p_router_settings WHERE id = 1 AND dns_profile_id IS NOT NULL",
-                    &[],
-                )
-                .await?
-                .is_some()
-            {
-                return Err(NetworkRefusal::BuiltInRouterPathConflict.into());
-            }
-        } else {
-            let id = i64::from(proxy.dns_profile_id);
-            tx.execute(
-                "UPDATE i2p_router_settings SET dns_profile_id = {}
-                 WHERE id = 1 AND dns_profile_id IS NOT NULL AND dns_profile_id <> {}",
-                &[SqlArg::I64(id), SqlArg::I64(id)],
-            )
-            .await?;
-        }
+        let id = i64::from(proxy.dns_profile_id);
+        tx.execute(
+            "UPDATE i2p_router_settings SET dns_profile_id = {}
+             WHERE id = 1 AND dns_profile_id IS NOT NULL AND dns_profile_id <> {}",
+            &[SqlArg::I64(id), SqlArg::I64(id)],
+        )
+        .await?;
     }
     Ok(())
 }

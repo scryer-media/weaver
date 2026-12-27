@@ -565,7 +565,7 @@ test("a seeding torrent's goals read as how far it has come, by the seconds its 
 
 test("a tracker's I2P cause is worded from the dictionary, else its message shows", () => {
   const keys = Object.values(trackerI2pCauseKey);
-  assert.equal(keys.length, 25);
+  assert.equal(keys.length, 26);
   assert.equal(new Set(keys).size, keys.length);
   assert.equal(new Set(keys.map((key) => nextEn[key])).size, keys.length);
   for (const [cause, key] of Object.entries(trackerI2pCauseKey)) {

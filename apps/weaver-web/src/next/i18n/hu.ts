@@ -1154,13 +1154,22 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Beépített",
   "next.i2p.shared": "Közös I2P-útválasztó",
   "next.i2p.list": "I2P-indítólista",
+  "next.i2p.autoUpdate": "Lista automatikus frissítése",
+  "next.i2p.disableBuiltIn": "Beépített lista letiltása",
+  "next.i2p.builtInList": "Beépített lista",
+  "next.i2p.updatedList": "Frissített lista",
+  "next.i2p.ownList": "Saját lista",
+  "next.i2p.sources": "Források",
+  "next.i2p.replaceList": "Csere",
+  "next.i2p.removeOwnList": "Saját lista eltávolítása",
   "next.i2p.outboundOnly": "Csak kimenő",
   "next.i2p.state.bootstrapping": "Útválasztó-bejegyzések letöltése",
   "next.i2p.state.connecting": "Kapcsolódás",
   "next.i2p.state.building": "Alagutak építése",
   "next.i2p.state.degraded": "Csökkent működés",
   "next.i2p.state.stopping": "Leállítás",
-  "next.i2p.blocked.needsSources": "Nincs elfogadott indulólista",
+  "next.i2p.blocked.needsSources": "Nincs beállítva indítólista",
+  "next.i2p.blocked.needsDns": "Nincs kiválasztva DNS-profil",
   "next.i2p.blocked.invalidSources": "Az indulólista nem használható",
   "next.i2p.blocked.bootstrapFailed": "Minden forrás sikertelen",
   "next.i2p.blocked.unreadableIdentity": "A mentett azonosító nem olvasható",
@@ -1192,25 +1201,13 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.issue.limit": "Az archívum túllépi a méret- vagy rekordkorlátot",
   "next.i2p.issue.empty": "Nincs használható routerrekord",
   "next.i2p.issue.duplicate": "Nincs új routerrekord",
-  "next.i2p.fetchList": "Aláírt lista lekérése a GitHubról",
-  "next.i2p.proposedList": "Beépített kezdőlista használata",
-  "next.i2p.editSources":
-    "HTTPS-források szerkesztése vagy helyi SU3-fájl használata",
-  "next.i2p.httpsLines": "HTTPS-források, soronként egy URL",
   "next.i2p.dnsHelp":
-    "Importálás előtt mentse ugyanazt az egyéni DNS-profilt a proxyhoz és az útválasztóhoz.",
+    "A proxynak és az útválasztónak ugyanazt a DNS-profilt kell használnia.",
   "next.i2p.signers": "Megbízható aláírók",
   "next.i2p.names": "Helyi I2P-nevek",
   "next.i2p.nameAdd": "Hozzáadva",
-  "next.i2p.nameUpdate": "Frissítve",
-  "next.i2p.nameSame": "Változatlan",
-  "next.i2p.nameKeptEdited": "Szerkesztés megtartva",
-  "next.i2p.nameKeptRemoved": "Eltávolítás megtartva",
-  "next.i2p.trust":
-    "A fájlt függetlenül ellenőriztem. Az összes forrás és aláíró cseréje és a felsorolt nevek frissítése.",
   "next.i2p.invalid":
     "Válasszon érvényes UTF-8 JSON-listát legfeljebb 1 MiB méretben.",
-  "next.i2p.revoke": "Összes forrás és aláíró törlése",
   "next.i2p.routers": "Ismert útválasztók",
   "next.i2p.sockets": "Mentett foglalatkorlát",
   "next.i2p.addresses": "I2P-címek",
@@ -2313,15 +2310,22 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
-  "next.i2p.fetch.unreachable":
-    "A kimenő útvonal nem érte el az I2P kezdőlistát.",
-  "next.i2p.fetch.notPublished": "Az I2P kezdőlista nincs közzétéve.",
-  "next.i2p.fetch.status":
-    "Az I2P kezdőlista kiszolgálója váratlan HTTP-állapottal válaszolt.",
-  "next.i2p.fetch.signature":
-    "Az I2P kezdőlista aláírás-ellenőrzése sikertelen.",
-  "next.i2p.fetch.older":
-    "A felkínált I2P kezdőlista régebbi annál, amelyet ez a Weaver már látott.",
+  "next.i2p.fetch.unreachable": "Nem érhető el",
+  "next.i2p.fetch.notPublished": "Nincs közzétéve",
+  "next.i2p.fetch.status": "Váratlan válasz",
+  "next.i2p.fetch.signature": "Nincs ellenőrizve",
+  "next.i2p.fetch.older": "Régebbi a használt listánál",
+  "next.i2p.fetch.malformed": "Nem olvasható",
+  "next.i2p.listFault.version": "A listaformátum ezen verziója nem támogatott.",
+  "next.i2p.listFault.incomplete": "A listában nincs forrás vagy aláíró.",
+  "next.i2p.listFault.signer": "A lista egyik aláírója érvénytelen.",
+  "next.i2p.listFault.source": "A lista egyik forrása nem érvényes HTTPS-cím.",
+  "next.i2p.listFault.upload": "A listában lévő SU3-fájl érvénytelen.",
+  "next.i2p.listFault.unsigned":
+    "A listában lévő SU3-fájlt nem a lista egyik aláírója írta alá.",
+  "next.i2p.listFault.repeated": "A lista megismétel egy nevet.",
+  "next.i2p.listFault.full": "A lista túllépné az 1000 neves korlátot.",
+  "next.i2p.listFault.destination": "A lista egyik címe nem érvényes I2P-cél.",
   "next.i2p.conflict.changeInProgress":
     "Az I2P-útválasztó egy másik módosítása még folyamatban van. Próbálja újra, ha befejeződött.",
   "next.i2p.conflict.stopping":
@@ -2352,10 +2356,10 @@ export const nextHu: LocaleDictionary = {
     "Tűzfal mögötti útválasztó nem tehet közzé továbbítót.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "A beépített I2P-útválasztó első bekapcsolásához válasszon útvonalat és DNS-profilt.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Minden beépített I2P-t használó proxynak ugyanazt a kimenetet, proxyláncot és indítási DNS-profilt kell használnia.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "HTTPS-források elfogadása előtt válasszon DNS-profilt az I2P-útválasztóhoz.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Az I2P-proxy nem fogad hitelesítő adatokat.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2953,6 +2957,8 @@ export const nextHu: LocaleDictionary = {
     "Az I2P-útválasztó nem tudott elindulni",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "Az I2P-útválasztónak nincsenek indítóforrásai",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "Az I2P-útválasztónak nincs DNS-profilja",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Az I2P-útválasztó indítóforrásai érvénytelenek",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

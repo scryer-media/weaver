@@ -416,16 +416,25 @@ async fn built_in_dns_selection_is_atomic_and_unambiguous() {
     profile.host.clear();
     profile.port = 0;
     profile.revision += 1;
-    profile.dns_profile_id = first.id;
-    db.save_proxy_profile(&profile).unwrap();
-    assert_eq!(store.settings().await.unwrap().dns_profile_id, None);
-    store
-        .save_settings(&Settings {
-            dns_profile_id: Some(i64::from(first.id)),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let confirmed = crate::proxies::I2pFirstEnable {
+        egress_id: 0,
+        proxy_ids: vec![],
+        dns_profile_id: first.id,
+    };
+    db.save_first_i2p_router(&profile, &confirmed).unwrap();
+    // The router and the proxy take the profile confirmed.
+    let settings = store.settings().await.unwrap();
+    assert!(
+        settings
+            == Settings {
+                dns_profile_id: Some(i64::from(first.id)),
+                ..Default::default()
+            }
+    );
+    assert_eq!(
+        db.list_proxy_profiles().unwrap()[0].dns_profile_id,
+        first.id
+    );
     profile.dns_profile_id = second.id;
     db.save_proxy_profile(&profile).unwrap();
     assert_eq!(
@@ -439,18 +448,18 @@ async fn built_in_dns_selection_is_atomic_and_unambiguous() {
         refused(db.save_proxy_profile(&other)),
         "I2P_BUILTIN_PATH_CONFLICT"
     );
-    profile.dns_profile_id = 0;
-    assert_eq!(
-        refused(db.save_proxy_profile(&profile)),
-        "I2P_BUILTIN_PATH_CONFLICT"
-    );
-    let saved = db.list_proxy_profiles().unwrap();
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].dns_profile_id, second.id);
+    assert_eq!(db.list_proxy_profiles().unwrap().len(), 1);
     assert_eq!(
         store.settings().await.unwrap().dns_profile_id,
         Some(i64::from(second.id))
     );
+    // System is a profile as any other.
+    profile.dns_profile_id = 0;
+    db.save_proxy_profile(&profile).unwrap();
+    assert_eq!(db.list_proxy_profiles().unwrap()[0].dns_profile_id, 0);
+    assert_eq!(store.settings().await.unwrap().dns_profile_id, Some(0));
+    profile.dns_profile_id = second.id;
+    db.save_proxy_profile(&profile).unwrap();
     // Turning I2P on gave I2P trackers a rule routed through the proxy: the
     // proxy is in use until that rule goes.
     assert_eq!(refused(db.delete_proxy_profile(profile.id)), "PROXY_IN_USE");
@@ -782,4 +791,119 @@ fn profiles_of_one_kind_are_system_then_that_kind() {
         ids(Some(DnsProfileKind::ProxyName)),
         vec![SYSTEM_DNS_PROFILE_ID, first_name, second_name]
     );
+}
+
+// A built-in I2P router, enabled and not yet saved.
+fn built_in_router(db: &Database) -> ProxyProfile {
+    let beneath = socks(db);
+    let mut router = db.list_proxy_profiles().unwrap().remove(0);
+    router.id = beneath + 1;
+    router.name = "router".into();
+    router.kind = ProxyKind::I2p;
+    router.i2p_mode = crate::proxies::I2pMode::BuiltIn;
+    router.host.clear();
+    router.port = 0;
+    router
+}
+
+#[cfg(target_pointer_width = "64")]
+#[tokio::test]
+async fn the_first_built_in_router_is_enabled_only_as_confirmed() {
+    use crate::proxies::{Consumer, I2pFirstEnable, LegPath, Rung, TorrentScope};
+
+    let db = Database::open_in_memory().unwrap();
+    let mut router = built_in_router(&db);
+    let beneath = router.id - 1;
+    assert_eq!(
+        refused(db.save_proxy_profile(&router)),
+        "I2P_ROUTE_AND_DNS_UNCONFIRMED"
+    );
+    // One that is off runs nothing, and turning it on is asked all the same.
+    router.enabled = false;
+    db.save_proxy_profile(&router).unwrap();
+    router.enabled = true;
+    router.revision += 1;
+    assert_eq!(
+        refused(db.save_proxy_profile(&router)),
+        "I2P_ROUTE_AND_DNS_UNCONFIRMED"
+    );
+    let confirmed = I2pFirstEnable {
+        egress_id: 0,
+        proxy_ids: vec![beneath],
+        dns_profile_id: 0,
+    };
+    // A choice that cannot be saved leaves nothing of itself.
+    let unknown = I2pFirstEnable {
+        dns_profile_id: 77,
+        ..confirmed.clone()
+    };
+    db.save_first_i2p_router(&router, &unknown).unwrap_err();
+    assert_eq!(
+        refused(db.save_proxy_profile(&router)),
+        "I2P_ROUTE_AND_DNS_UNCONFIRMED"
+    );
+    let stored = |db: &Database| {
+        let mut profiles = db.list_proxy_profiles().unwrap();
+        profiles.retain(|profile| profile.id == router.id);
+        profiles.remove(0)
+    };
+    assert!(!stored(&db).enabled);
+    assert!(db.list_tracker_rules().unwrap().is_empty());
+
+    db.save_first_i2p_router(&router, &confirmed).unwrap();
+    assert!(stored(&db).enabled);
+    let rules = db.list_tracker_rules().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert!(rules[0].torrent_route);
+    let consumer = Consumer::Torrent(TorrentScope::TrackerRule(rules[0].id));
+    let route = db.proxy_routing_policy(consumer).unwrap();
+    assert_eq!(route.legs.len(), 1);
+    assert_eq!(route.legs[0].egress_id, 0);
+    assert_eq!(
+        route.legs[0].path,
+        LegPath::Ladder {
+            rungs: vec![Rung::Chain {
+                ids: vec![beneath, router.id]
+            }],
+            direct_fallback: false,
+        }
+    );
+
+    // Off and on again asks nothing and moves nothing.
+    for enabled in [false, true] {
+        router.enabled = enabled;
+        router.revision += 1;
+        db.save_proxy_profile(&router).unwrap();
+    }
+    assert_eq!(db.proxy_routing_policy(consumer).unwrap(), route);
+}
+
+// The operator's own rule for I2P trackers takes the confirmed route.
+#[cfg(target_pointer_width = "64")]
+#[tokio::test]
+async fn a_first_enable_routes_the_i2p_rule_there_is() {
+    use crate::proxies::{Consumer, I2pFirstEnable, TorrentScope};
+
+    let db = Database::open_in_memory().unwrap();
+    let router = built_in_router(&db);
+    let external = ProxyProfile {
+        i2p_mode: crate::proxies::I2pMode::External,
+        host: "127.0.0.1".into(),
+        port: 7656,
+        id: router.id + 1,
+        name: "external".into(),
+        ..router.clone()
+    };
+    db.save_proxy_profile(&external).unwrap();
+    let rule = db.list_tracker_rules().unwrap().remove(0);
+    let consumer = Consumer::Torrent(TorrentScope::TrackerRule(rule.id));
+    let confirmed = I2pFirstEnable {
+        egress_id: 0,
+        proxy_ids: vec![],
+        dns_profile_id: 0,
+    };
+    db.save_first_i2p_router(&router, &confirmed).unwrap();
+    assert_eq!(db.list_tracker_rules().unwrap().len(), 1);
+    let route = db.proxy_routing_policy(consumer).unwrap();
+    assert_eq!(route.legs, confirmed.route(router.id).legs);
 }

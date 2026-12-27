@@ -1173,13 +1173,22 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Ενσωματωμένος",
   "next.i2p.shared": "Κοινόχρηστος δρομολογητής I2P",
   "next.i2p.list": "Αρχική λίστα I2P",
+  "next.i2p.autoUpdate": "Αυτόματη ενημέρωση λίστας",
+  "next.i2p.disableBuiltIn": "Απενεργοποίηση ενσωματωμένης λίστας",
+  "next.i2p.builtInList": "Ενσωματωμένη λίστα",
+  "next.i2p.updatedList": "Ενημερωμένη λίστα",
+  "next.i2p.ownList": "Δική σας λίστα",
+  "next.i2p.sources": "Πηγές",
+  "next.i2p.replaceList": "Αντικατάσταση",
+  "next.i2p.removeOwnList": "Αφαίρεση δικής σας λίστας",
   "next.i2p.outboundOnly": "Μόνο εξερχόμενες",
   "next.i2p.state.bootstrapping": "Λήψη εγγραφών δρομολογητών",
   "next.i2p.state.connecting": "Σύνδεση",
   "next.i2p.state.building": "Δημιουργία σηράγγων",
   "next.i2p.state.degraded": "Υποβαθμισμένη λειτουργία",
   "next.i2p.state.stopping": "Διακοπή",
-  "next.i2p.blocked.needsSources": "Δεν έχει γίνει αποδεκτή αρχική λίστα",
+  "next.i2p.blocked.needsSources": "Δεν έχει ρυθμιστεί αρχική λίστα",
+  "next.i2p.blocked.needsDns": "Δεν έχει επιλεγεί προφίλ DNS",
   "next.i2p.blocked.invalidSources":
     "Η αρχική λίστα δεν μπορεί να χρησιμοποιηθεί",
   "next.i2p.blocked.bootstrapFailed": "Όλες οι πηγές απέτυχαν",
@@ -1214,23 +1223,12 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.issue.limit": "Το αρχείο υπερβαίνει το όριο μεγέθους ή εγγραφών",
   "next.i2p.issue.empty": "Καμία χρήσιμη εγγραφή δρομολογητή",
   "next.i2p.issue.duplicate": "Καμία νέα εγγραφή δρομολογητή",
-  "next.i2p.fetchList": "Λήψη υπογεγραμμένης λίστας από το GitHub",
-  "next.i2p.proposedList": "Χρήση της ενσωματωμένης αρχικής λίστας",
-  "next.i2p.editSources": "Επεξεργασία πηγών HTTPS ή χρήση τοπικού αρχείου SU3",
-  "next.i2p.httpsLines": "Πηγές HTTPS, ένα URL ανά γραμμή",
   "next.i2p.dnsHelp":
-    "Αποθηκεύστε το ίδιο προσαρμοσμένο προφίλ DNS στον μεσολαβητή και τον δρομολογητή πριν από την εισαγωγή.",
+    "Ο μεσολαβητής και ο δρομολογητής πρέπει να χρησιμοποιούν το ίδιο προφίλ DNS.",
   "next.i2p.signers": "Έμπιστοι υπογράφοντες",
   "next.i2p.names": "Τοπικά ονόματα I2P",
   "next.i2p.nameAdd": "Προστέθηκε",
-  "next.i2p.nameUpdate": "Ενημερώθηκε",
-  "next.i2p.nameSame": "Αμετάβλητο",
-  "next.i2p.nameKeptEdited": "Η επεξεργασία διατηρείται",
-  "next.i2p.nameKeptRemoved": "Η αφαίρεση διατηρείται",
-  "next.i2p.trust":
-    "Έλεγξα ανεξάρτητα το αρχείο. Αντικατάσταση όλων των πηγών και υπογραφόντων και ενημέρωση των ονομάτων της λίστας.",
   "next.i2p.invalid": "Επιλέξτε έγκυρη λίστα JSON UTF-8 έως 1 MiB.",
-  "next.i2p.revoke": "Κατάργηση πηγών και υπογραφόντων",
   "next.i2p.routers": "Γνωστοί δρομολογητές",
   "next.i2p.sockets": "Αποθηκευμένο όριο υποδοχών",
   "next.i2p.addresses": "Διευθύνσεις I2P",
@@ -2373,15 +2371,26 @@ export const nextEl: LocaleDictionary = {
     "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
-  "next.i2p.fetch.unreachable":
-    "Η εξερχόμενη διαδρομή δεν έφτασε στην αρχική λίστα I2P.",
-  "next.i2p.fetch.notPublished": "Η αρχική λίστα I2P δεν έχει δημοσιευτεί.",
-  "next.i2p.fetch.status":
-    "Ο διακομιστής της αρχικής λίστας I2P απάντησε με μη αναμενόμενη κατάσταση HTTP.",
-  "next.i2p.fetch.signature":
-    "Η αρχική λίστα I2P απέτυχε στον έλεγχο υπογραφής.",
-  "next.i2p.fetch.older":
-    "Η αρχική λίστα I2P που προσφέρεται είναι παλαιότερη από μία που έχει ήδη δει αυτό το Weaver.",
+  "next.i2p.fetch.unreachable": "Μη προσβάσιμη",
+  "next.i2p.fetch.notPublished": "Δεν έχει δημοσιευτεί",
+  "next.i2p.fetch.status": "Μη αναμενόμενη απάντηση",
+  "next.i2p.fetch.signature": "Μη επαληθευμένη",
+  "next.i2p.fetch.older": "Παλαιότερη από τη λίστα σε χρήση",
+  "next.i2p.fetch.malformed": "Μη αναγνώσιμη",
+  "next.i2p.listFault.version":
+    "Αυτή η έκδοση μορφής λίστας δεν υποστηρίζεται.",
+  "next.i2p.listFault.incomplete": "Η λίστα δεν έχει πηγές ή υπογράφοντες.",
+  "next.i2p.listFault.signer": "Ένας υπογράφων στη λίστα δεν είναι έγκυρος.",
+  "next.i2p.listFault.source":
+    "Μια πηγή στη λίστα δεν είναι έγκυρη διεύθυνση HTTPS.",
+  "next.i2p.listFault.upload": "Το αρχείο SU3 στη λίστα δεν είναι έγκυρο.",
+  "next.i2p.listFault.unsigned":
+    "Το αρχείο SU3 στη λίστα δεν έχει υπογραφεί από υπογράφοντα της λίστας.",
+  "next.i2p.listFault.repeated": "Η λίστα επαναλαμβάνει ένα όνομα.",
+  "next.i2p.listFault.full":
+    "Η λίστα θα υπερέβαινε το όριο των 1.000 ονομάτων.",
+  "next.i2p.listFault.destination":
+    "Μια διεύθυνση στη λίστα δεν είναι έγκυρος προορισμός I2P.",
   "next.i2p.conflict.changeInProgress":
     "Μια άλλη αλλαγή του δρομολογητή I2P εφαρμόζεται ακόμη. Δοκιμάστε ξανά όταν ολοκληρωθεί.",
   "next.i2p.conflict.stopping":
@@ -2412,10 +2421,10 @@ export const nextEl: LocaleDictionary = {
     "Ένας δρομολογητής πίσω από τείχος προστασίας δεν μπορεί να δημοσιεύσει αναμεταδότη.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Ο ενσωματωμένος δρομολογητής I2P δεν είναι διαθέσιμος σε αυτή τη διαδρομή.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Επιλέξτε διαδρομή και προφίλ DNS για να ενεργοποιήσετε για πρώτη φορά τον ενσωματωμένο δρομολογητή I2P.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Όλοι οι μεσολαβητές με ενσωματωμένο I2P πρέπει να χρησιμοποιούν την ίδια έξοδο, αλυσίδα μεσολαβητών και προφίλ DNS για την εκκίνηση.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Επιλέξτε προφίλ DNS για τον δρομολογητή I2P πριν αποδεχτείτε πηγές HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Ένα proxy I2P δεν δέχεται διαπιστευτήρια.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -3027,6 +3036,8 @@ export const nextEl: LocaleDictionary = {
     "Ο δρομολογητής I2P απέτυχε να ξεκινήσει",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "Ο δρομολογητής I2P δεν έχει πηγές εκκίνησης",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "Ο δρομολογητής I2P δεν έχει προφίλ DNS",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Μη έγκυρες πηγές εκκίνησης του δρομολογητή I2P",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

@@ -8,7 +8,7 @@ pub use embedded::{I2pRouteMismatch, I2pSettingsRefusal};
 pub mod i2p_fixture {
     pub use weaver_i2p_router::{
         RouterStore, SourceId, UnixSeconds,
-        driver::{Reason, State},
+        driver::{IssueReason, Reason, State},
     };
 }
 #[path = "network_router.rs"]
@@ -504,10 +504,22 @@ pub struct LiveNetworkRoute {
 
 type StagedPoolMembers = HashMap<PoolKey, Vec<(u32, Arc<dyn Dialer>)>>;
 // The pools running now, by pool and egress.
+// What one hop's session is kept by: the egress and the proxies it is built
+// on, each with its revision. Two hops with equal keys share a session.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SessionKey {
+    pub egress: u32,
+    pub binding: SocketEgress,
+    // The hop's own proxy last. A proxy with no saved profile has no revision.
+    pub proxies: Vec<(u32, Option<u64>)>,
+    // The run of the built-in router the session belongs to, when the hop is
+    // that router's.
+    pub built_in_epoch: Option<u64>,
+}
 // A WireGuard session's path, its bytes, and the task that answers its
 // asks to give bytes back, ended with the entry.
 pub(super) type SessionSocketMap =
-    Arc<Mutex<HashMap<String, (SessionPath, Arc<SessionSockets>, GiveBackTask)>>>;
+    Arc<Mutex<HashMap<SessionKey, (SessionPath, Arc<SessionSockets>, GiveBackTask)>>>;
 // Running pools by pool and egress.
 pub(super) type PoolKey = (u32, u32);
 pub(super) type RunningPools = Arc<Mutex<HashMap<PoolKey, Arc<PoolStage>>>>;
@@ -738,14 +750,14 @@ pub struct NetworkRuntime {
     db: NetDb,
     handle: tokio::runtime::Handle,
     pub configuration: RwLock<Configuration>,
-    pub sessions: Mutex<HashMap<String, Arc<dyn Dialer>>>,
+    pub sessions: Mutex<HashMap<SessionKey, Arc<dyn Dialer>>>,
     // Each WireGuard session's socket shares, by session key. Shared with
     // the staging runtime so a reload re-budgets the sessions it kept.
     pub session_sockets: SessionSocketMap,
     // Live sessions a probe runtime may use but does not own. A probe of a
     // saved profile shares the session already holding its WireGuard permit
     // instead of competing with it for the budget, and never shuts it down.
-    borrowed_sessions: HashMap<String, Arc<dyn Dialer>>,
+    borrowed_sessions: HashMap<SessionKey, Arc<dyn Dialer>>,
     // Shared with the torrent legs that hold a pool member, which look a
     // member up again in whichever pool on their egress still has it.
     pub pools: RunningPools,
@@ -1346,17 +1358,18 @@ impl NetworkRuntime {
             .iter()
             .map(|id| (*id, config.profiles.get(id).map(|p| p.revision)))
             .collect();
-        let mut key = format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding());
         // Standalone hops also fence the epoch read with session retirement.
         let mut sessions = self.sessions.lock().expect("network sessions");
-        if profile.i2p_mode == I2pMode::BuiltIn {
-            key.push_str(&format!(
-                ":built-in:{}",
+        let key = SessionKey {
+            egress: bottom.id(),
+            binding: bottom.binding().clone(),
+            proxies: revisions,
+            built_in_epoch: (profile.i2p_mode == I2pMode::BuiltIn).then(|| {
                 self.embedded
                     .epoch
                     .load(std::sync::atomic::Ordering::Acquire)
-            ));
-        }
+            }),
+        };
         if let Some(stage) = sessions
             .get(&key)
             .or_else(|| self.borrowed_sessions.get(&key))

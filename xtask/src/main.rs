@@ -27,6 +27,7 @@ use std::time::{Duration as StdDuration, Instant};
 use toml_edit::{DocumentMut, value};
 
 mod cross_lto;
+mod i2p_list;
 mod monitor;
 mod par2_kit;
 mod perf;
@@ -115,6 +116,8 @@ enum Commands {
     /// Print shell exports that build a target with cross-language LTO; prints
     /// nothing for targets and profiles that build without it.
     CrossLtoEnv(cross_lto::CrossLtoEnvArgs),
+    /// The signed I2P starter list Weaver is built with.
+    I2pList(i2p_list::I2pListArgs),
 }
 
 #[derive(Args)]
@@ -476,6 +479,7 @@ fn main() -> Result<()> {
         Commands::PrintRustflags(args) => run_print_rustflags(args),
         Commands::VerifyCryptoTarget(args) => run_verify_crypto_target(args),
         Commands::CrossLtoEnv(args) => cross_lto::run(args),
+        Commands::I2pList(args) => i2p_list::run(&ctx, &args),
     }
 }
 
@@ -2126,14 +2130,18 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
             // The refreshed GraphQL schema artifact is committed with the
             // version bump, not with the prep changes.
             let schema_artifact = ctx.path(GRAPHQL_SCHEMA_ARTIFACT);
-            let prep_generated_paths: Vec<_> =
+            let (starter_list_paths, prep_generated_paths): (Vec<_>, Vec<_>) =
                 new_tracked_dirty_paths(ctx, &tracked_dirty_paths_before_validation)?
                     .into_iter()
                     .filter(|path| *path != schema_artifact)
-                    .collect();
+                    .partition(|path| i2p_list::is_pin(ctx, path));
 
             if !args.dry_run {
                 step("Committing prep-generated changes");
+                let message = "build: update the built-in I2P starter list";
+                if commit_release_generated_changes(ctx, &starter_list_paths, message)? {
+                    ok("Committed the new I2P starter list");
+                }
                 if commit_release_generated_changes(ctx, &prep_generated_paths, "chore: fmt")? {
                     ok("Committed prep-generated changes");
                 } else {
@@ -2328,6 +2336,7 @@ fn run_weaver_release_prep(
     graphql: GraphqlOverrides,
 ) -> Result<()> {
     run_weaver_release_container_contract_validation(ctx, prefix)?;
+    i2p_list::refresh(ctx)?;
     run_weaver_web_audit(ctx, prefix)?;
     run_weaver_rust_audit(ctx, prefix)?;
     run_weaver_rust_fmt(ctx, prefix)?;

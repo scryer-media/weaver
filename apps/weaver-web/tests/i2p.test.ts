@@ -8,27 +8,28 @@ import { I2P_DEFAULT_TUNNELS, I2P_SAM_PORT } from "../src/lib/proxies.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 import {
+  EMPTY_FIRST_ENABLE,
   compatibleDns,
+  i2pFirstEnableInput,
+  needsI2pFirstEnable,
   i2pBlockedKey,
   i2pStateKey,
   draftAfterSave,
-  editI2pSources,
   i2pChangeFailure,
   i2pChangeOutcome,
   i2pConflictKey,
-  i2pFetchFailure,
-  i2pFetchKey,
+  i2pListFaultKey,
+  i2pListOriginKey,
+  i2pUpdatedRelease,
+  i2pUpdateFailureKey,
   i2pIssueKey,
   i2pRouteKey,
   i2pModeChoices,
   i2pProxyInput,
   tunnelRanges,
-  listConfirmation,
   readI2pList,
-  reviewedList,
   settingsPatch,
   type I2pSettings,
-  type ReviewedList,
 } from "../src/lib/i2p.ts";
 
 test("the picker offers local routing only with confirmed server support", () => {
@@ -92,12 +93,38 @@ test("router DNS must match every enabled built-in proxy", () => {
   const other = { ...proxy, dnsProfileId: 8 };
   assert.equal(compatibleDns([proxy], null), true);
   assert.equal(compatibleDns([proxy], 0), false);
+  assert.equal(compatibleDns([{ ...proxy, dnsProfileId: 0 }], 0), true);
   assert.equal(compatibleDns([proxy, other], 9), false);
   assert.equal(compatibleDns([proxy, { ...other, enabled: false }], 9), true);
   assert.equal(
     compatibleDns([proxy, { ...other, i2pMode: "EXTERNAL" }], 9),
     true,
   );
+});
+
+test("the first enable is sent once a route and a DNS profile are chosen, System and Direct among them", () => {
+  const chosen = { egressId: 0, proxyIds: [], dnsProfileId: 0 };
+  assert.equal(i2pFirstEnableInput(EMPTY_FIRST_ENABLE), null);
+  for (const field of ["egressId", "proxyIds", "dnsProfileId"] as const) {
+    assert.equal(i2pFirstEnableInput({ ...chosen, [field]: null }), null);
+  }
+  assert.deepEqual(i2pFirstEnableInput(chosen), chosen);
+});
+
+test("only the coded refusal asks for the first enable's choices", () => {
+  const refused = (code: string) => ({
+    message: "",
+    graphQLErrors: [{ message: "", extensions: { code } }],
+  });
+  assert.equal(
+    needsI2pFirstEnable(refused("I2P_ROUTE_AND_DNS_UNCONFIRMED")),
+    true,
+  );
+  assert.equal(
+    needsI2pFirstEnable(refused("I2P_BUILTIN_PATH_CONFLICT")),
+    false,
+  );
+  assert.equal(needsI2pFirstEnable({ message: "", graphQLErrors: [] }), false);
 });
 
 const saved: I2pSettings = {
@@ -273,125 +300,30 @@ test("starter list reads only bounded UTF-8 without normalization", async () => 
   await assert.rejects(readI2pList(huge), RangeError);
 });
 
-test("review pairs each canonical tracker name with its submitted destination", () => {
-  const json = JSON.stringify({
-    names: [
-      { name: "First.i2p", addressBase64: "A" },
-      { name: "second.i2p", addressBase64: "B" },
-    ],
-  });
-  const preview = {
-    version: 1,
-    sha256: "a".repeat(64),
-    su3Sha256: null,
-    sources: [],
-    names: ["first.i2p", "second.i2p"],
-    signers: [],
-  };
-  assert.deepEqual(reviewedList(json, preview).destinations, ["A", "B"]);
-  assert.throws(() => reviewedList(json, { ...preview, names: [] }));
-  assert.throws(() =>
-    reviewedList(json, { ...preview, names: preview.names.toReversed() }),
-  );
+test("an updated list is told only while it is used in place of the built-in one", () => {
+  assert.equal(i2pUpdatedRelease({ release: 2, builtInRelease: 2 }), null);
+  assert.equal(i2pUpdatedRelease({ release: 3, builtInRelease: 2 }), 3);
+  assert.equal(i2pUpdatedRelease({ release: null, builtInRelease: 2 }), null);
 });
 
-test("list acceptance requires saved DNS and trust in the current digest", () => {
-  const review: ReviewedList = {
-    json: "{ }\n",
-    preview: {
-      version: 1,
-      sha256: "a".repeat(64),
-      su3Sha256: null,
-      sources: [],
-      names: [],
-      signers: [],
-    },
-  };
-  const digest = review.preview.sha256;
-  assert.equal(listConfirmation(null, digest, 1), null);
-  assert.equal(listConfirmation(review, digest, null), null);
-  assert.equal(listConfirmation(review, digest, 0), null);
-  assert.equal(listConfirmation(review, null, 1), null);
-  assert.equal(listConfirmation(review, "b".repeat(64), 1), null);
-  assert.deepEqual(listConfirmation(review, digest, 1), {
-    json: review.json,
-    sha256: digest,
-    trusted: true,
-  });
-  review.preview.su3Sha256 = "c".repeat(64);
-  assert.ok(listConfirmation(review, digest, null));
-  assert.equal(listConfirmation(review, "b".repeat(64), null), null);
-});
-
-test("editing a reviewed list replaces only the sources and bounds SU3 before reading", async () => {
-  const original = {
-    version: 1,
-    sources: ["https://seed.invalid"],
-    signers: [{ name: "key" }],
-    names: [],
-  };
-  const review: ReviewedList = {
-    json: JSON.stringify(original),
-    preview: {
-      ...original,
-      signers: [],
-      sha256: "a".repeat(64),
-      su3Sha256: null,
-    },
-  };
-  const json = await editI2pSources(
-    review,
-    "",
-    new Blob([new Uint8Array([0, 255])]),
-  );
-  assert.deepEqual(JSON.parse(json), {
-    ...original,
-    sources: [],
-    su3Base64: "AP8=",
-  });
-  assert.deepEqual(
-    JSON.parse(
-      await editI2pSources({ ...review, json }, " https://other.invalid\n"),
-    ),
-    {
-      ...original,
-      sources: ["https://other.invalid"],
-    },
-  );
-  const huge = new Blob([new Uint8Array(512 * 1024 + 1)]);
-  huge.arrayBuffer = async () => assert.fail("must bound before reading");
-  await assert.rejects(editI2pSources(review, "", huge), RangeError);
-  await assert.rejects(editI2pSources(review, "a\n".repeat(33)), RangeError);
-  assert.equal(review.json, JSON.stringify(original));
-});
-
-test("a list that was not fetched is named by its code, never the daemon's wording", () => {
-  const fail = (code?: string) =>
-    i2pFetchFailure(
+test("a refused list is named by its fault, never the daemon's wording", () => {
+  const fail = (code: string, reason: string) =>
+    i2pChangeFailure(
       englishTranslate,
       {
         message: "request words",
-        graphQLErrors: [{ message: "daemon words", extensions: { code } }],
+        graphQLErrors: [
+          { message: "daemon words", extensions: { code, reason } },
+        ],
       },
       "fallback",
     );
-  for (const [code, key] of [
-    ["I2P_LIST_FETCH", "next.i2p.fetch.unreachable"],
-    ["I2P_LIST_NOT_PUBLISHED", "next.i2p.fetch.notPublished"],
-    ["I2P_LIST_STATUS", "next.i2p.fetch.status"],
-    ["I2P_LIST_SIGNATURE", "next.i2p.fetch.signature"],
-    ["I2P_LIST_OLDER", "next.i2p.fetch.older"],
-  ] as const) {
-    assert.equal(fail(code), nextEn[key], code);
+  for (const [reason, key] of Object.entries(i2pListFaultKey)) {
+    assert.ok(nextEn[key], key);
+    assert.equal(fail("INVALID_INPUT", reason), nextEn[key], reason);
+    // The reason is read only beside the code that carries it.
+    assert.notEqual(fail("CONFLICT", reason), nextEn[key], reason);
   }
-  const keys = Object.values(i2pFetchKey);
-  assert.equal(new Set(keys).size, keys.length);
-  assert.equal(fail("I2P_STORAGE"), "fallback");
-  assert.equal(fail(), "fallback");
-  assert.equal(
-    i2pFetchFailure(englishTranslate, undefined, "fallback"),
-    "fallback",
-  );
 });
 
 test("a busy router is named by its reason, never the daemon's wording", () => {
@@ -420,12 +352,10 @@ test("a busy router is named by its reason, never the daemon's wording", () => {
   );
   assert.equal(fail("BAD_USER_INPUT"), "daemon words");
   // A refusal with its own code reads by that code.
-  for (const code of [
-    "I2P_BOOTSTRAP_DNS_REQUIRED",
-    "I2P_BUILTIN_PATH_CONFLICT",
-  ]) {
-    assert.equal(fail(code), nextEn[`next.refusal.${code}`], code);
-  }
+  assert.equal(
+    fail("I2P_BUILTIN_PATH_CONFLICT"),
+    nextEn["next.refusal.I2P_BUILTIN_PATH_CONFLICT"],
+  );
   assert.equal(
     i2pChangeFailure(englishTranslate, undefined, "fallback"),
     "fallback",
@@ -511,7 +441,7 @@ test("every source issue reason has its own words", () => {
   }
 });
 
-test("every state and blocked reason the server serves has its own words", () => {
+test("every state, reason and list value the server serves has its own words", () => {
   const schema = readFileSync(
     new URL("../../../api/graphql/schema.graphql", import.meta.url),
     "utf8",
@@ -519,9 +449,12 @@ test("every state and blocked reason the server serves has its own words", () =>
   for (const [name, keys] of [
     ["I2pState", i2pStateKey],
     ["I2pBlockedReason", i2pBlockedKey],
+    ["I2pListOrigin", i2pListOriginKey],
+    ["I2pListUpdateFailure", i2pUpdateFailureKey],
   ] as const) {
     const served = schema
       .match(new RegExp(`^enum ${name} \\{([^}]*)\\}`, "m"))?.[1]
+      .replace(/"""[^]*?"""/g, "")
       .trim()
       .split(/\s+/);
     assert.deepEqual(served, Object.keys(keys), name);

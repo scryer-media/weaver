@@ -14,3 +14,6 @@ engines/weaver-yenc/fixtures/real-articles/** -text
 
 # Torrent files made by libtorrent: compared byte for byte.
 engines/weaver-torrent/resources/test/made/*.torrent -text
+
+# The signed I2P starter list: its signature covers these exact bytes.
+api/i2p/starter-list.* text eol=lf

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::settings::persistence::SettingsPersistenceQueries;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -391,15 +390,16 @@ async fn a_release_no_longer_newer_than_the_build_clears_update_available() {
     let db = Database::open_in_memory().expect("in-memory database");
     // Persist a state whose recorded release is older than the running build,
     // as it would be after the user upgrades into that release.
-    let stale = weaver_json::json!({
-        "latest_version": ANCIENT_VERSION,
-        "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v0.0.1",
-        "published_at_epoch_ms": 1_700_000_000_000i64,
-        "last_successful_check_at_epoch_ms": 1_700_000_000_000i64,
-        "etag": "\"stale\""
-    });
-    db.set_setting(UPDATE_CHECK_SETTING_KEY, &stale.to_string())
-        .expect("seed persisted state");
+    let stale = store::Found {
+        latest_version: Some(ANCIENT_VERSION.into()),
+        release_url: Some(
+            "https://github.com/scryer-media/weaver/releases/tag/weaver-v0.0.1".into(),
+        ),
+        published_at_epoch_ms: Some(1_700_000_000_000),
+        last_successful_check_at_epoch_ms: Some(1_700_000_000_000),
+        etag: Some("\"stale\"".into()),
+    };
+    store::save(&db, stale).expect("seed persisted state");
 
     let service = UpdateCheckService::with_fetcher(
         db,
@@ -791,15 +791,16 @@ fn each_reason_has_its_own_notice() {
 async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows() {
     let db = Database::open_in_memory().expect("in-memory database");
     // A release an earlier version's check recorded.
-    let recorded = weaver_json::json!({
-        "latest_version": FUTURE_VERSION,
-        "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0",
-        "published_at_epoch_ms": 1_700_000_000_000i64,
-        "last_successful_check_at_epoch_ms": 1_700_000_000_000i64,
-        "etag": "\"recorded\""
-    });
-    db.set_setting(UPDATE_CHECK_SETTING_KEY, &recorded.to_string())
-        .expect("seed persisted state");
+    let recorded = store::Found {
+        latest_version: Some(FUTURE_VERSION.into()),
+        release_url: Some(
+            "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0".into(),
+        ),
+        published_at_epoch_ms: Some(1_700_000_000_000),
+        last_successful_check_at_epoch_ms: Some(1_700_000_000_000),
+        etag: Some("\"recorded\"".into()),
+    };
+    store::save(&db, recorded).expect("seed persisted state");
     let fetcher = ScriptedFetcher::new(vec![fetched(FUTURE_VERSION)]);
     let service = UpdateCheckService::with_fetcher_off(
         db,
@@ -839,12 +840,14 @@ async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows(
 #[tokio::test(start_paused = true)]
 async fn turned_off_by_the_environment_still_shows_the_stored_release() {
     let db = Database::open_in_memory().expect("in-memory database");
-    let recorded = weaver_json::json!({
-        "latest_version": FUTURE_VERSION,
-        "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0",
-    });
-    db.set_setting(UPDATE_CHECK_SETTING_KEY, &recorded.to_string())
-        .expect("seed persisted state");
+    let recorded = store::Found {
+        latest_version: Some(FUTURE_VERSION.into()),
+        release_url: Some(
+            "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0".into(),
+        ),
+        ..Default::default()
+    };
+    store::save(&db, recorded).expect("seed persisted state");
     let service = UpdateCheckService::with_fetcher_off(
         db,
         ScriptedFetcher::new(vec![fetched(FUTURE_VERSION)]),
@@ -854,6 +857,23 @@ async fn turned_off_by_the_environment_still_shows_the_stored_release() {
     let status = service.status();
     assert!(status.update_available);
     assert!(status.release_url.is_some());
+}
+
+#[tokio::test]
+async fn a_text_past_its_bound_is_not_kept_and_costs_the_rest_nothing() {
+    let db = Database::open_in_memory().expect("in-memory database");
+    assert!(store::load(&db).is_none());
+    let found = store::Found {
+        latest_version: Some(FUTURE_VERSION.into()),
+        etag: Some("e".repeat(4096)),
+        published_at_epoch_ms: Some(5),
+        ..Default::default()
+    };
+    store::save(&db, found).expect("the rest is saved");
+    let kept = store::load(&db).expect("a row");
+    assert_eq!(kept.latest_version.as_deref(), Some(FUTURE_VERSION));
+    assert_eq!(kept.published_at_epoch_ms, Some(5));
+    assert_eq!(kept.etag, None);
 }
 
 // --- the fetch over Default outbound -------------------------------------

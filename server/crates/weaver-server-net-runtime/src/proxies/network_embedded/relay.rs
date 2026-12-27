@@ -38,7 +38,10 @@ impl NetworkRuntime {
             && !matches!(
                 *instance.state.lock().expect("router state"),
                 State::Blocked(
-                    Reason::InvalidSources | Reason::NeedsSources | Reason::UnreadableIdentity
+                    Reason::InvalidSources
+                        | Reason::NeedsSources
+                        | Reason::NeedsDns
+                        | Reason::UnreadableIdentity
                 )
             )
         {

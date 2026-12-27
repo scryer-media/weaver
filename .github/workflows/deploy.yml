@@ -169,6 +169,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The list every binary carries, against its signature. Nothing is packaged
+  # unless this passes.
+  i2p-starter-list:
+    name: i2p-starter-list
+    needs: [changes]
+    if: ${{ needs.changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: v0-rust-ubuntu-26.04
+          cache-bin: false
+          key: i2p-starter-list
+      - name: Verify the pinned I2P starter list
+        run: cargo xtask i2p-list verify
+
   rust-fmt:
     name: rust-fmt
     needs: [changes]
@@ -1166,8 +1187,8 @@ jobs:
     name: rust-package-linux-x86_64-portable
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       AWS_LC_SYS_USE_SYSTEM: "0"
       AWS_LC_SYS_STATIC: "1"
@@ -1286,8 +1307,8 @@ jobs:
     name: rust-package-linux-armv7-portable
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       AWS_LC_SYS_USE_SYSTEM: "0"
       AWS_LC_SYS_STATIC: "1"
@@ -1423,8 +1444,8 @@ jobs:
     name: rust-package-linux-i686-portable
     runs-on: ubuntu-26.04
     timeout-minutes: 120
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       AWS_LC_SYS_USE_SYSTEM: "0"
       AWS_LC_SYS_STATIC: "1"
@@ -1558,8 +1579,8 @@ jobs:
     # profile) and for releases.
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 120
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       AWS_LC_SYS_USE_SYSTEM: "0"
       AWS_LC_SYS_STATIC: "1"
@@ -1698,8 +1719,8 @@ jobs:
     name: rust-build-android-${{ matrix.abi }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1891,8 +1912,8 @@ jobs:
     # Intel image: this artifact is built natively, never cross-arch.
     runs-on: macos-15-intel
     timeout-minutes: 120
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       AWS_LC_SYS_USE_SYSTEM: "0"
       AWS_LC_SYS_STATIC: "1"
@@ -2116,8 +2137,8 @@ jobs:
     name: rust-package-darwin-arm64-portable
     runs-on: macos-26
     timeout-minutes: 240
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       AWS_LC_SYS_USE_SYSTEM: "0"
       AWS_LC_SYS_STATIC: "1"
@@ -2365,8 +2386,8 @@ jobs:
     name: rust-package-windows-x86_64
     runs-on: windows-2025-vs2026
     timeout-minutes: 120
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       CARGO_INCREMENTAL: "0"
       AWS_LC_SYS_USE_SYSTEM: "0"
@@ -2791,8 +2812,8 @@ jobs:
     name: rust-package-windows-arm64
     runs-on: windows-11-arm
     timeout-minutes: 120
-    needs: [changes, verify-release-tag, web-build]
-    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
+    needs: [changes, verify-release-tag, web-build, i2p-starter-list]
+    if: ${{ always() && needs.changes.outputs.rust == 'true' && needs.web-build.result == 'success' && needs.i2p-starter-list.result == 'success' && (github.event_name != 'push' || needs.verify-release-tag.result == 'success') }}
     env:
       CARGO_INCREMENTAL: "0"
       AWS_LC_SYS_USE_SYSTEM: "0"

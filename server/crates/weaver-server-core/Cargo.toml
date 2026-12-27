@@ -21,9 +21,8 @@ application-updater = { git = "https://github.com/scryer-media/application-updat
 # The signer-policy types, plus the Sigstore trust-root refresh Weaver primes at
 # startup. `verification` is named explicitly rather than left to feature
 # unification through `application-updater`.
-artifact-trust = { git = "https://github.com/scryer-media/artifact-trust", tag = "v0.1.4", default-features = false, features = [
-    "verification",
-] }
+artifact-trust = { workspace = true }
+weaver-server-i2p-list = { path = "../weaver-server-i2p-list" }
 argon2 = { workspace = true }
 async-trait = { workspace = true }
 blake3 = { workspace = true }

@@ -159,6 +159,7 @@ pub enum TrackerI2pCauseGql {
     RouterFailed,
     /// The I2P router cannot start: it has no bootstrap sources.
     RouterNeedsSources,
+    RouterNeedsDns,
     /// The I2P router cannot start: its bootstrap sources are invalid.
     RouterInvalidSources,
     /// The I2P router cannot start: bootstrapping failed.
@@ -206,6 +207,7 @@ impl From<TrackerI2pCause> for TrackerI2pCauseGql {
             TrackerI2pCause::RouterStopped => Self::RouterStopped,
             TrackerI2pCause::RouterFailed => Self::RouterFailed,
             TrackerI2pCause::RouterNeedsSources => Self::RouterNeedsSources,
+            TrackerI2pCause::RouterNeedsDns => Self::RouterNeedsDns,
             TrackerI2pCause::RouterInvalidSources => Self::RouterInvalidSources,
             TrackerI2pCause::RouterBootstrapFailed => Self::RouterBootstrapFailed,
             TrackerI2pCause::RouterUnreadableIdentity => Self::RouterUnreadableIdentity,
@@ -2107,6 +2109,7 @@ mod tests {
         let raised = [
             // A router that is not up, with why.
             (blocked(Reason::NeedsSources), "ROUTER_NEEDS_SOURCES"),
+            (blocked(Reason::NeedsDns), "ROUTER_NEEDS_DNS"),
             (blocked(Reason::InvalidSources), "ROUTER_INVALID_SOURCES"),
             (blocked(Reason::BootstrapFailed), "ROUTER_BOOTSTRAP_FAILED"),
             (

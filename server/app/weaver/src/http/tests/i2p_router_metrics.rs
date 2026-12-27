@@ -205,8 +205,9 @@ const STATES: [&str; 10] = [
     "blocked",
     "stopping",
 ];
-const REASONS: [(Reason, &str); 8] = [
+const REASONS: [(Reason, &str); 9] = [
     (Reason::NeedsSources, "needs_sources"),
+    (Reason::NeedsDns, "needs_dns"),
     (Reason::InvalidSources, "invalid_sources"),
     (Reason::BootstrapFailed, "bootstrap_failed"),
     (Reason::UnreadableIdentity, "unreadable_identity"),

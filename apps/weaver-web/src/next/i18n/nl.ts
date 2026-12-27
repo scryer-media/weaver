@@ -1162,13 +1162,22 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Ingebouwd",
   "next.i2p.shared": "Gedeelde I2P-router",
   "next.i2p.list": "I2P-startlijst",
+  "next.i2p.autoUpdate": "Lijst automatisch bijwerken",
+  "next.i2p.disableBuiltIn": "Ingebouwde lijst uitschakelen",
+  "next.i2p.builtInList": "Ingebouwde lijst",
+  "next.i2p.updatedList": "Bijgewerkte lijst",
+  "next.i2p.ownList": "Eigen lijst",
+  "next.i2p.sources": "Bronnen",
+  "next.i2p.replaceList": "Vervangen",
+  "next.i2p.removeOwnList": "Eigen lijst verwijderen",
   "next.i2p.outboundOnly": "Alleen uitgaand",
   "next.i2p.state.bootstrapping": "Routerrecords ophalen",
   "next.i2p.state.connecting": "Verbinding maken",
   "next.i2p.state.building": "Tunnels opbouwen",
   "next.i2p.state.degraded": "Verminderd",
   "next.i2p.state.stopping": "Bezig met stoppen",
-  "next.i2p.blocked.needsSources": "Geen startlijst geaccepteerd",
+  "next.i2p.blocked.needsSources": "Geen startlijst ingesteld",
+  "next.i2p.blocked.needsDns": "Geen DNS-profiel gekozen",
   "next.i2p.blocked.invalidSources": "Startlijst niet bruikbaar",
   "next.i2p.blocked.bootstrapFailed": "Alle bronnen zijn mislukt",
   "next.i2p.blocked.unreadableIdentity": "Opgeslagen identiteit onleesbaar",
@@ -1201,24 +1210,12 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.issue.limit": "Archief overschrijdt de grootte- of recordlimiet",
   "next.i2p.issue.empty": "Geen bruikbare routerrecords",
   "next.i2p.issue.duplicate": "Geen nieuwe routerrecords",
-  "next.i2p.fetchList": "Ondertekende lijst ophalen van GitHub",
-  "next.i2p.proposedList": "Ingebouwde startlijst gebruiken",
-  "next.i2p.editSources":
-    "HTTPS-bronnen bewerken of een lokaal SU3-bestand gebruiken",
-  "next.i2p.httpsLines": "HTTPS-bronnen, één URL per regel",
   "next.i2p.dnsHelp":
-    "Sla voor de import hetzelfde aangepaste DNS-profiel op voor de proxy en de router.",
+    "De proxy en de router moeten hetzelfde DNS-profiel gebruiken.",
   "next.i2p.signers": "Vertrouwde ondertekenaars",
   "next.i2p.names": "Lokale I2P-namen",
   "next.i2p.nameAdd": "Toegevoegd",
-  "next.i2p.nameUpdate": "Bijgewerkt",
-  "next.i2p.nameSame": "Ongewijzigd",
-  "next.i2p.nameKeptEdited": "Bewerking behouden",
-  "next.i2p.nameKeptRemoved": "Verwijdering behouden",
-  "next.i2p.trust":
-    "Ik heb dit bestand onafhankelijk gecontroleerd. Vervang alle bronnen en ondertekenaars en werk de vermelde namen bij.",
   "next.i2p.invalid": "Kies een geldige UTF-8 JSON-lijst van maximaal 1 MiB.",
-  "next.i2p.revoke": "Alle bronnen en ondertekenaars verwijderen",
   "next.i2p.routers": "Bekende routers",
   "next.i2p.sockets": "Opgeslagen socketlimiet",
   "next.i2p.addresses": "I2P-adressen",
@@ -2333,15 +2330,27 @@ export const nextNl: LocaleDictionary = {
     "Alleen een torrentroute kan een I2P-proxy gebruiken.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Een route die I2P gebruikt, kan alleen I2P-proxy's gebruiken, zonder direct pad.",
-  "next.i2p.fetch.unreachable":
-    "De uitgaande route heeft de I2P-startlijst niet bereikt.",
-  "next.i2p.fetch.notPublished": "De I2P-startlijst is niet gepubliceerd.",
-  "next.i2p.fetch.status":
-    "De host van de I2P-startlijst antwoordde met een onverwachte HTTP-status.",
-  "next.i2p.fetch.signature":
-    "De I2P-startlijst is niet door de handtekeningcontrole gekomen.",
-  "next.i2p.fetch.older":
-    "De aangeboden I2P-startlijst is ouder dan een die deze Weaver al heeft gezien.",
+  "next.i2p.fetch.unreachable": "Onbereikbaar",
+  "next.i2p.fetch.notPublished": "Niet gepubliceerd",
+  "next.i2p.fetch.status": "Onverwacht antwoord",
+  "next.i2p.fetch.signature": "Niet geverifieerd",
+  "next.i2p.fetch.older": "Ouder dan de gebruikte lijst",
+  "next.i2p.fetch.malformed": "Onleesbaar",
+  "next.i2p.listFault.version":
+    "Deze versie van de lijstindeling wordt niet ondersteund.",
+  "next.i2p.listFault.incomplete":
+    "De lijst heeft geen bronnen of geen ondertekenaars.",
+  "next.i2p.listFault.signer": "Een ondertekenaar in de lijst is niet geldig.",
+  "next.i2p.listFault.source":
+    "Een bron in de lijst is geen geldig HTTPS-adres.",
+  "next.i2p.listFault.upload": "Het SU3-bestand in de lijst is niet geldig.",
+  "next.i2p.listFault.unsigned":
+    "Het SU3-bestand in de lijst is niet ondertekend door een ondertekenaar in de lijst.",
+  "next.i2p.listFault.repeated": "De lijst herhaalt een naam.",
+  "next.i2p.listFault.full":
+    "De lijst zou de limiet van 1.000 namen overschrijden.",
+  "next.i2p.listFault.destination":
+    "Een adres in de lijst is geen geldige I2P-bestemming.",
   "next.i2p.conflict.changeInProgress":
     "Een andere wijziging van de I2P-router wordt nog toegepast. Probeer het opnieuw zodra die klaar is.",
   "next.i2p.conflict.stopping":
@@ -2372,10 +2381,10 @@ export const nextNl: LocaleDictionary = {
     "Een router achter een firewall kan geen relay publiceren.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "De ingebouwde I2P-router is niet beschikbaar op deze route.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Kies een route en een DNS-profiel om de ingebouwde I2P-router voor het eerst in te schakelen.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Alle proxy’s met ingebouwde I2P moeten dezelfde uitgang, proxyketen en hetzelfde DNS-profiel voor het opstarten gebruiken.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Kies een DNS-profiel voor de I2P-router voordat u HTTPS-bronnen accepteert.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Een I2P-proxy neemt geen inloggegevens.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2968,6 +2977,8 @@ export const nextNl: LocaleDictionary = {
   "next.torrent.trackerI2pCause.routerFailed": "I2P-router kon niet starten",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P-router heeft geen bootstrapbronnen",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "I2P-router heeft geen DNS-profiel",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Bootstrapbronnen van I2P-router ongeldig",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

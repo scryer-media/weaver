@@ -1158,13 +1158,22 @@ export const nextEs: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "Integrado",
   "next.i2p.shared": "Enrutador I2P compartido",
   "next.i2p.list": "Lista inicial de I2P",
+  "next.i2p.autoUpdate": "Actualizar la lista automáticamente",
+  "next.i2p.disableBuiltIn": "Desactivar la lista integrada",
+  "next.i2p.builtInList": "Lista integrada",
+  "next.i2p.updatedList": "Lista actualizada",
+  "next.i2p.ownList": "Lista propia",
+  "next.i2p.sources": "Fuentes",
+  "next.i2p.replaceList": "Reemplazar",
+  "next.i2p.removeOwnList": "Quitar la lista propia",
   "next.i2p.outboundOnly": "Solo salientes",
   "next.i2p.state.bootstrapping": "Obteniendo registros de routers",
   "next.i2p.state.connecting": "Conectando",
   "next.i2p.state.building": "Creando túneles",
   "next.i2p.state.degraded": "Degradado",
   "next.i2p.state.stopping": "Deteniendo",
-  "next.i2p.blocked.needsSources": "Ninguna lista inicial aceptada",
+  "next.i2p.blocked.needsSources": "Ninguna lista inicial configurada",
+  "next.i2p.blocked.needsDns": "Ningún perfil DNS elegido",
   "next.i2p.blocked.invalidSources": "La lista inicial no se puede usar",
   "next.i2p.blocked.bootstrapFailed": "Fallaron todas las fuentes",
   "next.i2p.blocked.unreadableIdentity":
@@ -1200,23 +1209,11 @@ export const nextEs: LocaleDictionary = {
     "El archivo supera el límite de tamaño o de registros",
   "next.i2p.issue.empty": "No hay registros de routers utilizables",
   "next.i2p.issue.duplicate": "No hay registros de routers nuevos",
-  "next.i2p.fetchList": "Obtener lista firmada de GitHub",
-  "next.i2p.proposedList": "Usar la lista inicial integrada",
-  "next.i2p.editSources": "Editar fuentes HTTPS o usar un archivo SU3 local",
-  "next.i2p.httpsLines": "Fuentes HTTPS, una URL por línea",
-  "next.i2p.dnsHelp":
-    "Antes de importar, guarda el mismo perfil DNS personalizado en el proxy y el enrutador.",
+  "next.i2p.dnsHelp": "El proxy y el enrutador deben usar el mismo perfil DNS.",
   "next.i2p.signers": "Firmantes de confianza",
   "next.i2p.names": "Nombres I2P locales",
   "next.i2p.nameAdd": "Añadido",
-  "next.i2p.nameUpdate": "Actualizado",
-  "next.i2p.nameSame": "Sin cambios",
-  "next.i2p.nameKeptEdited": "Edición conservada",
-  "next.i2p.nameKeptRemoved": "Eliminación conservada",
-  "next.i2p.trust":
-    "He verificado este archivo de forma independiente. Reemplazar todas las fuentes y firmantes y actualizar los nombres indicados.",
   "next.i2p.invalid": "Elige una lista JSON UTF-8 válida de hasta 1 MiB.",
-  "next.i2p.revoke": "Eliminar fuentes y firmantes",
   "next.i2p.routers": "Enrutadores conocidos",
   "next.i2p.sockets": "Límite de sockets guardado",
   "next.i2p.addresses": "Direcciones I2P",
@@ -2331,15 +2328,26 @@ export const nextEs: LocaleDictionary = {
     "Solo una ruta de torrents puede usar un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Una ruta que usa I2P solo puede usar proxies I2P, sin ruta directa.",
-  "next.i2p.fetch.unreachable":
-    "La ruta saliente no alcanzó la lista inicial de I2P.",
-  "next.i2p.fetch.notPublished": "La lista inicial de I2P no está publicada.",
-  "next.i2p.fetch.status":
-    "El servidor de la lista inicial de I2P respondió con un estado HTTP inesperado.",
-  "next.i2p.fetch.signature":
-    "La lista inicial de I2P no superó la comprobación de su firma.",
-  "next.i2p.fetch.older":
-    "La lista inicial de I2P ofrecida es más antigua que una que este Weaver ya ha visto.",
+  "next.i2p.fetch.unreachable": "Inaccesible",
+  "next.i2p.fetch.notPublished": "No publicada",
+  "next.i2p.fetch.status": "Respuesta inesperada",
+  "next.i2p.fetch.signature": "No verificada",
+  "next.i2p.fetch.older": "Más antigua que la lista en uso",
+  "next.i2p.fetch.malformed": "Ilegible",
+  "next.i2p.listFault.version":
+    "Esta versión del formato de lista no es compatible.",
+  "next.i2p.listFault.incomplete":
+    "La lista no tiene fuentes o no tiene firmantes.",
+  "next.i2p.listFault.signer": "Un firmante de la lista no es válido.",
+  "next.i2p.listFault.source":
+    "Una fuente de la lista no es una dirección HTTPS válida.",
+  "next.i2p.listFault.upload": "El archivo SU3 de la lista no es válido.",
+  "next.i2p.listFault.unsigned":
+    "El archivo SU3 de la lista no está firmado por un firmante de la lista.",
+  "next.i2p.listFault.repeated": "La lista repite un nombre.",
+  "next.i2p.listFault.full": "La lista superaría el límite de 1000 nombres.",
+  "next.i2p.listFault.destination":
+    "Una dirección de la lista no es un destino I2P válido.",
   "next.i2p.conflict.changeInProgress":
     "Otro cambio del router I2P aún se está aplicando. Vuelve a intentarlo cuando termine.",
   "next.i2p.conflict.stopping":
@@ -2370,10 +2378,10 @@ export const nextEs: LocaleDictionary = {
     "Un router detrás de un cortafuegos no puede publicar un relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "El router I2P integrado no está disponible en esta ruta.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Elige una ruta y un perfil DNS para activar por primera vez el router I2P integrado.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Todos los proxies con I2P integrado deben usar la misma salida, cadena de proxies y perfil DNS de arranque.",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "Elija un perfil DNS para el enrutador I2P antes de aceptar fuentes HTTPS.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "Un proxy I2P no admite credenciales.",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2976,6 +2984,7 @@ export const nextEs: LocaleDictionary = {
     "El enrutador I2P no pudo iniciarse",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "Enrutador I2P sin fuentes de arranque",
+  "next.torrent.trackerI2pCause.routerNeedsDns": "Enrutador I2P sin perfil DNS",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "Fuentes de arranque del enrutador I2P no válidas",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":

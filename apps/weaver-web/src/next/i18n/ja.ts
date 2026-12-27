@@ -1141,13 +1141,22 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.i2pModeBuiltIn": "内蔵",
   "next.i2p.shared": "共有 I2P ルーター",
   "next.i2p.list": "I2P 初期リスト",
+  "next.i2p.autoUpdate": "リストを自動更新",
+  "next.i2p.disableBuiltIn": "内蔵リストを無効化",
+  "next.i2p.builtInList": "内蔵リスト",
+  "next.i2p.updatedList": "更新済みリスト",
+  "next.i2p.ownList": "独自リスト",
+  "next.i2p.sources": "取得元",
+  "next.i2p.replaceList": "置き換え",
+  "next.i2p.removeOwnList": "独自リストを削除",
   "next.i2p.outboundOnly": "送信のみ",
   "next.i2p.state.bootstrapping": "ルーター情報を取得中",
   "next.i2p.state.connecting": "接続中",
   "next.i2p.state.building": "トンネルを構築中",
   "next.i2p.state.degraded": "機能低下",
   "next.i2p.state.stopping": "停止中",
-  "next.i2p.blocked.needsSources": "承認済みの初期リストがありません",
+  "next.i2p.blocked.needsSources": "初期リストが設定されていません",
+  "next.i2p.blocked.needsDns": "DNS プロファイルが選択されていません",
   "next.i2p.blocked.invalidSources": "初期リストを使用できません",
   "next.i2p.blocked.bootstrapFailed": "すべての取得元が失敗しました",
   "next.i2p.blocked.unreadableIdentity": "保存された ID を読み取れません",
@@ -1179,24 +1188,13 @@ export const nextJa: LocaleDictionary = {
     "アーカイブがサイズまたはレコード数の上限を超えています",
   "next.i2p.issue.empty": "使用できるルーターレコードがありません",
   "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
-  "next.i2p.fetchList": "GitHub から署名済みリストを取得",
-  "next.i2p.proposedList": "内蔵の初期リストを使う",
-  "next.i2p.editSources": "HTTPS ソースを編集するかローカル SU3 ファイルを使用",
-  "next.i2p.httpsLines": "HTTPS ソース（1 行に 1 URL）",
   "next.i2p.dnsHelp":
-    "インポート前に、プロキシとルーターで同じカスタム DNS プロファイルを保存してください。",
+    "プロキシとルーターは同じ DNS プロファイルを使用する必要があります。",
   "next.i2p.signers": "信頼する署名者",
   "next.i2p.names": "ローカル I2P 名",
   "next.i2p.nameAdd": "追加",
-  "next.i2p.nameUpdate": "更新",
-  "next.i2p.nameSame": "変更なし",
-  "next.i2p.nameKeptEdited": "編集を保持",
-  "next.i2p.nameKeptRemoved": "削除を保持",
-  "next.i2p.trust":
-    "このファイルを独自に確認しました。すべての取得元と署名者を置き換え、記載された名前を更新します。",
   "next.i2p.invalid":
     "1 MiB 以下の有効な UTF-8 JSON リストを選択してください。",
-  "next.i2p.revoke": "取得元と署名者をすべて削除",
   "next.i2p.routers": "既知のルーター",
   "next.i2p.sockets": "保存済みソケット上限",
   "next.i2p.addresses": "I2P アドレス",
@@ -2302,14 +2300,25 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシを使えるのは Torrent 経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
-  "next.i2p.fetch.unreachable":
-    "送信ルートから I2P 初期リストに到達できませんでした。",
-  "next.i2p.fetch.notPublished": "I2P 初期リストは公開されていません。",
-  "next.i2p.fetch.status":
-    "I2P 初期リストのホストが予期しない HTTP ステータスを返しました。",
-  "next.i2p.fetch.signature": "I2P 初期リストの署名検証に失敗しました。",
-  "next.i2p.fetch.older":
-    "提供された I2P 初期リストは、この Weaver がすでに確認したものより古いものです。",
+  "next.i2p.fetch.unreachable": "到達不能",
+  "next.i2p.fetch.notPublished": "未公開",
+  "next.i2p.fetch.status": "予期しない応答",
+  "next.i2p.fetch.signature": "未検証",
+  "next.i2p.fetch.older": "使用中のリストより古い",
+  "next.i2p.fetch.malformed": "読み取り不可",
+  "next.i2p.listFault.version":
+    "このリスト形式のバージョンには対応していません。",
+  "next.i2p.listFault.incomplete": "リストに取得元または署名者がありません。",
+  "next.i2p.listFault.signer": "リストの署名者が無効です。",
+  "next.i2p.listFault.source":
+    "リストの取得元が有効な HTTPS アドレスではありません。",
+  "next.i2p.listFault.upload": "リストの SU3 ファイルが無効です。",
+  "next.i2p.listFault.unsigned":
+    "リストの SU3 ファイルは、リストの署名者によって署名されていません。",
+  "next.i2p.listFault.repeated": "リスト内で名前が重複しています。",
+  "next.i2p.listFault.full": "リストが 1,000 件の名前の上限を超えます。",
+  "next.i2p.listFault.destination":
+    "リストのアドレスが有効な I2P 宛先ではありません。",
   "next.i2p.conflict.changeInProgress":
     "別の I2P ルーターの変更をまだ適用中です。完了してからもう一度お試しください。",
   "next.i2p.conflict.stopping":
@@ -2340,10 +2349,10 @@ export const nextJa: LocaleDictionary = {
     "ファイアウォール内のルーターはリレーを公開できません。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "この経路では内蔵 I2P ルーターを利用できません。",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "内蔵 I2P ルーターを初めて有効にするには、経路と DNS プロファイルを選んでください。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "内蔵 I2P を使うすべてのプロキシで、出口、プロキシチェーン、起動時の DNS プロファイルを統一してください。",
-  "next.refusal.I2P_BOOTSTRAP_DNS_REQUIRED":
-    "HTTPS ソースを受け入れる前に、I2P ルーターの DNS プロファイルを選択してください。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
     "I2P プロキシは認証情報を受け付けません。",
   "next.refusal.PROXY_I2P_QUANTITY_RANGE":
@@ -2941,6 +2950,8 @@ export const nextJa: LocaleDictionary = {
     "I2P ルーターを起動できませんでした",
   "next.torrent.trackerI2pCause.routerNeedsSources":
     "I2P ルーターにブートストラップ元がありません",
+  "next.torrent.trackerI2pCause.routerNeedsDns":
+    "I2P ルーターに DNS プロファイルがありません",
   "next.torrent.trackerI2pCause.routerInvalidSources":
     "I2P ルーターのブートストラップ元が無効です",
   "next.torrent.trackerI2pCause.routerBootstrapFailed":
