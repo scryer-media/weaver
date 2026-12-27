@@ -2371,17 +2371,12 @@ export const nextEl: LocaleDictionary = {
     "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
-  "next.i2p.fetch.unreachable":
-    "Η εξερχόμενη διαδρομή δεν έφτασε στην αρχική λίστα I2P.",
-  "next.i2p.fetch.notPublished": "Η αρχική λίστα I2P δεν έχει δημοσιευτεί.",
-  "next.i2p.fetch.status":
-    "Ο διακομιστής της αρχικής λίστας I2P απάντησε με μη αναμενόμενη κατάσταση HTTP.",
-  "next.i2p.fetch.signature":
-    "Η αρχική λίστα I2P απέτυχε στον έλεγχο υπογραφής.",
-  "next.i2p.fetch.older":
-    "Η αρχική λίστα I2P που προσφέρεται είναι παλαιότερη από μία που έχει ήδη δει αυτό το Weaver.",
-  "next.i2p.fetch.malformed":
-    "Δεν ήταν δυνατή η ανάγνωση της δημοσιευμένης αρχικής λίστας I2P.",
+  "next.i2p.fetch.unreachable": "Μη προσβάσιμη",
+  "next.i2p.fetch.notPublished": "Δεν έχει δημοσιευτεί",
+  "next.i2p.fetch.status": "Μη αναμενόμενη απάντηση",
+  "next.i2p.fetch.signature": "Μη επαληθευμένη",
+  "next.i2p.fetch.older": "Παλαιότερη από τη λίστα σε χρήση",
+  "next.i2p.fetch.malformed": "Μη αναγνώσιμη",
   "next.i2p.listFault.version":
     "Αυτή η έκδοση μορφής λίστας δεν υποστηρίζεται.",
   "next.i2p.listFault.incomplete": "Η λίστα δεν έχει πηγές ή υπογράφοντες.",

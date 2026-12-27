@@ -33,7 +33,6 @@ const source = (location, origin, operator = null) => ({
 });
 const signer = (name, origin) => ({
   name,
-  fingerprintSha256: "a".repeat(64),
   origin,
 });
 const BUILT_IN = {

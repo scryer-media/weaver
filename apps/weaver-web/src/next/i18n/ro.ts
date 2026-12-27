@@ -2389,17 +2389,12 @@ export const nextRo: LocaleDictionary = {
     "Doar o rută de torrente poate folosi un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
-  "next.i2p.fetch.unreachable":
-    "Ruta de ieșire nu a ajuns la lista inițială I2P.",
-  "next.i2p.fetch.notPublished": "Lista inițială I2P nu este publicată.",
-  "next.i2p.fetch.status":
-    "Gazda listei inițiale I2P a răspuns cu o stare HTTP neașteptată.",
-  "next.i2p.fetch.signature":
-    "Lista inițială I2P nu a trecut de verificarea semnăturii.",
-  "next.i2p.fetch.older":
-    "Lista inițială I2P oferită este mai veche decât una pe care acest Weaver a văzut-o deja.",
-  "next.i2p.fetch.malformed":
-    "Lista inițială I2P publicată nu a putut fi citită.",
+  "next.i2p.fetch.unreachable": "Inaccesibilă",
+  "next.i2p.fetch.notPublished": "Nepublicată",
+  "next.i2p.fetch.status": "Răspuns neașteptat",
+  "next.i2p.fetch.signature": "Neverificată",
+  "next.i2p.fetch.older": "Mai veche decât lista folosită",
+  "next.i2p.fetch.malformed": "Ilizibilă",
   "next.i2p.listFault.version":
     "Această versiune a formatului listei nu este acceptată.",
   "next.i2p.listFault.incomplete": "Lista nu are surse sau nu are semnatari.",

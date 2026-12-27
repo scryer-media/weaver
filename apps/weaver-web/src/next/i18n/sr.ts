@@ -2318,16 +2318,12 @@ export const nextSr: LocaleDictionary = {
     "Само торент рута може да користи I2P прокси.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
-  "next.i2p.fetch.unreachable":
-    "Одлазна рута није стигла до почетног I2P списка.",
-  "next.i2p.fetch.notPublished": "Почетни I2P списак није објављен.",
-  "next.i2p.fetch.status":
-    "Сервер почетног I2P списка је вратио неочекиван HTTP статус.",
-  "next.i2p.fetch.signature": "Почетни I2P списак није прошао проверу потписа.",
-  "next.i2p.fetch.older":
-    "Понуђени почетни I2P списак је старији од оног који је овај Weaver већ видео.",
-  "next.i2p.fetch.malformed":
-    "Објављени почетни I2P списак није могуће прочитати.",
+  "next.i2p.fetch.unreachable": "Недоступан",
+  "next.i2p.fetch.notPublished": "Није објављен",
+  "next.i2p.fetch.status": "Неочекиван одговор",
+  "next.i2p.fetch.signature": "Није потврђен",
+  "next.i2p.fetch.older": "Старији од списка у употреби",
+  "next.i2p.fetch.malformed": "Није читљив",
   "next.i2p.listFault.version": "Ова верзија формата списка није подржана.",
   "next.i2p.listFault.incomplete": "Списак нема изворе или потписнике.",
   "next.i2p.listFault.signer": "Потписник на списку није исправан.",

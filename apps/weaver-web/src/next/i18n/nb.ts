@@ -2282,16 +2282,12 @@ export const nextNb: LocaleDictionary = {
     "Bare en torrentrute kan bruke en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rute som bruker I2P, kan bare bruke I2P-proxyer, uten direkte vei.",
-  "next.i2p.fetch.unreachable":
-    "Den utgående ruten nådde ikke I2P-startlisten.",
-  "next.i2p.fetch.notPublished": "I2P-startlisten er ikke publisert.",
-  "next.i2p.fetch.status":
-    "Verten for I2P-startlisten svarte med en uventet HTTP-status.",
-  "next.i2p.fetch.signature": "I2P-startlisten besto ikke signaturkontrollen.",
-  "next.i2p.fetch.older":
-    "Den tilbudte I2P-startlisten er eldre enn en denne Weaver allerede har sett.",
-  "next.i2p.fetch.malformed":
-    "Den publiserte I2P-startlisten kunne ikke leses.",
+  "next.i2p.fetch.unreachable": "Kan ikke nås",
+  "next.i2p.fetch.notPublished": "Ikke publisert",
+  "next.i2p.fetch.status": "Uventet svar",
+  "next.i2p.fetch.signature": "Ikke bekreftet",
+  "next.i2p.fetch.older": "Eldre enn listen i bruk",
+  "next.i2p.fetch.malformed": "Kan ikke leses",
   "next.i2p.listFault.version":
     "Denne versjonen av listeformatet støttes ikke.",
   "next.i2p.listFault.incomplete":

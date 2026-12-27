@@ -2310,16 +2310,12 @@ export const nextCs: LocaleDictionary = {
     "Proxy I2P může používat jen torrentová trasa.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
-  "next.i2p.fetch.unreachable":
-    "Odchozí trasa nedosáhla na počáteční seznam I2P.",
-  "next.i2p.fetch.notPublished": "Počáteční seznam I2P není zveřejněn.",
-  "next.i2p.fetch.status":
-    "Server počátečního seznamu I2P vrátil neočekávaný stav HTTP.",
-  "next.i2p.fetch.signature":
-    "Počáteční seznam I2P neprošel kontrolou podpisu.",
-  "next.i2p.fetch.older":
-    "Nabízený počáteční seznam I2P je starší než ten, který už tento Weaver viděl.",
-  "next.i2p.fetch.malformed": "Zveřejněný počáteční seznam I2P nelze přečíst.",
+  "next.i2p.fetch.unreachable": "Nedostupné",
+  "next.i2p.fetch.notPublished": "Nezveřejněno",
+  "next.i2p.fetch.status": "Neočekávaná odpověď",
+  "next.i2p.fetch.signature": "Neověřeno",
+  "next.i2p.fetch.older": "Starší než používaný seznam",
+  "next.i2p.fetch.malformed": "Nečitelné",
   "next.i2p.listFault.version": "Tato verze formátu seznamu není podporována.",
   "next.i2p.listFault.incomplete":
     "Seznam nemá žádné zdroje nebo podepisující.",

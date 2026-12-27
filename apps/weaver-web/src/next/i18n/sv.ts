@@ -2279,17 +2279,12 @@ export const nextSv: LocaleDictionary = {
     "Bara en torrentrutt kan använda en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rutt som använder I2P kan bara använda I2P-proxyer, utan direkt väg.",
-  "next.i2p.fetch.unreachable":
-    "Den utgående rutten nådde inte I2P-startlistan.",
-  "next.i2p.fetch.notPublished": "I2P-startlistan är inte publicerad.",
-  "next.i2p.fetch.status":
-    "Värden för I2P-startlistan svarade med en oväntad HTTP-status.",
-  "next.i2p.fetch.signature":
-    "I2P-startlistan klarade inte signaturkontrollen.",
-  "next.i2p.fetch.older":
-    "Den erbjudna I2P-startlistan är äldre än en som denna Weaver redan har sett.",
-  "next.i2p.fetch.malformed":
-    "Den publicerade I2P-startlistan kunde inte läsas.",
+  "next.i2p.fetch.unreachable": "Kan inte nås",
+  "next.i2p.fetch.notPublished": "Inte publicerad",
+  "next.i2p.fetch.status": "Oväntat svar",
+  "next.i2p.fetch.signature": "Inte verifierad",
+  "next.i2p.fetch.older": "Äldre än listan som används",
+  "next.i2p.fetch.malformed": "Oläslig",
   "next.i2p.listFault.version": "Den här versionen av listformatet stöds inte.",
   "next.i2p.listFault.incomplete": "Listan saknar källor eller undertecknare.",
   "next.i2p.listFault.signer": "En undertecknare i listan är inte giltig.",

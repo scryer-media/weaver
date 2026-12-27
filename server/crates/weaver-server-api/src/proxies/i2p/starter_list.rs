@@ -39,8 +39,8 @@ pub(super) struct I2pStarterList {
 #[graphql(name = "I2pListSource")]
 struct I2pListSource {
     kind: I2pListSourceKind,
-    /// The address, or the SHA-256 of an uploaded SU3 file.
-    location: String,
+    /// The address. Null for an SU3 file.
+    location: Option<String>,
     /// Who runs the source, as its list says. Sources that name one operator
     /// count as one.
     operator: Option<String>,
@@ -51,8 +51,6 @@ struct I2pListSource {
 #[graphql(name = "I2pListSigner")]
 struct I2pListSigner {
     name: String,
-    /// SHA-256 of the 512-byte public RSA modulus.
-    fingerprint_sha256: String,
     origin: I2pListOrigin,
 }
 
@@ -133,12 +131,13 @@ impl From<Failure> for I2pListUpdateFailure {
 
 impl From<Listed<store::Source>> for I2pListSource {
     fn from(Listed { entry, origin }: Listed<store::Source>) -> Self {
+        let (kind, location) = match entry.kind {
+            store::SourceKind::Https => (I2pListSourceKind::Https, Some(entry.location)),
+            store::SourceKind::Upload => (I2pListSourceKind::Upload, None),
+        };
         Self {
-            kind: match entry.kind {
-                store::SourceKind::Https => I2pListSourceKind::Https,
-                store::SourceKind::Upload => I2pListSourceKind::Upload,
-            },
-            location: entry.location,
+            kind,
+            location,
             operator: entry.operator,
             origin: origin.into(),
         }
@@ -148,7 +147,6 @@ impl From<Listed<store::Source>> for I2pListSource {
 impl From<Listed<store::Signer>> for I2pListSigner {
     fn from(Listed { entry, origin }: Listed<store::Signer>) -> Self {
         Self {
-            fingerprint_sha256: entry.fingerprint(),
             name: entry.name,
             origin: origin.into(),
         }

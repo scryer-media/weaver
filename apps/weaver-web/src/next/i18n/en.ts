@@ -2252,17 +2252,12 @@ export const nextEn: LocaleDictionary = {
     "Only a torrent route can use an I2P proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "A route that uses I2P can use only I2P proxies, with no direct path.",
-  "next.i2p.fetch.unreachable":
-    "The outbound route could not reach the I2P starter list.",
-  "next.i2p.fetch.notPublished": "The I2P starter list is not published.",
-  "next.i2p.fetch.status":
-    "The I2P starter list host returned an unexpected HTTP status.",
-  "next.i2p.fetch.signature":
-    "The I2P starter list failed its signature check.",
-  "next.i2p.fetch.older":
-    "The I2P starter list offered is older than one this Weaver has already seen.",
-  "next.i2p.fetch.malformed":
-    "The published I2P starter list could not be read.",
+  "next.i2p.fetch.unreachable": "Unreachable",
+  "next.i2p.fetch.notPublished": "Not published",
+  "next.i2p.fetch.status": "Unexpected answer",
+  "next.i2p.fetch.signature": "Not verified",
+  "next.i2p.fetch.older": "Older than the list in use",
+  "next.i2p.fetch.malformed": "Unreadable",
   "next.i2p.listFault.version": "This list format version is not supported.",
   "next.i2p.listFault.incomplete": "The list has no sources or no signers.",
   "next.i2p.listFault.signer": "A signer in the list is not valid.",

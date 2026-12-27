@@ -2310,16 +2310,12 @@ export const nextHu: LocaleDictionary = {
     "I2P-proxyt csak torrentútvonal használhat.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
-  "next.i2p.fetch.unreachable":
-    "A kimenő útvonal nem érte el az I2P kezdőlistát.",
-  "next.i2p.fetch.notPublished": "Az I2P kezdőlista nincs közzétéve.",
-  "next.i2p.fetch.status":
-    "Az I2P kezdőlista kiszolgálója váratlan HTTP-állapottal válaszolt.",
-  "next.i2p.fetch.signature":
-    "Az I2P kezdőlista aláírás-ellenőrzése sikertelen.",
-  "next.i2p.fetch.older":
-    "A felkínált I2P kezdőlista régebbi annál, amelyet ez a Weaver már látott.",
-  "next.i2p.fetch.malformed": "A közzétett I2P-indítólista nem olvasható.",
+  "next.i2p.fetch.unreachable": "Nem érhető el",
+  "next.i2p.fetch.notPublished": "Nincs közzétéve",
+  "next.i2p.fetch.status": "Váratlan válasz",
+  "next.i2p.fetch.signature": "Nincs ellenőrizve",
+  "next.i2p.fetch.older": "Régebbi a használt listánál",
+  "next.i2p.fetch.malformed": "Nem olvasható",
   "next.i2p.listFault.version": "A listaformátum ezen verziója nem támogatott.",
   "next.i2p.listFault.incomplete": "A listában nincs forrás vagy aláíró.",
   "next.i2p.listFault.signer": "A lista egyik aláírója érvénytelen.",

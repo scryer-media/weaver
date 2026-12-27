@@ -2305,16 +2305,12 @@ export const nextFi: LocaleDictionary = {
     "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P:tä käyttävä reitti voi käyttää vain I2P-välityspalvelimia ilman suoraa yhteyttä.",
-  "next.i2p.fetch.unreachable":
-    "Lähtevä reitti ei tavoittanut I2P-aloituslistaa.",
-  "next.i2p.fetch.notPublished": "I2P-aloituslistaa ei ole julkaistu.",
-  "next.i2p.fetch.status":
-    "I2P-aloituslistan palvelin vastasi odottamattomalla HTTP-tilalla.",
-  "next.i2p.fetch.signature":
-    "I2P-aloituslistan allekirjoituksen tarkistus epäonnistui.",
-  "next.i2p.fetch.older":
-    "Tarjottu I2P-aloituslista on vanhempi kuin lista, jonka tämä Weaver on jo nähnyt.",
-  "next.i2p.fetch.malformed": "Julkaistua I2P-aloitusluetteloa ei voitu lukea.",
+  "next.i2p.fetch.unreachable": "Ei tavoitettavissa",
+  "next.i2p.fetch.notPublished": "Ei julkaistu",
+  "next.i2p.fetch.status": "Odottamaton vastaus",
+  "next.i2p.fetch.signature": "Ei vahvistettu",
+  "next.i2p.fetch.older": "Vanhempi kuin käytössä oleva lista",
+  "next.i2p.fetch.malformed": "Ei luettavissa",
   "next.i2p.listFault.version": "Tätä luettelomuodon versiota ei tueta.",
   "next.i2p.listFault.incomplete":
     "Luettelossa ei ole lähteitä tai allekirjoittajia.",

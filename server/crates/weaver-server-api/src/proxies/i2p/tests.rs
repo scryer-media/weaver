@@ -25,7 +25,7 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
     for document in [
         "{ i2pRouterSettings { inheritInbound inboundKib outboundKib memoryMib tcpMaxLinks udpMaxLinks maxAddresses socketCeiling ipv4 ipv6 listenPort reachability publicEndpoint dnsProfileId relay {family sharePercent maxTunnels stopAfterMs} } }",
         "{ i2pRouterStatus {state reason supported outboundOnly sourceIssues {position reason} counters {knownRouters currentRouters tcpLinks udpLinks sentBytes acceptedBytes discardedBytes memory {class highWaterBytes refusals}}} }",
-        "{ i2pStarterList { autoUpdate autoUpdateOffered builtInDisabled builtInRelease release updateFailure ownList sources {kind location operator origin} signers {name fingerprintSha256 origin} } }",
+        "{ i2pStarterList { autoUpdate autoUpdateOffered builtInDisabled builtInRelease release updateFailure ownList sources {kind location operator origin} signers {name origin} } }",
         "{ i2pNames(limit:8){items {name addressBase64} more} }",
         "mutation {saveI2pRouterSettings(input:{ipv4:true,relay:{family:IPV4}})}",
         "mutation($input:I2pRouterSettingsInput!) {saveI2pRouterSettings(input:$input)}",

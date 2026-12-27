@@ -2277,14 +2277,12 @@ export const nextTr: LocaleDictionary = {
     "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
-  "next.i2p.fetch.unreachable": "Giden rota I2P başlangıç listesine ulaşamadı.",
-  "next.i2p.fetch.notPublished": "I2P başlangıç listesi yayımlanmamış.",
-  "next.i2p.fetch.status":
-    "I2P başlangıç listesi sunucusu beklenmeyen bir HTTP durumu döndürdü.",
-  "next.i2p.fetch.signature": "I2P başlangıç listesi imza denetimini geçemedi.",
-  "next.i2p.fetch.older":
-    "Sunulan I2P başlangıç listesi, bu Weaver’ın daha önce gördüğü bir listeden daha eski.",
-  "next.i2p.fetch.malformed": "Yayımlanan I2P başlangıç listesi okunamadı.",
+  "next.i2p.fetch.unreachable": "Ulaşılamıyor",
+  "next.i2p.fetch.notPublished": "Yayımlanmamış",
+  "next.i2p.fetch.status": "Beklenmeyen yanıt",
+  "next.i2p.fetch.signature": "Doğrulanmadı",
+  "next.i2p.fetch.older": "Kullanılan listeden eski",
+  "next.i2p.fetch.malformed": "Okunamıyor",
   "next.i2p.listFault.version": "Bu liste biçimi sürümü desteklenmiyor.",
   "next.i2p.listFault.incomplete": "Listede kaynak veya imzalayan yok.",
   "next.i2p.listFault.signer": "Listedeki bir imzalayan geçerli değil.",

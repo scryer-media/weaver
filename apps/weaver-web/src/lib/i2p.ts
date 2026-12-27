@@ -421,14 +421,13 @@ export interface I2pStarterListState {
   ownList: boolean;
   sources: {
     kind: I2pListSourceKind;
-    /** The address, or the SHA-256 of an uploaded SU3 file. */
-    location: string;
+    /** The address. Null for an SU3 file the operator's list carries. */
+    location: string | null;
     operator: string | null;
     origin: I2pListOrigin;
   }[];
   signers: {
     name: string;
-    fingerprintSha256: string;
     origin: I2pListOrigin;
   }[];
 }

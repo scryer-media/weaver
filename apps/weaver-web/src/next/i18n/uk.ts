@@ -2403,17 +2403,12 @@ export const nextUk: LocaleDictionary = {
     "Проксі I2P може використовувати лише торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут з I2P може використовувати лише проксі I2P, без прямого шляху.",
-  "next.i2p.fetch.unreachable":
-    "Вихідний маршрут не досяг початкового списку I2P.",
-  "next.i2p.fetch.notPublished": "Початковий список I2P не опубліковано.",
-  "next.i2p.fetch.status":
-    "Сервер початкового списку I2P повернув неочікуваний статус HTTP.",
-  "next.i2p.fetch.signature":
-    "Початковий список I2P не пройшов перевірку підпису.",
-  "next.i2p.fetch.older":
-    "Запропонований початковий список I2P старіший за той, який цей Weaver уже бачив.",
-  "next.i2p.fetch.malformed":
-    "Не вдалося прочитати опублікований початковий список I2P.",
+  "next.i2p.fetch.unreachable": "Недоступний",
+  "next.i2p.fetch.notPublished": "Не опубліковано",
+  "next.i2p.fetch.status": "Неочікувана відповідь",
+  "next.i2p.fetch.signature": "Не підтверджено",
+  "next.i2p.fetch.older": "Старіший за список у використанні",
+  "next.i2p.fetch.malformed": "Не читається",
   "next.i2p.listFault.version": "Ця версія формату списку не підтримується.",
   "next.i2p.listFault.incomplete": "У списку немає джерел або підписувачів.",
   "next.i2p.listFault.signer": "Підписувач у списку недійсний.",

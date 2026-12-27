@@ -2327,17 +2327,12 @@ export const nextPt: LocaleDictionary = {
     "Só uma rota de torrents pode usar um proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Uma rota que usa I2P só pode usar proxies I2P, sem caminho direto.",
-  "next.i2p.fetch.unreachable":
-    "A rota de saída não alcançou a lista inicial I2P.",
-  "next.i2p.fetch.notPublished": "A lista inicial I2P não está publicada.",
-  "next.i2p.fetch.status":
-    "O anfitrião da lista inicial I2P respondeu com um estado HTTP inesperado.",
-  "next.i2p.fetch.signature":
-    "A lista inicial I2P falhou a verificação da assinatura.",
-  "next.i2p.fetch.older":
-    "A lista inicial I2P oferecida é mais antiga do que uma que este Weaver já viu.",
-  "next.i2p.fetch.malformed":
-    "Não foi possível ler a lista inicial I2P publicada.",
+  "next.i2p.fetch.unreachable": "Inacessível",
+  "next.i2p.fetch.notPublished": "Não publicada",
+  "next.i2p.fetch.status": "Resposta inesperada",
+  "next.i2p.fetch.signature": "Não verificada",
+  "next.i2p.fetch.older": "Mais antiga do que a lista em uso",
+  "next.i2p.fetch.malformed": "Ilegível",
   "next.i2p.listFault.version":
     "Esta versão do formato de lista não é compatível.",
   "next.i2p.listFault.incomplete":

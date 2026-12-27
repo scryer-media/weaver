@@ -46,13 +46,13 @@ function Entries({ list }: { list: I2pStarterListState }) {
       <ul>
         {list.sources.map(({ kind, location, operator, origin }, index) => (
           <li
-            key={location}
+            key={index}
             data-testid={testIds.row("i2p-sources", String(index + 1))}
             className="py-1"
           >
             <span className="font-mono break-all">
-              #{index + 1} · {kind === "UPLOAD" && "SU3 · SHA-256 · "}
-              <bdi dir="ltr">{location}</bdi>
+              #{index + 1} ·{" "}
+              {kind === "UPLOAD" ? "SU3" : <bdi dir="ltr">{location}</bdi>}
             </span>
             <div className="text-wv-secondary">
               {t(i2pListOriginKey[origin])}
@@ -70,7 +70,7 @@ function Entries({ list }: { list: I2pStarterListState }) {
         {t("next.i2p.signers")} · {list.signers.length}
       </h4>
       <ul>
-        {list.signers.map(({ name, fingerprintSha256, origin }) => (
+        {list.signers.map(({ name, origin }) => (
           <li
             key={name}
             data-testid={testIds.row("i2p-signers", name)}
@@ -79,9 +79,6 @@ function Entries({ list }: { list: I2pStarterListState }) {
             <bdi className="font-mono break-all">{name}</bdi>
             <div className="text-wv-secondary">
               {t(i2pListOriginKey[origin])}
-            </div>
-            <div dir="ltr" className="font-mono break-all text-wv-secondary">
-              SHA-256 · {fingerprintSha256}
             </div>
           </li>
         ))}

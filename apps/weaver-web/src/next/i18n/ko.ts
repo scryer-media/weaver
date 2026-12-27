@@ -2246,16 +2246,12 @@ export const nextKo: LocaleDictionary = {
     "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
-  "next.i2p.fetch.unreachable":
-    "발신 경로가 I2P 시작 목록에 도달하지 못했습니다.",
-  "next.i2p.fetch.notPublished": "I2P 시작 목록이 게시되지 않았습니다.",
-  "next.i2p.fetch.status":
-    "I2P 시작 목록 호스트가 예기치 않은 HTTP 상태를 반환했습니다.",
-  "next.i2p.fetch.signature":
-    "I2P 시작 목록이 서명 검사를 통과하지 못했습니다.",
-  "next.i2p.fetch.older":
-    "제공된 I2P 시작 목록이 이 Weaver가 이미 확인한 목록보다 오래되었습니다.",
-  "next.i2p.fetch.malformed": "게시된 I2P 시작 목록을 읽을 수 없습니다.",
+  "next.i2p.fetch.unreachable": "연결할 수 없음",
+  "next.i2p.fetch.notPublished": "게시되지 않음",
+  "next.i2p.fetch.status": "예기치 않은 응답",
+  "next.i2p.fetch.signature": "확인되지 않음",
+  "next.i2p.fetch.older": "사용 중인 목록보다 오래됨",
+  "next.i2p.fetch.malformed": "읽을 수 없음",
   "next.i2p.listFault.version": "이 목록 형식 버전은 지원되지 않습니다.",
   "next.i2p.listFault.incomplete": "목록에 출처 또는 서명자가 없습니다.",
   "next.i2p.listFault.signer": "목록의 서명자가 올바르지 않습니다.",

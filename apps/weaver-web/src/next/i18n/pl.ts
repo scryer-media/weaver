@@ -2420,17 +2420,12 @@ export const nextPl: LocaleDictionary = {
     "Tylko trasa torrentów może używać serwera proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa korzystająca z I2P może używać tylko proxy I2P, bez ścieżki bezpośredniej.",
-  "next.i2p.fetch.unreachable":
-    "Trasa wychodząca nie dotarła do listy startowej I2P.",
-  "next.i2p.fetch.notPublished": "Lista startowa I2P nie jest opublikowana.",
-  "next.i2p.fetch.status":
-    "Serwer listy startowej I2P zwrócił nieoczekiwany stan HTTP.",
-  "next.i2p.fetch.signature":
-    "Lista startowa I2P nie przeszła weryfikacji podpisu.",
-  "next.i2p.fetch.older":
-    "Oferowana lista startowa I2P jest starsza niż lista, którą ten Weaver już widział.",
-  "next.i2p.fetch.malformed":
-    "Nie można odczytać opublikowanej listy startowej I2P.",
+  "next.i2p.fetch.unreachable": "Nieosiągalna",
+  "next.i2p.fetch.notPublished": "Nieopublikowana",
+  "next.i2p.fetch.status": "Nieoczekiwana odpowiedź",
+  "next.i2p.fetch.signature": "Niezweryfikowana",
+  "next.i2p.fetch.older": "Starsza niż używana lista",
+  "next.i2p.fetch.malformed": "Nieczytelna",
   "next.i2p.listFault.version": "Ta wersja formatu listy nie jest obsługiwana.",
   "next.i2p.listFault.incomplete": "Lista nie ma źródeł lub podpisujących.",
   "next.i2p.listFault.signer": "Podpisujący na liście jest nieprawidłowy.",

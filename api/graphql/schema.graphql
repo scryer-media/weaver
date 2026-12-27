@@ -3107,19 +3107,15 @@ input I2pListSettingsInput {
 
 type I2pListSigner {
 	name: String!
-	"""
-	SHA-256 of the 512-byte public RSA modulus.
-	"""
-	fingerprintSha256: String!
 	origin: I2pListOrigin!
 }
 
 type I2pListSource {
 	kind: I2pListSourceKind!
 	"""
-	The address, or the SHA-256 of an uploaded SU3 file.
+	The address. Null for an SU3 file.
 	"""
-	location: String!
+	location: String
 	"""
 	Who runs the source, as its list says. Sources that name one operator
 	count as one.

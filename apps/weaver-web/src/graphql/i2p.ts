@@ -93,7 +93,6 @@ export const I2P_STARTER_LIST_QUERY = gql`
       }
       signers {
         name
-        fingerprintSha256
         origin
       }
     }

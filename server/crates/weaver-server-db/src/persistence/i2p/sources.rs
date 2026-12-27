@@ -61,11 +61,6 @@ pub struct Signer {
 }
 
 impl Signer {
-    /// SHA-256 of the public modulus, as the operator compares it.
-    pub fn fingerprint(&self) -> String {
-        sha256(&self.modulus)
-    }
-
     pub fn trusted(&self) -> I2pResult<bootstrap::Signer> {
         if self.name.len() > 255 {
             return Err(refused());

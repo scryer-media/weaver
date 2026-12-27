@@ -2344,17 +2344,12 @@ export const nextFr: LocaleDictionary = {
     "Seule une route torrent peut utiliser un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Une route qui utilise I2P ne peut utiliser que des proxys I2P, sans chemin direct.",
-  "next.i2p.fetch.unreachable":
-    "La route sortante n’a pas atteint la liste de départ I2P.",
-  "next.i2p.fetch.notPublished": "La liste de départ I2P n’est pas publiée.",
-  "next.i2p.fetch.status":
-    "L’hôte de la liste de départ I2P a répondu avec un statut HTTP inattendu.",
-  "next.i2p.fetch.signature":
-    "La liste de départ I2P a échoué à la vérification de sa signature.",
-  "next.i2p.fetch.older":
-    "La liste de départ I2P proposée est plus ancienne qu’une liste déjà vue par ce Weaver.",
-  "next.i2p.fetch.malformed":
-    "La liste de démarrage I2P publiée n’a pas pu être lue.",
+  "next.i2p.fetch.unreachable": "Injoignable",
+  "next.i2p.fetch.notPublished": "Non publiée",
+  "next.i2p.fetch.status": "Réponse inattendue",
+  "next.i2p.fetch.signature": "Non vérifiée",
+  "next.i2p.fetch.older": "Plus ancienne que la liste utilisée",
+  "next.i2p.fetch.malformed": "Illisible",
   "next.i2p.listFault.version":
     "Cette version du format de liste n’est pas prise en charge.",
   "next.i2p.listFault.incomplete":

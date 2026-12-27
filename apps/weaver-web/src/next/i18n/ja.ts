@@ -2300,16 +2300,12 @@ export const nextJa: LocaleDictionary = {
     "I2P プロキシを使えるのは Torrent 経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
-  "next.i2p.fetch.unreachable":
-    "送信ルートから I2P 初期リストに到達できませんでした。",
-  "next.i2p.fetch.notPublished": "I2P 初期リストは公開されていません。",
-  "next.i2p.fetch.status":
-    "I2P 初期リストのホストが予期しない HTTP ステータスを返しました。",
-  "next.i2p.fetch.signature": "I2P 初期リストの署名検証に失敗しました。",
-  "next.i2p.fetch.older":
-    "提供された I2P 初期リストは、この Weaver がすでに確認したものより古いものです。",
-  "next.i2p.fetch.malformed":
-    "公開された I2P 初期リストを読み取れませんでした。",
+  "next.i2p.fetch.unreachable": "到達不能",
+  "next.i2p.fetch.notPublished": "未公開",
+  "next.i2p.fetch.status": "予期しない応答",
+  "next.i2p.fetch.signature": "未検証",
+  "next.i2p.fetch.older": "使用中のリストより古い",
+  "next.i2p.fetch.malformed": "読み取り不可",
   "next.i2p.listFault.version":
     "このリスト形式のバージョンには対応していません。",
   "next.i2p.listFault.incomplete": "リストに取得元または署名者がありません。",

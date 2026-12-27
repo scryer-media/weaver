@@ -2361,17 +2361,12 @@ export const nextRu: LocaleDictionary = {
     "Прокси I2P может использовать только торрент-маршрут.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут с I2P может использовать только прокси I2P, без прямого пути.",
-  "next.i2p.fetch.unreachable":
-    "Исходящий маршрут не достиг начального списка I2P.",
-  "next.i2p.fetch.notPublished": "Начальный список I2P не опубликован.",
-  "next.i2p.fetch.status":
-    "Сервер начального списка I2P вернул неожиданный статус HTTP.",
-  "next.i2p.fetch.signature":
-    "Начальный список I2P не прошёл проверку подписи.",
-  "next.i2p.fetch.older":
-    "Предложенный начальный список I2P старше того, который этот Weaver уже видел.",
-  "next.i2p.fetch.malformed":
-    "Не удалось прочитать опубликованный начальный список I2P.",
+  "next.i2p.fetch.unreachable": "Недоступен",
+  "next.i2p.fetch.notPublished": "Не опубликован",
+  "next.i2p.fetch.status": "Неожиданный ответ",
+  "next.i2p.fetch.signature": "Не подтверждён",
+  "next.i2p.fetch.older": "Старше используемого списка",
+  "next.i2p.fetch.malformed": "Не читается",
   "next.i2p.listFault.version": "Эта версия формата списка не поддерживается.",
   "next.i2p.listFault.incomplete": "В списке нет источников или подписантов.",
   "next.i2p.listFault.signer": "Подписант в списке недействителен.",
