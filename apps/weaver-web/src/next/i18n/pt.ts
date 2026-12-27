@@ -2377,6 +2377,8 @@ export const nextPt: LocaleDictionary = {
     "Um roteador atrás de firewall não pode publicar um relay.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "O roteador I2P integrado não está disponível nesta rota.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Escolha uma rota e um perfil DNS para ativar o roteador I2P integrado pela primeira vez.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Todos os proxies com I2P integrado devem usar a mesma saída, a mesma cadeia de proxies e o mesmo perfil DNS de inicialização.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

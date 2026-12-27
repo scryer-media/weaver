@@ -2316,6 +2316,8 @@ export const nextDa: LocaleDictionary = {
     "En router bag en firewall kan ikke offentliggøre et relæ.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den indbyggede I2P-router er ikke tilgængelig på denne rute.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Vælg en rute og en DNS-profil for at slå den indbyggede I2P-router til første gang.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Alle proxyer med indbygget I2P skal bruge samme udgang, proxykæde og DNS-profil til opstart.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

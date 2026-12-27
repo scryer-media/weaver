@@ -2468,6 +2468,8 @@ export const nextPl: LocaleDictionary = {
     "Router za zaporą nie może publikować przekaźnika.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Wbudowany router I2P jest niedostępny na tej trasie.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Wybierz trasę i profil DNS, aby po raz pierwszy włączyć wbudowany router I2P.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Wszystkie proxy z wbudowanym I2P muszą używać tego samego wyjścia, łańcucha proxy i profilu DNS do rozruchu.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

@@ -2438,6 +2438,8 @@ export const nextRo: LocaleDictionary = {
     "Un router din spatele unui firewall nu poate publica un releu.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Routerul I2P integrat nu este disponibil pe această rută.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Alegeți o rută și un profil DNS pentru a activa prima dată routerul I2P integrat.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Toate proxy-urile cu I2P integrat trebuie să folosească aceeași ieșire, același lanț de proxy-uri și același profil DNS de pornire.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

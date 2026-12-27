@@ -2409,6 +2409,8 @@ export const nextRu: LocaleDictionary = {
     "Маршрутизатор за файрволом не может публиковать ретранслятор.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Встроенный маршрутизатор I2P недоступен на этом маршруте.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Чтобы впервые включить встроенный маршрутизатор I2P, выберите маршрут и профиль DNS.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Все прокси со встроенным I2P должны использовать один и тот же выход, одну цепочку прокси и один профиль DNS для начальной загрузки.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

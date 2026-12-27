@@ -2356,6 +2356,8 @@ export const nextHu: LocaleDictionary = {
     "Tűzfal mögötti útválasztó nem tehet közzé továbbítót.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "A beépített I2P-útválasztó ezen az útvonalon nem érhető el.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "A beépített I2P-útválasztó első bekapcsolásához válasszon útvonalat és DNS-profilt.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Minden beépített I2P-t használó proxynak ugyanazt a kimenetet, proxyláncot és indítási DNS-profilt kell használnia.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

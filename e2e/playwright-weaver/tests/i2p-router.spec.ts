@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, graphql, test } from "./helpers";
-import { PROXIES_PAGE, saveEditor, savedId } from "./support/dns-page";
+import { PROXIES_PAGE, savedId } from "./support/dns-page";
 import { operationResponse } from "./support/graphql-operations";
 import {
   deleteDnsProfile, deleteDnsServerList, deleteProxyProfile,
@@ -12,7 +12,7 @@ import {
 } from "./support/network-flow";
 import { choose, confirmDialog } from "./support/settings-locators";
 import { withTorrentsOn } from "./support/setup/torrent-switch";
-import { postingIds, testIds } from "./support/testids";
+import { networkIds, postingIds, testIds } from "./support/testids";
 
 const I2P_PAGE = "/settings/torrents/i2p";
 
@@ -51,7 +51,19 @@ test("the built-in I2P list is in use at first and survives the router's setting
     await choose(page, proxy, field("i2pMode"), "BUILT_IN");
     await expect(proxy.getByTestId(field("host")), "a built-in proxy has no SAM host").toHaveCount(0);
     await choose(page, proxy, field("proxyDnsProfile"), String(profileId));
-    proxyId = await saveEditor(page, proxy, "SaveProxyProfile", "saveProxyProfile");
+    await proxy.getByTestId(testIds.editorSave).click();
+    // The first enable asks for a route and a DNS profile, and offers neither beforehand.
+    const first = page.getByTestId(testIds.dialog("i2p-first-enable"));
+    const turnOn = first.getByTestId(testIds.confirmAccept);
+    await expect(turnOn, "nothing is chosen beforehand").toBeDisabled();
+    await choose(page, first, networkIds.routeLegEgress(0), "0");
+    await choose(page, first, field("i2p-first-hop"), "direct");
+    await expect(turnOn, "a route alone does not turn the router on").toBeDisabled();
+    await choose(page, first, field("i2p-first-dns"), String(profileId));
+    const enabled = operationResponse(page, "SaveProxyProfile");
+    await turnOn.click();
+    proxyId = await savedId(await enabled, "saveProxyProfile");
+    await expect(first, "the confirmed save closed the question").toBeHidden();
 
     // Saving a built-in proxy opens the router's own page.
     await expect(page).toHaveURL(new RegExp(I2P_PAGE + "$"));
@@ -65,7 +77,7 @@ test("the built-in I2P list is in use at first and survives the router's setting
     const settings = section("i2p-settings");
     const resources = section("i2p-resources");
     const addresses = section("i2p-addresses");
-    await choose(page, settings, field("routerDns"), String(profileId));
+    await expect(settings.getByTestId(testIds.selected(field("routerDns"), String(profileId))), "the router has the DNS profile confirmed").toBeVisible();
     const memory = resources.getByTestId(field("memoryMib"));
     const auto = resources.getByTestId(field("autoMemory"));
     const relay = section("i2p-relay").getByTestId(field("relay"));
@@ -169,7 +181,7 @@ test("I2P torrent creation keeps only selected local and base32 trackers in the 
   // Fixture setup only. The browser chooses the destination and creates the torrent.
   await graphql(request, "mutation { finishFirstRunSetup { pending } }");
   const created = await graphql<{ saveProxyProfile: { id: number } }>(request,
-    'mutation($name:String!) {saveProxyProfile(input:{name:$name,kind:I2P,enabled:true,host:"",port:0,i2pMode:BUILT_IN}){id}}',
+    'mutation($name:String!) {saveProxyProfile(input:{name:$name,kind:I2P,enabled:true,host:"",port:0,i2pMode:BUILT_IN},i2pFirstEnable:{egressId:0,proxyIds:[],dnsProfileId:0}){id}}',
     { name: key });
   let job: number | undefined;
   try {

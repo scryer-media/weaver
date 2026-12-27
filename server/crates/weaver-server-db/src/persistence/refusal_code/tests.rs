@@ -207,6 +207,7 @@ fn every_domains_codes_are_as_released() {
             "PROXY_I2P_VARIANCE_RANGE",
             "I2P_BUILTIN_UNAVAILABLE",
             "I2P_BUILTIN_PATH_CONFLICT",
+            "I2P_ROUTE_AND_DNS_UNCONFIRMED",
             "PROXY_TUNNEL_CONFIGURATION",
             "PROXY_KIND_IMMUTABLE",
             "PROXY_KIND_LOCKED_BY_POOL",

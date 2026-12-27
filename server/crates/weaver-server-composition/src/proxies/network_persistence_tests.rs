@@ -947,6 +947,7 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
     let archive = source.export_logical_backup().unwrap();
     for name in [
         "i2p_router_settings",
+        "i2p_first_enable",
         "i2p_bootstrap_source",
         "i2p_bootstrap_file",
         "i2p_bootstrap_signer",

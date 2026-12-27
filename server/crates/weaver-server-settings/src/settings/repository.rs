@@ -294,6 +294,42 @@ pub async fn offer_i2p_tracker_rule(
     if held.is_some() {
         return Ok(None);
     }
+    add_i2p_rule(tx, now_ms).await.map(Some)
+}
+
+// The rule that holds `*.i2p`, for the operator's own choice of the route
+// its torrents take: the one there, on a route of its own from now on, or a
+// new one.
+pub async fn i2p_tracker_rule(tx: &mut SqlTx<'_>, now_ms: i64) -> Result<u32, StateError> {
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
+        &[
+            SqlArg::Text(I2P_RULE_OFFERED_KEY.into()),
+            SqlArg::Text(StoredSwitch::stored(true).into()),
+        ],
+    )
+    .await?;
+    let held = tx
+        .fetch_optional(
+            "SELECT rule_id FROM tracker_rule_hosts WHERE pattern = {}",
+            &[SqlArg::Text(I2P_PATTERN.into())],
+        )
+        .await?;
+    let Some(row) = held else {
+        return add_i2p_rule(tx, now_ms).await;
+    };
+    let id = row.i64("rule_id")?;
+    let rule = u32::try_from(id).map_err(|_| TrackerRuleStoreFault::Id(id))?;
+    tx.execute(
+        "UPDATE tracker_rules SET torrent_route = {}, updated_at_ms = {}
+         WHERE id = {} AND NOT torrent_route",
+        &[SqlArg::Bool(true), SqlArg::I64(now_ms), SqlArg::I64(id)],
+    )
+    .await?;
+    Ok(rule)
+}
+
+async fn add_i2p_rule(tx: &mut SqlTx<'_>, now_ms: i64) -> Result<u32, StateError> {
     let names = tx
         .fetch_all("SELECT name FROM tracker_rules", &[])
         .await?
@@ -313,9 +349,7 @@ pub async fn offer_i2p_tracker_rule(
         ..Default::default()
     };
     let args = tracker_rule_args(&rule, None)?;
-    insert_rule(tx, args, &rule.host_patterns, now_ms)
-        .await
-        .map(Some)
+    insert_rule(tx, args, &rule.host_patterns, now_ms).await
 }
 
 // Why a tracker rule was not saved, by kind. Each kind words itself as a

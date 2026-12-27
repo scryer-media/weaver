@@ -2365,6 +2365,8 @@ export const nextSr: LocaleDictionary = {
     "Ruter iza zaštitnog zida ne može da objavi relej.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Уграђени I2P рутер није доступан на овој рути.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Изаберите руту и DNS профил да бисте први пут укључили уграђени I2P рутер.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Сви проксији са уграђеним I2P морају користити исти излаз, ланац проксија и DNS профил за покретање.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

@@ -24,7 +24,13 @@ import {
   type VpnProxyLink,
 } from "@/lib/vpn-accounts";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import { i2pModeChoices, i2pProxyInput, tunnelRanges } from "@/lib/i2p";
+import {
+  i2pModeChoices,
+  i2pProxyInput,
+  needsI2pFirstEnable,
+  tunnelRanges,
+  type I2pFirstEnable,
+} from "@/lib/i2p";
 import {
   I2P_DEFAULT_TUNNELS,
   I2P_SAM_PORT,
@@ -45,6 +51,7 @@ import {
 import { settingsIds, testIds } from "@/next/testids";
 import { cn } from "@/lib/utils";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
+import { I2pFirstEnableDialog } from "../../../features/networking/I2pFirstEnable";
 import { TestViaDialog } from "../../../features/networking/TestViaDialog";
 import { useProxyNameProfiles } from "../../../features/networking/dns-choices";
 import {
@@ -928,10 +935,13 @@ export function ProxyEditor({
     applyConfig(content);
   };
 
+  // The daemon asks for a route and a DNS profile before the built-in router first runs.
+  const [firstEnable, setFirstEnable] = useState(false);
+
   const pasteProblems = configText.trim() ? configProblems(configText) : [];
   const pasteReady = configText.trim() !== "" && pasteProblems.length === 0;
 
-  const save = async () => {
+  const save = async (confirmed?: I2pFirstEnable) => {
     const clean = normalized(form);
     if (!clean.name.trim()) {
       setError(t("next.proxies.nameRequired"));
@@ -971,7 +981,14 @@ export function ProxyEditor({
     const result = await saveProxy({
       id: editingId === "new" ? null : editingId,
       input: proxyInput(clean),
+      i2pFirstEnable: confirmed ?? null,
     });
+    if (result.error && needsI2pFirstEnable(result.error)) {
+      setBusy(false);
+      setError(null);
+      setFirstEnable(true);
+      return;
+    }
     if (result.error) {
       const sentence = await namedRefusal(result.error);
       setBusy(false);
@@ -979,6 +996,7 @@ export function ProxyEditor({
       return;
     }
     setBusy(false);
+    setFirstEnable(false);
     const saved = result.data?.saveProxyProfile;
     if (saved) onSaved?.([saved.id]);
     if (builtIn && editing?.i2pMode !== "BUILT_IN" && onBuiltIn) onBuiltIn();
@@ -1596,6 +1614,18 @@ export function ProxyEditor({
         }}
         onDismiss={() => setConfirmRemove(null)}
       />
+
+      {firstEnable ? (
+        <I2pFirstEnableDialog
+          busy={busy}
+          error={error}
+          onConfirm={(choice) => void save(choice)}
+          onDismiss={() => {
+            setError(null);
+            setFirstEnable(false);
+          }}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={confirmTrust !== null}

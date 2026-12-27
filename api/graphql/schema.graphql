@@ -3084,6 +3084,26 @@ enum I2pBlockedReason {
 }
 
 """
+The route and the DNS profile the operator confirms when the built-in I2P
+router is enabled for the first time.
+"""
+input I2pFirstEnableInput {
+	"""
+	The egress the router leaves on.
+	"""
+	egressId: Int!
+	"""
+	The proxies the router is reached through, outermost first. Empty is
+	the egress itself.
+	"""
+	proxyIds: [Int!]!
+	"""
+	Who answers the router's own lookups. 0 is System.
+	"""
+	dnsProfileId: Int!
+}
+
+"""
 Which list an entry comes from.
 """
 enum I2pListOrigin {
@@ -4556,7 +4576,12 @@ type MutationRoot {
 	legPublicAddress(consumer: String!, position: Int!): LegPublicAddress!
 	testEgressInterface(id: Int!, proxyId: Int, host: String!, port: Int!): EgressTestResult! @deprecated(reason: "Use testVia with a direct route on the egress.")
 	testProxyPool(id: Int!, egressId: Int!, host: String, port: Int): [EgressTestResult!]! @deprecated(reason: "Use testVia with a direct route on the egress.")
-	saveProxyProfile(id: Int, input: ProxyProfileInput!): ProxyProfile!
+	"""
+	Save a proxy. The first built-in I2P router enabled needs
+	`i2pFirstEnable`, and is refused with I2P_ROUTE_AND_DNS_UNCONFIRMED
+	without it.
+	"""
+	saveProxyProfile(id: Int, input: ProxyProfileInput!, i2pFirstEnable: I2pFirstEnableInput): ProxyProfile!
 	deleteProxyProfile(id: Int!): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")

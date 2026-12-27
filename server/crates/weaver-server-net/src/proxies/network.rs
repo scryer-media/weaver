@@ -95,6 +95,49 @@ pub fn validate_instance_budget(
     Ok(())
 }
 
+/// What the operator confirms before the built-in I2P router is enabled for
+/// the first time: the path it takes out, and who answers its lookups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct I2pFirstEnable {
+    pub egress_id: u32,
+    /// The proxies the router is reached through, outermost first. None is
+    /// the egress itself.
+    pub proxy_ids: Vec<u32>,
+    pub dns_profile_id: u32,
+}
+
+impl I2pFirstEnable {
+    /// The route that takes `router` out on the confirmed path.
+    pub fn route(&self, router: u32) -> super::RoutingPolicy {
+        only_through(self.egress_id, &self.proxy_ids, router)
+    }
+}
+
+/// A route on `egress_id` that leaves by `proxy`, reached through `beneath`
+/// outermost first, and never by anything else.
+pub fn only_through(egress_id: u32, beneath: &[u32], proxy: u32) -> super::RoutingPolicy {
+    let rung = if beneath.is_empty() {
+        Rung::Proxy { id: proxy }
+    } else {
+        Rung::Chain {
+            ids: beneath.iter().copied().chain([proxy]).collect(),
+        }
+    };
+    super::RoutingPolicy {
+        allow_direct: false,
+        legs: vec![RouteLeg {
+            egress_id,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![rung],
+                direct_fallback: false,
+            },
+        }],
+        failover: Failover::Hold,
+        ..Default::default()
+    }
+}
+
 /// Bootstrap uses one resolver even if several profiles share the router.
 /// No configured route is needed yet when saving a proxy or router settings.
 pub fn builtin_dns(profiles: &HashMap<u32, ProxyProfile>) -> Result<Option<u32>, NetworkRefusal> {

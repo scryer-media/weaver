@@ -78,14 +78,51 @@ export function compatibleDns(
 ) {
   return (
     id === null ||
-    (id > 0 &&
-      profiles.every(
-        (profile) =>
-          !profile.enabled ||
-          profile.i2pMode !== "BUILT_IN" ||
-          profile.dnsProfileId === id,
-      ))
+    profiles.every(
+      (profile) =>
+        !profile.enabled ||
+        profile.i2pMode !== "BUILT_IN" ||
+        profile.dnsProfileId === id,
+    )
   );
+}
+
+/** What the daemon answers when the built-in router is first enabled with no route and DNS confirmed. */
+const I2P_UNCONFIRMED = "I2P_ROUTE_AND_DNS_UNCONFIRMED";
+
+/** Whether a proxy was refused because its route and DNS are still to be confirmed. */
+export function needsI2pFirstEnable(error: FailedRequest): boolean {
+  return error.graphQLErrors[0]?.extensions?.code === I2P_UNCONFIRMED;
+}
+
+/** The route and DNS profile confirmed when the built-in router is first enabled. */
+export interface I2pFirstEnable {
+  egressId: number;
+  /** The proxies the router is reached through, outermost first. */
+  proxyIds: number[];
+  dnsProfileId: number;
+}
+
+/** The same while it is being chosen: null is not chosen yet. */
+export type I2pFirstEnableDraft = {
+  [Field in keyof I2pFirstEnable]: I2pFirstEnable[Field] | null;
+};
+
+export const EMPTY_FIRST_ENABLE: I2pFirstEnableDraft = {
+  egressId: null,
+  proxyIds: null,
+  dnsProfileId: null,
+};
+
+/** The choice to send, or null while any part of it is still open. */
+export function i2pFirstEnableInput({
+  egressId,
+  proxyIds,
+  dnsProfileId,
+}: I2pFirstEnableDraft): I2pFirstEnable | null {
+  return egressId === null || proxyIds === null || dnsProfileId === null
+    ? null
+    : { egressId, proxyIds, dnsProfileId };
 }
 
 export interface I2pRelay {

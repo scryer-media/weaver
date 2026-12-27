@@ -2354,6 +2354,8 @@ export const nextFi: LocaleDictionary = {
     "Palomuurin takana oleva reititin ei voi julkaista välitystä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Sisäänrakennettu I2P-reititin ei ole käytettävissä tällä reitillä.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Valitse reitti ja DNS-profiili, kun otat sisäänrakennetun I2P-reitittimen käyttöön ensimmäisen kerran.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Kaikkien sisäänrakennettua I2P:tä käyttävien välityspalvelinten on käytettävä samaa ulostuloa, välityspalvelinketjua ja käynnistyksen DNS-profiilia.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

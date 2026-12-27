@@ -2332,6 +2332,8 @@ export const nextNb: LocaleDictionary = {
     "En ruter bak brannmur kan ikke publisere et relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den innebygde I2P-ruteren er ikke tilgjengelig på denne ruten.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Velg en rute og en DNS-profil for å slå på den innebygde I2P-ruteren for første gang.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Alle proxyer med innebygd I2P må bruke samme utgang, proxykjede og DNS-profil for oppstart.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

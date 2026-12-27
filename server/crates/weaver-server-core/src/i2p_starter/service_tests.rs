@@ -5,8 +5,8 @@ use super::*;
 use crate::Database;
 use crate::proxies::i2p_list::{BUILT_IN, BUILT_IN_BUNDLE, BUILT_IN_RELEASE};
 use crate::proxies::{
-    Consumer, I2pMode, LegPath, ProxiesPersistenceQueries, ProxyKind, ProxyProfile, RouteLeg,
-    RoutingPolicy, Rung, TorrentScope,
+    Consumer, I2pFirstEnable, I2pMode, LegPath, ProxiesPersistenceQueries, ProxyKind, ProxyProfile,
+    RouteLeg, RoutingPolicy, Rung, TorrentScope,
 };
 use std::num::NonZeroU32;
 use std::sync::Mutex;
@@ -46,28 +46,35 @@ async fn service(
 ) -> (StarterListService, Arc<ProxyRuntime>, Arc<Scripted>) {
     let db = Database::open_in_memory().unwrap();
     let router = db
-        .save_proxy_profile(&ProxyProfile {
-            dns_profile_id: 0,
-            id: 0,
-            name: "i2p".into(),
-            kind: ProxyKind::I2p,
-            enabled: true,
-            host: String::new(),
-            port: 0,
-            dns_servers: vec![],
-            tunnel_addresses: vec![],
-            peer_public_key: None,
-            mtu: 1420,
-            keepalive_seconds: None,
-            timeout_seconds: 1,
-            host_key_fingerprint: None,
-            natpmp: false,
-            forwarded_port: None,
-            i2p: None,
-            i2p_mode: I2pMode::BuiltIn,
-            revision: 0,
-            secrets: Default::default(),
-        })
+        .save_first_i2p_router(
+            &ProxyProfile {
+                dns_profile_id: 0,
+                id: 0,
+                name: "i2p".into(),
+                kind: ProxyKind::I2p,
+                enabled: true,
+                host: String::new(),
+                port: 0,
+                dns_servers: vec![],
+                tunnel_addresses: vec![],
+                peer_public_key: None,
+                mtu: 1420,
+                keepalive_seconds: None,
+                timeout_seconds: 1,
+                host_key_fingerprint: None,
+                natpmp: false,
+                forwarded_port: None,
+                i2p: None,
+                i2p_mode: I2pMode::BuiltIn,
+                revision: 0,
+                secrets: Default::default(),
+            },
+            &I2pFirstEnable {
+                egress_id: 0,
+                proxy_ids: vec![],
+                dns_profile_id: 0,
+            },
+        )
         .unwrap();
     let route = RoutingPolicy {
         legs: vec![RouteLeg {

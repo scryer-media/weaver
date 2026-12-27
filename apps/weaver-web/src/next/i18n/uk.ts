@@ -2450,6 +2450,8 @@ export const nextUk: LocaleDictionary = {
     "Маршрутизатор за брандмауером не може публікувати ретранслятор.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Вбудований маршрутизатор I2P недоступний на цьому маршруті.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Щоб уперше ввімкнути вбудований маршрутизатор I2P, виберіть маршрут і профіль DNS.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Усі проксі з вбудованим I2P мають використовувати однаковий вихід, ланцюжок проксі та профіль DNS для початкового завантаження.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

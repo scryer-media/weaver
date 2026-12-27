@@ -2378,6 +2378,8 @@ export const nextEs: LocaleDictionary = {
     "Un router detrás de un cortafuegos no puede publicar un relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "El router I2P integrado no está disponible en esta ruta.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Elige una ruta y un perfil DNS para activar por primera vez el router I2P integrado.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Todos los proxies con I2P integrado deben usar la misma salida, cadena de proxies y perfil DNS de arranque.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

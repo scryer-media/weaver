@@ -2421,6 +2421,8 @@ export const nextEl: LocaleDictionary = {
     "Ένας δρομολογητής πίσω από τείχος προστασίας δεν μπορεί να δημοσιεύσει αναμεταδότη.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Ο ενσωματωμένος δρομολογητής I2P δεν είναι διαθέσιμος σε αυτή τη διαδρομή.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Επιλέξτε διαδρομή και προφίλ DNS για να ενεργοποιήσετε για πρώτη φορά τον ενσωματωμένο δρομολογητή I2P.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Όλοι οι μεσολαβητές με ενσωματωμένο I2P πρέπει να χρησιμοποιούν την ίδια έξοδο, αλυσίδα μεσολαβητών και προφίλ DNS για την εκκίνηση.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

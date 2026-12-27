@@ -2325,6 +2325,8 @@ export const nextTr: LocaleDictionary = {
     "Güvenlik duvarı arkasındaki bir yönlendirici aktarıcı yayımlayamaz.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Yerleşik I2P yönlendiricisi bu rotada kullanılamıyor.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Yerleşik I2P yönlendiricisini ilk kez açmak için bir rota ve bir DNS profili seçin.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Yerleşik I2P kullanan tüm vekil sunucular aynı çıkışı, vekil sunucu zincirini ve başlangıç DNS profilini kullanmalıdır.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

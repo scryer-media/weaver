@@ -2356,6 +2356,8 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.route.firewalled": "Router za firewallem nemůže zveřejnit relé.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Vestavěný směrovač I2P není na této trase dostupný.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Pro první zapnutí vestavěného směrovače I2P vyberte trasu a profil DNS.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Všechny proxy s vestavěným I2P musí používat stejný výstup, řetězec proxy a profil DNS pro spuštění.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

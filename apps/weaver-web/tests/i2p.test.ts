@@ -8,7 +8,10 @@ import { I2P_DEFAULT_TUNNELS, I2P_SAM_PORT } from "../src/lib/proxies.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 import {
+  EMPTY_FIRST_ENABLE,
   compatibleDns,
+  i2pFirstEnableInput,
+  needsI2pFirstEnable,
   i2pBlockedKey,
   i2pStateKey,
   draftAfterSave,
@@ -90,12 +93,38 @@ test("router DNS must match every enabled built-in proxy", () => {
   const other = { ...proxy, dnsProfileId: 8 };
   assert.equal(compatibleDns([proxy], null), true);
   assert.equal(compatibleDns([proxy], 0), false);
+  assert.equal(compatibleDns([{ ...proxy, dnsProfileId: 0 }], 0), true);
   assert.equal(compatibleDns([proxy, other], 9), false);
   assert.equal(compatibleDns([proxy, { ...other, enabled: false }], 9), true);
   assert.equal(
     compatibleDns([proxy, { ...other, i2pMode: "EXTERNAL" }], 9),
     true,
   );
+});
+
+test("the first enable is sent once a route and a DNS profile are chosen, System and Direct among them", () => {
+  const chosen = { egressId: 0, proxyIds: [], dnsProfileId: 0 };
+  assert.equal(i2pFirstEnableInput(EMPTY_FIRST_ENABLE), null);
+  for (const field of ["egressId", "proxyIds", "dnsProfileId"] as const) {
+    assert.equal(i2pFirstEnableInput({ ...chosen, [field]: null }), null);
+  }
+  assert.deepEqual(i2pFirstEnableInput(chosen), chosen);
+});
+
+test("only the coded refusal asks for the first enable's choices", () => {
+  const refused = (code: string) => ({
+    message: "",
+    graphQLErrors: [{ message: "", extensions: { code } }],
+  });
+  assert.equal(
+    needsI2pFirstEnable(refused("I2P_ROUTE_AND_DNS_UNCONFIRMED")),
+    true,
+  );
+  assert.equal(
+    needsI2pFirstEnable(refused("I2P_BUILTIN_PATH_CONFLICT")),
+    false,
+  );
+  assert.equal(needsI2pFirstEnable({ message: "", graphQLErrors: [] }), false);
 });
 
 const saved: I2pSettings = {

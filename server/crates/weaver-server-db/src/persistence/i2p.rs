@@ -14,7 +14,9 @@ mod starter_list;
 #[cfg(test)]
 mod tests;
 
-pub use settings::{Automatic, Reachability, Settings};
+pub use settings::{
+    Automatic, Reachability, Settings, confirm_first_enable, first_enable_confirmed,
+};
 pub use sources::{
     Bootstrap, CheckedName, ListChange, Name, NameOrigin, NameRefusal, NameTarget, Signer, Source,
     SourceKind, canonical,

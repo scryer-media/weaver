@@ -1866,14 +1866,28 @@ async fn an_i2p_proxy_is_external_until_built_in_is_selected() {
         "EXTERNAL"
     );
 
-    for id in [String::new(), format!("id: {i2p}, ")] {
-        let result = h
-            .execute(&format!(
-                r#"mutation {{ saveProxyProfile({id}input: {{
-        name: "own {id}", kind: I2P, enabled: true, host: "", port: 0, i2pMode: BUILT_IN
-    }}) {{ id i2pMode }} }}"#
-            ))
-            .await;
+    // The first is refused by its code until a route and a DNS profile are
+    // confirmed with it, and the confirmation is for nothing else.
+    let save = |id: &str, enabled: bool, confirmed: &str| {
+        format!(
+            r#"mutation {{ saveProxyProfile({id}input: {{
+        name: "own {id}", kind: I2P, enabled: {enabled}, host: "", port: 0, i2pMode: BUILT_IN
+    }}{confirmed}) {{ id i2pMode }} }}"#
+        )
+    };
+    let confirmed = ", i2pFirstEnable: { egressId: 0, proxyIds: [], dnsProfileId: 0 }";
+    for (mutation, code) in [
+        (save("", true, ""), "I2P_ROUTE_AND_DNS_UNCONFIRMED"),
+        (save("", false, confirmed), "INVALID_INPUT"),
+    ] {
+        let refused = serde_json::to_value(&h.execute(&mutation).await).unwrap();
+        assert_eq!(
+            refused["errors"][0]["extensions"]["code"], code,
+            "{refused}"
+        );
+    }
+    for (id, confirmed) in [("", confirmed), (&*format!("id: {i2p}, "), "")] {
+        let result = h.execute(&save(id, true, confirmed)).await;
         assert_no_errors(&result);
         assert_eq!(
             response_data(&result)["saveProxyProfile"]["i2pMode"],

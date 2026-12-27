@@ -2299,6 +2299,8 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.route.firewalled": "A firewalled router cannot publish a relay.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "The built-in I2P router is unavailable on this route.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Choose a route and a DNS profile to turn on the built-in I2P router for the first time.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "All built-in I2P proxies must use the same egress, proxy chain and DNS profile for bootstrap.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

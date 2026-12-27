@@ -2349,6 +2349,8 @@ export const nextJa: LocaleDictionary = {
     "ファイアウォール内のルーターはリレーを公開できません。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "この経路では内蔵 I2P ルーターを利用できません。",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "内蔵 I2P ルーターを初めて有効にするには、経路と DNS プロファイルを選んでください。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "内蔵 I2P を使うすべてのプロキシで、出口、プロキシチェーン、起動時の DNS プロファイルを統一してください。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

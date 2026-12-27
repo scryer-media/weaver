@@ -61,6 +61,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("dns_server_lists", Export, RequireEmpty),
     table!("dns_profiles", Export, RequireEmpty),
     table!("i2p_router_settings", Export, Replace),
+    table!("i2p_first_enable", Export, Replace),
     table!("i2p_bootstrap_source", Export, Replace),
     table!("i2p_bootstrap_file", Export, Replace),
     table!("i2p_bootstrap_signer", Export, Replace),

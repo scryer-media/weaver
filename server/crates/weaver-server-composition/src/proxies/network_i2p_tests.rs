@@ -493,6 +493,93 @@ async fn a_test_of_an_i2p_proxy_brings_its_session_up() {
     runtime.shutdown().await;
 }
 
+// System is asked for a reseed host once it is confirmed, and nothing is
+// looked up or dialled before.
+#[cfg(all(feature = "test-support", target_pointer_width = "64"))]
+#[tokio::test]
+async fn a_router_confirmed_on_system_dns_asks_the_host_for_its_reseed_names() {
+    use crate::settings::repository::SettingsRepositoryQueries;
+    use i2p_fixture::{IssueReason, SourceId, UnixSeconds};
+    use weaver_server_db::persistence::encryption::EncryptionKey;
+    use weaver_server_db::persistence::i2p::{
+        Bootstrap, Reachability, Settings, Signer, Source, SourceKind,
+    };
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_encryption_key(EncryptionKey::generate());
+    let proxies =
+        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let runtime = &proxies.network;
+    let store = runtime.i2p_store().unwrap();
+    without_built_in_list(runtime).await;
+    let bootstrap = Bootstrap {
+        sources: vec![Source {
+            id: SourceId(0),
+            kind: SourceKind::Https,
+            location: "https://localhost/".into(),
+            operator: None,
+        }],
+        signers: vec![Signer {
+            name: "fixture".into(),
+            modulus: [129; 512],
+            added_at: UnixSeconds(1),
+        }],
+    };
+    store
+        .replace_own_list(&bootstrap, Vec::new(), None)
+        .await
+        .unwrap();
+    let settings = Settings {
+        reachability: Reachability::Firewalled,
+        ..Default::default()
+    };
+    store.save_settings(&settings).await.unwrap();
+
+    let mut profile = i2p_at(0);
+    profile.host.clear();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    assert!(db.save_proxy_profile(&profile).is_err());
+    proxies.reload().await.unwrap();
+    assert!(runtime.i2p_route_key().is_err());
+    assert_eq!(runtime.i2p_diagnostics().0, i2p_fixture::State::Off);
+
+    let confirmed = crate::proxies::I2pFirstEnable {
+        egress_id: SYSTEM_EGRESS_ID,
+        proxy_ids: vec![],
+        dns_profile_id: SYSTEM_DNS_PROFILE_ID,
+    };
+    db.save_first_i2p_router(&profile, &confirmed).unwrap();
+    proxies.reload().await.unwrap();
+    let rule = db.list_tracker_rules().unwrap().remove(0).id;
+    let leg = runtime
+        .torrent_leg(TorrentScope::TrackerRule(rule), 0, 1, WAIT)
+        .unwrap();
+    let handle = leg.i2p().unwrap();
+    // Only the host's own resolver answers this name, with an address of this
+    // machine, which is refused before anything is dialled.
+    let answered = async {
+        while !runtime
+            .i2p_events()
+            .iter()
+            .any(|(_, events)| events.reseed_failures(IssueReason::AddressRefused) > 0)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        () = answered => {}
+        _ = handle.listen() => panic!("the router ended before its reseed name was answered"),
+    }
+    let names = runtime.route_names.lock().unwrap().slots
+        [&("i2p-bootstrap".to_owned(), SYSTEM_EGRESS_ID)]
+        .clone();
+    assert_eq!(
+        names.get().unwrap().choice(),
+        &weaver_tunnel::pipe::DnsChoice::System
+    );
+    proxies.stop_all().await;
+}
+
 // TCP-only, with no router records. No proxy association or DNS is needed.
 #[cfg(all(feature = "test-support", target_pointer_width = "64"))]
 async fn local_router() -> (Database, Arc<NetworkRuntime>) {
@@ -915,7 +1002,12 @@ async fn built_in_reservation_follows_saved_memory_and_disabled_profiles() {
     let mut profile = i2p_at(0);
     profile.host.clear();
     profile.i2p_mode = I2pMode::BuiltIn;
-    db.save_proxy_profile(&profile).unwrap();
+    let confirmed = crate::proxies::I2pFirstEnable {
+        egress_id: SYSTEM_EGRESS_ID,
+        proxy_ids: vec![],
+        dns_profile_id: SYSTEM_DNS_PROFILE_ID,
+    };
+    db.save_first_i2p_router(&profile, &confirmed).unwrap();
     let policy = I2pAllowance {
         memory_mib: 128,
         ..Default::default()

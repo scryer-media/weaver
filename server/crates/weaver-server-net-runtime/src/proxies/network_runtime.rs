@@ -8,7 +8,7 @@ pub use embedded::{I2pRouteMismatch, I2pSettingsRefusal};
 pub mod i2p_fixture {
     pub use weaver_i2p_router::{
         RouterStore, SourceId, UnixSeconds,
-        driver::{Reason, State},
+        driver::{IssueReason, Reason, State},
     };
 }
 #[path = "network_router.rs"]

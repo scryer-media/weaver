@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{Consumer, NetworkRefusal, ProxyProfile, RoutingPolicy};
+use super::{Consumer, I2pFirstEnable, NetworkRefusal, ProxyProfile, RoutingPolicy};
 use crate::database::NetDatabase;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use weaver_server_db::persistence::WriteLabel;
@@ -95,7 +95,16 @@ pub fn posting_route_servers(
 
 pub trait ProxiesPersistenceQueries {
     fn list_proxy_profiles(&self) -> Result<Vec<ProxyProfile>, StateError>;
+    // Refused for the first built-in I2P router enabled: that takes
+    // `save_first_i2p_router`.
     fn save_proxy_profile(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
+    // Saves an enabled built-in I2P router with the route and the DNS
+    // profile the operator confirmed for it, in one transaction: all or none.
+    fn save_first_i2p_router(
+        &self,
+        profile: &ProxyProfile,
+        confirmed: &I2pFirstEnable,
+    ) -> Result<ProxyProfile, StateError>;
     // Saves proxies made from a VPN provider account's servers, each with
     // the server endpoint it was made from, in one transaction: all or none.
     // Refused when the account no longer exists, or past
@@ -169,6 +178,18 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         self.write_proxy_profile(profile, false, None)
     }
 
+    fn save_first_i2p_router(
+        &self,
+        profile: &ProxyProfile,
+        confirmed: &I2pFirstEnable,
+    ) -> Result<ProxyProfile, StateError> {
+        let mut profile = profile.clone();
+        profile.dns_profile_id = confirmed.dns_profile_id;
+        self.write_proxy_profiles(vec![(profile, None)], false, Some(confirmed.clone()))?
+            .pop()
+            .ok_or_else(|| error(RoutingStoreFault::NoProfileSaved))
+    }
+
     fn save_vpn_proxy_profiles(
         &self,
         account_id: u32,
@@ -181,7 +202,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
             .into_iter()
             .map(|(profile, endpoint)| (profile, Some((account_id, endpoint))))
             .collect();
-        self.write_proxy_profiles(writes, false)
+        self.write_proxy_profiles(writes, false, None)
     }
 
     fn reset_proxy_host_key(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError> {
@@ -411,6 +432,19 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
     }
 }
 
+// Torrents with a tracker on I2P take the path the operator confirmed for the
+// built-in router `proxy`, whatever their rule was routed on.
+async fn route_i2p_torrents_as_confirmed(
+    tx: &mut weaver_server_db::persistence::sql_runtime::SqlTx<'_>,
+    proxy: u32,
+    confirmed: &I2pFirstEnable,
+) -> Result<(), StateError> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let rule = weaver_server_settings::settings::repository::i2p_tracker_rule(tx, now_ms).await?;
+    let consumer = Consumer::Torrent(super::TorrentScope::TrackerRule(rule));
+    write_routing(tx, consumer, Some(&confirmed.route(proxy))).await
+}
+
 // The first time I2P is turned on, torrents with a tracker on I2P get a
 // tracker rule routed through `proxy` and nothing else.
 async fn route_i2p_torrents(
@@ -423,19 +457,7 @@ async fn route_i2p_torrents(
     else {
         return Ok(());
     };
-    let policy = RoutingPolicy {
-        allow_direct: false,
-        legs: vec![super::RouteLeg {
-            egress_id: super::SYSTEM_EGRESS_ID,
-            weight: 100,
-            path: super::LegPath::Ladder {
-                rungs: vec![super::Rung::Proxy { id: proxy }],
-                direct_fallback: false,
-            },
-        }],
-        failover: super::Failover::Hold,
-        ..Default::default()
-    };
+    let policy = super::only_through(super::SYSTEM_EGRESS_ID, &[], proxy);
     let consumer = Consumer::Torrent(super::TorrentScope::TrackerRule(rule));
     write_routing(tx, consumer, Some(&policy)).await
 }
@@ -450,15 +472,17 @@ trait ProxiesPersistenceLocalQueries {
         reset_trust: bool,
         vpn_link: Option<(u32, String)>,
     ) -> Result<ProxyProfile, StateError> {
-        self.write_proxy_profiles(vec![(profile.clone(), vpn_link)], reset_trust)?
+        self.write_proxy_profiles(vec![(profile.clone(), vpn_link)], reset_trust, None)?
             .pop()
             .ok_or_else(|| error(RoutingStoreFault::NoProfileSaved))
     }
-    // Saves every profile in one transaction: all or none.
+    // Saves every profile in one transaction: all or none. `confirmed` is the
+    // operator's choice for the built-in I2P router among them.
     fn write_proxy_profiles(
         &self,
         writes: Vec<ProfileWrite>,
         reset_trust: bool,
+        confirmed: Option<I2pFirstEnable>,
     ) -> Result<Vec<ProxyProfile>, StateError>;
 }
 
@@ -467,6 +491,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
         &self,
         writes: Vec<ProfileWrite>,
         reset_trust: bool,
+        confirmed: Option<I2pFirstEnable>,
     ) -> Result<Vec<ProxyProfile>, StateError> {
         let key = self
             .encryption_key()
@@ -489,6 +514,7 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyProfile, |tx| {
                 let mut sealed = sealed.clone();
+                let confirmed = confirmed.clone();
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;
                     let mut kinds = HashMap::with_capacity(sealed.len());
@@ -551,6 +577,18 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                         .map(|(profile, ..)| profile)
                         .find(|profile| on(profile) && !stored.get(&profile.id).is_some_and(on))
                         .map(|profile| profile.id);
+                    let built_in = sealed
+                        .iter()
+                        .map(|(profile, ..)| profile)
+                        .find(|profile| profile.enabled && profile.i2p_mode == super::I2pMode::BuiltIn)
+                        .map(|profile| profile.id);
+                    match (&confirmed, built_in) {
+                        (Some(confirmed), _) => weaver_server_db::persistence::i2p::confirm_first_enable(tx, confirmed.dns_profile_id).await?,
+                        (None, Some(_)) if !weaver_server_db::persistence::i2p::first_enable_confirmed(tx).await? => {
+                            return Err(NetworkRefusal::BuiltInRouterUnconfirmed.into());
+                        }
+                        (None, _) => {}
+                    }
                     for (profile, password, vpn_link) in sealed {
                         let row = [
                             SqlArg::I64(i64::from(profile.id)),
@@ -575,7 +613,9 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                         let rows = vec!["({}, {}, {}, {}, {}, {})"; linked.len() / 6].join(", ");
                         tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id, vpn_account_id, vpn_endpoint) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id, vpn_account_id = excluded.vpn_account_id, vpn_endpoint = excluded.vpn_endpoint"), &linked).await?;
                     }
-                    if let Some(proxy) = i2p_turned_on {
+                    if let (Some(confirmed), Some(proxy)) = (&confirmed, built_in) {
+                        route_i2p_torrents_as_confirmed(tx, proxy, confirmed).await?;
+                    } else if let Some(proxy) = i2p_turned_on {
                         route_i2p_torrents(tx, proxy).await?;
                     }
                     let touched = kinds.into_keys().collect::<HashSet<u32>>();

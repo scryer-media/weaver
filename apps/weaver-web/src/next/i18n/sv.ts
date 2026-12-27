@@ -2327,6 +2327,8 @@ export const nextSv: LocaleDictionary = {
     "En router bakom brandvägg kan inte publicera ett relä.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Den inbyggda I2P-routern är inte tillgänglig på den här rutten.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Välj en rutt och en DNS-profil för att slå på den inbyggda I2P-routern för första gången.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Alla proxyservrar med inbyggd I2P måste använda samma utgång, proxykedja och DNS-profil för uppstart.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

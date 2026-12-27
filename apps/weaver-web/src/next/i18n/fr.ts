@@ -2394,6 +2394,8 @@ export const nextFr: LocaleDictionary = {
     "Un routeur derrière un pare-feu ne peut pas publier de relais.",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE":
     "Le routeur I2P intégré est indisponible sur cette route.",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "Choisissez une route et un profil DNS pour activer le routeur I2P intégré pour la première fois.",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "Tous les proxys utilisant le routeur I2P intégré doivent partager la même sortie, la même chaîne de proxys et le même profil DNS de démarrage.",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":

@@ -588,16 +588,43 @@ pub struct ProxyTestResult {
 #[derive(Default, graphql_turbo::MergedObject)]
 pub(crate) struct ProxiesMutation(ProfilesMutation, i2p::I2pMutation);
 
+/// The route and the DNS profile the operator confirms when the built-in I2P
+/// router is enabled for the first time.
+#[derive(InputObject)]
+pub struct I2pFirstEnableInput {
+    /// The egress the router leaves on.
+    pub egress_id: u32,
+    /// The proxies the router is reached through, outermost first. Empty is
+    /// the egress itself.
+    pub proxy_ids: Vec<u32>,
+    /// Who answers the router's own lookups. 0 is System.
+    pub dns_profile_id: u32,
+}
+
+impl From<I2pFirstEnableInput> for proxies::I2pFirstEnable {
+    fn from(input: I2pFirstEnableInput) -> Self {
+        Self {
+            egress_id: input.egress_id,
+            proxy_ids: input.proxy_ids,
+            dns_profile_id: input.dns_profile_id,
+        }
+    }
+}
+
 #[derive(Default)]
 struct ProfilesMutation;
 #[Object]
 impl ProfilesMutation {
+    /// Save a proxy. The first built-in I2P router enabled needs
+    /// `i2pFirstEnable`, and is refused with I2P_ROUTE_AND_DNS_UNCONFIRMED
+    /// without it.
     #[graphql(guard = "AdminGuard")]
     async fn save_proxy_profile(
         &self,
         ctx: &Context<'_>,
         id: Option<u32>,
         input: ProxyProfileInput,
+        i2p_first_enable: Option<I2pFirstEnableInput>,
     ) -> Result<ProxyProfileGql> {
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
@@ -634,19 +661,31 @@ impl ProfilesMutation {
         // it alone reloads the names, and every session and connection
         // stays.
         let unchanged = existing.is_some_and(|existing| existing.revision == profile.revision);
+        let first_enable = i2p_first_enable.map(proxies::I2pFirstEnable::from);
+        if first_enable.is_some()
+            && !(profile.enabled && profile.i2p_mode == proxies::I2pMode::BuiltIn)
+        {
+            return Err(crate::auth::graphql_error(
+                RefusalCode::InvalidInput,
+                "i2pFirstEnable is for an enabled built-in I2P router",
+            ));
+        }
+        let routed = first_enable.is_some();
+        let profile = spawn_blocking_db("proxies.save", move || match &first_enable {
+            Some(confirmed) => db.save_first_i2p_router(&profile, confirmed),
+            None => db.save_proxy_profile(&profile),
+        })
+        .await?;
         let renamed =
             existing.is_some_and(|existing| existing.dns_profile_id != profile.dns_profile_id);
-        let saved = profile.clone();
-        let profile =
-            spawn_blocking_db("proxies.save", move || db.save_proxy_profile(&saved)).await?;
         if !unchanged {
             refresh_profile(ctx, id).await?;
-        } else if renamed {
+        } else if renamed || routed {
             refresh(ctx).await?;
         }
         // Turning I2P on for the first time adds a tracker rule, which the
         // torrents take once its route is loaded.
-        if !unchanged && profile.kind == proxies::ProxyKind::I2p && profile.enabled {
+        if (!unchanged || routed) && profile.kind == proxies::ProxyKind::I2p && profile.enabled {
             crate::torrents::reload_tracker_rules(ctx).await?;
         }
         Ok(profile.into())

@@ -340,6 +340,7 @@ codes! { NetworkRefusalCode:
     ProxyI2pVarianceRange => "PROXY_I2P_VARIANCE_RANGE",
     I2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
     I2pBuiltinPathConflict => "I2P_BUILTIN_PATH_CONFLICT",
+    I2pRouteAndDnsUnconfirmed => "I2P_ROUTE_AND_DNS_UNCONFIRMED",
     ProxyTunnelConfiguration => "PROXY_TUNNEL_CONFIGURATION",
     ProxyKindImmutable => "PROXY_KIND_IMMUTABLE",
     ProxyKindLockedByPool => "PROXY_KIND_LOCKED_BY_POOL",

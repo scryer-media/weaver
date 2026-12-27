@@ -13,7 +13,7 @@ import {
   I2P_STATUS_QUERY,
 } from "@/graphql/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
-import { SYSTEM_DNS_PROFILE_ID } from "@/lib/dns";
+import { dnsProfileName } from "@/lib/dns";
 import {
   compatibleDns,
   i2pBlockedKey,
@@ -263,9 +263,7 @@ function RouterForm({
   };
   const input = settingsPatch(saved, draft, rebind);
   const dirty = Object.keys(input).length > 0;
-  const choices = (dns ?? []).filter(
-    (profile) => profile.id !== SYSTEM_DNS_PROFILE_ID,
-  );
+  const choices = dns ?? [];
   const selected = draft.dnsProfileId;
   const unknown =
     selected !== null && !choices.some(({ id }) => id === selected);
@@ -604,9 +602,9 @@ function RouterForm({
                     value: String(draft.dnsProfileId ?? ""),
                     options: [
                       { value: "", label: "—" },
-                      ...choices.map(({ id, name }) => ({
-                        value: String(id),
-                        label: name,
+                      ...choices.map((choice) => ({
+                        value: String(choice.id),
+                        label: dnsProfileName(t, choice, "PROXY_NAME"),
                       })),
                       ...(unknown
                         ? [
@@ -627,14 +625,6 @@ function RouterForm({
             ],
           ])}
         />
-        {dns && choices.length === 0 && (
-          <p
-            role="status"
-            className="px-4 py-2 text-[12.5px] text-wv-muted sm:px-6"
-          >
-            {t("next.dns.nameProfiles.title")} · {t("next.rail.noneConfigured")}
-          </p>
-        )}
         <SettingsBlocks
           blocks={blocks([
             ["i2p-resources", t("next.i2p.resources"), resources],

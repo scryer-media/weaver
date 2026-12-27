@@ -2189,6 +2189,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.i2p.route.familyDiffers": "公開端點的位址族與中繼的不同。",
   "next.i2p.route.firewalled": "位於防火牆後的路由器無法發布中繼。",
   "next.refusal.I2P_BUILTIN_UNAVAILABLE": "此路由無法使用內建 I2P 路由器。",
+  "next.refusal.I2P_ROUTE_AND_DNS_UNCONFIRMED":
+    "首次啟用內建 I2P 路由器前，請選擇路由和 DNS 設定檔。",
   "next.refusal.I2P_BUILTIN_PATH_CONFLICT":
     "所有使用內建 I2P 的代理伺服器必須使用相同的出口、代理鏈和啟動 DNS 設定檔。",
   "next.refusal.PROXY_I2P_CREDENTIAL_UNSUPPORTED":
