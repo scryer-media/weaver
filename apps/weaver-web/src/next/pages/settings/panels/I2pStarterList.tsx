@@ -298,6 +298,7 @@ export function I2pNames({
         onChange={(addressBase64) => setDraft({ ...draft, addressBase64 })}
       />
       <SecondaryButton
+        className="self-end"
         disabled={
           busy ||
           !draft.name ||
@@ -338,7 +339,7 @@ export function I2pNames({
           </div>
         ))
       )}
-      <div className="flex justify-between">
+      <div className="flex justify-end gap-2">
         {after && (
           <SecondaryButton
             disabled={busy}
