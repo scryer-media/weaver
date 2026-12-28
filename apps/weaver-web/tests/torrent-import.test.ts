@@ -17,6 +17,8 @@ import {
   importRefusalText,
   isSelectable,
   isSelected,
+  keepPathMap,
+  keptPathMap,
   overLimit,
   pageCountOf,
   pageOf,
@@ -709,6 +711,62 @@ test("torrents turned off end the run", async () => {
   assert.equal(torrents.view().phase, "IDLE");
   assert.deepEqual(torrents.view().failure, off);
   assert.ok(requests.every(({ signal }) => signal.aborted));
+});
+
+function memoryStorage(held: Record<string, string> = {}): () => Storage {
+  const storage = {
+    getItem: (key: string) => held[key] ?? null,
+    setItem: (key: string, value: string) => {
+      held[key] = value;
+    },
+    removeItem: (key: string) => {
+      delete held[key];
+    },
+  };
+  return () => storage as Storage;
+}
+
+test("the path mapping is kept for the next visit, and anything else in storage is none", () => {
+  const storage = memoryStorage();
+  assert.deepEqual(keptPathMap(storage), []);
+
+  keepPathMap(
+    [
+      { from: "/downloads", to: "/mnt/data" },
+      { from: "", to: "" },
+      { from: "D:\\Torrents", to: "" },
+    ],
+    storage,
+  );
+  assert.deepEqual(keptPathMap(storage), [
+    { from: "/downloads", to: "/mnt/data" },
+    { from: "D:\\Torrents", to: "" },
+  ]);
+
+  keepPathMap([{ from: "", to: "" }], storage);
+  assert.deepEqual(keptPathMap(storage), []);
+
+  const KEY = "weaver.torrentImport.pathMap";
+  for (const foreign of [
+    "not json",
+    '{"from":"/a","to":"/b"}',
+    '[["/a"]]',
+    '[["/a",7]]',
+    JSON.stringify([["/a", "x".repeat(4097)]]),
+    JSON.stringify(Array.from({ length: 65 }, () => ["/a", "/b"])),
+  ]) {
+    assert.deepEqual(
+      keptPathMap(memoryStorage({ [KEY]: foreign })),
+      [],
+      foreign,
+    );
+  }
+
+  const blocked = () => {
+    throw new Error("blocked");
+  };
+  assert.deepEqual(keptPathMap(blocked), []);
+  keepPathMap([{ from: "/a", to: "/b" }], blocked);
 });
 
 test("a path pair the daemon would refuse is found on its side, and not sent", () => {

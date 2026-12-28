@@ -73,6 +73,7 @@ export function TorrentImportStep({
           torrents={torrents}
           view={view}
           initialPathMap={pathMap}
+          quietAdd
           renderBlocks={(blocks) => <BlockList blocks={blocks} />}
         />
       </div>
