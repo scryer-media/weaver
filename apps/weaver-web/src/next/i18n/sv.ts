@@ -4094,6 +4094,7 @@ export const nextSv: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Återställd",
   "next.rules.dryRunReason.MASS_MATCH": "För många träffar",
   "next.rules.list.add": "Lägg till regel",
+  "next.rules.list.templates": "Mallar",
   "next.rules.list.matches": "Träffar",
   "next.rules.list.lastAction": "Senaste åtgärd",
   "next.rules.list.held": "Hålls kvar",

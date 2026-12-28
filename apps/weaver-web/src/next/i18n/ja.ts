@@ -4139,6 +4139,7 @@ export const nextJa: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "復元済み",
   "next.rules.dryRunReason.MASS_MATCH": "一致が多すぎます",
   "next.rules.list.add": "ルールを追加",
+  "next.rules.list.templates": "テンプレート",
   "next.rules.list.matches": "一致",
   "next.rules.list.lastAction": "最後の動作",
   "next.rules.list.held": "保留",

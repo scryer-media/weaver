@@ -3830,6 +3830,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "已還原",
   "next.rules.dryRunReason.MASS_MATCH": "相符項目過多",
   "next.rules.list.add": "新增規則",
+  "next.rules.list.templates": "範本",
   "next.rules.list.matches": "相符",
   "next.rules.list.lastAction": "上次操作",
   "next.rules.list.held": "暫緩",

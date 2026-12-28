@@ -4026,6 +4026,7 @@ export const nextKo: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "복원됨",
   "next.rules.dryRunReason.MASS_MATCH": "일치 항목이 너무 많음",
   "next.rules.list.add": "규칙 추가",
+  "next.rules.list.templates": "템플릿",
   "next.rules.list.matches": "일치",
   "next.rules.list.lastAction": "마지막 동작",
   "next.rules.list.held": "보류됨",

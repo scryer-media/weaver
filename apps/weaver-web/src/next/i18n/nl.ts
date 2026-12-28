@@ -4169,6 +4169,7 @@ export const nextNl: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Hersteld",
   "next.rules.dryRunReason.MASS_MATCH": "Te veel overeenkomsten",
   "next.rules.list.add": "Regel toevoegen",
+  "next.rules.list.templates": "Sjablonen",
   "next.rules.list.matches": "Overeenkomsten",
   "next.rules.list.lastAction": "Laatste actie",
   "next.rules.list.held": "Vastgehouden",

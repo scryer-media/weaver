@@ -4147,6 +4147,7 @@ export const nextHu: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Visszaállítva",
   "next.rules.dryRunReason.MASS_MATCH": "Túl sok találat",
   "next.rules.list.add": "Szabály hozzáadása",
+  "next.rules.list.templates": "Sablonok",
   "next.rules.list.matches": "Találatok",
   "next.rules.list.lastAction": "Utolsó művelet",
   "next.rules.list.held": "Visszatartva",

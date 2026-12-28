@@ -4180,6 +4180,7 @@ export const nextEs: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Restaurada",
   "next.rules.dryRunReason.MASS_MATCH": "Demasiadas coincidencias",
   "next.rules.list.add": "Añadir regla",
+  "next.rules.list.templates": "Plantillas",
   "next.rules.list.matches": "Coincidencias",
   "next.rules.list.lastAction": "Última acción",
   "next.rules.list.held": "Retenido",

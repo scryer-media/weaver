@@ -4207,6 +4207,7 @@ export const nextRu: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Восстановлено",
   "next.rules.dryRunReason.MASS_MATCH": "Слишком много совпадений",
   "next.rules.list.add": "Добавить правило",
+  "next.rules.list.templates": "Шаблоны",
   "next.rules.list.matches": "Совпадения",
   "next.rules.list.lastAction": "Последнее действие",
   "next.rules.list.held": "Задержано",

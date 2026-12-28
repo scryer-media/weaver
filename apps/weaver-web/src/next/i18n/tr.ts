@@ -4084,6 +4084,7 @@ export const nextTr: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Geri yüklendi",
   "next.rules.dryRunReason.MASS_MATCH": "Çok fazla eşleşme",
   "next.rules.list.add": "Kural ekle",
+  "next.rules.list.templates": "Şablonlar",
   "next.rules.list.matches": "Eşleşmeler",
   "next.rules.list.lastAction": "Son işlem",
   "next.rules.list.held": "Bekletiliyor",

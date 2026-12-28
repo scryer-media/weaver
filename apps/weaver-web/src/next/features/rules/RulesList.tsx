@@ -1,22 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useState } from "react";
 import { remoteFirst } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import { TouchFact } from "@/next/components/cards";
 import { StateChip, Tag } from "@/next/components/chrome";
 import { PrimaryButton } from "@/next/components/controls";
+import { Icon } from "@/next/components/icons";
+import { Menu, MenuItem } from "@/next/components/Menu";
 import { ListRow, RowIconButton } from "@/next/components/rows";
 import { EM_DASH, formatCount, formatDate } from "@/next/data/format";
 import { testIds } from "@/next/testids";
+import type { RuleTemplateId, UnknownName } from "./builder-model";
 import { ListPlaceholder } from "./list-parts";
+import { templateLabel } from "./rule-names";
 import { RuleModeControl } from "./RuleModeControl";
 import type { RuleMode, RuleSummary } from "./rules-model";
 
 export type RulesListProps = {
   rules: readonly RuleSummary[];
   onOpen: (id: number) => void;
-  onCreate: () => void;
+  /** What a new rule can start from; null until they are read. */
+  templates: readonly { id: RuleTemplateId | UnknownName }[] | null;
+  /** Starts a rule from a template, or from nothing. */
+  onCreate: (template: RuleTemplateId | UnknownName | null) => void;
+  /** The list of templates was opened. */
+  onTemplates: () => void;
   onMove: (id: number, toIndex: number) => void;
   onMode: (id: number, mode: RuleMode) => void;
   onDelete: (rule: RuleSummary) => void;
@@ -27,13 +38,20 @@ export type RulesListProps = {
 export function RulesList({
   rules,
   onOpen,
+  templates,
   onCreate,
+  onTemplates,
   onMove,
   onMode,
   onDelete,
   disabled = false,
 }: RulesListProps) {
   const t = useTranslate();
+  const [choosing, setChoosing] = useState(false);
+  const start = (template: RuleTemplateId | UnknownName | null) => {
+    setChoosing(false);
+    onCreate(template);
+  };
   return (
     <div className="flex min-w-0 flex-col">
       {rules.length === 0 ? (
@@ -141,14 +159,65 @@ export function RulesList({
       </div>
       {/* Centred and primary, as the add under every settings table is. */}
       <div className="flex justify-center px-4 py-3 sm:px-6">
-        <PrimaryButton
-          icon="add"
-          disabled={disabled}
-          onClick={onCreate}
-          testId={testIds.tableAdd("rules")}
-        >
-          {t("next.rules.list.add")}
-        </PrimaryButton>
+        {/* Split: a blank rule at once, or one of the templates from its menu. */}
+        <div className="relative flex">
+          <PrimaryButton
+            icon="add"
+            disabled={disabled}
+            onClick={() => start(null)}
+            testId={testIds.tableAdd("rules")}
+          >
+            {t("next.rules.list.add")}
+          </PrimaryButton>
+          <button
+            type="button"
+            data-wv-menu-trigger=""
+            data-testid={testIds.field("rule-templates")}
+            aria-haspopup="menu"
+            aria-expanded={choosing}
+            aria-label={t("next.rules.list.templates")}
+            disabled={disabled}
+            onClick={() => {
+              if (!choosing) {
+                onTemplates();
+              }
+              setChoosing((previous) => !previous);
+            }}
+            className={cn(
+              "ml-px flex h-[34px] cursor-pointer items-center px-[9px] wv-touch:h-12 wv-touch:rounded-r-wv-control wv-touch:px-3",
+              disabled
+                ? "cursor-default bg-wv-button text-wv-disabled"
+                : "bg-wv-accent text-wv-on-accent hover:bg-wv-accent-hover",
+            )}
+          >
+            <Icon name="dropdown" size={14} />
+          </button>
+          <Menu
+            open={choosing}
+            onDismiss={() => setChoosing(false)}
+            label={t("next.rules.list.templates")}
+            className="top-[calc(100%+4px)] left-0 w-max min-w-full"
+            testId={testIds.field("rule-templates-menu")}
+          >
+            <MenuItem
+              action
+              onSelect={() => start(null)}
+              testId={testIds.field("rule-blank")}
+            >
+              {t("next.rules.template.blank")}
+            </MenuItem>
+            {(templates ?? []).map(({ id }) => (
+              <MenuItem
+                key={id}
+                action
+                onSelect={() => start(id)}
+                testId={testIds.option("rule-template", id)}
+              >
+                {templateLabel(t, id)}
+              </MenuItem>
+            ))}
+          </Menu>
+        </div>
       </div>
     </div>
   );

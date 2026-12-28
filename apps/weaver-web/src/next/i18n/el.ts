@@ -4246,6 +4246,7 @@ export const nextEl: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Επαναφέρθηκε",
   "next.rules.dryRunReason.MASS_MATCH": "Πάρα πολλές αντιστοιχίες",
   "next.rules.list.add": "Προσθήκη κανόνα",
+  "next.rules.list.templates": "Πρότυπα",
   "next.rules.list.matches": "Αντιστοιχίες",
   "next.rules.list.lastAction": "Τελευταία ενέργεια",
   "next.rules.list.held": "Σε αναμονή",

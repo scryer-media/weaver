@@ -4100,6 +4100,7 @@ export const nextNb: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Gjenopprettet",
   "next.rules.dryRunReason.MASS_MATCH": "For mange treff",
   "next.rules.list.add": "Legg til regel",
+  "next.rules.list.templates": "Maler",
   "next.rules.list.matches": "Treff",
   "next.rules.list.lastAction": "Siste handling",
   "next.rules.list.held": "Holdt tilbake",

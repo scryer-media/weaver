@@ -4146,6 +4146,7 @@ export const nextFi: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Palautettu",
   "next.rules.dryRunReason.MASS_MATCH": "Liikaa osumia",
   "next.rules.list.add": "Lisää sääntö",
+  "next.rules.list.templates": "Mallit",
   "next.rules.list.matches": "Osumat",
   "next.rules.list.lastAction": "Viimeisin toiminto",
   "next.rules.list.held": "Pidossa",

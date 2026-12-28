@@ -4278,6 +4278,7 @@ export const nextPl: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Przywrócona",
   "next.rules.dryRunReason.MASS_MATCH": "Zbyt wiele dopasowań",
   "next.rules.list.add": "Dodaj regułę",
+  "next.rules.list.templates": "Szablony",
   "next.rules.list.matches": "Dopasowania",
   "next.rules.list.lastAction": "Ostatnia akcja",
   "next.rules.list.held": "Wstrzymania",

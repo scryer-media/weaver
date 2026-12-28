@@ -4182,6 +4182,7 @@ export const nextPt: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Restaurada",
   "next.rules.dryRunReason.MASS_MATCH": "Correspondências demais",
   "next.rules.list.add": "Adicionar regra",
+  "next.rules.list.templates": "Modelos",
   "next.rules.list.matches": "Correspondências",
   "next.rules.list.lastAction": "Última ação",
   "next.rules.list.held": "Retida",

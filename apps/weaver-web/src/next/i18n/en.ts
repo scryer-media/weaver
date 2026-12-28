@@ -4046,6 +4046,7 @@ export const nextEn: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Restored",
   "next.rules.dryRunReason.MASS_MATCH": "Too many matches",
   "next.rules.list.add": "Add rule",
+  "next.rules.list.templates": "Templates",
   "next.rules.list.matches": "Matches",
   "next.rules.list.lastAction": "Last action",
   "next.rules.list.held": "Held",

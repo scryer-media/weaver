@@ -4080,6 +4080,7 @@ export const nextDa: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Gendannet",
   "next.rules.dryRunReason.MASS_MATCH": "For mange match",
   "next.rules.list.add": "Tilføj regel",
+  "next.rules.list.templates": "Skabeloner",
   "next.rules.list.matches": "Match",
   "next.rules.list.lastAction": "Seneste handling",
   "next.rules.list.held": "Holdt tilbage",

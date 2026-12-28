@@ -3807,6 +3807,7 @@ export const nextZh: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "已恢复",
   "next.rules.dryRunReason.MASS_MATCH": "匹配过多",
   "next.rules.list.add": "添加规则",
+  "next.rules.list.templates": "模板",
   "next.rules.list.matches": "匹配",
   "next.rules.list.lastAction": "上次操作",
   "next.rules.list.held": "已挂起",

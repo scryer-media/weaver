@@ -4248,6 +4248,7 @@ export const nextRo: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Restaurată",
   "next.rules.dryRunReason.MASS_MATCH": "Prea multe potriviri",
   "next.rules.list.add": "Adaugă regulă",
+  "next.rules.list.templates": "Șabloane",
   "next.rules.list.matches": "Potriviri",
   "next.rules.list.lastAction": "Ultima acțiune",
   "next.rules.list.held": "Reținut",

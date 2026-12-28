@@ -4172,6 +4172,7 @@ export const nextIt: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Ripristinata",
   "next.rules.dryRunReason.MASS_MATCH": "Troppe corrispondenze",
   "next.rules.list.add": "Aggiungi regola",
+  "next.rules.list.templates": "Modelli",
   "next.rules.list.matches": "Corrispondenze",
   "next.rules.list.lastAction": "Ultima azione",
   "next.rules.list.held": "Trattenuto",

@@ -4246,6 +4246,7 @@ export const nextUk: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Відновлено",
   "next.rules.dryRunReason.MASS_MATCH": "Забагато збігів",
   "next.rules.list.add": "Додати правило",
+  "next.rules.list.templates": "Шаблони",
   "next.rules.list.matches": "Збіги",
   "next.rules.list.lastAction": "Остання дія",
   "next.rules.list.held": "Утримано",

@@ -2,8 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
-import { leaveLayers } from "@/lib/android-back";
+import { useSearchParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { SecondaryButton } from "@/next/components/controls";
@@ -26,7 +25,6 @@ import { RuleActivity } from "@/next/features/rules/RuleHistory";
 import { RuleEnableDialog } from "@/next/features/rules/RuleModeControl";
 import { RulePage, RulesPending } from "@/next/features/rules/RulePage";
 import { RulesList } from "@/next/features/rules/RulesList";
-import { RuleTemplateGallery } from "@/next/features/rules/RuleTemplateGallery";
 import type { RuleSummary } from "@/next/features/rules/rules-model";
 import {
   failureText,
@@ -52,6 +50,7 @@ function RulesHome({
   actions,
   created,
   go,
+  onTemplates,
 }: {
   api: RulesClient;
   names: JobNames;
@@ -62,6 +61,8 @@ function RulesHome({
   /** The rule come back from, when it was created since the list showed. */
   created: number | null;
   go: (place: RulesPlace) => void;
+  /** The templates are wanted, for the menu of a new rule. */
+  onTemplates: () => void;
 }) {
   const t = useTranslate();
   const [rules, setRules] = useState<RuleSummary[] | null>(null);
@@ -178,7 +179,9 @@ function RulesHome({
                 <RulesList
                   rules={rules ?? []}
                   onOpen={(id) => go({ kind: "rule", id, tab: "rule" })}
-                  onCreate={() => go({ kind: "start" })}
+                  templates={parts?.templates ?? null}
+                  onCreate={(template) => go({ kind: "new", template })}
+                  onTemplates={onTemplates}
                   onMove={(id, position) => void move(id, position)}
                   onMode={(id, mode) => void ruleMode.choose(id, mode)}
                   onDelete={setDeleting}
@@ -252,7 +255,9 @@ function RulesView({
   const [failure, setFailure] = useState<RequestFailure | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  const wanted = place.kind !== "list" && parts === null;
+  // The list reads them only once the menu of templates is opened.
+  const [templatesAsked, setTemplatesAsked] = useState(false);
+  const wanted = (place.kind !== "list" || templatesAsked) && parts === null;
   useEffect(() => {
     if (!wanted) {
       return;
@@ -282,6 +287,7 @@ function RulesView({
         actions={place.kind === "actions"}
         created={created}
         go={go}
+        onTemplates={() => setTemplatesAsked(true)}
       />
     );
   }
@@ -299,27 +305,6 @@ function RulesView({
   switch (place.kind) {
     case "actions":
       return null;
-    case "start":
-      return (
-        <SettingsBlocks
-          blocks={[
-            {
-              kind: "custom",
-              id: "rule-start",
-              title: t("next.rules.list.add"),
-              searchText: "",
-              touchCards: true,
-              body: (
-                <RuleTemplateGallery
-                  templates={parts.templates}
-                  onPick={(template) => go({ kind: "new", template })}
-                  onBlank={() => go({ kind: "new", template: null })}
-                />
-              ),
-            },
-          ]}
-        />
-      );
     case "new": {
       const template =
         parts.templates.find(({ id }) => id === place.template) ?? null;
@@ -373,7 +358,6 @@ function isTabBeside(from: RulesPlace, to: RulesPlace): boolean {
       return from.kind === "list";
     case "rule":
       return from.kind === "rule" && from.id === to.id;
-    case "start":
     case "new":
       return false;
     default: {
@@ -383,23 +367,18 @@ function isTabBeside(from: RulesPlace, to: RulesPlace): boolean {
   }
 }
 
-/** Marks the entry of a new rule in the history that has its templates below it. */
-const OVER_TEMPLATES = "overTemplates";
-
 /** Rules: what they do to downloads, and when. The address says what is open. */
 export function RulesPanel() {
   const active = useSettingsPanelActive();
   const [query, setQuery] = useSearchParams();
-  const { state } = useLocation();
-  const navigate = useNavigate();
   // A rule just saved, until another page is opened. It shows while its page
-  // takes the place of the templates and of its form in the history, so that
-  // BACK goes to the list, and to its line there.
+  // takes the place of its form in the history, so that BACK goes to the
+  // list, and to its line there.
   const [created, setCreated] = useState<number | null>(null);
   // A panel mounted to answer the search has no say over the address.
   const address: RulesPlace = active ? rulesPlace(query) : { kind: "list" };
   const place: RulesPlace =
-    created !== null && (address.kind === "new" || address.kind === "start")
+    created !== null && address.kind === "new"
       ? { kind: "rule", id: created, tab: "rule" }
       : address;
   const go = (next: RulesPlace) => {
@@ -409,28 +388,12 @@ export function RulesPanel() {
       leaveFromFocus();
       setCreated(null);
     }
-    setQuery(rulesQuery(next), {
-      replace,
-      state: address.kind === "start" ? OVER_TEMPLATES : null,
-    });
+    setQuery(rulesQuery(next), { replace });
   };
   const showCreated = (id: number) => {
     setCreated(id);
-    if (state !== OVER_TEMPLATES) {
-      setQuery(rulesQuery({ kind: "rule", id, tab: "rule" }), {
-        replace: true,
-      });
-      return;
-    }
-    leaveLayers(() => void navigate(-1));
+    setQuery(rulesQuery({ kind: "rule", id, tab: "rule" }), { replace: true });
   };
-  const landed = created !== null && address.kind === "start";
-  useEffect(() => {
-    if (landed)
-      setQuery(rulesQuery({ kind: "rule", id: created, tab: "rule" }), {
-        replace: true,
-      });
-  }, [created, landed, setQuery]);
   return (
     <>
       {place.kind === "list" || place.kind === "actions" || onTv() ? null : (

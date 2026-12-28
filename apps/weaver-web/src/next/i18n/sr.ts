@@ -4142,6 +4142,7 @@ export const nextSr: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Враћено",
   "next.rules.dryRunReason.MASS_MATCH": "Превише поклапања",
   "next.rules.list.add": "Додај правило",
+  "next.rules.list.templates": "Шаблони",
   "next.rules.list.matches": "Поклапања",
   "next.rules.list.lastAction": "Последња радња",
   "next.rules.list.held": "Задржано",

@@ -4136,6 +4136,7 @@ export const nextCs: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Obnoveno",
   "next.rules.dryRunReason.MASS_MATCH": "Příliš mnoho shod",
   "next.rules.list.add": "Přidat pravidlo",
+  "next.rules.list.templates": "Šablony",
   "next.rules.list.matches": "Shody",
   "next.rules.list.lastAction": "Poslední akce",
   "next.rules.list.held": "Zadrženo",
