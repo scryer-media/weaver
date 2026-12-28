@@ -9,7 +9,8 @@ import {
 } from "vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
-import { compression } from "vite-plugin-compression2";
+import { constants as zlibConstants } from "node:zlib";
+import { compression, defineAlgorithm } from "vite-plugin-compression2";
 import path from "path";
 import { ACCENTS, MODES, PALETTES } from "./src/lib/appearance.ts";
 import {
@@ -379,12 +380,18 @@ export default defineConfig(({ mode }) => ({
     ...(mode === "production"
       ? [babel({ presets: [reactCompilerPreset()] })]
       : []),
+    buildManualPwaPlugin(),
+    // The server embeds the Brotli copy alone and makes any other form from
+    // it, so every text file gets one, however little it saves.
     compression({
       include: /\.(js|css|svg|webmanifest|json)$/i,
-      exclude: /sw\.js$/,
-      algorithms: ["gzip"],
+      algorithms: [
+        defineAlgorithm("brotliCompress", {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 },
+        }),
+      ],
+      skipIfLargerOrEqual: false,
     }),
-    buildManualPwaPlugin(),
     buildDevSessionPlugin(),
   ],
   build: {

@@ -79,7 +79,7 @@ regex = { workspace = true }
 sha2 = { workspace = true }
 libc = { workspace = true }
 rayon = { workspace = true, default-features = false }
-rust-embed = { workspace = true, default-features = false }
+rust-embed = { workspace = true, default-features = false, features = ["include-exclude"] }
 mime_guess = { workspace = true }
 tokio-util = { workspace = true, features = ["io"] }
 zstd = { workspace = true }
