@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -46,10 +48,12 @@ import {
 } from "../features/SpeedLimitDialog";
 import { useNetworkingWorkspace } from "../features/networking/data";
 import { useFlowDns } from "../features/networking/dns-choices";
-import { FlowPreview } from "../features/networking/FlowPreview";
 import type { FlowTarget } from "../features/networking/NetworkFlow";
-import { ProxyEditorFor } from "../pages/settings/panels/ProxiesPanel";
-import { settingsPanels, settingsRail } from "../pages/settings/panels";
+import {
+  PANEL_ENTRIES,
+  panelsHere,
+  settingsRail,
+} from "../pages/settings/panel-list";
 import { PanelListBlock } from "./rail-blocks";
 import { settingsIds } from "@/next/testids";
 import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
@@ -61,6 +65,17 @@ import { useSignOut } from "./use-sign-out";
 
 export { useSignOut };
 import { useTouchLayout } from "../components/use-touch-layout";
+
+const FlowPreview = lazy(() =>
+  import("../features/networking/FlowPreview").then((m) => ({
+    default: m.FlowPreview,
+  })),
+);
+const ProxyEditorFor = lazy(() =>
+  import("../pages/settings/panels/ProxiesPanel").then((m) => ({
+    default: m.ProxyEditorFor,
+  })),
+);
 
 /**
  * The chrome every Next screen shares: a 236px rail, a 56px top bar, the
@@ -677,7 +692,7 @@ function SettingsPeek() {
       settingsRail(
         t,
         serverCount,
-        settingsPanels({
+        panelsHere(PANEL_ENTRIES, {
           torrents: torrentsAvailable(torrents),
           scripts,
           crossSeeds,
@@ -985,32 +1000,32 @@ export const NetworkBlock = memo(function NetworkBlock() {
     // No label and no padding: the drawing is the whole block. It grows with
     // the servers and routes drawn, so it is held to a share of the rail and
     // cut off below that: the screen links above it keep their room, and
-    // picking the drawing still shows all of it.
-    <div className="flex max-h-[30%] flex-none flex-col overflow-hidden border-t border-wv-line-strong">
-      <FlowPreview
-        workspace={{ ...workspace, data }}
-        dns={flowDns}
-        flow={flow}
-        consumers={consumers}
-        editing={editing}
-        onEdit={setEditing}
-        proxyEditor={(id, onClose, onChanged) => (
-          <ProxyEditorFor
-            key={id}
-            id={id}
-            onClose={onClose}
-            onChanged={onChanged}
-          />
-        )}
-        className="min-w-0 cursor-zoom-in hover:bg-wv-cell-hover"
-      />
-      {/* An edit made from the drawing that the daemon refused; a saved one says nothing here. */}
-      {failed && message !== null ? (
-        <div className="px-5 pb-2 font-wv-mono text-[11px] text-wv-warn">
-          {message}
-        </div>
-      ) : null}
-    </div>
+    // picking the drawing still shows all of it. Its height is known once the
+    // drawing's code is here, so the frame waits for it too.
+    <Suspense fallback={null}>
+      <div className="flex max-h-[30%] flex-none flex-col overflow-hidden border-t border-wv-line-strong">
+        <FlowPreview
+          workspace={{ ...workspace, data }}
+          dns={flowDns}
+          flow={flow}
+          consumers={consumers}
+          editing={editing}
+          onEdit={setEditing}
+          proxyEditor={(id, onClose, onChanged) => (
+            <Suspense key={id} fallback={null}>
+              <ProxyEditorFor id={id} onClose={onClose} onChanged={onChanged} />
+            </Suspense>
+          )}
+          className="min-w-0 cursor-zoom-in hover:bg-wv-cell-hover"
+        />
+        {/* An edit made from the drawing that the daemon refused; a saved one says nothing here. */}
+        {failed && message !== null ? (
+          <div className="px-5 pb-2 font-wv-mono text-[11px] text-wv-warn">
+            {message}
+          </div>
+        ) : null}
+      </div>
+    </Suspense>
   );
 });
 

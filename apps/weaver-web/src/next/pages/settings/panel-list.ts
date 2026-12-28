@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { androidApp } from "../../../lib/android-bridge.ts";
+import { isDeviceSession } from "../../../lib/login-required.ts";
 import type { IconName } from "../../components/icons";
 import type { PanelListItem } from "../../shell/rail-blocks";
 
@@ -274,6 +276,18 @@ export function availablePanels<T extends PanelEntry>(
       (server.torrents || panel.torrentOnly !== true) &&
       (server.scripts || panel.group !== "scripts") &&
       (server.crossSeeds || panel.crossSeedOnly !== true),
+  );
+}
+
+/** The panels there are in this browser, as `availablePanels` says. */
+export function panelsHere<T extends PanelEntry>(
+  panels: readonly T[],
+  server: PanelsFor,
+): T[] {
+  return availablePanels(
+    panels,
+    server,
+    androidApp() === "tv" && isDeviceSession(),
   );
 }
 

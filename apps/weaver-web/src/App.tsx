@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
-import type { SetupEnvironment } from "@/lib/setup-flow";
+import { deploymentFrom, type SetupEnvironment } from "@/lib/setup-flow";
 import type { SecurityUpgradeState } from "@/lib/security-upgrade";
 import { Provider, useQuery } from "urql";
 import { SECURITY_SETUP_STATE_QUERY } from "@/graphql/queries";
@@ -240,9 +240,7 @@ function SecurityUpgradeGate({ children }: { children: React.ReactNode }) {
         data.httpBindAddress.storedAddress ?? data.httpBindAddress.address,
       restartSupported: Boolean(data.serverRestart?.supported),
       restartUnsupportedReason: data.serverRestart?.reason ?? null,
-      // The GraphQL enum arrives upper-cased; the wizard compares against
-      // the same lower-case spellings the REST status surface uses.
-      deployment: (data.serverRestart?.deployment ?? "").toLowerCase(),
+      deployment: deploymentFrom(data.serverRestart?.deployment),
     };
     const onDone = () => setDecision("app");
     return (
@@ -278,7 +276,9 @@ function SetupGate({ children }: { children: React.ReactNode }) {
           payload: AuthStatus & {
             authenticatedAccess?: boolean;
             appearance?: Appearance;
-            setup?: SetupEnvironment;
+            setup?: Omit<SetupEnvironment, "deployment"> & {
+              deployment?: unknown;
+            };
           },
         ) => {
           if (!cancelled) {
@@ -299,6 +299,7 @@ function SetupGate({ children }: { children: React.ReactNode }) {
               payload.setup
                 ? {
                     ...payload.setup,
+                    deployment: deploymentFrom(payload.setup.deployment),
                     authenticatedAccess: payload.authenticatedAccess === true,
                   }
                 : null,

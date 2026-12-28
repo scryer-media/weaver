@@ -19,7 +19,7 @@ import {
   isTorrentOnlyGroup,
   PANEL_GROUPS,
   type PanelGroup,
-} from "./settings/panels";
+} from "./settings/panel-list";
 import { torrentsAvailableView } from "../data/torrents-shown";
 import { useTorrentsState } from "../data/use-torrents-shown";
 import { NextShell } from "../shell/NextShell";
