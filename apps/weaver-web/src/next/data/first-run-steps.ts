@@ -144,9 +144,10 @@ const ORDER: readonly FirstRunStep[] = [
   // After the provider, so its servers' routes are set with the rest.
   "provider",
   "networkRoutes",
+  "folders",
+  // The torrent steps together, after what Usenet and torrents share.
   "trackers",
   "trackerSetup",
-  "folders",
   "torrentImport",
   "performance",
   "scripts",

@@ -60,9 +60,9 @@ test("the walk with everything set up now has every step, in order", () => {
     "networkConnection",
     "provider",
     "networkRoutes",
+    "folders",
     "trackers",
     "trackerSetup",
-    "folders",
     "torrentImport",
     "performance",
     "scripts",
@@ -76,8 +76,8 @@ test("a gate not taken, or not answered yet, keeps its steps out", () => {
     "import",
     "network",
     "provider",
-    "trackers",
     "folders",
+    "trackers",
     "torrentImport",
     "performance",
     "scripts",
@@ -110,9 +110,9 @@ test("torrents alone have no provider step", () => {
     "interests",
     "import",
     "network",
+    "folders",
     "trackers",
     "trackerSetup",
-    "folders",
     "torrentImport",
     "performance",
     "scripts",
@@ -130,10 +130,11 @@ test("each gate opens its own steps only", () => {
   ]);
   assert.equal(networking.includes("trackerSetup"), false);
   const trackers = stepsFor({ ...PLAN, trackers: "now" });
-  assert.deepEqual(trackers.slice(4, 7), [
+  assert.deepEqual(trackers.slice(4, 8), [
+    "folders",
     "trackers",
     "trackerSetup",
-    "folders",
+    "torrentImport",
   ]);
   assert.equal(trackers.includes("networkConnection"), false);
 });
@@ -171,8 +172,8 @@ test("the routes list the chosen interests' consumers, in order", () => {
 
 test("with nothing to route the walk goes past the routes, both ways", () => {
   const cases = [
-    [{ usenet: true, torrents: true }, "provider", "trackers"],
-    [{ usenet: false, torrents: true }, "networkConnection", "trackers"],
+    [{ usenet: true, torrents: true }, "provider", "folders"],
+    [{ usenet: false, torrents: true }, "networkConnection", "folders"],
     [{ usenet: true, torrents: false }, "provider", "folders"],
   ] as const;
   for (const [interests, before, after] of cases) {
@@ -215,10 +216,13 @@ test("an enabled proxy does not open the routes past an untaken gate", () => {
   }
 });
 
-test("torrents are imported right after folders, and only with torrents on", () => {
+test("the torrent steps come together after folders, and only with torrents on", () => {
   for (const offersProfile of [true, false]) {
-    const steps = stepsFor({ ...PLAN, offersProfile });
-    assert.equal(stepFrom(steps, "folders", 1), "torrentImport");
+    const steps = stepsFor({ ...PLAN, offersProfile, trackers: "now" });
+    assert.equal(stepFrom(steps, "folders", 1), "trackers");
+    assert.equal(stepFrom(steps, "trackers", 1), "trackerSetup");
+    assert.equal(stepFrom(steps, "trackerSetup", 1), "torrentImport");
+    assert.equal(stepFrom(steps, "folders", -1), "provider");
     assert.equal(
       stepsFor({ ...PLAN, offersProfile, torrents: false }).includes(
         "torrentImport",
@@ -242,7 +246,7 @@ test("the walk goes to the neighbouring step and stops at either end", () => {
   const steps = stepsFor(PLAN);
   assert.equal(stepFrom(steps, "interests", 1), "import");
   assert.equal(stepFrom(steps, "provider", -1), "network");
-  assert.equal(stepFrom(steps, "folders", -1), "trackers");
+  assert.equal(stepFrom(steps, "folders", -1), "provider");
   assert.equal(stepFrom(steps, "interests", -1), "interests");
   assert.equal(stepFrom(steps, "done", 1), "done");
 });
