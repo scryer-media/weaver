@@ -27,7 +27,7 @@ func TestCompletedDownloadCheckpointRequiresEveryHealthyFile(t *testing.T) {
 }
 
 func TestFeedVerdictAllowsUnsettledArticlesWithoutFabricatingCoverage(t *testing.T) {
-	verdict := restartFeedVerdict{Version: 1, Reason: "missing", AbandonedFiles: []int{0}}
+	verdict := storedFeedVerdict(0)
 	proof := checkpointEvidence{Members: []checkpointMember{{FileIndex: 0, OutputName: "broken.mkv"}}, Coverage: []fileCoverageRow{{FileIndex: 0}}}
 	if err := requireFeedVerdictAbsence(proof, verdict, 0, 12); err != nil {
 		t.Fatal(err)

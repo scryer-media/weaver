@@ -332,7 +332,13 @@ func (r *rig) seedGoals(out, scenario string, clients []string, seedMinutes int,
 				res.Passed = false
 			}
 		}
-		all.Passed = all.Passed && res.Passed
+		// Weaver is what is under test. Another client's run is there to
+		// compare against: it is reported, and does not decide the result.
+		if name == "weaver" {
+			all.Passed = all.Passed && res.Passed
+		} else if !res.Passed {
+			logf("seedgoals %s: its run did not pass; reported for comparison only", name)
+		}
 		all.Runs = append(all.Runs, res)
 		if err := writeJSON(filepath.Join(dir, "seedgoals-"+scenario+".json"), res); err != nil {
 			logf("seedgoals json: %v", err)

@@ -6,6 +6,7 @@ package postingrig
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -394,8 +395,117 @@ type nzbClaim struct {
 	Incomplete   bool
 }
 
+// The cut of a posted file, as the product makes it. A file is cut every
+// articleBytes. A file that reads as whole PAR2 packets is cut so that each
+// recovery packet starts an article: the bytes from one recovery packet to
+// the next are a span, as are those before the first, each span is cut every
+// articleBytes, and what is left over rides in the article before it when it
+// is under an eighth of articleBytes and the two fit maxArticleBytes.
+const (
+	maxArticleBytes = 1_048_576
+	mergedShare     = 8
+	par2HeaderBytes = 64
+)
+
+var (
+	par2Magic        = []byte("PAR2\x00PKT")
+	par2RecoveryType = []byte("PAR 2.0\x00RecvSlic")
+)
+
+// par2RecoveryStarts is where the recovery packets of data start, and
+// whether data reads as whole PAR2 packets end to end.
+func par2RecoveryStarts(data []byte) ([]int64, bool) {
+	var starts []int64
+	offset := 0
+	for offset < len(data) {
+		left := len(data) - offset
+		if left < par2HeaderBytes || !bytes.Equal(data[offset:offset+8], par2Magic) {
+			return nil, false
+		}
+		length := binary.LittleEndian.Uint64(data[offset+8 : offset+16])
+		if length < par2HeaderBytes || length%4 != 0 || length > uint64(left) {
+			return nil, false
+		}
+		if bytes.Equal(data[offset+48:offset+64], par2RecoveryType) {
+			starts = append(starts, int64(offset))
+		}
+		offset += int(length)
+	}
+	return starts, len(data) > 0
+}
+
+// spanParts is how many articles a span of length bytes is cut into.
+func spanParts(length, articleBytes int64) int64 {
+	whole, rest := length/articleBytes, length%articleBytes
+	merged := whole > 0 && rest*mergedShare < articleBytes && articleBytes+rest <= maxArticleBytes
+	if rest > 0 && !merged {
+		whole++
+	}
+	return whole
+}
+
+// cutStarts is where each article of a size-byte file starts: cut every
+// articleBytes, or at its recovery packets when aligned.
+func cutStarts(size, articleBytes int64, recovery []int64, aligned bool) []int64 {
+	var starts []int64
+	if !aligned {
+		for at := int64(0); at < size; at += articleBytes {
+			starts = append(starts, at)
+		}
+		if size == 0 {
+			starts = []int64{0}
+		}
+		return starts
+	}
+	from := int64(0)
+	for _, to := range append(append([]int64(nil), recovery...), size) {
+		for part := int64(0); part < spanParts(to-from, articleBytes); part++ {
+			starts = append(starts, from+part*articleBytes)
+		}
+		from = to
+	}
+	return starts
+}
+
+// judgeCut holds one NZB file's segments to the product's cut. parts are
+// its articles that were found and decoded; with any missing only the count
+// of the fixed cut can be held to.
+func judgeCut(f nzbFile, parts []yencPart, size, articleBytes int64) string {
+	var recovery []int64
+	aligned := false
+	whole := len(parts) == len(f.Segments) && size > 0
+	if whole {
+		data := make([]byte, size)
+		for _, part := range parts {
+			if part.Begin < 1 || part.End > size {
+				return fmt.Sprintf("part %d spans %d..%d of %d bytes", part.Part, part.Begin, part.End, size)
+			}
+			copy(data[part.Begin-1:], part.Data)
+		}
+		recovery, aligned = par2RecoveryStarts(data)
+	}
+	want := cutStarts(size, articleBytes, recovery, aligned)
+	if len(f.Segments) != len(want) {
+		return fmt.Sprintf("%d segments for %d bytes at %d per article, want %d", len(f.Segments), size, articleBytes, len(want))
+	}
+	if !whole {
+		return ""
+	}
+	got := make([]int64, 0, len(parts))
+	for _, part := range parts {
+		got = append(got, part.Begin-1)
+	}
+	sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
+	for i := range want {
+		if got[i] != want[i] {
+			return fmt.Sprintf("segment %d starts at byte %d, want %d", i+1, got[i], want[i])
+		}
+	}
+	return ""
+}
+
 // judgeNZB: well-formed, segments numbered 1..n with distinct Message-IDs,
-// each file's segment count its size over the article size, each segment's
+// each file's segments cut as the product cuts the file, each segment's
 // bytes the article's yEnc text plus its terminator (the product rule), the
 // incomplete mark as the job says, and bare names.
 func judgeNZB(raw []byte, arts map[string]article, claim nzbClaim) error {
@@ -438,6 +548,7 @@ func judgeNZB(raw []byte, arts map[string]article, claim nzbClaim) error {
 		numbers := map[int]bool{}
 		var size int64 = -1
 		var yname string
+		var parts []yencPart
 		for _, s := range f.Segments {
 			if s.ID == "" {
 				problems = append(problems, label+": empty segment id")
@@ -460,6 +571,7 @@ func judgeNZB(raw []byte, arts map[string]article, claim nzbClaim) error {
 				continue
 			}
 			size, yname = part.Size, part.Name
+			parts = append(parts, part)
 			if want := int64(len(part.Text)) + 3; s.Bytes != want {
 				problems = append(problems, fmt.Sprintf("%s segment %d: bytes=%d, yEnc text plus terminator is %d", label, s.Number, s.Bytes, want))
 			}
@@ -478,12 +590,8 @@ func judgeNZB(raw []byte, arts map[string]article, claim nzbClaim) error {
 				}
 			}
 			if size >= 0 && claim.ArticleBytes > 0 {
-				want := (size + claim.ArticleBytes - 1) / claim.ArticleBytes
-				if size == 0 {
-					want = 1
-				}
-				if int64(len(f.Segments)) != want {
-					problems = append(problems, fmt.Sprintf("%s: %d segments for %d bytes at %d per article, want %d", label, len(f.Segments), size, claim.ArticleBytes, want))
+				if problem := judgeCut(f, parts, size, claim.ArticleBytes); problem != "" {
+					problems = append(problems, label+": "+problem)
 				}
 			}
 		}
