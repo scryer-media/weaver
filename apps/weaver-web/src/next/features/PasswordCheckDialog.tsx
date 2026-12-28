@@ -2,9 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useRef, useState, type ReactNode } from "react";
-import type { CombinedError } from "urql";
 import { authHeaders } from "@/graphql/client";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import type { FailedRequest } from "@/lib/refusal";
 import { Dialog, DismissButton } from "../components/Dialog";
 import { PrimaryButton, TextField } from "../components/controls";
 
@@ -15,7 +15,7 @@ import { PrimaryButton, TextField } from "../components/controls";
 export type CheckedOutcome = "done" | "password";
 
 /** Whether a GraphQL failure is the server asking for a recent password check. */
-export function needsPasswordCheck(error: CombinedError | undefined): boolean {
+export function needsPasswordCheck(error: FailedRequest | undefined): boolean {
   return Boolean(
     error?.graphQLErrors.some(
       (entry) => entry.extensions?.code === "REAUTH_REQUIRED",

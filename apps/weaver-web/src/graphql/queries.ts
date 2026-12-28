@@ -4057,14 +4057,15 @@ const SECRET_FIELDS = gql`
     name
     createdAt
     updatedAt
-    usedBy {
+    uses {
+      kind
       id
       name
     }
   }
 `;
 
-/** Every named secret, with the instances that link it. Values never come back. */
+/** Every named secret, with all that links it. Values never come back. */
 export const SECRETS_QUERY = gql`
   query Secrets {
     secrets {
@@ -4072,6 +4073,16 @@ export const SECRETS_QUERY = gql`
     }
   }
   ${SECRET_FIELDS}
+`;
+
+/** Every named secret, for a field that links one. */
+export const SECRET_NAMES_QUERY = gql`
+  query SecretNames {
+    secrets {
+      id
+      name
+    }
+  }
 `;
 
 export const CREATE_SECRET_MUTATION = gql`

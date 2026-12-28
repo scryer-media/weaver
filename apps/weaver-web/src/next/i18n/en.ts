@@ -731,7 +731,7 @@ export const nextEn: LocaleDictionary = {
   "next.secrets.saved": "Secret {{name}} saved",
   "next.secrets.delete": "Delete secret",
   "next.secrets.deleteBody":
-    "Delete {{name}}? A job that still links it keeps it from being deleted.",
+    "Delete {{name}}? It cannot be deleted while something still uses it.",
   "next.secrets.deleted": "Secret {{name}} deleted",
   "next.settings.panel.scriptRuns": "Runs",
   "next.settings.panel.watchFolder": "Watch folder",
@@ -2994,7 +2994,7 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "The URL holds a fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Only {{query}} and {{key}} may stand in braces",
+    "Only {{query}}, {{secret}} and {{key}} may stand in braces",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "The request does not hold {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Header name not valid",
@@ -4214,6 +4214,7 @@ export const nextEn: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Address not valid",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Message too long",
   "next.webhooks.failure.SECRET_SEALED": "Stored secret cannot be read",
+  "next.webhooks.failure.SECRET_UNUSABLE": "Linked secret cannot be used",
   "next.webhooks.failure.QUEUE_FULL": "Too many deliveries waiting",
   "next.webhooks.failure.EXPIRED": "Not delivered in time",
   "next.webhooks.failure.INTERNAL": "Message could not be written",
@@ -4248,6 +4249,9 @@ export const nextEn: LocaleDictionary = {
     "{{filter}} works on lists only.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list works in JSON only.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Unknown secret: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "A secret takes no filters or padding.",
   "next.webhooks.header.EMPTY_NAME": "Enter a header name.",
   "next.webhooks.header.NAME_TOO_LONG":
     "The header name is longer than {{limit}} bytes.",
@@ -4287,6 +4291,9 @@ export const nextEn: LocaleDictionary = {
     "The signing secret must hold {{minimum}} to {{maximum}} bytes once decoded from base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Write the signing secret in base64, with or without whsec_ ahead of it.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "This secret no longer exists.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "This secret cannot be read. Give it its value again.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "The sign-in failed.",

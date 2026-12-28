@@ -706,8 +706,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.secrets.created": "已建立機密 {{name}}",
   "next.secrets.saved": "已儲存機密 {{name}}",
   "next.secrets.delete": "刪除機密",
-  "next.secrets.deleteBody":
-    "要刪除 {{name}} 嗎？若仍有作業連結它，就無法刪除。",
+  "next.secrets.deleteBody": "刪除 {{name}}？仍在使用時無法刪除。",
   "next.secrets.deleted": "已刪除機密 {{name}}",
   "next.settings.panel.scriptRuns": "執行記錄",
   "next.settings.panel.watchFolder": "監看資料夾",
@@ -2852,7 +2851,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_CREDENTIALS": "URL 含有使用者名稱或密碼",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL 含有片段 (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "大括號內只能是 {{query}} 和 {{key}}",
+    "大括號內只能是 {{query}}、{{secret}} 和 {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "請求中沒有 {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "標頭名稱無效",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID": "標頭值無效",
@@ -4019,6 +4018,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "位址無效",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "訊息過長",
   "next.webhooks.failure.SECRET_SEALED": "無法讀取已儲存的密鑰",
+  "next.webhooks.failure.SECRET_UNUSABLE": "連結的機密無法使用",
   "next.webhooks.failure.QUEUE_FULL": "等待中的傳送過多",
   "next.webhooks.failure.EXPIRED": "未能及時送達",
   "next.webhooks.failure.INTERNAL": "無法寫入訊息",
@@ -4044,6 +4044,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.webhooks.template.PADDING_ON_LIST": "清單不能填補。",
   "next.webhooks.template.LIST_FILTER_ON_TEXT": "{{filter}} 只適用於清單。",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON": "json_list 只適用於 JSON。",
+  "next.webhooks.template.SECRET_UNKNOWN": "不明的機密：{{name}}",
+  "next.webhooks.template.SECRET_FILTER": "機密不能帶篩選器或填補。",
   "next.webhooks.header.EMPTY_NAME": "請輸入標頭名稱。",
   "next.webhooks.header.NAME_TOO_LONG": "標頭名稱超過 {{limit}} 位元組。",
   "next.webhooks.header.NAME_LINE_BREAK": "標頭名稱包含換行。",
@@ -4074,6 +4076,8 @@ export const nextZhTw: LocaleDictionary = {
     "簽署密鑰經 base64 解碼後須為 {{minimum}} 到 {{maximum}} 位元組。",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "請以 base64 填寫簽署密鑰，前面可加或不加 whsec_。",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "此機密已不存在。",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE": "無法讀取此機密。請重新設定它的值。",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "加密金鑰僅保存在記憶體中時，不會儲存 Webhook。請設定金鑰儲存區或設定 WEAVER_ENCRYPTION_KEY。",
   "next.oidc.reason.unknown": "登入失敗。",

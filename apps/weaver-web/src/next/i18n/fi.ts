@@ -738,7 +738,7 @@ export const nextFi: LocaleDictionary = {
   "next.secrets.saved": "Salaisuus {{name}} tallennettu",
   "next.secrets.delete": "Poista salaisuus",
   "next.secrets.deleteBody":
-    "Poistetaanko {{name}}? Jos jokin tehtävä vielä viittaa siihen, sitä ei voi poistaa.",
+    "Poistetaanko {{name}}? Sitä ei voi poistaa niin kauan kuin jokin käyttää sitä.",
   "next.secrets.deleted": "Salaisuus {{name}} poistettu",
   "next.settings.panel.scriptRuns": "Ajot",
   "next.settings.panel.watchFolder": "Valvottu kansio",
@@ -3078,7 +3078,7 @@ export const nextFi: LocaleDictionary = {
     "URL sisältää käyttäjänimen tai salasanan",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL sisältää fragmentin (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Aaltosulkeissa saa olla vain {{query}} ja {{key}}",
+    "Aaltosulkeissa saa olla vain {{query}}, {{secret}} ja {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Pyynnössä ei ole kohtaa {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Otsakkeen nimi ei kelpaa",
@@ -4317,6 +4317,8 @@ export const nextFi: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Viesti on liian pitkä",
   "next.webhooks.failure.SECRET_SEALED":
     "Tallennettua salaisuutta ei voi lukea",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Linkitettyä salaisuutta ei voi käyttää",
   "next.webhooks.failure.QUEUE_FULL": "Liian monta toimitusta odottaa",
   "next.webhooks.failure.EXPIRED": "Ei toimitettu ajoissa",
   "next.webhooks.failure.INTERNAL": "Viestiä ei voitu kirjoittaa",
@@ -4351,6 +4353,9 @@ export const nextFi: LocaleDictionary = {
     "{{filter}} toimii vain luetteloille.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list toimii vain JSONissa.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Tuntematon salaisuus: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Salaisuuteen ei voi liittää suodattimia eikä täyttöä.",
   "next.webhooks.header.EMPTY_NAME": "Anna otsakkeen nimi.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Otsakkeen nimi on yli {{limit}} tavua pitkä.",
@@ -4390,6 +4395,9 @@ export const nextFi: LocaleDictionary = {
     "Allekirjoitussalaisuudessa on oltava {{minimum}}–{{maximum}} tavua, kun se on purettu base64-muodosta.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Kirjoita allekirjoitussalaisuus base64-muodossa, edessä whsec_ tai ilman sitä.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Tätä salaisuutta ei enää ole.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Tätä salaisuutta ei voi lukea. Anna sen arvo uudelleen.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhookeja ei tallenneta, kun salausavain on vain muistissa. Määritä avainvarasto tai aseta WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Kirjautuminen epäonnistui.",

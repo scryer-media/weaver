@@ -734,7 +734,7 @@ export const nextTr: LocaleDictionary = {
   "next.secrets.saved": "Gizli değer kaydedildi: {{name}}",
   "next.secrets.delete": "Gizli değeri sil",
   "next.secrets.deleteBody":
-    "“{{name}}” silinsin mi? Onu hâlâ bağlayan bir iş varsa silinemez.",
+    "{{name}} silinsin mi? Hâlâ kullanıldığı sürece silinemez.",
   "next.secrets.deleted": "Gizli değer silindi: {{name}}",
   "next.settings.panel.scriptRuns": "Çalıştırmalar",
   "next.settings.panel.watchFolder": "İzlenen klasör",
@@ -3027,7 +3027,7 @@ export const nextTr: LocaleDictionary = {
     "URL bir kullanıcı adı veya parola içeriyor",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL bir parça (#) içeriyor",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Süslü ayraç içinde yalnızca {{query}} ve {{key}} olabilir",
+    "Süslü ayraç içinde yalnızca {{query}}, {{secret}} ve {{key}} olabilir",
   "next.crossSeed.sourceReason.QUERY_MISSING": "İstek {{query}} içermiyor",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Başlık adı geçersiz",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID": "Başlık değeri geçersiz",
@@ -4252,6 +4252,7 @@ export const nextTr: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Adres geçersiz",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "İleti çok uzun",
   "next.webhooks.failure.SECRET_SEALED": "Kayıtlı gizli anahtar okunamıyor",
+  "next.webhooks.failure.SECRET_UNUSABLE": "Bağlı gizli değer kullanılamıyor",
   "next.webhooks.failure.QUEUE_FULL": "Bekleyen teslimat çok fazla",
   "next.webhooks.failure.EXPIRED": "Zamanında teslim edilmedi",
   "next.webhooks.failure.INTERNAL": "İleti yazılamadı",
@@ -4286,6 +4287,9 @@ export const nextTr: LocaleDictionary = {
     "{{filter}} yalnızca listelerde çalışır.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list yalnızca JSON içinde çalışır.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Bilinmeyen gizli değer: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Gizli değer filtre veya dolgu almaz.",
   "next.webhooks.header.EMPTY_NAME": "Bir başlık adı girin.",
   "next.webhooks.header.NAME_TOO_LONG": "Başlık adı {{limit}} bayttan uzun.",
   "next.webhooks.header.NAME_LINE_BREAK": "Başlık adında satır sonu var.",
@@ -4323,6 +4327,9 @@ export const nextTr: LocaleDictionary = {
     "İmza gizli anahtarı base64'ten çözüldüğünde {{minimum}} ile {{maximum}} bayt arasında olmalıdır.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "İmza gizli anahtarını, başında whsec_ olsun ya da olmasın, base64 olarak yazın.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Bu gizli değer artık yok.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Bu gizli değer okunamıyor. Değerini yeniden girin.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Şifreleme anahtarı yalnızca bellekte tutulurken webhook'lar saklanmaz. Bir anahtar deposu yapılandırın veya WEAVER_ENCRYPTION_KEY değerini ayarlayın.",
   "next.oidc.reason.unknown": "Oturum açılamadı.",

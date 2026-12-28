@@ -731,7 +731,7 @@ export const nextDa: LocaleDictionary = {
   "next.secrets.saved": "Hemmeligheden {{name}} er gemt",
   "next.secrets.delete": "Slet hemmelighed",
   "next.secrets.deleteBody":
-    "Slet {{name}}? Et job, der stadig henviser til den, forhindrer sletningen.",
+    "Slet {{name}}? Den kan ikke slettes, så længe noget stadig bruger den.",
   "next.secrets.deleted": "Hemmeligheden {{name}} er slettet",
   "next.settings.panel.scriptRuns": "Kørsler",
   "next.settings.panel.watchFolder": "Overvåget mappe",
@@ -3025,7 +3025,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL'en indeholder et fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Kun {{query}} og {{key}} må stå i krøllede parenteser",
+    "Kun {{query}}, {{secret}} og {{key}} må stå i krøllede parenteser",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Anmodningen indeholder ikke {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Ugyldigt headernavn",
@@ -4248,6 +4248,8 @@ export const nextDa: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Ugyldig adresse",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Beskeden er for lang",
   "next.webhooks.failure.SECRET_SEALED": "Den gemte hemmelighed kan ikke læses",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Den tilknyttede hemmelighed kan ikke bruges",
   "next.webhooks.failure.QUEUE_FULL": "For mange leveringer venter",
   "next.webhooks.failure.EXPIRED": "Ikke leveret i tide",
   "next.webhooks.failure.INTERNAL": "Beskeden kunne ikke skrives",
@@ -4283,6 +4285,9 @@ export const nextDa: LocaleDictionary = {
     "{{filter}} virker kun på lister.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list virker kun i JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Ukendt hemmelighed: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "En hemmelighed tager hverken filtre eller udfyldning.",
   "next.webhooks.header.EMPTY_NAME": "Indtast et headernavn.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Headernavnet er længere end {{limit}} bytes.",
@@ -4321,6 +4326,10 @@ export const nextDa: LocaleDictionary = {
     "Signeringshemmeligheden skal være på {{minimum}} til {{maximum}} bytes efter afkodning fra base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Skriv signeringshemmeligheden i base64, med eller uden whsec_ foran.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN":
+    "Denne hemmelighed findes ikke længere.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Denne hemmelighed kan ikke læses. Angiv dens værdi igen.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks gemmes ikke, mens krypteringsnøglen kun findes i hukommelsen. Konfigurer et nøglelager, eller angiv WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Login mislykkedes.",

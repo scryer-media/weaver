@@ -778,7 +778,7 @@ export const nextRu: LocaleDictionary = {
   "next.secrets.saved": "Секрет {{name}} сохранён",
   "next.secrets.delete": "Удалить секрет",
   "next.secrets.deleteBody":
-    "Удалить {{name}}? Если на секрет ещё ссылается задание, удалить его нельзя.",
+    "Удалить {{name}}? Пока секрет используется, удалить его нельзя.",
   "next.secrets.deleted": "Секрет {{name}} удалён",
   "next.settings.panel.scriptRuns": "Запуски",
   "next.settings.panel.watchFolder": "Наблюдаемая папка",
@@ -3132,7 +3132,7 @@ export const nextRu: LocaleDictionary = {
     "URL содержит имя пользователя или пароль",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL содержит фрагмент (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "В фигурных скобках допустимы только {{query}} и {{key}}",
+    "В фигурных скобках допустимы только {{query}}, {{secret}} и {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "В запросе нет {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Неверное имя заголовка",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID":
@@ -4375,6 +4375,8 @@ export const nextRu: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Неверный адрес",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Сообщение слишком длинное",
   "next.webhooks.failure.SECRET_SEALED": "Сохранённый секрет не читается",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Связанный секрет нельзя использовать",
   "next.webhooks.failure.QUEUE_FULL": "Слишком много доставок в ожидании",
   "next.webhooks.failure.EXPIRED": "Не доставлено вовремя",
   "next.webhooks.failure.INTERNAL": "Не удалось составить сообщение",
@@ -4409,6 +4411,9 @@ export const nextRu: LocaleDictionary = {
     "{{filter}} работает только со списками.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list работает только в JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Неизвестный секрет: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Секрет не принимает фильтры и дополнение.",
   "next.webhooks.header.EMPTY_NAME": "Введите имя заголовка.",
   "next.webhooks.header.NAME_TOO_LONG": "Имя заголовка длиннее {{limit}} байт.",
   "next.webhooks.header.NAME_LINE_BREAK":
@@ -4449,6 +4454,9 @@ export const nextRu: LocaleDictionary = {
     "После декодирования из base64 секрет подписи должен содержать от {{minimum}} до {{maximum}} байт.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Запишите секрет подписи в base64, с префиксом whsec_ или без него.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Этого секрета больше нет.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Этот секрет не удаётся прочитать. Задайте его значение снова.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Вебхуки не сохраняются, пока ключ шифрования находится только в памяти. Настройте хранилище ключей или задайте WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Не удалось войти.",

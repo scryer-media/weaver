@@ -737,7 +737,7 @@ export const nextIt: LocaleDictionary = {
   "next.secrets.saved": "Segreto {{name}} salvato",
   "next.secrets.delete": "Elimina segreto",
   "next.secrets.deleteBody":
-    "Eliminare {{name}}? Finché un processo lo collega, non può essere eliminato.",
+    "Eliminare {{name}}? Non può essere eliminato finché qualcosa lo usa ancora.",
   "next.secrets.deleted": "Segreto {{name}} eliminato",
   "next.settings.panel.scriptRuns": "Esecuzioni",
   "next.settings.panel.watchFolder": "Cartella monitorata",
@@ -3094,7 +3094,7 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "L'URL contiene un frammento (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Solo {{query}} e {{key}} possono stare tra parentesi graffe",
+    "Solo {{query}}, {{secret}} e {{key}} possono stare tra parentesi graffe",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "La richiesta non contiene {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
@@ -4343,6 +4343,8 @@ export const nextIt: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Indirizzo non valido",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Messaggio troppo lungo",
   "next.webhooks.failure.SECRET_SEALED": "Segreto salvato non leggibile",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Il segreto collegato non può essere usato",
   "next.webhooks.failure.QUEUE_FULL": "Troppe consegne in attesa",
   "next.webhooks.failure.EXPIRED": "Non consegnato in tempo",
   "next.webhooks.failure.INTERNAL": "Impossibile scrivere il messaggio",
@@ -4378,6 +4380,9 @@ export const nextIt: LocaleDictionary = {
     "{{filter}} funziona solo con gli elenchi.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list funziona solo in JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Segreto sconosciuto: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Un segreto non accetta filtri né riempimento.",
   "next.webhooks.header.EMPTY_NAME": "Inserisci un nome di intestazione.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Il nome dell'intestazione supera i {{limit}} byte.",
@@ -4418,6 +4423,9 @@ export const nextIt: LocaleDictionary = {
     "Il segreto di firma deve contenere da {{minimum}} a {{maximum}} byte dopo la decodifica da base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Scrivi il segreto di firma in base64, con o senza whsec_ davanti.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Questo segreto non esiste più.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Questo segreto non può essere letto. Inserisci di nuovo il suo valore.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "I webhook non vengono salvati finché la chiave di cifratura è tenuta solo in memoria. Configura un archivio chiavi o imposta WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Accesso non riuscito.",

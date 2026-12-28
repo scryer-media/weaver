@@ -756,7 +756,7 @@ export const nextSr: LocaleDictionary = {
   "next.secrets.saved": "Тајна {{name}} је сачувана",
   "next.secrets.delete": "Обриши тајну",
   "next.secrets.deleteBody":
-    "Обрисати {{name}}? Посао који је и даље повезује спречава брисање.",
+    "Обрисати {{name}}? Не може да се обрише док је нешто још користи.",
   "next.secrets.deleted": "Тајна {{name}} је обрисана",
   "next.settings.panel.scriptRuns": "Покретања",
   "next.settings.panel.watchFolder": "Надгледана фасцикла",
@@ -3075,7 +3075,7 @@ export const nextSr: LocaleDictionary = {
     "URL садржи корисничко име или лозинку",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL садржи фрагмент (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "У витичастим заградама могу бити само {{query}} и {{key}}",
+    "У витичастим заградама могу бити само {{query}}, {{secret}} и {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "Захтев не садржи {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
     "Назив заглавља није исправан",
@@ -4310,6 +4310,8 @@ export const nextSr: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Адреса није исправна",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Порука је предугачка",
   "next.webhooks.failure.SECRET_SEALED": "Сачувана тајна не може да се прочита",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Повезана тајна не може да се користи",
   "next.webhooks.failure.QUEUE_FULL": "Превише испорука чека",
   "next.webhooks.failure.EXPIRED": "Није испоручено на време",
   "next.webhooks.failure.INTERNAL": "Порука није могла да се састави",
@@ -4344,6 +4346,8 @@ export const nextSr: LocaleDictionary = {
     "{{filter}} ради само са листама.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list ради само у JSON-у.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Непозната тајна: {{name}}",
+  "next.webhooks.template.SECRET_FILTER": "Тајна не прима филтере ни допуну.",
   "next.webhooks.header.EMPTY_NAME": "Унесите назив заглавља.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Назив заглавља је дужи од {{limit}} бајтова.",
@@ -4384,6 +4388,9 @@ export const nextSr: LocaleDictionary = {
     "Тајна за потписивање мора да има од {{minimum}} до {{maximum}} бајтова када се декодира из base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Упишите тајну за потписивање у base64 облику, са whsec_ испред или без тога.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Ова тајна више не постоји.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Ова тајна не може да се прочита. Поново унесите њену вредност.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Вебхукови се не чувају док је кључ за шифровање само у меморији. Подесите складиште кључева или поставите WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Пријава није успела.",

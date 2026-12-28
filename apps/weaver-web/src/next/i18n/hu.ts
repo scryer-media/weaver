@@ -741,7 +741,7 @@ export const nextHu: LocaleDictionary = {
   "next.secrets.saved": "Titok mentve: {{name}}",
   "next.secrets.delete": "Titok törlése",
   "next.secrets.deleteBody":
-    "Törli ezt: {{name}}? Ha egy feladat még hivatkozik rá, nem törölhető.",
+    "Törli ezt: {{name}}? Amíg valami még használja, nem törölhető.",
   "next.secrets.deleted": "Titok törölve: {{name}}",
   "next.settings.panel.scriptRuns": "Futtatások",
   "next.settings.panel.watchFolder": "Figyelt mappa",
@@ -3073,7 +3073,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "Az URL töredéket (#) tartalmaz",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Kapcsos zárójelben csak {{query}} és {{key}} állhat",
+    "Kapcsos zárójelben csak {{query}}, {{secret}} és {{key}} állhat",
   "next.crossSeed.sourceReason.QUERY_MISSING": "A kérésben nincs {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Érvénytelen fejlécnév",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID": "Érvénytelen fejlécérték",
@@ -4317,6 +4317,7 @@ export const nextHu: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Érvénytelen cím",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Túl hosszú üzenet",
   "next.webhooks.failure.SECRET_SEALED": "A tárolt titok nem olvasható",
+  "next.webhooks.failure.SECRET_UNUSABLE": "A csatolt titok nem használható",
   "next.webhooks.failure.QUEUE_FULL": "Túl sok kézbesítés várakozik",
   "next.webhooks.failure.EXPIRED": "Nem kézbesítve időben",
   "next.webhooks.failure.INTERNAL": "Az üzenetet nem sikerült megírni",
@@ -4352,6 +4353,9 @@ export const nextHu: LocaleDictionary = {
     "A(z) {{filter}} csak listákkal működik.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "A json_list csak JSON-ban működik.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Ismeretlen titok: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "A titokhoz nem adható szűrő vagy kitöltés.",
   "next.webhooks.header.EMPTY_NAME": "Adjon meg fejlécnevet.",
   "next.webhooks.header.NAME_TOO_LONG":
     "A fejléc neve hosszabb {{limit}} bájtnál.",
@@ -4390,6 +4394,9 @@ export const nextHu: LocaleDictionary = {
     "Az aláírási titoknak a base64 dekódolása után {{minimum}}–{{maximum}} bájtosnak kell lennie.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Írja az aláírási titkot base64 formában, előtte whsec_ előtaggal vagy anélkül.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Ez a titok már nem létezik.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Ez a titok nem olvasható. Adja meg újra az értékét.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "A webhookok nem tárolódnak, amíg a titkosítási kulcs csak a memóriában van. Állítson be kulcstárat, vagy adja meg a WEAVER_ENCRYPTION_KEY értékét.",
   "next.oidc.reason.unknown": "A bejelentkezés nem sikerült.",

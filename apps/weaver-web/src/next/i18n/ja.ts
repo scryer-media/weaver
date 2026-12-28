@@ -739,7 +739,7 @@ export const nextJa: LocaleDictionary = {
   "next.secrets.saved": "シークレット {{name}} を保存しました",
   "next.secrets.delete": "シークレットを削除",
   "next.secrets.deleteBody":
-    "{{name}} を削除しますか？参照しているジョブがある間は削除できません。",
+    "{{name}} を削除しますか？使用中は削除できません。",
   "next.secrets.deleted": "シークレット {{name}} を削除しました",
   "next.settings.panel.scriptRuns": "実行履歴",
   "next.settings.panel.watchFolder": "監視フォルダー",
@@ -3068,7 +3068,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL にフラグメント (#) が含まれています",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "波かっこで使えるのは {{query}} と {{key}} だけです",
+    "波かっこで使えるのは {{query}}、{{secret}} と {{key}} だけです",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "リクエストに {{query}} がありません",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "ヘッダー名が無効です",
@@ -4310,6 +4310,8 @@ export const nextJa: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "メッセージが長すぎます",
   "next.webhooks.failure.SECRET_SEALED":
     "保存済みのシークレットを読み取れません",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "リンクされたシークレットは使用できません",
   "next.webhooks.failure.QUEUE_FULL": "待機中の配信が多すぎます",
   "next.webhooks.failure.EXPIRED": "時間内に配信されませんでした",
   "next.webhooks.failure.INTERNAL": "メッセージを作成できませんでした",
@@ -4345,6 +4347,9 @@ export const nextJa: LocaleDictionary = {
     "{{filter}} はリストにのみ使えます。",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list は JSON でのみ使えます。",
+  "next.webhooks.template.SECRET_UNKNOWN": "不明なシークレット: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "シークレットにフィルターやパディングは使えません。",
   "next.webhooks.header.EMPTY_NAME": "ヘッダー名を入力してください。",
   "next.webhooks.header.NAME_TOO_LONG":
     "ヘッダー名が {{limit}} バイトを超えています。",
@@ -4383,6 +4388,9 @@ export const nextJa: LocaleDictionary = {
     "署名シークレットは base64 をデコードした状態で {{minimum}}〜{{maximum}} バイトにしてください。",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "署名シークレットは base64 で入力してください。先頭の whsec_ はあってもなくてもかまいません。",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "このシークレットはもう存在しません。",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "このシークレットは読み取れません。値をもう一度設定してください。",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "暗号化キーがメモリ内にしかない間、Webhook は保存されません。鍵ストアを設定するか、WEAVER_ENCRYPTION_KEY を設定してください。",
   "next.oidc.reason.unknown": "サインインに失敗しました。",

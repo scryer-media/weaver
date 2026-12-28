@@ -8,7 +8,11 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { settingsIds } from "@/next/testids";
 import { Cell } from "../../../components/rows";
 import { formatDate } from "../../../data/format";
-import { sortedSecrets, usedByText, type Secret } from "../../../data/secrets";
+import {
+  sortedSecrets,
+  secretUsesText,
+  type Secret,
+} from "../../../data/secrets";
 import {
   SettingsBlocks,
   usePanelStatus,
@@ -17,9 +21,9 @@ import {
 import { SecretEditor, type SecretEditorTarget } from "./SecretEditor";
 
 /**
- * Secrets: values kept encrypted under a name, for script inputs to link. A
- * value goes in and is never shown again; what the table shows is who links
- * each one.
+ * Secrets: values kept encrypted under a name, for script jobs,
+ * webhooks and search sources to link. A value goes in and is never shown
+ * again; what the table shows is all that links each one.
  */
 export function SecretsPanel() {
   const t = useTranslate();
@@ -62,45 +66,41 @@ export function SecretsPanel() {
           setTarget({ mode: "edit", secret });
         }
       },
-      rows: secrets.map((secret) => ({
-        id: secret.id,
-        searchText: `${secret.name} ${usedByText(secret)}`,
-        touch: {
-          name: secret.name,
-          lines: [
-            <span key="used">
-              <span
-                data-testid={settingsIds.secretUsage(
-                  secret.usedBy.length > 0 ? "used" : "unused",
-                )}
-              >
-                {usedByText(secret) || t("next.secrets.unused")}
-              </span>
-              {` · ${formatDate(Date.parse(secret.updatedAt))}`}
-            </span>,
+      rows: secrets.map((secret) => {
+        const used = secretUsesText(t, secret);
+        const usage = settingsIds.secretUsage(used === "" ? "unused" : "used");
+        return {
+          id: secret.id,
+          searchText: `${secret.name} ${used}`,
+          touch: {
+            name: secret.name,
+            lines: [
+              <span key="used">
+                <span data-testid={usage}>
+                  {used || t("next.secrets.unused")}
+                </span>
+                {` · ${formatDate(Date.parse(secret.updatedAt))}`}
+              </span>,
+            ],
+          },
+          cells: [
+            <Cell key="name" title={secret.name}>
+              {secret.name}
+            </Cell>,
+            <Cell
+              key="usedBy"
+              className={used === "" ? "text-wv-muted" : "text-wv-secondary"}
+              title={used || undefined}
+              testId={usage}
+            >
+              {used || t("next.secrets.unused")}
+            </Cell>,
+            <Cell key="updated" mono className="text-wv-muted">
+              {formatDate(Date.parse(secret.updatedAt))}
+            </Cell>,
           ],
-        },
-        cells: [
-          <Cell key="name" title={secret.name}>
-            {secret.name}
-          </Cell>,
-          <Cell
-            key="usedBy"
-            className={
-              secret.usedBy.length > 0 ? "text-wv-secondary" : "text-wv-muted"
-            }
-            title={usedByText(secret) || undefined}
-            testId={settingsIds.secretUsage(
-              secret.usedBy.length > 0 ? "used" : "unused",
-            )}
-          >
-            {usedByText(secret) || t("next.secrets.unused")}
-          </Cell>,
-          <Cell key="updated" mono className="text-wv-muted">
-            {formatDate(Date.parse(secret.updatedAt))}
-          </Cell>,
-        ],
-      })),
+        };
+      }),
     },
   ];
 

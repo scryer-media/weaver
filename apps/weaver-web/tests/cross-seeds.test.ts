@@ -288,6 +288,22 @@ test("a source not saved says why by its reason, and else by its code", () => {
     "The request does not hold {query}",
   );
   assert.equal(
+    refused({
+      code: "INVALID_INPUT",
+      reason: "SECRET_UNKNOWN",
+      name: "Tracker key",
+    }),
+    "Unknown secret: Tracker key",
+  );
+  assert.equal(
+    refused({ code: "INVALID_INPUT", reason: "SECRET_UNKNOWN" }),
+    "This secret no longer exists.",
+  );
+  assert.equal(
+    refused({ code: "INVALID_INPUT", reason: "PLACEHOLDER_UNKNOWN" }),
+    "Only {query}, {secret:…} and {key} may stand in braces",
+  );
+  assert.equal(
     refused({ code: "INVALID_INPUT", reason: "toString" }),
     "the daemon's own words",
   );

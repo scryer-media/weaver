@@ -777,7 +777,7 @@ export const nextRo: LocaleDictionary = {
   "next.secrets.saved": "Secretul {{name}} a fost salvat",
   "next.secrets.delete": "Șterge secretul",
   "next.secrets.deleteBody":
-    "Ștergeți {{name}}? O sarcină care încă îl leagă împiedică ștergerea.",
+    "Ștergeți {{name}}? Nu poate fi șters cât timp este încă folosit.",
   "next.secrets.deleted": "Secretul {{name}} a fost șters",
   "next.settings.panel.scriptRuns": "Rulări",
   "next.settings.panel.watchFolder": "Folder monitorizat",
@@ -3163,7 +3163,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL-ul conține un fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Doar {{query}} și {{key}} pot sta între acolade",
+    "Doar {{query}}, {{secret}} și {{key}} pot sta între acolade",
   "next.crossSeed.sourceReason.QUERY_MISSING": "Cererea nu conține {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Nume de antet nevalid",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID":
@@ -4418,6 +4418,8 @@ export const nextRo: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Adresă nevalidă",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Mesaj prea lung",
   "next.webhooks.failure.SECRET_SEALED": "Secretul salvat nu poate fi citit",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Secretul asociat nu poate fi folosit",
   "next.webhooks.failure.QUEUE_FULL": "Prea multe livrări în așteptare",
   "next.webhooks.failure.EXPIRED": "Nelivrat la timp",
   "next.webhooks.failure.INTERNAL": "Mesajul nu a putut fi scris",
@@ -4450,6 +4452,9 @@ export const nextRo: LocaleDictionary = {
     "{{filter}} funcționează doar cu liste.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list funcționează doar în JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Secret necunoscut: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Un secret nu acceptă filtre sau completare.",
   "next.webhooks.header.EMPTY_NAME": "Introduceți un nume de antet.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Numele antetului depășește {{limit}} de octeți.",
@@ -4492,6 +4497,9 @@ export const nextRo: LocaleDictionary = {
     "Secretul de semnare trebuie să aibă între {{minimum}} și {{maximum}} de octeți după decodarea din base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Scrieți secretul de semnare în base64, cu sau fără whsec_ în față.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Acest secret nu mai există.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Acest secret nu poate fi citit. Introduceți din nou valoarea lui.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhookurile nu sunt stocate cât timp cheia de criptare este păstrată doar în memorie. Configurați un depozit de chei sau setați WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Conectarea nu a reușit.",

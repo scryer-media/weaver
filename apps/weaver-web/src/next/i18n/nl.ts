@@ -749,7 +749,7 @@ export const nextNl: LocaleDictionary = {
   "next.secrets.saved": "Geheim {{name}} opgeslagen",
   "next.secrets.delete": "Geheim verwijderen",
   "next.secrets.deleteBody":
-    "{{name}} verwijderen? Zolang een taak het nog koppelt, kan het niet worden verwijderd.",
+    "{{name}} verwijderen? Dat kan niet zolang het nog wordt gebruikt.",
   "next.secrets.deleted": "Geheim {{name}} verwijderd",
   "next.settings.panel.scriptRuns": "Uitvoeringen",
   "next.settings.panel.watchFolder": "Bewaakte map",
@@ -3095,7 +3095,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "De URL bevat een fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Alleen {{query}} en {{key}} mogen tussen accolades staan",
+    "Alleen {{query}}, {{secret}} en {{key}} mogen tussen accolades staan",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Het verzoek bevat geen {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Headernaam niet geldig",
@@ -4341,6 +4341,8 @@ export const nextNl: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Adres niet geldig",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Bericht te lang",
   "next.webhooks.failure.SECRET_SEALED": "Opgeslagen geheim is niet leesbaar",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Gekoppeld geheim kan niet worden gebruikt",
   "next.webhooks.failure.QUEUE_FULL": "Te veel leveringen in de wacht",
   "next.webhooks.failure.EXPIRED": "Niet op tijd geleverd",
   "next.webhooks.failure.INTERNAL": "Bericht kon niet worden geschreven",
@@ -4376,6 +4378,9 @@ export const nextNl: LocaleDictionary = {
     "{{filter}} werkt alleen op lijsten.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list werkt alleen in JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Onbekend geheim: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Een geheim neemt geen filters of opvulling aan.",
   "next.webhooks.header.EMPTY_NAME": "Voer een headernaam in.",
   "next.webhooks.header.NAME_TOO_LONG":
     "De headernaam is langer dan {{limit}} bytes.",
@@ -4415,6 +4420,9 @@ export const nextNl: LocaleDictionary = {
     "Het ondertekeningsgeheim moet na decodering uit base64 {{minimum}} tot {{maximum}} bytes bevatten.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Schrijf het ondertekeningsgeheim in base64, met of zonder whsec_ ervoor.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Dit geheim bestaat niet meer.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Dit geheim kan niet worden gelezen. Voer de waarde opnieuw in.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks worden niet opgeslagen zolang de versleutelingssleutel alleen in het geheugen staat. Stel een sleutelopslag in of geef WEAVER_ENCRYPTION_KEY op.",
   "next.oidc.reason.unknown": "Aanmelden is mislukt.",

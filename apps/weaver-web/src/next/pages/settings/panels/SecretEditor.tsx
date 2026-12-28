@@ -26,8 +26,8 @@ import {
 
 /**
  * The editor of one named secret: its name, and a value that can be replaced
- * but never read back. Opened from the Secrets table, and from a script
- * instance's secret input to create one in place.
+ * but never read back. Opened from the Secrets table, and from any
+ * field that links one to create one in place.
  *
  * Adding a secret needs no recent password check. Changing or deleting one
  * does on an install that requires sign-in, so when the daemon refuses for
@@ -61,7 +61,7 @@ export function SecretEditor({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  // A refused delete is said inside the question, as an instance's is.
+  // A refused delete is said inside the question, as a script job's is.
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const passwordCheck = usePasswordCheck();
   // Asked once per press of Save or Delete: a change refused again after the
@@ -128,7 +128,7 @@ export function SecretEditor({
       return "password";
     }
     if (result.error) {
-      // Refused while an instance links it; the message names them.
+      // Refused while anything links it; the message names what does.
       setDeleteError(
         result.error.graphQLErrors[0]?.message ?? result.error.message,
       );

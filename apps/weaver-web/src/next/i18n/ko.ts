@@ -723,7 +723,7 @@ export const nextKo: LocaleDictionary = {
   "next.secrets.saved": "비밀 값 {{name}}을(를) 저장했습니다",
   "next.secrets.delete": "비밀 값 삭제",
   "next.secrets.deleteBody":
-    "{{name}}을(를) 삭제할까요? 연결한 작업이 있으면 삭제할 수 없습니다.",
+    "{{name}}을(를) 삭제할까요? 사용 중인 동안에는 삭제할 수 없습니다.",
   "next.secrets.deleted": "비밀 값 {{name}}을(를) 삭제했습니다",
   "next.settings.panel.scriptRuns": "실행 기록",
   "next.settings.panel.watchFolder": "감시 폴더",
@@ -2985,7 +2985,7 @@ export const nextKo: LocaleDictionary = {
     "URL에 사용자 이름이나 비밀번호가 있음",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL에 프래그먼트(#)가 있음",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "중괄호에는 {{query}}와 {{key}}만 쓸 수 있음",
+    "중괄호에는 {{query}}, {{secret}}와 {{key}}만 쓸 수 있음",
   "next.crossSeed.sourceReason.QUERY_MISSING": "요청에 {{query}}가 없음",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "잘못된 헤더 이름",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID": "잘못된 헤더 값",
@@ -4192,6 +4192,7 @@ export const nextKo: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "잘못된 주소",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "메시지가 너무 김",
   "next.webhooks.failure.SECRET_SEALED": "저장된 비밀 값을 읽을 수 없음",
+  "next.webhooks.failure.SECRET_UNUSABLE": "연결된 비밀 값을 사용할 수 없음",
   "next.webhooks.failure.QUEUE_FULL": "대기 중인 전달이 너무 많음",
   "next.webhooks.failure.EXPIRED": "제때 전달되지 않음",
   "next.webhooks.failure.INTERNAL": "메시지를 작성할 수 없음",
@@ -4225,6 +4226,9 @@ export const nextKo: LocaleDictionary = {
     "{{filter}}은(는) 목록에만 쓸 수 있습니다.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list는 JSON에서만 쓸 수 있습니다.",
+  "next.webhooks.template.SECRET_UNKNOWN": "알 수 없는 비밀 값: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "비밀 값에는 필터나 채우기를 쓸 수 없습니다.",
   "next.webhooks.header.EMPTY_NAME": "헤더 이름을 입력하세요.",
   "next.webhooks.header.NAME_TOO_LONG":
     "헤더 이름이 {{limit}}바이트를 넘습니다.",
@@ -4263,6 +4267,10 @@ export const nextKo: LocaleDictionary = {
     "서명 비밀 값은 base64로 디코딩했을 때 {{minimum}}~{{maximum}}바이트여야 합니다.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "서명 비밀 값을 base64로 입력하세요. 앞에 whsec_가 있어도 되고 없어도 됩니다.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN":
+    "이 비밀 값은 더 이상 존재하지 않습니다.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "이 비밀 값을 읽을 수 없습니다. 값을 다시 입력하세요.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "암호화 키가 메모리에만 있는 동안에는 웹훅이 저장되지 않습니다. 키 저장소를 설정하거나 WEAVER_ENCRYPTION_KEY를 설정하세요.",
   "next.oidc.reason.unknown": "로그인하지 못했습니다.",

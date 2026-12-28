@@ -761,7 +761,7 @@ export const nextCs: LocaleDictionary = {
   "next.secrets.saved": "Tajný údaj {{name}} uložen",
   "next.secrets.delete": "Smazat tajný údaj",
   "next.secrets.deleteBody":
-    "Smazat {{name}}? Dokud na něj odkazuje některá úloha, smazat ho nelze.",
+    "Smazat {{name}}? Dokud se používá, nelze jej smazat.",
   "next.secrets.deleted": "Tajný údaj {{name}} smazán",
   "next.settings.panel.scriptRuns": "Spuštění",
   "next.settings.panel.watchFolder": "Sledovaná složka",
@@ -3068,7 +3068,7 @@ export const nextCs: LocaleDictionary = {
     "URL obsahuje uživatelské jméno nebo heslo",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL obsahuje fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Ve složených závorkách smí být jen {{query}} a {{key}}",
+    "Ve složených závorkách smí být jen {{query}}, {{secret}} a {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "Požadavek neobsahuje {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Neplatný název hlavičky",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID":
@@ -4305,6 +4305,7 @@ export const nextCs: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Neplatná adresa",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Zpráva je příliš dlouhá",
   "next.webhooks.failure.SECRET_SEALED": "Uložený klíč nelze přečíst",
+  "next.webhooks.failure.SECRET_UNUSABLE": "Propojený tajný údaj nelze použít",
   "next.webhooks.failure.QUEUE_FULL": "Příliš mnoho čekajících doručení",
   "next.webhooks.failure.EXPIRED": "Nedoručeno včas",
   "next.webhooks.failure.INTERNAL": "Zprávu nelze zapsat",
@@ -4339,6 +4340,9 @@ export const nextCs: LocaleDictionary = {
     "{{filter}} funguje jen se seznamy.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list funguje jen v JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Neznámý tajný údaj: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Tajný údaj nepřijímá filtry ani doplnění.",
   "next.webhooks.header.EMPTY_NAME": "Zadejte název hlavičky.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Název hlavičky je delší než {{limit}} bajtů.",
@@ -4380,6 +4384,9 @@ export const nextCs: LocaleDictionary = {
     "Podpisový klíč musí mít po dekódování z base64 {{minimum}} až {{maximum}} bajtů.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Zapište podpisový klíč v base64, s předponou whsec_ nebo bez ní.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Tento tajný údaj už neexistuje.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Tento tajný údaj nelze přečíst. Zadejte jeho hodnotu znovu.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooky se neukládají, dokud je šifrovací klíč jen v paměti. Nastavte úložiště klíčů nebo proměnnou WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Přihlášení se nezdařilo.",

@@ -13,8 +13,12 @@ import {
   offeredHeaderNames,
   type HeaderRow,
 } from "./form";
-import type { WebhookHeaderProblem, WebhookHeaderProblemCode } from "./types";
-import { headerProblemText } from "./words";
+import type {
+  WebhookHeaderProblem,
+  WebhookHeaderProblemCode,
+  WebhookSecretProblemCode,
+} from "./types";
+import { headerProblemText, secretProblemText } from "./words";
 
 /** A refused header, by the row it was sent from. */
 export interface HeaderRowProblem {
@@ -35,6 +39,7 @@ const FAULTY_FIELD: Record<WebhookHeaderProblemCode, "name" | "value"> = {
   DUPLICATE: "name",
   TOO_MANY: "name",
   VALUE_MISSING: "value",
+  SECRET_UNKNOWN: "value",
 };
 
 /**
@@ -44,11 +49,14 @@ const FAULTY_FIELD: Record<WebhookHeaderProblemCode, "name" | "value"> = {
 export function HeaderRows({
   rows,
   problem,
+  secretProblem,
   basicLogin,
   onChange,
 }: {
   rows: readonly HeaderRow[];
   problem: HeaderRowProblem | null;
+  /** Why a secret one of the values links kept them from being saved; which one is not told. */
+  secretProblem: WebhookSecretProblemCode | null;
   /** Whether a username or password is set, which the server sends as Authorization. */
   basicLogin: boolean;
   onChange: (next: HeaderRow[]) => void;
@@ -121,6 +129,16 @@ export function HeaderRows({
           </div>
         );
       })}
+      {secretProblem === null ? null : (
+        <span
+          role="alert"
+          data-testid={settingsIds.webhookHeaderProblem}
+          data-problem={secretProblem}
+          className="text-[12px] leading-[1.45] text-wv-error-text"
+        >
+          {secretProblemText(t, secretProblem)}
+        </span>
+      )}
       <div className="flex">
         <SecondaryButton
           icon="add"

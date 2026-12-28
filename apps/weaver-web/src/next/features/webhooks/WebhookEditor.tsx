@@ -1,32 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { refusalMessage, type FailedRequest } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
-import { SecondaryButton } from "../../components/controls";
+import { SecondaryButton, TextField } from "../../components/controls";
 import {
   RecordEditor,
   type EditorSection,
 } from "../../components/RecordEditor";
 import { StoredSecret } from "../../components/StoredSecret";
 import { isOneOf } from "../../data/named";
+import type { SecretRef } from "../../data/secrets";
 import { useTorrentsAvailable } from "../../data/use-torrents-shown";
 import { unknownLabel } from "../../i18n/labels";
 import type { FieldSpec } from "../../pages/settings/framework";
+import {
+  needsPasswordCheck,
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "../PasswordCheckDialog";
+import { SecretBox, SecretPicker } from "../secrets/SecretPicker";
+import {
+  useSecretChoices,
+  type SecretChoices,
+} from "../secrets/useSecretChoices";
 import { useWebhookApi } from "./data";
 import { EventChecks } from "./EventChecks";
 import {
+  choiceHeld,
   filledHeaders,
   headerWithoutValue,
+  linkedChoice,
   listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
   routeKey,
+  switchedChoice,
+  typedChoice,
   webhookForm,
   webhookInput,
+  type SecretChoice,
+  type SecretEdit,
   type WebhookForm,
 } from "./form";
 import { HeaderRows, type HeaderRowProblem } from "./HeaderRows";
@@ -43,10 +60,12 @@ import {
   type WebhookRouteChoice,
   type WebhookRouteKind,
   type WebhookRow,
+  type WebhookSecretField,
+  type WebhookSecretProblemCode,
   type WebhookTemplateField,
   type WebhookTemplateProblem,
 } from "./types";
-import { CONTENT_TYPE_LABELS } from "./words";
+import { CONTENT_TYPE_LABELS, secretProblemText } from "./words";
 
 /** What the editor is filled from; the form is what is then typed over it. */
 interface Loaded {
@@ -61,7 +80,7 @@ type TemplateProblems = Record<
 >;
 const NO_PROBLEMS: TemplateProblems = { ADDRESS: null, BODY: null };
 
-/** The editor of one webhook, saved or new. A stored secret is never shown: it is kept, replaced or cleared. */
+/** The editor of one webhook, saved or new. A stored secret is never shown: it is kept, replaced, cleared or linked to a saved one. */
 export function WebhookEditor({
   id,
   onSaved,
@@ -88,6 +107,16 @@ export function WebhookEditor({
   const [headerProblem, setHeaderProblem] = useState<HeaderRowProblem | null>(
     null,
   );
+  // The part whose linked secret kept the webhook from being saved, and why.
+  const [secretProblem, setSecretProblem] = useState<{
+    field: WebhookSecretField;
+    code: WebhookSecretProblemCode;
+  } | null>(null);
+  const secrets = useSecretChoices();
+  const passwordCheck = usePasswordCheck();
+  // Asked once per press of Save: a save refused again after the password was
+  // checked says why instead of asking in a loop.
+  const asked = useRef(false);
 
   // Filled once: a client that took over from a lost one says nothing over what is typed.
   const filled = useRef(false);
@@ -129,84 +158,106 @@ export function WebhookEditor({
     field: WebhookTemplateField,
     problem: WebhookTemplateProblem | null,
   ) => setTemplateProblems((current) => ({ ...current, [field]: problem }));
+  const secretProblemAt = (field: WebhookSecretField) =>
+    secretProblem?.field === field ? secretProblem.code : null;
+  const clearSecretProblem = (field: WebhookSecretField) =>
+    setSecretProblem((current) => (current?.field === field ? null : current));
 
   const templated = form.body === "TEMPLATE" && form.method !== "GET";
   // A stored address that does not open is typed again before anything is saved.
   const addressSealed =
     loaded?.detail?.address === null && form.address.trim() === "";
 
-  const save = async () => {
+  const save = async (): Promise<CheckedOutcome> => {
     const valueless = headerWithoutValue(form.headers);
     if (valueless !== null) {
       setHeaderProblem(valueless);
-      return;
+      return "done";
     }
     const input = webhookInput(form);
     setBusy(true);
     setError(null);
     setTemplateProblems(NO_PROBLEMS);
     setHeaderProblem(null);
+    setSecretProblem(null);
     const result = await (id === null
       ? api.addWebhook(input)
       : api.updateWebhook(id, input));
     setBusy(false);
     if (result.ok) {
       onSaved(result.data);
-      return;
+      return "done";
     }
-    const refusal = webhookFieldRefusal(result.error);
-    if (refusal?.code === "WEBHOOK_TEMPLATE_INVALID") {
-      setProblem(refusal.field, refusal.problem);
-      return;
+    if (!asked.current && needsPasswordCheck(result.error)) {
+      asked.current = true;
+      return "password";
     }
-    const row =
-      refusal === null
-        ? undefined
-        : filledHeaders(form.headers)[refusal.problem.index];
-    if (refusal !== null && row !== undefined) {
-      setHeaderProblem({ key: row.key, problem: refusal.problem });
-      return;
-    }
-    setError(refusalMessage(t, result.error));
+    if (!showAtField(result.error)) setError(refusalMessage(t, result.error));
+    return "done";
   };
 
-  const passwordField = (stored: boolean): FieldSpec => {
-    const id = "webhookPassword";
-    const label = t("next.rss.password");
-    const type = (text: string) =>
-      patch({ password: text === "" ? undefined : text });
+  /** Shows a refusal at the field it names; false for one that names none here. */
+  const showAtField = (error: FailedRequest): boolean => {
+    const refusal = webhookFieldRefusal(error);
+    if (refusal === null) return false;
+    switch (refusal.code) {
+      case "WEBHOOK_TEMPLATE_INVALID":
+        setProblem(refusal.field, refusal.problem);
+        return true;
+      case "WEBHOOK_HEADER_INVALID": {
+        const row = filledHeaders(form.headers)[refusal.problem.index];
+        if (row === undefined) return false;
+        setHeaderProblem({ key: row.key, problem: refusal.problem });
+        return true;
+      }
+      case "WEBHOOK_SECRET_UNKNOWN":
+      case "WEBHOOK_SECRET_UNUSABLE":
+        setSecretProblem({ field: refusal.field, code: refusal.code });
+        return true;
+    }
+  };
+
+  /** A field typed into or linked to a saved secret. */
+  const secretField = (
+    { id, label, refusedAs }: SecretFieldNames,
+    choice: SecretChoice,
+    saved: SecretRef | null,
+    onChange: (next: SecretChoice) => void,
+    typed: (edit: SecretEdit, onEdit: (next: SecretEdit) => void) => ReactNode,
+  ): FieldSpec => {
+    const change = (next: SecretChoice) => {
+      clearSecretProblem(refusedAs);
+      onChange(next);
+    };
     return {
       id,
       label,
-      control: stored
-        ? {
-            kind: "custom",
-            control: (
-              <StoredSecret
-                label={label}
-                edit={form.password}
-                password
-                onText={type}
-                onCleared={(cleared) =>
-                  patch({ password: cleared ? null : undefined })
-                }
-                testId={testIds.field(id)}
-              />
-            ),
-          }
-        : {
-            kind: "text",
-            type: "password",
-            secret: true,
-            value: form.password ?? "",
-            onChange: type,
-          },
+      control: {
+        kind: "custom",
+        control: (
+          <SecretField
+            id={id}
+            label={label}
+            choice={choice}
+            saved={saved}
+            choices={secrets}
+            problem={secretProblemAt(refusedAs)}
+            onChange={change}
+          >
+            {choice.kind === "typed"
+              ? typed(choice.edit, (edit) => change(typedChoice(edit, saved)))
+              : null}
+          </SecretField>
+        ),
+      },
     };
   };
 
   const sections = (): EditorSection[] => {
     if (loaded === null) return [];
     const facts = offeredFacts(form.events, loaded.facts);
+    const passwordSecret = loaded.detail?.passwordSecret ?? null;
+    const signingSecret = loaded.detail?.signingSecret ?? null;
     const template = (
       field: WebhookTemplateField,
       label: string,
@@ -219,14 +270,17 @@ export function WebhookEditor({
         value={value}
         onChange={(next) => {
           setProblem(field, null);
+          clearSecretProblem(field);
           onChange(next);
         }}
         multiline={field === "BODY"}
         facts={facts}
+        secrets={secrets.secrets}
         events={form.events}
         contentType={form.contentType}
         problem={templateProblems[field]}
         onProblem={(problem) => setProblem(field, problem)}
+        secretProblem={secretProblemAt(field)}
       />
     );
     const routes = loaded.routes.map((route) => ({
@@ -396,13 +450,14 @@ export function WebhookEditor({
           <HeaderRows
             rows={form.headers}
             problem={headerProblem}
+            secretProblem={secretProblemAt("HEADER")}
             basicLogin={
               form.username !== "" ||
-              typeof form.password === "string" ||
-              (loaded.detail?.hasPassword === true && form.password !== null)
+              choiceHeld(form.password, loaded.detail?.hasPassword === true)
             }
             onChange={(headers) => {
               setHeaderProblem(null);
+              clearSecretProblem("HEADER");
               patch({ headers });
             }}
           />
@@ -422,29 +477,56 @@ export function WebhookEditor({
               onChange: (username) => patch({ username }),
             },
           },
-          passwordField(loaded.detail?.hasPassword === true),
-          {
-            id: "webhookSigningSecret",
-            label: t("next.webhooks.signingSecret"),
-            control: {
-              kind: "custom",
-              control: (
-                <SigningSecretField
-                  id="webhookSigningSecret"
-                  stored={loaded.detail?.hasSigningSecret === true}
-                  edit={form.signingSecret}
-                  onEdit={(signingSecret) => patch({ signingSecret })}
-                  make={async () => {
-                    setError(null);
-                    const made = await api.newWebhookSecret();
-                    if (made.ok) return made.data;
-                    setError(refusalMessage(t, made.error));
-                    return null;
-                  }}
-                />
-              ),
+          secretField(
+            {
+              id: "webhookPassword",
+              label: t("next.rss.password"),
+              refusedAs: "PASSWORD",
             },
-          },
+            form.password,
+            passwordSecret,
+            (password) => patch({ password }),
+            (edit, onEdit) => (
+              <PasswordInput
+                label={t("next.rss.password")}
+                // A linked one is not kept as a typed one would be.
+                stored={
+                  loaded.detail?.hasPassword === true && passwordSecret === null
+                }
+                edit={edit}
+                onEdit={onEdit}
+                testId={testIds.field("webhookPassword")}
+              />
+            ),
+          ),
+          secretField(
+            {
+              id: "webhookSigningSecret",
+              label: t("next.webhooks.signingSecret"),
+              refusedAs: "SIGNING_SECRET",
+            },
+            form.signingSecret,
+            signingSecret,
+            (next) => patch({ signingSecret: next }),
+            (edit, onEdit) => (
+              <SigningSecretField
+                id="webhookSigningSecret"
+                stored={
+                  loaded.detail?.hasSigningSecret === true &&
+                  signingSecret === null
+                }
+                edit={edit}
+                onEdit={onEdit}
+                make={async () => {
+                  setError(null);
+                  const made = await api.newWebhookSecret();
+                  if (made.ok) return made.data;
+                  setError(refusalMessage(t, made.error));
+                  return null;
+                }}
+              />
+            ),
+          ),
         ],
       },
     ];
@@ -452,38 +534,154 @@ export function WebhookEditor({
 
   const detail = loaded?.detail ?? null;
   return (
-    <RecordEditor
-      testId={testIds.dialog("webhook")}
-      open
-      title={t(id === null ? "next.webhooks.add" : "next.webhooks.edit")}
-      width={640}
-      busy={busy}
-      error={error ?? (addressSealed ? t("next.webhooks.addressSealed") : null)}
-      saveDisabled={
-        loaded === null ||
-        form.name.trim() === "" ||
-        form.address.trim() === "" ||
-        form.events.length === 0 ||
-        (templated && form.template.trim() === "") ||
-        form.headers.some(lostStoredValue)
-      }
-      onSave={() => void save()}
-      onDismiss={onDismiss}
-      onDelete={detail === null ? undefined : () => onDelete(detail)}
-      deleteLabel={t("next.common.remove")}
-      extraActions={
-        // A test goes to the webhook as it is saved.
-        detail === null || edited ? null : (
-          <SecondaryButton
-            icon="test"
-            onClick={() => onTest(detail)}
-            testId={settingsIds.webhookTest}
-          >
-            {t("next.postProcessing.test")}
-          </SecondaryButton>
-        )
-      }
-      sections={sections()}
+    <>
+      <RecordEditor
+        testId={testIds.dialog("webhook")}
+        open
+        title={t(id === null ? "next.webhooks.add" : "next.webhooks.edit")}
+        width={640}
+        busy={busy}
+        error={
+          error ??
+          (addressSealed ? t("next.webhooks.addressSealed") : secrets.failure)
+        }
+        saveDisabled={
+          loaded === null ||
+          form.name.trim() === "" ||
+          form.address.trim() === "" ||
+          form.events.length === 0 ||
+          (templated && form.template.trim() === "") ||
+          form.headers.some(lostStoredValue)
+        }
+        onSave={() => {
+          asked.current = false;
+          void passwordCheck.run(save);
+        }}
+        onDismiss={onDismiss}
+        onDelete={detail === null ? undefined : () => onDelete(detail)}
+        deleteLabel={t("next.common.remove")}
+        extraActions={
+          // A test goes to the webhook as it is saved.
+          detail === null || edited ? null : (
+            <SecondaryButton
+              icon="test"
+              onClick={() => onTest(detail)}
+              testId={settingsIds.webhookTest}
+            >
+              {t("next.postProcessing.test")}
+            </SecondaryButton>
+          )
+        }
+        sections={sections()}
+      />
+      {secrets.editor}
+      {/* Last, so it opens over the editor it interrupts. */}
+      {passwordCheck.dialog}
+    </>
+  );
+}
+
+/** A field that may link a secret: its id, what it is called, and what a refusal calls it. */
+interface SecretFieldNames {
+  id: string;
+  label: string;
+  refusedAs: WebhookSecretField;
+}
+
+/**
+ * A password or signing secret: typed into `children`, or picked from the saved
+ * secrets once the box is ticked, with what a refusal said of the picked one.
+ */
+function SecretField({
+  id,
+  label,
+  choice,
+  saved,
+  choices,
+  problem,
+  onChange,
+  children,
+}: {
+  id: string;
+  label: string;
+  choice: SecretChoice;
+  /** The secret it is linked to as saved. */
+  saved: SecretRef | null;
+  choices: SecretChoices;
+  problem: WebhookSecretProblemCode | null;
+  onChange: (next: SecretChoice) => void;
+  children: ReactNode;
+}) {
+  const t = useTranslate();
+  const testId = testIds.field(id);
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-[6px] sm:items-end wv-touch:w-full">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:justify-end">
+        {choice.kind === "typed" ? (
+          children
+        ) : (
+          <SecretPicker
+            label={label}
+            chosen={choice.kind === "linked" ? choice.id : null}
+            saved={saved}
+            choices={choices}
+            onChoose={(chosen) => onChange(linkedChoice(chosen, saved))}
+            testId={testId}
+          />
+        )}
+        <SecretBox
+          name={label}
+          checked={choice.kind !== "typed"}
+          onChange={(linked) => onChange(switchedChoice(linked, saved))}
+          testId={testIds.option(testId, "secret")}
+        />
+      </div>
+      {problem === null ? null : (
+        <span
+          role="alert"
+          data-problem={problem}
+          className="text-[12px] leading-[1.45] text-wv-error-text"
+        >
+          {secretProblemText(t, problem)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** The password as it is typed: over a stored one, which is kept while it is blank, or into an empty field. */
+function PasswordInput({
+  label,
+  stored,
+  edit,
+  onEdit,
+  testId,
+}: {
+  label: string;
+  stored: boolean;
+  edit: SecretEdit;
+  onEdit: (next: SecretEdit) => void;
+  testId: string;
+}) {
+  const type = (text: string) => onEdit(text === "" ? undefined : text);
+  return stored ? (
+    <StoredSecret
+      label={label}
+      edit={edit}
+      password
+      onText={type}
+      onCleared={(cleared) => onEdit(cleared ? null : undefined)}
+      testId={testId}
+    />
+  ) : (
+    <TextField
+      label={label}
+      type="password"
+      secret
+      value={edit ?? ""}
+      className="w-[268px] max-w-full"
+      onChange={type}
+      testId={testId}
     />
   );
 }

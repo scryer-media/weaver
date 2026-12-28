@@ -7,21 +7,27 @@ import type { GraphQLEnumType } from "graphql";
 import { cacheExchange, Client, fetchExchange } from "urql";
 import { webhookApi } from "../src/next/features/webhooks/data.ts";
 import {
+  choiceHeld,
   EVENT_GROUPS,
   filledHeaders,
   groupedEvents,
   HEADER_NAMES,
   headerWithoutValue,
   keepsStoredValue,
+  linkedChoice,
   listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
   offeredHeaderNames,
+  switchedChoice,
   toggledEvents,
+  typedChoice,
   webhookForm,
   webhookInput,
   type HeaderRow,
+  type SecretChoice,
+  type SecretEdit,
   type WebhookForm,
 } from "../src/next/features/webhooks/form.ts";
 import { refusalMessage } from "../src/lib/refusal.ts";
@@ -38,6 +44,8 @@ import {
   WEBHOOK_METHODS,
   WEBHOOK_OUTCOMES,
   WEBHOOK_ROUTE_KINDS,
+  WEBHOOK_SECRET_FIELDS,
+  WEBHOOK_SECRET_PROBLEMS,
   WEBHOOK_TEMPLATE_FIELDS,
   WEBHOOK_TEMPLATE_PROBLEMS,
   WEBHOOK_TEST_OUTCOMES,
@@ -53,6 +61,7 @@ import {
   headerProblemText,
   OUTCOME_LABELS,
   outcomeLabel,
+  secretProblemText,
   templateProblemText,
 } from "../src/next/features/webhooks/words.ts";
 import {
@@ -106,6 +115,8 @@ function reads(text: string) {
   assert.doesNotMatch(text, /^next\.|\{\{/);
   assert.notEqual(text.trim(), "");
 }
+
+const typed = (edit: SecretEdit): SecretChoice => ({ kind: "typed", edit });
 
 const VALID: WebhookForm = {
   ...NEW_WEBHOOK,
@@ -170,11 +181,150 @@ test("an untouched secret is left out of a save, a cleared one is null, a typed 
   assert.equal("signingSecret" in kept, false);
   const changed = webhookInput({
     ...form,
-    password: null,
-    signingSecret: "0123456789abcdef",
+    password: typed(null),
+    signingSecret: typed("0123456789abcdef"),
   });
   assert.equal(changed.password, null);
   assert.equal(changed.signingSecret, "0123456789abcdef");
+});
+
+test("a password or signing secret is sent typed, linked, or removed with its link", () => {
+  const link = { id: "secret-chat", name: "Chat token" };
+  // What saving sends of either field, which is the same of both.
+  const sent = (choice: SecretChoice) => {
+    const input = webhookInput({
+      ...VALID,
+      password: choice,
+      signingSecret: choice,
+    });
+    const password = { typed: input.password, id: input.passwordSecretId };
+    assert.deepEqual(
+      { typed: input.signingSecret, id: input.signingSecretId },
+      password,
+    );
+    assert.equal(
+      "password" in input || "passwordSecretId" in input,
+      password.typed !== undefined || password.id !== undefined,
+    );
+    return password;
+  };
+  const nothing = { typed: undefined, id: undefined };
+  const removed = { typed: null, id: undefined };
+
+  // Not linked as saved: the box alone, or "No secret", changes nothing.
+  assert.deepEqual(sent(switchedChoice(true, null)), nothing);
+  assert.deepEqual(sent(linkedChoice(null, null)), nothing);
+  assert.deepEqual(sent(switchedChoice(false, null)), nothing);
+  assert.deepEqual(sent(typedChoice(undefined, null)), nothing);
+  assert.deepEqual(sent(linkedChoice(link.id, null)), {
+    typed: undefined,
+    id: link.id,
+  });
+
+  // Linked as saved: it stays, gives way to what is typed, or goes.
+  assert.deepEqual(sent(switchedChoice(true, link)), {
+    typed: undefined,
+    id: link.id,
+  });
+  assert.deepEqual(sent(switchedChoice(false, link)), removed);
+  assert.deepEqual(sent(typedChoice(undefined, link)), removed);
+  assert.deepEqual(sent(linkedChoice(null, link)), removed);
+  assert.deepEqual(sent(typedChoice("typed", link)), {
+    typed: "typed",
+    id: undefined,
+  });
+
+  // Whether the webhook has one goes by the choice, and by what it held.
+  assert.equal(choiceHeld(switchedChoice(true, link), true), true);
+  assert.equal(choiceHeld(switchedChoice(false, link), true), false);
+  assert.equal(choiceHeld(typedChoice("typed", null), false), true);
+  assert.equal(choiceHeld(typedChoice(undefined, null), true), true);
+  assert.equal(choiceHeld(typedChoice(undefined, null), false), false);
+});
+
+test("a linked secret is saved, read back by its name, and refused at its field", async () => {
+  const { api } = connected();
+  const held = answered(await api.webhook(4));
+  assert.ok(held);
+  assert.deepEqual(webhookForm(held).signingSecret, {
+    kind: "linked",
+    id: "secret-signing",
+  });
+  answered(await api.updateWebhook(4, webhookInput(webhookForm(held))));
+  assert.deepEqual(answered(await api.webhook(4)), held);
+  const save = (form: Partial<WebhookForm>) =>
+    api.updateWebhook(4, webhookInput({ ...webhookForm(held), ...form }));
+  answered(
+    await save({
+      password: linkedChoice("secret-chat", null),
+      signingSecret: switchedChoice(false, held.signingSecret),
+    }),
+  );
+  const changed = answered(await api.webhook(4));
+  assert.deepEqual(changed?.passwordSecret, {
+    id: "secret-chat",
+    name: "Chat token",
+  });
+  assert.equal(changed?.hasPassword, true);
+  assert.equal(changed?.signingSecret, null);
+  assert.equal(changed?.hasSigningSecret, false);
+
+  for (const [id, code] of [
+    ["secret-gone", "WEBHOOK_SECRET_UNKNOWN"],
+    ["secret-sealed", "WEBHOOK_SECRET_UNUSABLE"],
+  ] as const) {
+    const choice = linkedChoice(id, null);
+    for (const [form, field] of [
+      [{ password: choice }, "PASSWORD"],
+      [{ signingSecret: choice }, "SIGNING_SECRET"],
+    ] as const) {
+      const result = await save(form);
+      assert.equal(result.ok, false);
+      assert.deepEqual(result.ok ? null : webhookFieldRefusal(result.error), {
+        code,
+        field,
+      });
+    }
+  }
+});
+
+test("a refusal of a linked secret is placed at each part that may link one", () => {
+  const refusal = (code: string, params: Record<string, unknown>) =>
+    webhookFieldRefusal({
+      message: code,
+      graphQLErrors: [{ message: code, extensions: { code, params } }],
+    });
+  for (const code of WEBHOOK_SECRET_PROBLEMS) {
+    for (const field of WEBHOOK_SECRET_FIELDS)
+      assert.deepEqual(refusal(code, { field }), { code, field });
+    assert.equal(refusal(code, { field: "NEW_FIELD" }), null);
+    reads(secretProblemText(englishTranslate, code));
+  }
+  // One named in a text is told by its name, or without one once it is gone.
+  const gone = secretProblemText(englishTranslate, "WEBHOOK_SECRET_UNKNOWN");
+  for (const [name, said] of [
+    ["Chat token", "Unknown secret: Chat token"],
+    [null, gone],
+  ] as const) {
+    const template = refusal("WEBHOOK_TEMPLATE_INVALID", {
+      field: "BODY",
+      code: "SECRET_UNKNOWN",
+      offset: 3,
+      name,
+    });
+    assert.equal(template?.code, "WEBHOOK_TEMPLATE_INVALID");
+    if (template?.code !== "WEBHOOK_TEMPLATE_INVALID") return;
+    assert.equal(templateProblemText(englishTranslate, template.problem), said);
+    const header = refusal("WEBHOOK_HEADER_INVALID", {
+      index: 2,
+      reason: "SECRET_UNKNOWN",
+      name,
+    });
+    assert.equal(header?.code, "WEBHOOK_HEADER_INVALID");
+    if (header?.code !== "WEBHOOK_HEADER_INVALID") return;
+    assert.equal(header.problem.index, 2);
+    assert.equal(headerProblemText(englishTranslate, header.problem), said);
+  }
 });
 
 test("a stored header value stays with its name and never with another", async () => {
@@ -209,7 +359,7 @@ test("a header named without a value is told at its row, and a stored value left
   const added = { key: 9, name: "auth", value: "", storedAs: null };
   const missing = (key: number, index: number) => ({
     key,
-    problem: { index, reason: "VALUE_MISSING", limit: null },
+    problem: { index, reason: "VALUE_MISSING", limit: null, name: null },
   });
   assert.equal(headerWithoutValue([]), null);
   assert.equal(headerWithoutValue([stored]), null);
@@ -527,7 +677,11 @@ test("a save that leaves the secrets alone keeps them, and says nothing of them"
   answered(
     await api.updateWebhook(
       1,
-      webhookInput({ ...webhookForm(held), signingSecret: null, headers: [] }),
+      webhookInput({
+        ...webhookForm(held),
+        signingSecret: typed(null),
+        headers: [],
+      }),
     ),
   );
   assert.deepEqual(answered(await api.webhook(1)), {
@@ -638,7 +792,7 @@ test("a signing secret is refused by the key it stands for, and a blank header v
     // The URL alphabet is another one.
     [key(16).replaceAll("+", "-").replaceAll("/", "_"), notBase64],
   ] as const) {
-    for (const save of saves({ signingSecret })) {
+    for (const save of saves({ signingSecret: typed(signingSecret) })) {
       const result = await save();
       assert.equal(
         result.ok ? null : refusalMessage(englishTranslate, result.error),
@@ -668,7 +822,9 @@ test("a made signing secret is another one each time, is taken as it is, and is 
   assert.notEqual(second, first);
   assert.deepEqual(asked(), ["NewWebhookSecret", "NewWebhookSecret"]);
   const row = answered(
-    await api.addWebhook(webhookInput({ ...VALID, signingSecret: second })),
+    await api.addWebhook(
+      webhookInput({ ...VALID, signingSecret: typed(second) }),
+    ),
   );
   assert.equal((last().input as WebhookInput).signingSecret, second);
   // Once saved it is only said to be there, and a save of the rest leaves it out.
@@ -676,7 +832,7 @@ test("a made signing secret is another one each time, is taken as it is, and is 
   assert.ok(held);
   assert.equal(held.hasSigningSecret, true);
   assert.equal(JSON.stringify(held).includes("whsec_"), false);
-  assert.equal(webhookForm(held).signingSecret, undefined);
+  assert.deepEqual(webhookForm(held).signingSecret, typed(undefined));
 });
 
 test("every outcome, cause and content type has words, and the server says each", async () => {

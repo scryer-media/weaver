@@ -2,10 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useMemo, useState } from "react";
-import { useMutation, useQuery } from "urql";
+import { useMutation } from "urql";
 import {
   CREATE_SCRIPT_INSTANCE_MUTATION,
-  SECRETS_QUERY,
   UPDATE_SCRIPT_INSTANCE_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -52,13 +51,13 @@ import {
 import { SCHEDULE_DAYS } from "../../../data/schedule-options";
 import { withoutTorrentOnly } from "../../../data/torrents-shown";
 import { useTorrentsAvailable } from "../../../data/use-torrents-shown";
+import type { SecretRef } from "../../../data/secrets";
 import {
-  sortedSecrets,
-  type Secret,
-  type SecretRef,
-} from "../../../data/secrets";
+  SecretBox,
+  SecretPicker,
+} from "../../../features/secrets/SecretPicker";
+import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
 import { FieldControlView, type FieldSpec } from "../framework";
-import { SecretEditor } from "./SecretEditor";
 
 /**
  * The editor of one script instance: which script, what starts it, what it is
@@ -79,9 +78,6 @@ import { SecretEditor } from "./SecretEditor";
 /** What the editor was opened on: a saved instance, or a new one. */
 export type InstanceEditorTarget =
   { mode: "new" } | { mode: "edit"; instance: ScriptInstance };
-
-/** The secret picker's entry that opens the editor of a new secret. */
-const CREATE_SECRET = "\u0000create";
 
 const CHIP =
   "flex h-8 cursor-pointer items-center justify-center border px-[11px] font-wv-mono text-[11.5px]";
@@ -142,20 +138,7 @@ export function ScriptInstanceEditor({
   const [newValue, setNewValue] = useState("");
   const [newSecret, setNewSecret] = useState(false);
   const [newProblem, setNewProblem] = useState<string | null>(null);
-  const [{ data: secretsData }] = useQuery<{ secrets: Secret[] }>({
-    query: SECRETS_QUERY,
-  });
-  // Secrets created from this editor, until the list is read again.
-  const [created, setCreated] = useState<Secret[]>([]);
-  // The input a new secret is being created for.
-  const [creatingFor, setCreatingFor] = useState<number | null>(null);
-  const secrets = useMemo(() => {
-    const listed = secretsData?.secrets ?? [];
-    return sortedSecrets([
-      ...listed,
-      ...created.filter((entry) => !listed.some((own) => own.id === entry.id)),
-    ]);
-  }, [secretsData?.secrets, created]);
+  const choices = useSecretChoices();
   // What a saved input links, for a secret the list does not hold.
   const linked = useMemo(
     () =>
@@ -412,34 +395,6 @@ export function ScriptInstanceEditor({
   const linkSecret = (index: number, secretId: string | null) =>
     changeInput(index, (entry) => withLinkedSecret(entry, secretId));
 
-  // The first entry clears the link: a prompt while nothing is linked, and
-  // "No secret" once something is.
-  const secretOptions = (input: InstanceInputForm) => {
-    const known =
-      input.secretId === null ||
-      secrets.some((entry) => entry.id === input.secretId);
-    return [
-      {
-        value: "",
-        label: t(
-          input.secretId === null
-            ? "next.postProcessing.chooseSecret"
-            : "next.postProcessing.noSecret",
-        ),
-      },
-      ...secrets.map((entry) => ({ value: entry.id, label: entry.name })),
-      ...(known
-        ? []
-        : [
-            {
-              value: input.secretId!,
-              label: linked.get(input.secretId!)?.name ?? input.secretId!,
-            },
-          ]),
-      { value: CREATE_SECRET, label: t("next.postProcessing.createSecret") },
-    ];
-  };
-
   const inputField = (input: InstanceInputForm, index: number): FieldSpec => {
     const option = declaredOption(script, input.name);
     const label = option?.displayName || input.name;
@@ -474,17 +429,17 @@ export function ScriptInstanceEditor({
           }
         : input.secret
           ? {
-              kind: "select",
-              value: input.secretId ?? "",
-              className: width,
-              options: secretOptions(input),
-              onChange: (next: string) => {
-                if (next === CREATE_SECRET) {
-                  setCreatingFor(index);
-                } else {
-                  linkSecret(index, next === "" ? null : next);
-                }
-              },
+              kind: "custom",
+              control: (
+                <SecretPicker
+                  label={label}
+                  chosen={input.secretId}
+                  saved={linked.get(input.secretId ?? "") ?? null}
+                  choices={choices}
+                  onChoose={(id) => linkSecret(index, id)}
+                  testId={testIds.field(`input:${input.name}`)}
+                />
+              ),
             }
           : option && option.select.length > 0
             ? {
@@ -523,18 +478,13 @@ export function ScriptInstanceEditor({
             <FieldControlView spec={field} />
             {/* Named on screen as the new input's box is, rather than by a tooltip alone. */}
             {secretChoice ? (
-              <label className="flex flex-none cursor-pointer items-center gap-2 text-[12.5px] text-wv-secondary">
-                <CheckBox
-                  checked={input.secret}
-                  onChange={(next) =>
-                    changeInput(index, (entry) => withSecret(entry, next))
-                  }
-                  label={t("next.postProcessing.inputIsSecret", {
-                    name: input.name,
-                  })}
-                />
-                {t("next.postProcessing.secret")}
-              </label>
+              <SecretBox
+                name={input.name}
+                checked={input.secret}
+                onChange={(next) =>
+                  changeInput(index, (entry) => withSecret(entry, next))
+                }
+              />
             ) : null}
             {option ? null : (
               <SecondaryButton
@@ -852,17 +802,7 @@ export function ScriptInstanceEditor({
           </>
         }
       />
-      {creatingFor !== null ? (
-        <SecretEditor
-          target={{ mode: "new" }}
-          onSaved={(secret) => {
-            setCreated((current) => [...current, secret]);
-            linkSecret(creatingFor, secret.id);
-            setCreatingFor(null);
-          }}
-          onDismiss={() => setCreatingFor(null)}
-        />
-      ) : null}
+      {choices.editor}
     </>
   );
 }

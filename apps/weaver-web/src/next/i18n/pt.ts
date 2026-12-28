@@ -748,7 +748,7 @@ export const nextPt: LocaleDictionary = {
   "next.secrets.saved": "Segredo {{name}} salvo",
   "next.secrets.delete": "Excluir segredo",
   "next.secrets.deleteBody":
-    "Excluir {{name}}? Enquanto um trabalho o vincular, ele não pode ser excluído.",
+    "Excluir {{name}}? Não pode ser excluído enquanto algo ainda o usa.",
   "next.secrets.deleted": "Segredo {{name}} excluído",
   "next.settings.panel.scriptRuns": "Execuções",
   "next.settings.panel.watchFolder": "Pasta monitorada",
@@ -3100,7 +3100,7 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "O URL contém um fragmento (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Só {{query}} e {{key}} podem estar entre chavetas",
+    "Só {{query}}, {{secret}} e {{key}} podem estar entre chavetas",
   "next.crossSeed.sourceReason.QUERY_MISSING": "O pedido não contém {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
     "Nome de cabeçalho inválido",
@@ -4354,6 +4354,8 @@ export const nextPt: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Mensagem longa demais",
   "next.webhooks.failure.SECRET_SEALED":
     "Não é possível ler o segredo guardado",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "O segredo vinculado não pode ser usado",
   "next.webhooks.failure.QUEUE_FULL": "Demasiadas entregas em espera",
   "next.webhooks.failure.EXPIRED": "Não entregue a tempo",
   "next.webhooks.failure.INTERNAL": "Não foi possível escrever a mensagem",
@@ -4388,6 +4390,9 @@ export const nextPt: LocaleDictionary = {
     "{{filter}} só funciona com listas.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list só funciona em JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Segredo desconhecido: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Um segredo não aceita filtros nem preenchimento.",
   "next.webhooks.header.EMPTY_NAME": "Informe um nome de cabeçalho.",
   "next.webhooks.header.NAME_TOO_LONG":
     "O nome do cabeçalho tem mais de {{limit}} bytes.",
@@ -4429,6 +4434,9 @@ export const nextPt: LocaleDictionary = {
     "O segredo de assinatura deve ter de {{minimum}} a {{maximum}} bytes depois de decodificado do base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Escreva o segredo de assinatura em base64, com ou sem whsec_ na frente.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Este segredo não existe mais.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Não é possível ler este segredo. Informe o valor novamente.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Os webhooks não são salvos enquanto a chave de criptografia fica apenas na memória. Configure um armazenamento de chaves ou defina WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Não foi possível entrar.",

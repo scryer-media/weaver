@@ -805,7 +805,7 @@ export const nextPl: LocaleDictionary = {
   "next.secrets.saved": "Zapisano sekret {{name}}",
   "next.secrets.delete": "Usuń sekret",
   "next.secrets.deleteBody":
-    "Usunąć {{name}}? Zadanie, które nadal się do niego odwołuje, uniemożliwia jego usunięcie.",
+    "Usunąć {{name}}? Nie można tego usunąć, dopóki coś z tego korzysta.",
   "next.secrets.deleted": "Usunięto sekret {{name}}",
   "next.settings.panel.scriptRuns": "Uruchomienia",
   "next.settings.panel.watchFolder": "Obserwowany folder",
@@ -3195,7 +3195,7 @@ export const nextPl: LocaleDictionary = {
     "URL zawiera nazwę użytkownika lub hasło",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL zawiera fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "W nawiasach klamrowych mogą być tylko {{query}} i {{key}}",
+    "W nawiasach klamrowych mogą być tylko {{query}}, {{secret}} i {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "Żądanie nie zawiera {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
     "Nieprawidłowa nazwa nagłówka",
@@ -4447,6 +4447,7 @@ export const nextPl: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Za długa wiadomość",
   "next.webhooks.failure.SECRET_SEALED":
     "Nie można odczytać zapisanego sekretu",
+  "next.webhooks.failure.SECRET_UNUSABLE": "Nie można użyć powiązanego sekretu",
   "next.webhooks.failure.QUEUE_FULL": "Za dużo oczekujących dostarczeń",
   "next.webhooks.failure.EXPIRED": "Nie dostarczono na czas",
   "next.webhooks.failure.INTERNAL": "Nie udało się zapisać wiadomości",
@@ -4483,6 +4484,9 @@ export const nextPl: LocaleDictionary = {
     "{{filter}} działa tylko na listach.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list działa tylko w JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Nieznany sekret: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Sekret nie przyjmuje filtrów ani dopełnienia.",
   "next.webhooks.header.EMPTY_NAME": "Wpisz nazwę nagłówka.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Nazwa nagłówka jest dłuższa niż {{limit}} bajtów.",
@@ -4525,6 +4529,9 @@ export const nextPl: LocaleDictionary = {
     "Sekret podpisu po zdekodowaniu z base64 musi mieć od {{minimum}} do {{maximum}} bajtów.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Zapisz sekret podpisu w base64, z whsec_ na początku lub bez.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Ten sekret już nie istnieje.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Nie można odczytać tego sekretu. Podaj jego wartość ponownie.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooki nie są zapisywane, dopóki klucz szyfrowania jest tylko w pamięci. Skonfiguruj magazyn kluczy lub ustaw WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Logowanie nie powiodło się.",

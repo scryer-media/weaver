@@ -3,6 +3,7 @@
 
 import type { FailedRequest } from "@/lib/refusal";
 import type { NamedQueueEvent } from "../../data/script-instances.ts";
+import type { SecretRef } from "../../data/secrets.ts";
 import type { UnknownName } from "../rules/builder-model";
 
 /**
@@ -64,6 +65,7 @@ export const WEBHOOK_FAILURES = [
   "BAD_ADDRESS",
   "MESSAGE_TOO_LONG",
   "SECRET_SEALED",
+  "SECRET_UNUSABLE",
   "QUEUE_FULL",
   "EXPIRED",
   "INTERNAL",
@@ -104,8 +106,12 @@ export interface WebhookDetail {
   bodyTemplate: string | null;
   headers: readonly { name: string; hasValue: boolean }[];
   username: string | null;
+  /** Whether there is one, typed or linked. */
   hasPassword: boolean;
+  /** The saved secret it is linked to. */
+  passwordSecret: SecretRef | null;
   hasSigningSecret: boolean;
+  signingSecret: SecretRef | null;
 }
 
 export interface WebhookName {
@@ -178,6 +184,8 @@ export const WEBHOOK_TEMPLATE_PROBLEMS = [
   "PADDING_ON_LIST",
   "LIST_FILTER_ON_TEXT",
   "JSON_LIST_OUTSIDE_JSON",
+  "SECRET_UNKNOWN",
+  "SECRET_FILTER",
 ] as const;
 export type WebhookTemplateProblemCode =
   (typeof WEBHOOK_TEMPLATE_PROBLEMS)[number];
@@ -207,6 +215,7 @@ export const WEBHOOK_HEADER_PROBLEMS = [
   "DUPLICATE",
   "TOO_MANY",
   "VALUE_MISSING",
+  "SECRET_UNKNOWN",
 ] as const;
 export type WebhookHeaderProblemCode = (typeof WEBHOOK_HEADER_PROBLEMS)[number];
 
@@ -215,9 +224,31 @@ export interface WebhookHeaderProblem {
   index: number;
   reason: WebhookHeaderProblemCode;
   limit: number | null;
+  /** The secret named in the value, for one there is none of. */
+  name: string | null;
 }
 
-/** A webhook as it is saved. A stored secret left out is kept; null clears it. */
+/** The parts of a webhook that may link a secret. */
+export const WEBHOOK_SECRET_FIELDS = [
+  "ADDRESS",
+  "HEADER",
+  "BODY",
+  "PASSWORD",
+  "SIGNING_SECRET",
+] as const;
+export type WebhookSecretField = (typeof WEBHOOK_SECRET_FIELDS)[number];
+
+/** Why a linked secret keeps a webhook from being saved, as its refusal is coded. */
+export const WEBHOOK_SECRET_PROBLEMS = [
+  "WEBHOOK_SECRET_UNKNOWN",
+  "WEBHOOK_SECRET_UNUSABLE",
+] as const;
+export type WebhookSecretProblemCode = (typeof WEBHOOK_SECRET_PROBLEMS)[number];
+
+/**
+ * A webhook as it is saved. A stored secret left out is kept; null clears it.
+ * One linked by its id takes the place of either.
+ */
 export interface WebhookInput {
   name: string;
   enabled: boolean;
@@ -231,7 +262,9 @@ export interface WebhookInput {
   headers: readonly { name: string; value?: string }[];
   username: string | null;
   password?: string | null;
+  passwordSecretId?: string;
   signingSecret?: string | null;
+  signingSecretId?: string;
 }
 
 /** An answer, or the refusal, worded by `refusalMessage`. */

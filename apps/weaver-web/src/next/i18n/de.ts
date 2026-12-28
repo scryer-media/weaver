@@ -754,7 +754,7 @@ export const nextDe: LocaleDictionary = {
   "next.secrets.saved": "Geheimnis {{name}} gespeichert",
   "next.secrets.delete": "Geheimnis löschen",
   "next.secrets.deleteBody":
-    "{{name}} löschen? Solange ein Auftrag es verknüpft, kann es nicht gelöscht werden.",
+    "{{name}} löschen? Solange es noch verwendet wird, kann es nicht gelöscht werden.",
   "next.secrets.deleted": "Geheimnis {{name}} gelöscht",
   "next.settings.panel.scriptRuns": "Läufe",
   "next.settings.panel.watchFolder": "Überwachter Ordner",
@@ -3125,7 +3125,7 @@ export const nextDe: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "Die URL enthält ein Fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Nur {{query}} und {{key}} dürfen in geschweiften Klammern stehen",
+    "Nur {{query}}, {{secret}} und {{key}} dürfen in geschweiften Klammern stehen",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Die Anfrage enthält kein {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Ungültiger Header-Name",
@@ -4387,6 +4387,8 @@ export const nextDe: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Ungültige Adresse",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Nachricht zu lang",
   "next.webhooks.failure.SECRET_SEALED": "Gespeichertes Geheimnis nicht lesbar",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Verknüpftes Geheimnis nicht verwendbar",
   "next.webhooks.failure.QUEUE_FULL": "Zu viele wartende Lieferungen",
   "next.webhooks.failure.EXPIRED": "Nicht rechtzeitig geliefert",
   "next.webhooks.failure.INTERNAL": "Nachricht konnte nicht geschrieben werden",
@@ -4424,6 +4426,9 @@ export const nextDe: LocaleDictionary = {
     "{{filter}} funktioniert nur mit Listen.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list funktioniert nur in JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Unbekanntes Geheimnis: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Ein Geheimnis nimmt weder Filter noch Auffüllung an.",
   "next.webhooks.header.EMPTY_NAME": "Gib einen Header-Namen ein.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Der Header-Name ist länger als {{limit}} Bytes.",
@@ -4465,6 +4470,10 @@ export const nextDe: LocaleDictionary = {
     "Das Signaturgeheimnis muss nach dem Dekodieren aus base64 {{minimum}} bis {{maximum}} Bytes lang sein.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Schreibe das Signaturgeheimnis in base64, mit oder ohne vorangestelltes whsec_.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN":
+    "Dieses Geheimnis existiert nicht mehr.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Dieses Geheimnis ist nicht lesbar. Gib seinen Wert erneut ein.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks werden nicht gespeichert, solange der Verschlüsselungsschlüssel nur im Arbeitsspeicher liegt. Richte einen Schlüsselspeicher ein oder setze WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Die Anmeldung ist fehlgeschlagen.",

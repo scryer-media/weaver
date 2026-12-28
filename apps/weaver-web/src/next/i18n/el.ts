@@ -753,7 +753,7 @@ export const nextEl: LocaleDictionary = {
   "next.secrets.saved": "Το μυστικό {{name}} αποθηκεύτηκε",
   "next.secrets.delete": "Διαγραφή μυστικού",
   "next.secrets.deleteBody":
-    "Διαγραφή του μυστικού {{name}}; Αν κάποια εργασία το χρησιμοποιεί ακόμα, η διαγραφή δεν είναι δυνατή.",
+    "Διαγραφή του {{name}}; Δεν μπορεί να διαγραφεί όσο χρησιμοποιείται ακόμη.",
   "next.secrets.deleted": "Το μυστικό {{name}} διαγράφηκε",
   "next.settings.panel.scriptRuns": "Εκτελέσεις",
   "next.settings.panel.watchFolder": "Φάκελος παρακολούθησης",
@@ -3159,7 +3159,7 @@ export const nextEl: LocaleDictionary = {
     "Το URL περιέχει όνομα χρήστη ή κωδικό πρόσβασης",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "Το URL περιέχει τμήμα (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Μόνο τα {{query}} και {{key}} επιτρέπονται σε άγκιστρα",
+    "Μόνο τα {{query}}, {{secret}} και {{key}} επιτρέπονται σε άγκιστρα",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Το αίτημα δεν περιέχει {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
@@ -4421,6 +4421,8 @@ export const nextEl: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Πολύ μεγάλο μήνυμα",
   "next.webhooks.failure.SECRET_SEALED":
     "Το αποθηκευμένο μυστικό δεν διαβάζεται",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Το συνδεδεμένο μυστικό δεν μπορεί να χρησιμοποιηθεί",
   "next.webhooks.failure.QUEUE_FULL": "Πάρα πολλές παραδόσεις σε αναμονή",
   "next.webhooks.failure.EXPIRED": "Δεν παραδόθηκε εγκαίρως",
   "next.webhooks.failure.INTERNAL": "Δεν ήταν δυνατή η σύνταξη του μηνύματος",
@@ -4456,6 +4458,9 @@ export const nextEl: LocaleDictionary = {
     "Το {{filter}} λειτουργεί μόνο σε λίστες.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "Το json_list λειτουργεί μόνο σε JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Άγνωστο μυστικό: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Ένα μυστικό δεν δέχεται φίλτρα ούτε συμπλήρωση.",
   "next.webhooks.header.EMPTY_NAME": "Εισαγάγετε όνομα κεφαλίδας.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Το όνομα της κεφαλίδας ξεπερνά τα {{limit}} byte.",
@@ -4498,6 +4503,9 @@ export const nextEl: LocaleDictionary = {
     "Το μυστικό υπογραφής πρέπει να έχει από {{minimum}} έως {{maximum}} byte μετά την αποκωδικοποίηση από base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Γράψτε το μυστικό υπογραφής σε base64, με ή χωρίς whsec_ μπροστά.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Αυτό το μυστικό δεν υπάρχει πλέον.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Αυτό το μυστικό δεν μπορεί να διαβαστεί. Δώστε ξανά την τιμή του.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Τα webhook δεν αποθηκεύονται όσο το κλειδί κρυπτογράφησης υπάρχει μόνο στη μνήμη. Ρυθμίστε έναν χώρο κλειδιών ή ορίστε το WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Η σύνδεση απέτυχε.",

@@ -2108,7 +2108,7 @@ test("the secrets screen is one table of names and who links them, with one way 
     assert.equal(await rows(secretsTable(page)).count(), 2);
     assert.equal(
       await secretRow(page, "Notify token")
-        .getByText("Notify", { exact: true })
+        .getByText("Script job: Notify", { exact: true })
         .count(),
       1,
     );
@@ -2222,7 +2222,7 @@ test("a secret an instance links cannot be deleted, and the refusal names the in
     await action(editor, "Delete").click();
     await confirm
       .getByText(
-        "Delete Notify token? A job that still links it keeps it from being deleted.",
+        "Delete Notify token? It cannot be deleted while something still uses it.",
         { exact: true },
       )
       .waitFor();
@@ -2390,11 +2390,11 @@ test("no secrets says so, and the Add under the table is the only one", async ()
   }
 });
 
-test("a secret several instances link names every one of them", async () => {
+test("a secret several script jobs link names every one of them", async () => {
   const page = await open("?secrets&shared");
   try {
     await secretRow(page, "Notify token")
-      .getByText("Notify, Log removal", { exact: true })
+      .getByText("Script job: Notify, Log removal", { exact: true })
       .waitFor();
     assert.equal(
       await secretRow(page, "Spare key")

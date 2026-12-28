@@ -729,7 +729,7 @@ export const nextSv: LocaleDictionary = {
   "next.secrets.saved": "Hemligheten {{name}} sparades",
   "next.secrets.delete": "Radera hemlighet",
   "next.secrets.deleteBody":
-    "Radera {{name}}? Ett jobb som fortfarande länkar den hindrar att den raderas.",
+    "Ta bort {{name}}? Den kan inte tas bort så länge något använder den.",
   "next.secrets.deleted": "Hemligheten {{name}} raderades",
   "next.settings.panel.scriptRuns": "Körningar",
   "next.settings.panel.watchFolder": "Bevakad mapp",
@@ -3036,7 +3036,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL:en innehåller ett fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Endast {{query}} och {{key}} får stå inom klammerparenteser",
+    "Endast {{query}}, {{secret}} och {{key}} får stå inom klammerparenteser",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Begäran innehåller inte {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Ogiltigt huvudnamn",
@@ -4264,6 +4264,8 @@ export const nextSv: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Meddelandet är för långt",
   "next.webhooks.failure.SECRET_SEALED":
     "Den sparade hemligheten kan inte läsas",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Den länkade hemligheten kan inte användas",
   "next.webhooks.failure.QUEUE_FULL": "För många leveranser väntar",
   "next.webhooks.failure.EXPIRED": "Inte levererat i tid",
   "next.webhooks.failure.INTERNAL": "Meddelandet kunde inte skrivas",
@@ -4297,6 +4299,9 @@ export const nextSv: LocaleDictionary = {
     "{{filter}} fungerar bara på listor.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list fungerar bara i JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Okänd hemlighet: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "En hemlighet tar varken filter eller utfyllnad.",
   "next.webhooks.header.EMPTY_NAME": "Ange ett huvudnamn.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Huvudnamnet är längre än {{limit}} byte.",
@@ -4334,6 +4339,9 @@ export const nextSv: LocaleDictionary = {
     "Signeringshemligheten måste vara {{minimum}} till {{maximum}} byte efter avkodning från base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Skriv signeringshemligheten i base64, med eller utan whsec_ framför.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Hemligheten finns inte längre.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Hemligheten kan inte läsas. Ange dess värde igen.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhookar sparas inte så länge krypteringsnyckeln bara finns i minnet. Konfigurera ett nyckellager eller ange WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Inloggningen misslyckades.",

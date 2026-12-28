@@ -736,7 +736,7 @@ export const nextNb: LocaleDictionary = {
   "next.secrets.saved": "Hemmeligheten {{name}} er lagret",
   "next.secrets.delete": "Slett hemmelighet",
   "next.secrets.deleteBody":
-    "Slette {{name}}? En jobb som fortsatt knytter seg til den, hindrer at den slettes.",
+    "Slette {{name}}? Den kan ikke slettes så lenge noe fortsatt bruker den.",
   "next.secrets.deleted": "Hemmeligheten {{name}} er slettet",
   "next.settings.panel.scriptRuns": "Kjøringer",
   "next.settings.panel.watchFolder": "Overvåket mappe",
@@ -3042,7 +3042,7 @@ export const nextNb: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL-en inneholder et fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Bare {{query}} og {{key}} kan stå i krøllparenteser",
+    "Bare {{query}}, {{secret}} og {{key}} kan stå i krøllparenteser",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Forespørselen inneholder ikke {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Ugyldig headernavn",
@@ -4270,6 +4270,8 @@ export const nextNb: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Meldingen er for lang",
   "next.webhooks.failure.SECRET_SEALED":
     "Den lagrede hemmeligheten kan ikke leses",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Den tilknyttede hemmeligheten kan ikke brukes",
   "next.webhooks.failure.QUEUE_FULL": "For mange leveringer venter",
   "next.webhooks.failure.EXPIRED": "Ikke levert i tide",
   "next.webhooks.failure.INTERNAL": "Meldingen kunne ikke skrives",
@@ -4305,6 +4307,9 @@ export const nextNb: LocaleDictionary = {
     "{{filter}} virker bare på lister.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list virker bare i JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Ukjent hemmelighet: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "En hemmelighet tar verken filtre eller utfylling.",
   "next.webhooks.header.EMPTY_NAME": "Skriv inn et headernavn.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Headernavnet er lengre enn {{limit}} byte.",
@@ -4342,6 +4347,10 @@ export const nextNb: LocaleDictionary = {
     "Signeringshemmeligheten må være på {{minimum}} til {{maximum}} byte etter dekoding fra base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Skriv signeringshemmeligheten i base64, med eller uten whsec_ foran.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN":
+    "Denne hemmeligheten finnes ikke lenger.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Denne hemmeligheten kan ikke leses. Oppgi verdien på nytt.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooker lagres ikke så lenge krypteringsnøkkelen bare finnes i minnet. Konfigurer et nøkkellager, eller angi WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Påloggingen mislyktes.",
