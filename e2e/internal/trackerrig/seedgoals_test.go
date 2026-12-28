@@ -13,6 +13,43 @@ import (
 	"time"
 )
 
+// A client's list shows a download complete before it shows the bytes, and
+// the client under test counts an upload a moment after it is sent. Either
+// reading still in motion must not pass for a finished download that left
+// the client short of its goal.
+func TestFinishedShortWaitsForSettledReadings(t *testing.T) {
+	const payload = 67108864
+	seeding := func(uploaded int64) clientStatus {
+		return clientStatus{Uploaded: uploaded, Downloaded: payload, Ratio: float64(uploaded) / payload}
+	}
+	cases := []struct {
+		name   string
+		l      leecherSeen
+		st     clientStatus
+		base   int64
+		wanted bool
+	}{
+		{"complete in the list, no bytes counted yet, the client's upload not counted yet",
+			leecherSeen{complete: true, took: 0}, seeding(payload), payload, false},
+		{"complete with part of the bytes counted",
+			leecherSeen{complete: true, took: payload / 2}, seeding(payload + payload/2), payload, false},
+		{"the downloader settled, the client's upload not counted yet",
+			leecherSeen{complete: true, took: payload}, seeding(payload), payload, false},
+		{"still downloading",
+			leecherSeen{complete: false, took: payload / 2}, seeding(payload + payload/2), payload, false},
+		{"both settled, the client at its goal",
+			leecherSeen{complete: true, took: payload}, seeding(2 * payload), payload, false},
+		{"both settled, the client under its goal",
+			leecherSeen{complete: true, took: payload},
+			clientStatus{Uploaded: 2 * payload, Downloaded: payload + 16384, Ratio: 1.9995}, payload, true},
+	}
+	for _, c := range cases {
+		if got := finishedShort(c.l, c.st, c.base, payload, 2); got != c.wanted {
+			t.Errorf("%s: finishedShort = %t, want %t", c.name, got, c.wanted)
+		}
+	}
+}
+
 func TestGoalBytes(t *testing.T) {
 	cases := []struct {
 		goal       float64

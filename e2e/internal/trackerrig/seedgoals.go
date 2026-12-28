@@ -1041,6 +1041,26 @@ type leecherSeen struct {
 	clientUploaded, clientDownloaded int64
 }
 
+// waitSeen is what untilStopped last logged of the two it watches.
+type waitSeen struct {
+	state    string
+	uploaded int64
+	complete bool
+	took     int64
+}
+
+// finishedShort reports a downloader that holds the whole payload, every
+// byte of it counted on both sides, with the client still under its goal.
+//
+// Both readings must have caught up with the transfer. A client's list
+// shows a torrent complete before it shows the bytes that completed it, so
+// a downloader reading complete with less than the payload taken, or a
+// client that has not yet counted what the downloader took, is a reading
+// still in motion and decides nothing.
+func finishedShort(l leecherSeen, st clientStatus, base, payload int64, goal float64) bool {
+	return l.complete && l.took >= payload && st.Uploaded-base >= l.took && st.Ratio < goal
+}
+
 // untilStopped polls the client and a downloader every second until the
 // client stops, or the downloader finishes with the client short of goal
 // (short = true).
@@ -1053,6 +1073,7 @@ func (g *goalRunner) untilStopped(goal float64, q *qbit, base int64) (stopSeen, 
 	var seen stopSeen
 	var l leecherSeen
 	short := false
+	var last waitSeen
 	err := r.within(func(ctx context.Context) error {
 		return pollEvery(ctx, g.c.name()+" stops at ratio "+fmt.Sprint(goal), time.Second, func() (bool, error) {
 			st, err := g.c.status(ctx)
@@ -1069,12 +1090,19 @@ func (g *goalRunner) untilStopped(goal float64, q *qbit, base int64) (stopSeen, 
 				}
 			}
 			l.clientRatio, l.clientUploaded, l.clientDownloaded = st.Ratio, st.Uploaded, st.Downloaded
+			// One line per change of what is waited on, so a wait that never
+			// ends shows where it stood.
+			if now := (waitSeen{st.State, st.Uploaded, l.complete, l.took}); now != last {
+				last = now
+				logf("seedgoals: %s %s, uploaded %d, ratio %.4f; the downloader complete %t, took %d of %d",
+					g.c.name(), st.State, st.Uploaded, st.Ratio, l.complete, l.took, s.Size)
+			}
 			if st.Stopped {
 				seen.at = st
 				return true, nil
 			}
 			seen.before = st
-			if l.complete && st.Uploaded-base >= l.took && st.Ratio < goal {
+			if finishedShort(l, st, base, s.Size, goal) {
 				short = true
 				return true, nil
 			}
