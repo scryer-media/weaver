@@ -2049,7 +2049,7 @@ export const nextFi: LocaleDictionary = {
     "Palvelinta ei ole tallennettu Weaveriin.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Tiedostossa on liikaa aikatauluja.",
-  "next.firstRun.interests.title": "Mistä olet kiinnostunut?",
+  "next.firstRun.interests.title": "Mitkä ominaisuudet haluat ottaa käyttöön?",
   "next.firstRun.network.title": "Välityspalvelimet, VPN ja reitit",
   "next.firstRun.trackers.title": "Yksityiset seurantapalvelimet",
   "next.firstRun.gate.now": "Määritä nyt",

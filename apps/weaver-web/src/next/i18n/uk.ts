@@ -2149,7 +2149,7 @@ export const nextUk: LocaleDictionary = {
     "Сервер не збережено у Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "У файлі забагато розкладів.",
-  "next.firstRun.interests.title": "Що вас цікавить?",
+  "next.firstRun.interests.title": "Які функції ви хочете ввімкнути?",
   "next.firstRun.network.title": "Проксі, VPN і маршрути",
   "next.firstRun.trackers.title": "Приватні трекери",
   "next.firstRun.gate.now": "Налаштувати зараз",

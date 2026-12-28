@@ -2127,7 +2127,7 @@ export const nextRo: LocaleDictionary = {
     "Serverul nu este salvat în Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Fișierul are prea multe programe.",
-  "next.firstRun.interests.title": "Ce vă interesează?",
+  "next.firstRun.interests.title": "Ce funcții doriți să activați?",
   "next.firstRun.network.title": "Proxy-uri, VPN și rute",
   "next.firstRun.trackers.title": "Trackere private",
   "next.firstRun.gate.now": "Configurează acum",

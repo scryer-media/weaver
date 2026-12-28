@@ -2070,7 +2070,7 @@ export const nextEs: LocaleDictionary = {
     "El servidor no está guardado en Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "El archivo tiene demasiadas programaciones.",
-  "next.firstRun.interests.title": "¿Qué te interesa?",
+  "next.firstRun.interests.title": "¿Qué funciones quieres activar?",
   "next.firstRun.network.title": "Proxies, VPN y rutas",
   "next.firstRun.trackers.title": "Trackers privados",
   "next.firstRun.gate.now": "Configurar ahora",

@@ -2064,7 +2064,7 @@ export const nextCs: LocaleDictionary = {
     "Server není ve Weaveru uložen.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Soubor má příliš mnoho plánů.",
-  "next.firstRun.interests.title": "Co vás zajímá?",
+  "next.firstRun.interests.title": "Které funkce chcete zapnout?",
   "next.firstRun.network.title": "Proxy, VPN a trasy",
   "next.firstRun.trackers.title": "Soukromé trackery",
   "next.firstRun.gate.now": "Nastavit teď",

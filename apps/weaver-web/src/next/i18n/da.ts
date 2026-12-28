@@ -2021,7 +2021,7 @@ export const nextDa: LocaleDictionary = {
     "Serveren er ikke gemt i Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Filen har for mange tidsplaner.",
-  "next.firstRun.interests.title": "Hvad er du interesseret i?",
+  "next.firstRun.interests.title": "Hvilke funktioner vil du aktivere?",
   "next.firstRun.network.title": "Proxyer, VPN og ruter",
   "next.firstRun.trackers.title": "Private trackere",
   "next.firstRun.gate.now": "Sæt op nu",

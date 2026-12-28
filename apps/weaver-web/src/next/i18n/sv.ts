@@ -2026,7 +2026,7 @@ export const nextSv: LocaleDictionary = {
     "Servern är inte sparad i Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Filen har för många scheman.",
-  "next.firstRun.interests.title": "Vad är du intresserad av?",
+  "next.firstRun.interests.title": "Vilka funktioner vill du aktivera?",
   "next.firstRun.network.title": "Proxyer, VPN och rutter",
   "next.firstRun.trackers.title": "Privata spårare",
   "next.firstRun.gate.now": "Konfigurera nu",

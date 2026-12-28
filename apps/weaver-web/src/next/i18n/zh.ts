@@ -1914,7 +1914,7 @@ export const nextZh: LocaleDictionary = {
   "next.firstRun.import.refused.SERVER_NOT_SAVED":
     "该服务器未保存在 Weaver 中。",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES": "文件中的计划过多。",
-  "next.firstRun.interests.title": "你对什么感兴趣？",
+  "next.firstRun.interests.title": "你想启用哪些功能？",
   "next.firstRun.network.title": "代理、VPN 和路由",
   "next.firstRun.trackers.title": "私有 Tracker",
   "next.firstRun.gate.now": "立即设置",

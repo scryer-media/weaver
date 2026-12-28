@@ -2047,7 +2047,7 @@ export const nextJa: LocaleDictionary = {
     "サーバーが Weaver に保存されていません。",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "ファイルのスケジュールが多すぎます。",
-  "next.firstRun.interests.title": "何に興味がありますか?",
+  "next.firstRun.interests.title": "どの機能を有効にしますか?",
   "next.firstRun.network.title": "プロキシ、VPN、ルート",
   "next.firstRun.trackers.title": "プライベートトラッカー",
   "next.firstRun.gate.now": "今すぐ設定",

@@ -2024,7 +2024,8 @@ export const nextTr: LocaleDictionary = {
     "Sunucu Weaver'da kayıtlı değil.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Dosyada çok fazla zamanlama var.",
-  "next.firstRun.interests.title": "Nelerle ilgileniyorsunuz?",
+  "next.firstRun.interests.title":
+    "Hangi özellikleri etkinleştirmek istiyorsunuz?",
   "next.firstRun.network.title": "Proksiler, VPN ve rotalar",
   "next.firstRun.trackers.title": "Özel izleyiciler",
   "next.firstRun.gate.now": "Şimdi yapılandır",
