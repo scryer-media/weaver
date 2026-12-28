@@ -20,6 +20,7 @@ export const testIds = {
   sectionNote: (blockId: string) => `note-${blockId}`,
   /** A settings field's help line, by the field id. */
   fieldHelp: (fieldId: string) => `help-${fieldId}`,
+  fieldWarning: (fieldId: string) => `warning-${fieldId}`,
   /** At phone width, the row that opens a field's sheet. */
   fieldRow: (fieldId: string) => `field-row-${fieldId}`,
   /** The number of a settings field whose control is a value beside its switch or its state, by the field id. */
@@ -43,6 +44,8 @@ export const testIds = {
   optionNote: (ownerId: string, value: string) => `${ownerId}-option-${value}-note`,
   /** A Select's trigger showing `value` as the current choice. */
   selected: (ownerId: string, value: string) => `${ownerId}-selected-${value}`,
+  /** The minutes of a time on the TV, beside its hours. */
+  minute: (ownerId: string) => `${ownerId}-minute`,
   browse: (ownerId: string) => `${ownerId}-browse`,
 
   // Dialogs and their footers.
@@ -176,6 +179,17 @@ export const settingsIds = {
   providerConnections: "provider-connections",
   providerTransport: (kind: "tls" | "plain") => `provider-transport-${kind}`,
 
+  // SMB shares: the editor's checks and pickers.
+  shareTest: "share-test",
+  /** The line a test ends in; it carries its outcome in `data-outcome`. */
+  shareTestResult: "share-test-result",
+  shareFindServers: "share-find-servers",
+  shareChoose: "share-choose",
+  /** One server found, by its id in the search. */
+  shareServer: (id: number) => `share-server-${id}`,
+  /** One share of a server, by its name. */
+  shareListed: (name: string) => `share-listed-${name}`,
+
   // Schedules.
   scheduleEnabled: "schedule-enabled",
   // Watch folder: the Scan now button and the last scan's report.
@@ -261,6 +275,13 @@ export const settingsIds = {
   webhookHeaderName: (index: number) => `webhook-header-${index}-name`,
   webhookHeaderValue: (index: number) => `webhook-header-${index}-value`,
   webhookHeaderRemove: (index: number) => `webhook-header-${index}-remove`,
+  searchSourceHeaderAdd: "search-source-header-add",
+  searchSourceHeaderName: (index: number) =>
+    `search-source-header-${index}-name`,
+  searchSourceHeaderValue: (index: number) =>
+    `search-source-header-${index}-value`,
+  searchSourceHeaderRemove: (index: number) =>
+    `search-source-header-${index}-remove`,
   webhookTestSend: "webhook-test-send",
   webhookDeliveriesOf: "webhook-deliveries-of",
 
@@ -277,6 +298,8 @@ export const settingsIds = {
 export const firstRunIds = {
   /** The key a control shared with the scripts settings page takes here, for that page's own builders. */
   key: (id: string) => `first-run-${id}`,
+  /** The step's documentation page. */
+  readMore: "first-run-read-more",
   /** What the operator means to download with. */
   interest: (interest: "usenet" | "torrents") => `first-run-interest-${interest}`,
   interestsContinue: "first-run-interests-continue",
@@ -287,6 +310,8 @@ export const firstRunIds = {
   /** A saved proxy by its id, and a linked VPN account by its own. */
   connection: (id: number) => `first-run-connection-${id}`,
   connectionAccount: (id: number) => `first-run-connection-account-${id}`,
+  connectionAccounts: "first-run-connection-accounts",
+  connectionProxies: "first-run-connection-proxies",
   connectionAddProxy: "first-run-connection-add-proxy",
   connectionLinkAccount: "first-run-connection-link-account",
   connectionAddAnother: "first-run-connection-add-another",
