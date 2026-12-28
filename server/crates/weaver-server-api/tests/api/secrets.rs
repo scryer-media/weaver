@@ -744,12 +744,19 @@ async fn a_feed_is_refused_a_secret_it_cannot_link() {
     let lines = h.db.create_secret("Lines", "two\nlines").unwrap().id;
     let gone = r#", passwordSecretId: "gone""#.to_owned();
     let lines = format!(r#", passwordSecretId: "{lines}""#);
-    for (url, more, reason, name) in [
-        ("https://{secret:Token}/x", "", "SECRET_MISPLACED", None),
+    for (url, more, reason, name, field) in [
+        (
+            "https://{secret:Token}/x",
+            "",
+            "SECRET_MISPLACED",
+            None,
+            None::<&str>,
+        ),
         (
             "https://news.test:{secret:Token}/",
             "",
             "SECRET_MISPLACED",
+            None,
             None,
         ),
         (
@@ -757,23 +764,39 @@ async fn a_feed_is_refused_a_secret_it_cannot_link() {
             "",
             "SECRET_MISPLACED",
             None,
+            None,
         ),
-        ("{secret:Token}://news.test/", "", "URL_INVALID", None),
-        ("{secret:Token}", "", "URL_INVALID", None),
+        ("{secret:Token}://news.test/", "", "URL_INVALID", None, None),
+        ("{secret:Token}", "", "URL_INVALID", None, None),
         (
             "https://news.test/{secret:Nobody}",
             "",
             "SECRET_UNKNOWN",
             Some("Nobody"),
+            None,
         ),
+        // Which part links the secret at fault is said.
         (
             "https://news.test/{secret:Lines}",
             "",
             "SECRET_INVALID",
             None,
+            Some("URL"),
         ),
-        ("https://news.test/", &gone, "SECRET_UNKNOWN", None),
-        ("https://news.test/", &lines, "SECRET_INVALID", None),
+        (
+            "https://news.test/",
+            &gone,
+            "SECRET_UNKNOWN",
+            None,
+            Some("PASSWORD"),
+        ),
+        (
+            "https://news.test/",
+            &lines,
+            "SECRET_INVALID",
+            None,
+            Some("PASSWORD"),
+        ),
     ] {
         let refused = h.execute(&save_feed(false, url, more)).await;
         assert_has_errors(&refused);
@@ -782,6 +805,7 @@ async fn a_feed_is_refused_a_secret_it_cannot_link() {
         assert_eq!(extension(&refused, "code"), "INVALID_INPUT", "{url}");
         assert_eq!(extension(&refused, "reason"), reason, "{url}");
         assert_eq!(extension(&refused, "name"), json!(name), "{url}");
+        assert_eq!(extension(&refused, "field"), json!(field), "{url}");
     }
     assert!(h.db.list_rss_feeds().unwrap().is_empty());
 }

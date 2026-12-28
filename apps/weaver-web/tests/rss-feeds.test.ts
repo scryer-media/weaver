@@ -123,6 +123,12 @@ test("each reason is shown at its field, in words", () => {
     assert.ok(refusal);
     assert.equal(feedRefusalText(englishTranslate, refusal), said);
   }
+  // The part the daemon names wins over what the reason alone suggests.
+  assert.equal(
+    feedFieldRefusal(refused({ code, reason: "SECRET_INVALID", field: "URL" }))
+      ?.field,
+    "url",
+  );
   assert.deepEqual(
     new Set(cases.map(([reason]) => reason)),
     new Set(RSS_FEED_REASONS),

@@ -324,7 +324,31 @@ crate::wire_word::wire_words! {
     }
 }
 
+// The part of a feed a refusal for a linked secret is about, given under
+// `field`.
+crate::wire_word::wire_words! {
+    RssFeedField {
+        Url => "URL",
+        Password => "PASSWORD",
+    }
+}
+
+impl From<FeedSecretSlot> for RssFeedField {
+    fn from(slot: FeedSecretSlot) -> Self {
+        match slot {
+            FeedSecretSlot::Url => Self::Url,
+            FeedSecretSlot::Password => Self::Password,
+        }
+    }
+}
+
 impl RssFeedReason {
+    // The refusal, for the secret linked at `slot`.
+    fn refusal_at(self, slot: FeedSecretSlot) -> graphql_turbo::Error {
+        self.refusal()
+            .extend_with(|_, extensions| extensions.set("field", RssFeedField::from(slot)))
+    }
+
     fn refusal(self) -> graphql_turbo::Error {
         let message = match self {
             Self::UrlInvalid => "the URL is none, whatever the secrets it links hold",
@@ -398,13 +422,13 @@ fn linking(db: &Database, existing: Option<&RssFeedRow>, input: &RssFeedInput) -
         .collect();
     let linked: Vec<_> = ids.iter().map(|(_, id)| id.clone()).collect();
     let values = db.secret_values(&linked).map_err(state_error)?;
-    for id in &linked {
+    for (slot, id) in &ids {
         match values.get(id) {
             Some(SecretValue::Open(value)) if is_secret(value) => {}
             Some(SecretValue::Open(_) | SecretValue::Sealed) => {
-                return Err(RssFeedReason::SecretInvalid.refusal());
+                return Err(RssFeedReason::SecretInvalid.refusal_at(*slot));
             }
-            None => return Err(RssFeedReason::SecretUnknown.refusal()),
+            None => return Err(RssFeedReason::SecretUnknown.refusal_at(*slot)),
         }
     }
     let elsewhere = existing.is_none_or(|feed| moved(&feed.url, &url));

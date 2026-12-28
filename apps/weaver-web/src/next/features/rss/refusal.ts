@@ -25,10 +25,15 @@ export interface FeedFieldRefusal {
   name: string | null;
 }
 
+/** The part of a feed a refusal says it is about, as the daemon names it. */
+const FIELDS = { URL: "url", PASSWORD: "password" } as const;
+
 function fieldOf(
   reason: RssFeedReason,
   name: string | null,
+  said: unknown,
 ): FeedFieldRefusal["field"] {
+  if (said === "URL" || said === "PASSWORD") return FIELDS[said];
   switch (reason) {
     case "URL_INVALID":
     case "SECRET_MISPLACED":
@@ -55,7 +60,7 @@ export function feedFieldRefusal(
     return null;
   const { reason } = extensions;
   const name = typeof extensions.name === "string" ? extensions.name : null;
-  return { field: fieldOf(reason, name), reason, name };
+  return { field: fieldOf(reason, name, extensions.field), reason, name };
 }
 
 const REASON_LABELS: Record<RssFeedReason, string> = {
