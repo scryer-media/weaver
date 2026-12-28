@@ -97,7 +97,7 @@ export function NetworkOverviewStep({
         <EmptyState title={t("next.networking.flow.emptyTitle")} />
       ) : touch ? (
         <div data-testid={firstRunIds.overviewFlow} className="min-w-0">
-          <TouchFlow {...drawn} dnsProfiles={dns?.profiles} />
+          <TouchFlow {...drawn} dnsProfiles={dns?.profiles} summary />
         </div>
       ) : (
         // The drawing takes the card's whole width.
