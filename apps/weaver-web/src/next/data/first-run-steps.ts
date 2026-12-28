@@ -141,9 +141,9 @@ const ORDER: readonly FirstRunStep[] = [
   "import",
   "network",
   "networkConnection",
-  // After the provider, so its servers' routes are set with the rest.
-  "provider",
+  // Before the provider, whose first connection leaves on a route.
   "networkRoutes",
+  "provider",
   "folders",
   // The torrent steps together, after what Usenet and torrents share.
   "trackers",
