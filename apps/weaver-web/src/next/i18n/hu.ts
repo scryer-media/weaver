@@ -2056,7 +2056,7 @@ export const nextHu: LocaleDictionary = {
     "A szerver nincs mentve a Weaverben.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "A fájlban túl sok ütemezés van.",
-  "next.firstRun.interests.title": "Mi érdekli?",
+  "next.firstRun.interests.title": "Mely funkciókat szeretné bekapcsolni?",
   "next.firstRun.network.title": "Proxyk, VPN és útvonalak",
   "next.firstRun.trackers.title": "Privát trackerek",
   "next.firstRun.gate.now": "Beállítás most",

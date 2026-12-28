@@ -2102,7 +2102,8 @@ export const nextEl: LocaleDictionary = {
     "Ο διακομιστής δεν είναι αποθηκευμένος στο Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Το αρχείο έχει πάρα πολλά χρονοπρογράμματα.",
-  "next.firstRun.interests.title": "Τι σας ενδιαφέρει;",
+  "next.firstRun.interests.title":
+    "Ποιες λειτουργίες θέλετε να ενεργοποιήσετε;",
   "next.firstRun.network.title": "Proxy, VPN και διαδρομές",
   "next.firstRun.trackers.title": "Ιδιωτικοί tracker",
   "next.firstRun.gate.now": "Ρύθμιση τώρα",

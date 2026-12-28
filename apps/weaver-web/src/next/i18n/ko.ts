@@ -2000,7 +2000,7 @@ export const nextKo: LocaleDictionary = {
     "서버가 Weaver에 저장되어 있지 않습니다.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "파일에 일정이 너무 많습니다.",
-  "next.firstRun.interests.title": "무엇에 관심이 있으신가요?",
+  "next.firstRun.interests.title": "어떤 기능을 사용하시겠습니까?",
   "next.firstRun.network.title": "프록시, VPN 및 경로",
   "next.firstRun.trackers.title": "비공개 트래커",
   "next.firstRun.gate.now": "지금 설정",

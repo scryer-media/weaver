@@ -1918,7 +1918,7 @@ export const nextZhHk: LocaleDictionary = {
     "Weaver 沒有可執行此事的動作。",
   "next.firstRun.import.refused.SERVER_NOT_SAVED": "此伺服器未儲存於 Weaver。",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES": "檔案內的排程太多。",
-  "next.firstRun.interests.title": "您對甚麼感興趣？",
+  "next.firstRun.interests.title": "您想啟用哪些功能？",
   "next.firstRun.network.title": "代理、VPN 及路由",
   "next.firstRun.trackers.title": "私人追蹤器",
   "next.firstRun.gate.now": "立即設定",

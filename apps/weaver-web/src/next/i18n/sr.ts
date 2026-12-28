@@ -2066,7 +2066,7 @@ export const nextSr: LocaleDictionary = {
     "Сервер није сачуван у Weaver-у.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Датотека има превише распореда.",
-  "next.firstRun.interests.title": "Шта вас занима?",
+  "next.firstRun.interests.title": "Које функције желите да укључите?",
   "next.firstRun.network.title": "Проксији, VPN и руте",
   "next.firstRun.trackers.title": "Приватни трекери",
   "next.firstRun.gate.now": "Подеси сада",

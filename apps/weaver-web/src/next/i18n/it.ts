@@ -2063,7 +2063,7 @@ export const nextIt: LocaleDictionary = {
     "Il server non è salvato in Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Il file ha troppe pianificazioni.",
-  "next.firstRun.interests.title": "Che cosa ti interessa?",
+  "next.firstRun.interests.title": "Quali funzioni vuoi attivare?",
   "next.firstRun.network.title": "Proxy, VPN e percorsi",
   "next.firstRun.trackers.title": "Tracker privati",
   "next.firstRun.gate.now": "Configura ora",

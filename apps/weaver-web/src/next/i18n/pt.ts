@@ -2068,7 +2068,7 @@ export const nextPt: LocaleDictionary = {
     "O servidor não está salvo no Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "O arquivo tem agendamentos demais.",
-  "next.firstRun.interests.title": "Quais são os seus interesses?",
+  "next.firstRun.interests.title": "Quais recursos você quer ativar?",
   "next.firstRun.network.title": "Proxies, VPN e rotas",
   "next.firstRun.trackers.title": "Rastreadores privados",
   "next.firstRun.gate.now": "Configurar agora",

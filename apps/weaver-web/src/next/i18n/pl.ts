@@ -2164,7 +2164,7 @@ export const nextPl: LocaleDictionary = {
     "Serwer nie jest zapisany w Weaverze.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Plik ma zbyt wiele harmonogramów.",
-  "next.firstRun.interests.title": "Co Cię interesuje?",
+  "next.firstRun.interests.title": "Które funkcje chcesz włączyć?",
   "next.firstRun.network.title": "Proxy, VPN i trasy",
   "next.firstRun.trackers.title": "Prywatne trackery",
   "next.firstRun.gate.now": "Skonfiguruj teraz",

@@ -2071,7 +2071,7 @@ export const nextNl: LocaleDictionary = {
     "De server is niet opgeslagen in Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "Het bestand heeft te veel planningen.",
-  "next.firstRun.interests.title": "Waar ben je in geïnteresseerd?",
+  "next.firstRun.interests.title": "Welke functies wil je inschakelen?",
   "next.firstRun.network.title": "Proxy's, VPN en routes",
   "next.firstRun.trackers.title": "Privétrackers",
   "next.firstRun.gate.now": "Nu instellen",

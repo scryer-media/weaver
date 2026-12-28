@@ -2103,7 +2103,7 @@ export const nextRu: LocaleDictionary = {
     "Сервер не сохранён в Weaver.",
   "next.firstRun.import.invalid.TOO_MANY_SCHEDULES":
     "В файле слишком много расписаний.",
-  "next.firstRun.interests.title": "Что вас интересует?",
+  "next.firstRun.interests.title": "Какие функции вы хотите включить?",
   "next.firstRun.network.title": "Прокси, VPN и маршруты",
   "next.firstRun.trackers.title": "Частные трекеры",
   "next.firstRun.gate.now": "Настроить сейчас",
