@@ -16,7 +16,6 @@ import {
   CATEGORIES_QUERY,
   FINISH_FIRST_RUN_SETUP_MUTATION,
   FIRST_RUN_SCRIPTS_QUERY,
-  FIRST_RUN_SETUP_QUERY,
   HARDWARE_PROFILE_QUERY,
   PATH_STORAGE_QUERY,
   REMOVE_CATEGORY_MUTATION,
@@ -33,7 +32,6 @@ import { FIRST_RUN_CONNECTIONS_QUERY } from "@/graphql/networking";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
-import { isDeviceSession } from "@/lib/login-required";
 import { refusalMessage } from "@/lib/refusal";
 import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
@@ -120,10 +118,6 @@ import {
 import { InterpreterField, useScriptRuntimes } from "./ScriptRuntimes";
 import type { SeedingPolicy } from "../pages/settings/seeding";
 
-interface FirstRunSetupState {
-  firstRunSetup: { pending: boolean };
-}
-
 interface SavedServer {
   id: number;
   host: string;
@@ -202,57 +196,8 @@ function errorMessage(error: {
   return error.graphQLErrors[0]?.message ?? error.message;
 }
 
-/**
- * Walks a new install through its first provider and its folders before the
- * Next interface opens.
- *
- * The server decides whether the walk is owed, so it shows once per install
- * rather than once per browser, and an install that already had a provider
- * when it upgraded never sees it. The decision is taken once per page load: a
- * refetch never pulls the interface out from under someone. If the question
- * cannot be answered the interface opens as usual.
- */
-export function FirstRunGate({ children }: { children: ReactNode }) {
-  const [decision, setDecision] = useState<"pending" | "wizard" | "app">(
-    "pending",
-  );
-  const [{ data, error, fetching }] = useQuery<FirstRunSetupState>({
-    query: FIRST_RUN_SETUP_QUERY,
-    requestPolicy: "network-only",
-  });
-
-  const [, finishSetup] = useMutation(FINISH_FIRST_RUN_SETUP_MUTATION);
-
-  useEffect(() => {
-    if (decision !== "pending" || fetching || (!data && !error)) {
-      return;
-    }
-    const owed = !error && data?.firstRunSetup.pending === true;
-    // The Android app has its own first screen, so its window records the
-    // setup as skipped and goes to the queue.
-    if (owed && isDeviceSession()) {
-      void finishSetup({});
-    }
-    setDecision(owed && !isDeviceSession() ? "wizard" : "app");
-  }, [data, decision, error, fetching, finishSetup]);
-
-  if (decision === "pending") {
-    return (
-      <div
-        className="flex h-dvh items-center justify-center bg-wv-app"
-        aria-hidden="true"
-      >
-        <LoadingMark className="h-10" reveal />
-      </div>
-    );
-  }
-  if (decision === "wizard") {
-    return <FirstRunWizard onDone={() => setDecision("app")} />;
-  }
-  return <>{children}</>;
-}
-
-function FirstRunWizard({ onDone }: { onDone: () => void }) {
+/** The walk itself; `FirstRunGate` decides whether it is owed. */
+export function FirstRunWizard({ onDone }: { onDone: () => void }) {
   const t = useTranslate();
   const [step, setStep] = useState<FirstRunStep>("interests");
   const [interests, setInterests] = useState<Interests>({

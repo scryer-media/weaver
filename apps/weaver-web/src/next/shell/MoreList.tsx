@@ -22,9 +22,10 @@ import { Icon, type IconName } from "../components/icons";
 import { WV } from "../data/palette";
 import {
   groupOf,
-  settingsPanels,
+  PANEL_ENTRIES,
+  panelsHere,
   settingsRail,
-} from "../pages/settings/panels";
+} from "../pages/settings/panel-list";
 import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { RailShortcuts } from "./RailShortcuts";
 import { useSignOut } from "./use-sign-out";
@@ -41,7 +42,7 @@ export function useMoreSettings() {
       settingsRail(
         t,
         serverCount,
-        settingsPanels({
+        panelsHere(PANEL_ENTRIES, {
           torrents: torrentsAvailable(torrents),
           scripts,
           crossSeeds,

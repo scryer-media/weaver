@@ -3,7 +3,7 @@
 
 import { RouterProvider } from "react-router/dom";
 import { NextDataProvider } from "./data/next-data";
-import { FirstRunGate } from "./features/FirstRunSetup";
+import { FirstRunGate } from "./features/FirstRunGate";
 import { SecurityUpgradeNotice } from "./features/SecurityUpgradeNotice";
 import { nextRouter } from "./router";
 

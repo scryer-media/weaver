@@ -3,6 +3,7 @@
 
 import {
   memo,
+  Suspense,
   useCallback,
   useMemo,
   useRef,
@@ -35,16 +36,15 @@ import {
 import {
   SettingsPanelScope,
   SettingsShellProvider,
+  useSearchReport,
   type PanelFlags,
 } from "./framework";
 import {
-  findPanel,
   isTorrentOnlyPanel,
   panelSearchTitle,
-  settingsPanels,
   settingsRail,
-  type PanelDefinition,
-} from "./panels";
+} from "./panel-list";
+import { findPanel, settingsPanels, type PanelDefinition } from "./panels";
 import { SearchRegistry, searchOutcome } from "./search";
 import { settingsIds } from "@/next/testids";
 import { onTv } from "../../components/tv-frame";
@@ -99,6 +99,13 @@ const CLEAN: PanelFlags = {
   failed: false,
 };
 
+/** A panel whose code is on its way, which a search waits for. */
+function PanelLoading() {
+  const t = useTranslate();
+  useSearchReport(0, true);
+  return <EmptyState loading title={t("next.common.loading")} />;
+}
+
 /**
  * One panel's page, apart from the shell's own state: a keystroke in the
  * search box or a panel reporting itself dirty draws the shell again, not the
@@ -113,7 +120,9 @@ const PanelPage = memo(function PanelPage({
   // for other things, if any, and never the Weaver login.
   return (
     <PasswordManagersKeptOut value={entry.group !== undefined}>
-      <entry.Component />
+      <Suspense fallback={<PanelLoading />}>
+        <entry.Component />
+      </Suspense>
     </PasswordManagersKeptOut>
   );
 });
