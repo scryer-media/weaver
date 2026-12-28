@@ -92,7 +92,7 @@ export function OauthConsentPage() {
               <>
                 <h1
                   data-testid={settingsIds.consentName}
-                  className="text-[17px] font-semibold break-words text-wv-strong"
+                  className="font-wv-title text-[17px] font-semibold tracking-[-0.01em] break-words text-wv-strong"
                 >
                   {name}
                 </h1>

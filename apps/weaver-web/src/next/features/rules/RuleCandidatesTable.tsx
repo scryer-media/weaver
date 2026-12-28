@@ -48,7 +48,7 @@ export function RuleCandidatesTable({
     <div className="flex min-w-0 flex-col" aria-busy={loading}>
       <GridHeader
         columns={COLUMNS}
-        className="max-sm:hidden"
+        className="max-sm:hidden sm:px-6"
         cells={[
           t("next.rules.column.download"),
           t("next.rules.column.state"),
@@ -64,7 +64,7 @@ export function RuleCandidatesTable({
             columns={COLUMNS}
             onClick={() => onOpenJob(candidate.jobId)}
             testId={testIds.row(ID, candidate.jobId)}
-            className="min-h-10 border-b border-wv-hairline px-4 py-[10px] max-sm:!gap-y-1 sm:px-[22px]"
+            className="min-h-10 border-b border-wv-hairline px-4 py-[10px] max-sm:!gap-y-1 sm:px-6"
           >
             <Cell title={name}>{name}</Cell>
             <Cell className="text-wv-secondary">

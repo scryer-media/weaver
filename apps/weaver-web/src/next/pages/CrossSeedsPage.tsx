@@ -97,146 +97,143 @@ function CrossSeedActivity() {
       }
       railMiddle={<AttentionBlock />}
       railFooter={<UptimeBlock />}
+      statusNote={
+        said === undefined ? undefined : t(crossSeedSearchNowKey(said))
+      }
     >
-      {[error, unasked].map((failed, index) =>
-        failed === undefined ? null : (
-          <div
-            key={index}
-            role="alert"
-            className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
-          >
-            {failed.graphQLErrors[0]?.message ?? failed.message}
-          </div>
-        ),
-      )}
-      {said === undefined ? null : (
-        <div
-          role="status"
-          className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-secondary sm:px-[22px]"
-        >
-          {t(crossSeedSearchNowKey(said))}
-        </div>
-      )}
-      {page === undefined ? (
-        error === undefined ? (
-          <EmptyState loading title={t("next.common.loading")} />
-        ) : null
-      ) : page.items.length === 0 && starts.length === 1 ? (
-        <EmptyState title={t("next.crossSeed.empty")} />
-      ) : (
-        <div className="flex flex-col" aria-busy={fetching}>
-          <GridHeader
-            columns={COLUMNS}
-            gap={14}
-            cells={[
-              t("next.schedules.time"),
-              t("next.crossSeed.origin"),
-              t("next.rss.decisionColumn"),
-              t("next.networking.pools.state"),
-              t("next.crossSeed.attempts"),
-            ]}
-            cellClassNames={[
-              undefined,
-              WIDE_ONLY,
-              undefined,
-              WIDE_ONLY,
-              WIDE_ONLY,
-            ]}
-          />
-          {page.items.map((item, index) => {
-            const origin =
-              item.origin === null
-                ? EM_DASH
-                : t(crossSeedOriginKey(item.origin));
-            const state = t(snatchStateKey(item.state));
-            const attempts = formatCount(item.attempts);
-            return (
-              <GridRow
-                key={`${starts.length}-${index}`}
-                columns={COLUMNS}
-                gap={14}
-                className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
-              >
-                <span className="truncate font-wv-mono text-[12px] text-wv-tertiary">
-                  {formatDate(normalizeGraphqlTimestamp(item.at))}
-                </span>
-                <span className="hidden truncate text-wv-muted sm:block">
-                  {origin}
-                </span>
-                <span className="flex min-w-0 flex-col text-wv-fg">
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate">
-                      {item.decision === null
-                        ? EM_DASH
-                        : t(snatchDecisionKey(item.decision))}
-                    </span>
-                    {item.madeJobId === null ? null : (
-                      <Link
-                        to={`/jobs/${item.madeJobId}`}
-                        aria-label={`${t("next.protocol.torrent")} #${item.madeJobId}`}
-                        className="flex-none text-wv-accent hover:underline"
-                      >
-                        #{item.madeJobId}
-                      </Link>
-                    )}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+        {[error, unasked].map((failed, index) =>
+          failed === undefined ? null : (
+            <div
+              key={index}
+              role="alert"
+              className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
+            >
+              {failed.graphQLErrors[0]?.message ?? failed.message}
+            </div>
+          ),
+        )}
+        {page === undefined ? (
+          error === undefined ? (
+            <EmptyState loading title={t("next.common.loading")} />
+          ) : null
+        ) : page.items.length === 0 && starts.length === 1 ? (
+          <EmptyState title={t("next.crossSeed.empty")} />
+        ) : (
+          <div className="flex flex-col" aria-busy={fetching}>
+            <GridHeader
+              columns={COLUMNS}
+              gap={14}
+              cells={[
+                t("next.schedules.time"),
+                t("next.crossSeed.origin"),
+                t("next.rss.decisionColumn"),
+                t("next.networking.pools.state"),
+                t("next.crossSeed.attempts"),
+              ]}
+              cellClassNames={[
+                undefined,
+                WIDE_ONLY,
+                undefined,
+                WIDE_ONLY,
+                WIDE_ONLY,
+              ]}
+            />
+            {page.items.map((item, index) => {
+              const origin =
+                item.origin === null
+                  ? EM_DASH
+                  : t(crossSeedOriginKey(item.origin));
+              const state = t(snatchStateKey(item.state));
+              const attempts = formatCount(item.attempts);
+              return (
+                <GridRow
+                  key={`${starts.length}-${index}`}
+                  columns={COLUMNS}
+                  gap={14}
+                  className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
+                >
+                  <span className="truncate font-wv-mono text-[12px] text-wv-tertiary">
+                    {formatDate(normalizeGraphqlTimestamp(item.at))}
                   </span>
-                  {item.sourceKind === null ? null : (
-                    <span className="flex min-w-0 items-baseline gap-1 text-[11.5px] text-wv-muted">
+                  <span className="hidden truncate text-wv-muted sm:block">
+                    {origin}
+                  </span>
+                  <span className="flex min-w-0 flex-col text-wv-fg">
+                    <span className="flex min-w-0 items-baseline gap-2">
                       <span className="truncate">
-                        {t("next.crossSeed.source")} ·{" "}
-                        {t(crossSeedSourceKindKey(item.sourceKind))}
+                        {item.decision === null
+                          ? EM_DASH
+                          : t(snatchDecisionKey(item.decision))}
                       </span>
-                      {item.sourceJobId === null ? null : (
+                      {item.madeJobId === null ? null : (
                         <Link
-                          to={`/jobs/${item.sourceJobId}`}
-                          aria-label={`${t(crossSeedSourceKindKey(item.sourceKind))} #${item.sourceJobId}`}
+                          to={`/jobs/${item.madeJobId}`}
+                          aria-label={`${t("next.protocol.torrent")} #${item.madeJobId}`}
                           className="flex-none text-wv-accent hover:underline"
                         >
-                          #{item.sourceJobId}
+                          #{item.madeJobId}
                         </Link>
                       )}
                     </span>
-                  )}
-                  {item.nextAttemptAt === null ? null : (
-                    <span className="truncate text-[11.5px] text-wv-muted">
-                      {t("next.crossSeed.nextAttempt", {
-                        time: formatDate(
-                          normalizeGraphqlTimestamp(item.nextAttemptAt),
-                        ),
-                      })}
+                    {item.sourceKind === null ? null : (
+                      <span className="flex min-w-0 items-baseline gap-1 text-[11.5px] text-wv-muted">
+                        <span className="truncate">
+                          {t("next.crossSeed.source")} ·{" "}
+                          {t(crossSeedSourceKindKey(item.sourceKind))}
+                        </span>
+                        {item.sourceJobId === null ? null : (
+                          <Link
+                            to={`/jobs/${item.sourceJobId}`}
+                            aria-label={`${t(crossSeedSourceKindKey(item.sourceKind))} #${item.sourceJobId}`}
+                            className="flex-none text-wv-accent hover:underline"
+                          >
+                            #{item.sourceJobId}
+                          </Link>
+                        )}
+                      </span>
+                    )}
+                    {item.nextAttemptAt === null ? null : (
+                      <span className="truncate text-[11.5px] text-wv-muted">
+                        {t("next.crossSeed.nextAttempt", {
+                          time: formatDate(
+                            normalizeGraphqlTimestamp(item.nextAttemptAt),
+                          ),
+                        })}
+                      </span>
+                    )}
+                    <span className="truncate text-[11.5px] text-wv-muted sm:hidden">
+                      {[origin, state, attempts].join(" · ")}
                     </span>
-                  )}
-                  <span className="truncate text-[11.5px] text-wv-muted sm:hidden">
-                    {[origin, state, attempts].join(" · ")}
                   </span>
-                </span>
-                <span className="hidden truncate text-wv-muted sm:block">
-                  {state}
-                </span>
-                <span className="hidden truncate font-wv-mono text-[12px] text-wv-muted sm:block">
-                  {attempts}
-                </span>
-              </GridRow>
-            );
-          })}
-          {starts.length === 1 && nextCursor === null ? null : (
-            <div className="flex items-center justify-end gap-3 px-4 py-3 sm:px-[22px]">
-              <CursorPager
-                onPrevious={
-                  fetching || starts.length === 1
-                    ? null
-                    : () => setStarts(starts.slice(0, -1))
-                }
-                onNext={
-                  fetching || nextCursor === null
-                    ? null
-                    : () => setStarts([...starts, nextCursor])
-                }
-              />
-            </div>
-          )}
-        </div>
-      )}
+                  <span className="hidden truncate text-wv-muted sm:block">
+                    {state}
+                  </span>
+                  <span className="hidden truncate font-wv-mono text-[12px] text-wv-muted sm:block">
+                    {attempts}
+                  </span>
+                </GridRow>
+              );
+            })}
+            {starts.length === 1 && nextCursor === null ? null : (
+              <div className="flex items-center justify-end gap-3 px-4 py-3 sm:px-[22px]">
+                <CursorPager
+                  onPrevious={
+                    fetching || starts.length === 1
+                      ? null
+                      : () => setStarts(starts.slice(0, -1))
+                  }
+                  onNext={
+                    fetching || nextCursor === null
+                      ? null
+                      : () => setStarts([...starts, nextCursor])
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </NextShell>
   );
 }
