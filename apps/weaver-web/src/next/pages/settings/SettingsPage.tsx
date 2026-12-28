@@ -263,6 +263,7 @@ export function SettingsScreen({
     : flags.dirty
       ? t("next.settings.saveChanges")
       : t("next.settings.saved");
+  const settled = !flags.dirty && !flags.busy;
   const searchField = (className: string) => (
     <TextField
       testId={settingsIds.search}
@@ -404,7 +405,7 @@ export function SettingsScreen({
       }
       controls={
         touch ? undefined : (
-          <>
+          <div data-wv-bar="" className="contents">
             {/*
             A measured field, not a greedy one: `w-full` here asked for the
             whole controls row, which pushed the panel's own button and the
@@ -412,7 +413,9 @@ export function SettingsScreen({
             top bars use, and the same min-width, so the field yields before
             the title does.
           */}
-            {searchField("w-[132px] min-w-[88px] sm:w-[172px] sm:min-w-[96px]")}
+            {searchField(
+              "w-[132px] min-w-[88px] sm:w-[172px] sm:min-w-[96px] wv-bar-tight:w-[88px]",
+            )}
             {/*
             The panel's own actions sit between the search and the commit
             pair. `empty:hidden` keeps a panel that publishes none — most of
@@ -420,6 +423,7 @@ export function SettingsScreen({
           */}
             <div
               ref={setControlsHost}
+              data-wv-panel-controls=""
               className="flex flex-wrap items-center gap-[10px] empty:hidden"
             />
             <SecondaryButton
@@ -427,18 +431,38 @@ export function SettingsScreen({
               testId={settingsIds.revert}
               disabled={!flags.dirty || flags.busy}
               onClick={() => actionsRef.current?.revert()}
+              title={t("next.settings.revert")}
+              className="wv-bar-tight:px-[9px] wv-bar-tight:[&>svg]:mx-0"
             >
-              {t("next.settings.revert")}
+              <span className="wv-bar-tight:sr-only">
+                {t("next.settings.revert")}
+              </span>
             </SecondaryButton>
             <PrimaryButton
               icon="save"
               testId={saveTestId}
               disabled={!flags.dirty || flags.busy}
               onClick={() => actionsRef.current?.save()}
+              title={saveLabel}
+              // With something to save a label stays, the short one: only "Saved" folds.
+              className={cn(
+                settled && "wv-bar-tight:px-[9px] wv-bar-tight:[&>svg]:mx-0",
+              )}
             >
-              {saveLabel}
+              <span
+                className={cn(
+                  (settled || flags.dirty) && "wv-bar-tight:sr-only",
+                )}
+              >
+                {saveLabel}
+              </span>
+              {flags.dirty && !flags.busy ? (
+                <span aria-hidden="true" className="hidden wv-bar-tight:inline">
+                  {t("action.save")}
+                </span>
+              ) : null}
             </PrimaryButton>
-          </>
+          </div>
         )
       }
     >

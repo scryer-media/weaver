@@ -312,7 +312,14 @@ export function useCrossSeedSearchSources(t: Translate): {
       return { color: WV.inert, text: t("next.providers.testing") };
     }
     if (said !== undefined) {
-      return { color: said.ok ? WV.ok : WV.error, text: said.text };
+      return {
+        color: said.ok ? WV.ok : WV.error,
+        // A failed test is also this source's last fault, which says the rest.
+        text:
+          said.ok || source.lastFault === null
+            ? said.text
+            : t("next.networking.testVia.failed"),
+      };
     }
     if (source.snoozedUntil !== null) {
       return {

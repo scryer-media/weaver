@@ -109,9 +109,15 @@ export function TorrentImportBody({
   torrents,
   view,
   initialPathMap = NO_PAIRS,
+  onPathMap,
+  quietAdd = false,
   config,
   renderBlocks,
 }: {
+  /** Told the pairs each time they change. */
+  onPathMap?: (pairs: readonly PathPair[]) => void;
+  /** On a screen whose own way onward is the one filled button. */
+  quietAdd?: boolean;
   torrents: TorrentImport;
   view: ImportView;
   /** The pairs `torrents` began with. */
@@ -157,7 +163,11 @@ export function TorrentImportBody({
           rows={pathMap}
           pathStyle={pathStyle}
           disabled={view.phase === "IMPORT"}
-          onChange={setPathMap}
+          onChange={(rows) => {
+            setPathMap(rows);
+            onPathMap?.(rows);
+          }}
+          quietAdd={quietAdd}
           onCommit={(rows) => void torrents.setPathMap(rows, pathStyle)}
         />
       ),
@@ -390,9 +400,12 @@ export function PathMap({
   problemKey = pairProblemKey,
   disabled,
   settings = false,
+  quietAdd = false,
   onChange,
   onCommit,
 }: {
+  /** The settings list's add as an outlined button. */
+  quietAdd?: boolean;
   /** As a settings list: a ruled row for each pair, and the add centred under them. */
   settings?: boolean;
   rows: readonly MapRow[];
@@ -404,6 +417,7 @@ export function PathMap({
   onCommit: (rows: readonly MapRow[]) => void;
 }) {
   const t = useTranslate();
+  const AddButton = quietAdd ? SecondaryButton : PrimaryButton;
   /** The row being written, which is not judged until it is left. */
   const [editing, setEditing] = useState<number | null>(null);
   const patch = (key: number, next: Partial<PathPair>) => {
@@ -487,14 +501,14 @@ export function PathMap({
       })}
       {settings ? (
         <div className="flex justify-center border-b border-wv-hairline px-4 py-3 sm:px-6">
-          <PrimaryButton
+          <AddButton
             icon="add"
             onClick={add}
             disabled={addDisabled}
             testId={torrentImportIds.mapAdd}
           >
             {t("next.tags.add")}
-          </PrimaryButton>
+          </AddButton>
         </div>
       ) : (
         <SecondaryButton

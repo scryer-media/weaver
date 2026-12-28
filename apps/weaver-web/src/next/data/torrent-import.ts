@@ -251,6 +251,64 @@ export function sentPairs(
     .map(({ from, to }) => ({ from, to }));
 }
 
+const KEPT_PATH_MAP_KEY = "weaver.torrentImport.pathMap";
+/** More pairs or longer paths than these in storage were not written here. */
+const KEPT_PAIRS_MAX = 64;
+const KEPT_PATH_MAX = 4096;
+
+const keptPath = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= KEPT_PATH_MAX;
+
+/**
+ * The path mapping this browser last had on the import page, so a reload does
+ * not empty it. None when storage is blocked or holds anything else.
+ */
+export function keptPathMap(
+  storage: () => Storage = () => window.localStorage,
+): PathPair[] {
+  let read: unknown;
+  try {
+    read = JSON.parse(storage().getItem(KEPT_PATH_MAP_KEY) ?? "[]");
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(read) || read.length > KEPT_PAIRS_MAX) {
+    return [];
+  }
+  const pairs: PathPair[] = [];
+  for (const pair of read) {
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      return [];
+    }
+    const [from, to]: unknown[] = pair;
+    if (!keptPath(from) || !keptPath(to)) {
+      return [];
+    }
+    pairs.push({ from, to });
+  }
+  return pairs;
+}
+
+/** Keeps the pairs that say anything, for `keptPathMap`. */
+export function keepPathMap(
+  pairs: readonly PathPair[],
+  storage: () => Storage = () => window.localStorage,
+): void {
+  const kept = pairs
+    .filter(({ from, to }) => from !== "" || to !== "")
+    .slice(0, KEPT_PAIRS_MAX)
+    .map(({ from, to }) => [from, to]);
+  try {
+    if (kept.length === 0) {
+      storage().removeItem(KEPT_PATH_MAP_KEY);
+    } else {
+      storage().setItem(KEPT_PATH_MAP_KEY, JSON.stringify(kept));
+    }
+  } catch {
+    // Storage can be blocked; the mapping then lasts until the page reloads.
+  }
+}
+
 // Loose on purpose: a path matched here that the daemon maps otherwise costs
 // one more preview, while one missed would keep a stale row.
 const comparable = (path: string) =>
@@ -912,7 +970,7 @@ export function pathStateLabelKey(state: PathState): string {
     case "USABLE":
       return "next.torrentImport.usable";
     case "MISSING":
-      return "next.download.missing";
+      return "next.torrentImport.folderMissing";
     case "NOT_A_FOLDER":
       return "next.firstRun.import.notAFolder";
     case "NOT_MAPPED":

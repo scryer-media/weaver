@@ -1998,6 +1998,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrentImport.pathMap": "Αντιστοίχιση διαδρομών",
   "next.torrentImport.usable": "Αξιοποιήσιμο",
   "next.torrentImport.notMapped": "Χωρίς αντιστοίχιση",
+  "next.torrentImport.folderMissing": "Ο φάκελος λείπει",
   "next.torrentImport.finalNotKnown": "Άγνωστος τελικός φάκελος",
   "next.torrentImport.categoryUnknown": "Δεν υπάρχει στο Weaver",
   "next.torrentImport.noMetadata": "Χωρίς μεταδεδομένα",
@@ -2756,8 +2757,6 @@ export const nextEl: LocaleDictionary = {
     "ορίζεται από το αρχείο tracker του torrent {{name}}",
   "next.torrents.trackerRuleHostAdd": "Προσθήκη",
   "next.torrents.trackerRuleHostsMore": "{{host}} +{{count}}",
-  "next.torrents.trackerRuleHostsNone":
-    "Προσθέστε τουλάχιστον έναν κεντρικό υπολογιστή.",
   "next.torrents.trackerRuleHostKnown": "Γνωστός",
   "next.torrents.trackerRuleHostCustom": "Προσαρμοσμένος",
   "next.torrents.trackerRuleHostFile": "Αρχείο torrent",

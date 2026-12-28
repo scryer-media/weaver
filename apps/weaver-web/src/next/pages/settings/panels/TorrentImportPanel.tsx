@@ -18,7 +18,12 @@ import {
   type ClientConfigPreview,
   type HeldFile,
 } from "../../../data/client-import";
-import { failureText, type TorrentImport } from "../../../data/torrent-import";
+import {
+  failureText,
+  keepPathMap,
+  keptPathMap,
+  type TorrentImport,
+} from "../../../data/torrent-import";
 import {
   TorrentImportBody,
   useTorrentImport,
@@ -29,7 +34,8 @@ const CONFIG_FILES = "qBittorrent.conf, categories.json";
 
 export function TorrentImportPanel() {
   const t = useTranslate();
-  const { torrents, view } = useTorrentImport();
+  const [kept] = useState(() => keptPathMap());
+  const { torrents, view } = useTorrentImport(null, kept);
 
   usePanelStatus(
     view.failure === null ? null : failureText(t, view.failure),
@@ -40,6 +46,8 @@ export function TorrentImportPanel() {
     <TorrentImportBody
       torrents={torrents}
       view={view}
+      initialPathMap={kept}
+      onPathMap={keepPathMap}
       config={{
         id: "torrent-import-config-files",
         label: CONFIG_FILES,

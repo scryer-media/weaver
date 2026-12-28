@@ -469,11 +469,6 @@ export function HostPicker({
           ) : null}
         </>
       )}
-      {value.length === 0 ? (
-        <span className="text-[12px] leading-[1.45] text-pretty text-wv-muted">
-          {t("next.torrents.trackerRuleHostsNone")}
-        </span>
-      ) : null}
     </div>
   );
 }
