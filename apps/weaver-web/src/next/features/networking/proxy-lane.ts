@@ -173,3 +173,32 @@ export function boxState(reports: readonly HopReport[]): BoxState {
     ? "FAILING"
     : "IDLE";
 }
+
+/**
+ * The failure every leg through a box met, which is the box's own to say:
+ * null while any leg met another one, or none.
+ */
+export function sharedFailure<
+  Failure extends { proxyId: number; reason: string },
+>(met: readonly (Failure | null)[]): Failure | null {
+  const [first] = met;
+  return first &&
+    met.every(
+      (failure) =>
+        failure?.proxyId === first.proxyId && failure.reason === first.reason,
+    )
+    ? first
+    : null;
+}
+
+/** The boxes of a lane top to bottom, without the lines going direct. */
+export const laneBoxes = (lane: ProxyLane): LaneBox[] =>
+  lane.items.flatMap((item) => (item.kind === "box" ? [item.box] : []));
+
+/** Which of its leg's ways a slot is, counted from one, or null for a leg with a single way. */
+export function slotOrdinal(
+  lines: ReadonlyMap<string, readonly unknown[]>,
+  { leg, rung }: LaneSlot,
+): number | null {
+  return (lines.get(leg)?.length ?? 1) > 1 ? rung + 1 : null;
+}

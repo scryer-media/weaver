@@ -6,7 +6,10 @@ import { test } from "node:test";
 import type { Leg, Rung } from "../src/lib/networking.ts";
 import {
   boxState,
+  laneBoxes,
   proxyLane,
+  sharedFailure,
+  slotOrdinal,
   stackLane,
   type LaneItem,
 } from "../src/next/features/networking/proxy-lane.ts";
@@ -161,4 +164,40 @@ test("a box wears what holds of it for every leg and claims no one leg's state",
   assert.equal(boxState(["COOLDOWN", "FAILING"]), "FAILING");
   assert.equal(boxState(["IDLE", "FAILING"]), "IDLE");
   assert.equal(boxState(["UNREACHED", "FAILING"]), "IDLE");
+});
+
+test("a lane's boxes leave its direct lines out, and a slot is numbered only on a leg with several ways", () => {
+  const lane = proxyLane([
+    { key: "a", path: ladder([proxy(1)]) },
+    { key: "b", path: ladder([pool(1), proxy(1)]) },
+    { key: "c", path: ladder([proxy(1)], true) },
+    { key: "d", path: direct },
+  ]);
+  const boxes = laneBoxes(lane);
+  assert.deepEqual(boxes.map(({ key }) => key).sort(), ["POOL:1", "PROXY:1"]);
+  const shared = boxes.find(({ key }) => key === "PROXY:1")!;
+  assert.deepEqual(
+    shared.slots.map((slot) => [slot.leg, slotOrdinal(lane.lines, slot)]),
+    [
+      ["a", null],
+      ["b", 2],
+      ["c", 1],
+    ],
+  );
+});
+
+test("a failure is the box's own only when every leg met the same one there", () => {
+  const refused = { proxyId: 1, reason: "refused" };
+  assert.equal(sharedFailure([]), null);
+  assert.equal(sharedFailure([null, refused]), null);
+  assert.equal(sharedFailure([refused, null]), null);
+  assert.equal(
+    sharedFailure([refused, { proxyId: 1, reason: "timed out" }]),
+    null,
+  );
+  assert.equal(
+    sharedFailure([refused, { proxyId: 2, reason: "refused" }]),
+    null,
+  );
+  assert.equal(sharedFailure([refused, { ...refused }]), refused);
 });
