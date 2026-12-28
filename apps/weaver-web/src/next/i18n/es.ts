@@ -1861,6 +1861,7 @@ export const nextEs: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Rendimiento",
   "next.firstRun.stepDone": "Listo",
   "next.firstRun.skipSetup": "Omitir configuración",
+  "next.firstRun.readMore": "Leer más",
   "next.firstRun.skip": "Omitir",
   "next.firstRun.back": "Atrás",
   "next.firstRun.continue": "Continuar",

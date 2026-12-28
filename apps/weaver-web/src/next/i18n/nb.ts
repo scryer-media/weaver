@@ -1833,6 +1833,7 @@ export const nextNb: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Ytelse",
   "next.firstRun.stepDone": "Ferdig",
   "next.firstRun.skipSetup": "Hopp over oppsett",
+  "next.firstRun.readMore": "Les mer",
   "next.firstRun.skip": "Hopp over",
   "next.firstRun.back": "Tilbake",
   "next.firstRun.continue": "Fortsett",

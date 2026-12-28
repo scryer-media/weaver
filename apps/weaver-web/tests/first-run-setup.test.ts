@@ -293,3 +293,16 @@ test("Skip saves nothing, whatever was typed", () => {
   };
   assert.deepEqual(scriptStepSaves("skip", SAVED, form), NOTHING);
 });
+
+test("every step but the last has a documentation page", async () => {
+  const { firstRunDoc } = await import("../src/next/data/first-run-docs.ts");
+  const steps = stepsFor({ ...PLAN, networking: "now", trackers: "now" });
+  for (const step of steps) {
+    const doc = firstRunDoc(step);
+    if (step === "done") {
+      assert.equal(doc, null);
+    } else {
+      assert.match(doc ?? "", /^https:\/\/www\.scryer\.media\/weaver\/docs\//);
+    }
+  }
+});

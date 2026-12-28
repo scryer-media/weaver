@@ -1903,6 +1903,7 @@ export const nextRu: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Производительность",
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустить настройку",
+  "next.firstRun.readMore": "Подробнее",
   "next.firstRun.skip": "Пропустить",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Продолжить",

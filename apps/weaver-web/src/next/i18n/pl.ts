@@ -1961,6 +1961,7 @@ export const nextPl: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Wydajność",
   "next.firstRun.stepDone": "Gotowe",
   "next.firstRun.skipSetup": "Pomiń konfigurację",
+  "next.firstRun.readMore": "Czytaj więcej",
   "next.firstRun.skip": "Pomiń",
   "next.firstRun.back": "Wstecz",
   "next.firstRun.continue": "Dalej",

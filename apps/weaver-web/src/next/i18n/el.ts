@@ -1890,6 +1890,7 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Απόδοση",
   "next.firstRun.stepDone": "Τέλος",
   "next.firstRun.skipSetup": "Παράλειψη ρύθμισης",
+  "next.firstRun.readMore": "Διαβάστε περισσότερα",
   "next.firstRun.skip": "Παράλειψη",
   "next.firstRun.back": "Πίσω",
   "next.firstRun.continue": "Συνέχεια",

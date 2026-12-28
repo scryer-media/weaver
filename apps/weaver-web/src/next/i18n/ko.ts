@@ -1803,6 +1803,7 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.stepPerformance": "성능",
   "next.firstRun.stepDone": "완료",
   "next.firstRun.skipSetup": "설정 건너뛰기",
+  "next.firstRun.readMore": "자세히 보기",
   "next.firstRun.skip": "건너뛰기",
   "next.firstRun.back": "뒤로",
   "next.firstRun.continue": "계속",

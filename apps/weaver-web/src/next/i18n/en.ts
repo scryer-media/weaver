@@ -1812,6 +1812,7 @@ export const nextEn: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Performance",
   "next.firstRun.stepDone": "Done",
   "next.firstRun.skipSetup": "Skip setup",
+  "next.firstRun.readMore": "Read more",
   "next.firstRun.skip": "Skip",
   "next.firstRun.back": "Back",
   "next.firstRun.continue": "Continue",

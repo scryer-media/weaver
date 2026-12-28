@@ -1867,6 +1867,7 @@ export const nextFr: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Performance",
   "next.firstRun.stepDone": "Terminé",
   "next.firstRun.skipSetup": "Ignorer la configuration",
+  "next.firstRun.readMore": "En savoir plus",
   "next.firstRun.skip": "Ignorer",
   "next.firstRun.back": "Retour",
   "next.firstRun.continue": "Continuer",

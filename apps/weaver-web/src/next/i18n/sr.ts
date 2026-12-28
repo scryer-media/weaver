@@ -1861,6 +1861,7 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Перформансе",
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Прескочи подешавање",
+  "next.firstRun.readMore": "Прочитајте више",
   "next.firstRun.skip": "Прескочи",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Настави",

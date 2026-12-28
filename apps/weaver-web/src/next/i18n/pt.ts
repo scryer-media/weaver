@@ -1860,6 +1860,7 @@ export const nextPt: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Desempenho",
   "next.firstRun.stepDone": "Pronto",
   "next.firstRun.skipSetup": "Pular configuração",
+  "next.firstRun.readMore": "Saiba mais",
   "next.firstRun.skip": "Pular",
   "next.firstRun.back": "Voltar",
   "next.firstRun.continue": "Continuar",

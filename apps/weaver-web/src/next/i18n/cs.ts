@@ -1861,6 +1861,7 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Výkon",
   "next.firstRun.stepDone": "Hotovo",
   "next.firstRun.skipSetup": "Přeskočit nastavení",
+  "next.firstRun.readMore": "Více informací",
   "next.firstRun.skip": "Přeskočit",
   "next.firstRun.back": "Zpět",
   "next.firstRun.continue": "Pokračovat",
