@@ -58,6 +58,7 @@ test("the walk with everything set up now has every step, in order", () => {
     "import",
     "network",
     "networkConnection",
+    "networkDns",
     "networkRoutes",
     "networkOverview",
     "provider",
@@ -123,9 +124,10 @@ test("torrents alone have no provider step", () => {
 
 test("each gate opens its own steps only", () => {
   const networking = stepsFor({ ...PLAN, networking: "now" });
-  assert.deepEqual(networking.slice(2, 7), [
+  assert.deepEqual(networking.slice(2, 8), [
     "network",
     "networkConnection",
+    "networkDns",
     "networkRoutes",
     "networkOverview",
     "provider",
@@ -174,9 +176,9 @@ test("the routes list the chosen interests' consumers, in order", () => {
 
 test("with nothing to route the walk goes past the routes, both ways", () => {
   const cases = [
-    [{ usenet: true, torrents: true }, "networkConnection", "provider"],
-    [{ usenet: false, torrents: true }, "networkConnection", "folders"],
-    [{ usenet: true, torrents: false }, "networkConnection", "provider"],
+    [{ usenet: true, torrents: true }, "networkDns", "provider"],
+    [{ usenet: false, torrents: true }, "networkDns", "folders"],
+    [{ usenet: true, torrents: false }, "networkDns", "provider"],
   ] as const;
   for (const [interests, before, after] of cases) {
     const plan: FirstRunPlan = { ...PLAN, ...interests, networking: "now" };
@@ -218,6 +220,30 @@ test("an enabled proxy does not open the routes past an untaken gate", () => {
       false,
     );
   }
+});
+
+test("DNS follows the connections, exactly when they are walked", () => {
+  let shown = 0;
+  for (const networking of ["undecided", "now", "later"] as const)
+    for (const routing of [ROUTING, NO_ROUTING])
+      for (const usenet of [true, false])
+        for (const torrents of [true, false]) {
+          const steps = stepsFor({
+            ...PLAN,
+            networking,
+            routing,
+            usenet,
+            torrents,
+          });
+          const connections = steps.includes("networkConnection");
+          assert.equal(connections, networking === "now");
+          assert.equal(steps.includes("networkDns"), connections);
+          if (connections) {
+            assert.equal(stepFrom(steps, "networkConnection", 1), "networkDns");
+            shown += 1;
+          }
+        }
+  assert.equal(shown, 8);
 });
 
 test("the overview is walked exactly when the routes are", () => {
@@ -341,5 +367,13 @@ test("the overview's documentation is the overview page's own", async () => {
   assert.equal(
     firstRunDoc("networkOverview"),
     "https://www.scryer.media/weaver/docs/guides/advanced-networking/#the-overview-page",
+  );
+});
+
+test("the DNS step's documentation is the DNS guide", async () => {
+  const { firstRunDoc } = await import("../src/next/data/first-run-docs.ts");
+  assert.equal(
+    firstRunDoc("networkDns"),
+    "https://www.scryer.media/weaver/docs/guides/dns/",
   );
 });

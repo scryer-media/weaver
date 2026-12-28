@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useCallback, useRef, useState } from "react";
-import { useClient, useMutation, useQuery } from "urql";
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useClient, useMutation, useQuery, type CombinedError } from "urql";
 import type { DocumentNode } from "graphql";
 import {
   DELETE_DNS_PROFILE,
@@ -120,12 +120,83 @@ type DnsAction = (
   onData?: (data: unknown) => void,
 ) => Promise<DnsRefused | null>;
 
+/** One kind of saved DNS setting, with what its rows and its "Add" open. */
+export interface DnsSection {
+  id: "dnsLists" | "dnsNameProfiles" | "dnsProfiles";
+  title: string;
+  add: { label: string; onClick: () => void };
+  rows: {
+    id: string;
+    name: string;
+    /** What the table shows of it first after its name. */
+    detail: string;
+    /** Opens its editor; null for the built-in profile, which is shown and never edited. */
+    open: (() => void) | null;
+  }[];
+  /** The section as the settings page's table. */
+  table: () => SettingsBlock;
+}
+
+/** The saved DNS settings, for whichever screen lays them out. */
+export interface DnsView {
+  /** Null until they are read, and again while a read has failed. */
+  sections: DnsSection[] | null;
+  readError: CombinedError | undefined;
+  fetching: boolean;
+  reread: () => void;
+  /** What the last change came to. */
+  message: string | null;
+  failed: boolean;
+}
+
 /**
  * Networking -> DNS: saved server lists, and the profiles routes pick from.
  * A route follows one profile, chosen in its own editor. A change here takes
  * effect on the next lookup.
  */
 export function DnsPage() {
+  return <DnsSettings>{(view) => <DnsTables view={view} />}</DnsSettings>;
+}
+
+/** The saved DNS settings as the settings page's tables. */
+function DnsTables({ view }: { view: DnsView }) {
+  const t = useTranslate();
+  const { sections, readError, fetching, reread, message, failed } = view;
+  usePanelStatus(message, failed);
+  useSearchReport(0, sections === null && fetching);
+
+  if (sections !== null) {
+    return <SettingsBlocks blocks={sections.map(({ table }) => table())} />;
+  }
+  return readError ? (
+    <EmptyState
+      title={t("next.networking.loadFailed")}
+      body={readError.message}
+      action={
+        <SecondaryButton icon="refresh" onClick={reread}>
+          {t("next.networking.retry")}
+        </SecondaryButton>
+      }
+    />
+  ) : (
+    <EmptyState
+      loading
+      title={t("next.common.loading")}
+      body={t("next.networking.loading")}
+    />
+  );
+}
+
+/**
+ * Reads the DNS settings, saves changes to them and opens their editors;
+ * `children` lays out what it is handed. The settings page and the first-run
+ * setup are each a layout of this.
+ */
+export function DnsSettings({
+  children,
+}: {
+  children: (view: DnsView) => ReactNode;
+}) {
   const t = useTranslate();
   const client = useClient();
   const [{ data, error, fetching }, refresh] = useQuery<DnsData>({
@@ -142,8 +213,6 @@ export function DnsPage() {
   const [editingProfile, setEditingProfile] = useState<
     DnsProfileEdited | { kind: DnsProfileKind } | null
   >(null);
-  usePanelStatus(message, failed);
-  useSearchReport(0, !data && fetching);
 
   const refusal = useNamedRefusal();
 
@@ -176,35 +245,25 @@ export function DnsPage() {
     [client, refresh, refusal, t],
   );
 
-  if (error && !data) {
-    return (
-      <EmptyState
-        title={t("next.networking.loadFailed")}
-        body={error.message}
-        action={
-          <SecondaryButton
-            icon="refresh"
-            onClick={() => refresh({ requestPolicy: "network-only" })}
-          >
-            {t("next.networking.retry")}
-          </SecondaryButton>
-        }
-      />
-    );
-  }
-  if (!data) {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.networking.loading")}
-      />
-    );
-  }
+  // One shape whether or not there is data, so the layout stays mounted across reads.
+  const drawn = (sections: DnsSection[] | null, editors: ReactNode) => (
+    <>
+      {children({
+        sections,
+        readError: error,
+        fetching,
+        reread: () => refresh({ requestPolicy: "network-only" }),
+        message,
+        failed,
+      })}
+      {editors}
+    </>
+  );
+  if (!data) return drawn(null, null);
 
   const lists = data.dnsServerLists;
-  // One table per kind, System first in each; the same editor serves both.
-  const profileBlock = (kind: DnsProfileKind): SettingsBlock => {
+  // One section per kind, System first in each; the same editor serves both.
+  const profileSection = (kind: DnsProfileKind): DnsSection => {
     // Each with its kind, and counted by what uses that kind.
     const shown: (DnsProfileEdited & { builtIn: boolean; used: number })[] =
       kind === "PROXY_NAME"
@@ -219,10 +278,22 @@ export function DnsPage() {
             used: profile.usedByRoutes,
           }));
     const words = KIND_WORDS[kind];
-    return {
-      kind: "table",
+    const section: Omit<DnsSection, "table"> = {
       id: kind === "PROXY_NAME" ? "dnsNameProfiles" : "dnsProfiles",
       title: t(words.title),
+      add: { label: t(words.add), onClick: () => setEditingProfile({ kind }) },
+      rows: shown.map((profile) => ({
+        id: String(profile.id),
+        name: dnsProfileName(t, profile, kind),
+        detail: t(dnsWhoKey(profile.who, kind)),
+        // The built-in profile is shown, never edited.
+        open: profile.builtIn ? null : () => setEditingProfile(profile),
+      })),
+    };
+    const table = (): SettingsBlock => ({
+      kind: "table",
+      id: section.id,
+      title: section.title,
       touchCards: true,
       note: countLabel(t, "next.dns.profiles.count", shown.length),
       columns: "minmax(0, 1fr) 112px minmax(0, 2fr) 96px",
@@ -233,12 +304,8 @@ export function DnsPage() {
         t(words.used),
       ],
       empty: t("next.dns.profiles.empty"),
-      add: { label: t(words.add), onClick: () => setEditingProfile({ kind }) },
-      onRowClick: (id) => {
-        const profile = shown.find((candidate) => String(candidate.id) === id);
-        // The built-in profile is shown, never edited.
-        if (profile && !profile.builtIn) setEditingProfile(profile);
-      },
+      add: section.add,
+      onRowClick: (id) => section.rows.find((row) => row.id === id)?.open?.(),
       rows: shown.map((profile) => {
         const summary = profileSummary(t, profile, lists);
         const name = dnsProfileName(t, profile, kind);
@@ -283,77 +350,77 @@ export function DnsPage() {
           ],
         };
       }),
-    };
+    });
+    return { ...section, table };
   };
-  const blocks: SettingsBlock[] = [
-    {
-      kind: "table",
-      id: "dnsLists",
-      title: t("next.dns.lists.title"),
-      touchCards: true,
-      note: countLabel(t, "next.dns.lists.count", lists.length),
-      columns: "minmax(0, 1fr) 96px minmax(0, 1.4fr)",
-      headers: [
-        t("next.dns.lists.name"),
-        t("next.dns.lists.servers"),
-        t("next.dns.lists.usedBy"),
-      ],
-      empty: t("next.dns.lists.empty"),
-      add: {
-        label: t("next.dns.lists.add"),
-        onClick: () => setEditingList("new"),
-      },
-      onRowClick: (id) => {
-        const list = lists.find((candidate) => String(candidate.id) === id);
-        if (list) setEditingList(list);
-      },
-      rows: lists.map((list) => {
-        const usedBy = list.usedByProfiles.join(", ");
-        return {
-          id: String(list.id),
-          searchText: `${list.name} ${list.servers.map((server) => server.url ?? server.address).join(" ")} ${usedBy}`,
-          touch: {
-            name: list.name,
-            status: list.servers
-              .map((server) => server.url ?? server.address)
-              .join(", "),
-            lines: [
-              [
-                countLabel(
-                  t,
-                  "next.dns.lists.serverCount",
-                  list.servers.length,
-                ),
-                ...(usedBy ? [usedBy] : []),
-              ].join(" · "),
-            ],
-          },
-          cells: [
-            <Cell key="name" title={list.name}>
-              {list.name}
-            </Cell>,
-            <Cell key="servers" mono>
-              {countLabel(t, "next.dns.lists.serverCount", list.servers.length)}
-            </Cell>,
-            <Cell
-              key="usedBy"
-              mono
-              className="text-wv-secondary"
-              title={usedBy}
-            >
-              {usedBy || "—"}
-            </Cell>,
-          ],
-        };
-      }),
+  const listSection: Omit<DnsSection, "table"> = {
+    id: "dnsLists",
+    title: t("next.dns.lists.title"),
+    add: {
+      label: t("next.dns.lists.add"),
+      onClick: () => setEditingList("new"),
     },
-    profileBlock("PROXY_NAME"),
-    profileBlock("ROUTE"),
-  ];
+    rows: lists.map((list) => ({
+      id: String(list.id),
+      name: list.name,
+      detail: countLabel(t, "next.dns.lists.serverCount", list.servers.length),
+      open: () => setEditingList(list),
+    })),
+  };
+  const listTable = (): SettingsBlock => ({
+    kind: "table",
+    id: listSection.id,
+    title: listSection.title,
+    touchCards: true,
+    note: countLabel(t, "next.dns.lists.count", lists.length),
+    columns: "minmax(0, 1fr) 96px minmax(0, 1.4fr)",
+    headers: [
+      t("next.dns.lists.name"),
+      t("next.dns.lists.servers"),
+      t("next.dns.lists.usedBy"),
+    ],
+    empty: t("next.dns.lists.empty"),
+    add: listSection.add,
+    onRowClick: (id) => listSection.rows.find((row) => row.id === id)?.open?.(),
+    rows: lists.map((list) => {
+      const usedBy = list.usedByProfiles.join(", ");
+      return {
+        id: String(list.id),
+        searchText: `${list.name} ${list.servers.map((server) => server.url ?? server.address).join(" ")} ${usedBy}`,
+        touch: {
+          name: list.name,
+          status: list.servers
+            .map((server) => server.url ?? server.address)
+            .join(", "),
+          lines: [
+            [
+              countLabel(t, "next.dns.lists.serverCount", list.servers.length),
+              ...(usedBy ? [usedBy] : []),
+            ].join(" · "),
+          ],
+        },
+        cells: [
+          <Cell key="name" title={list.name}>
+            {list.name}
+          </Cell>,
+          <Cell key="servers" mono>
+            {countLabel(t, "next.dns.lists.serverCount", list.servers.length)}
+          </Cell>,
+          <Cell key="usedBy" mono className="text-wv-secondary" title={usedBy}>
+            {usedBy || "—"}
+          </Cell>,
+        ],
+      };
+    }),
+  });
 
-  return (
+  return drawn(
+    [
+      { ...listSection, table: listTable },
+      profileSection("PROXY_NAME"),
+      profileSection("ROUTE"),
+    ],
     <>
-      <SettingsBlocks blocks={blocks} />
       {editingProfile ? (
         <DnsProfileEditor
           key={
@@ -378,7 +445,7 @@ export function DnsPage() {
           onClose={() => setEditingList(null)}
         />
       ) : null}
-    </>
+    </>,
   );
 }
 

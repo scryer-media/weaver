@@ -317,6 +317,13 @@ export const firstRunIds = {
   connectionsBack: "first-run-connections-back",
   connectionsContinue: "first-run-connections-continue",
   connectionsRetry: "first-run-connections-retry",
+  /** A kind of DNS setting, its button to add one, and a saved one by its id. */
+  dnsSection: (section: "dnsLists" | "dnsNameProfiles" | "dnsProfiles") => `first-run-${section}`,
+  dnsAdd: (section: "dnsLists" | "dnsNameProfiles" | "dnsProfiles") => `first-run-${section}-add`,
+  dnsRow: (section: "dnsLists" | "dnsNameProfiles" | "dnsProfiles", id: string) => `first-run-${section}-${id}`,
+  dnsBack: "first-run-dns-back",
+  dnsContinue: "first-run-dns-continue",
+  dnsRetry: "first-run-dns-retry",
   /** The connection chosen for a consumer, by the product's key for it. */
   route: (consumer: string) => `first-run-route-${consumer}`,
   /** The DNS profile chosen for a consumer's route, and why the route cannot take it. */

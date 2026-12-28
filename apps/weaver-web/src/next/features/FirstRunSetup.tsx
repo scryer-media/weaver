@@ -96,6 +96,7 @@ import { ConnectionSelect } from "./first-run/ConnectionSelect";
 import { GateStep } from "./first-run/GateStep";
 import { InterestsStep } from "./first-run/InterestsStep";
 import { NetworkConnectionStep } from "./first-run/NetworkConnectionStep";
+import { NetworkDnsStep } from "./first-run/NetworkDnsStep";
 import { NetworkOverviewStep } from "./first-run/NetworkOverviewStep";
 import { NetworkRoutesStep } from "./first-run/NetworkRoutesStep";
 import { TorrentImportStep } from "./first-run/TorrentImportStep";
@@ -276,6 +277,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
     import: t("next.firstRun.import.title"),
     network: t("next.firstRun.network.title"),
     networkConnection: t("next.monitoring.connections"),
+    networkDns: t("next.dns.title"),
     networkRoutes: t("next.torrents.routes"),
     networkOverview: t("settings.networkOverview"),
     provider: t("next.firstRun.stepProvider"),
@@ -349,6 +351,8 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
             onContinue={onward}
           />
         );
+      case "networkDns":
+        return <NetworkDnsStep onBack={back} onContinue={onward} />;
       case "networkRoutes":
         return (
           <NetworkRoutesStep

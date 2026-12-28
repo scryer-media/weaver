@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
 import { Square } from "../../components/chrome";
 import { WV } from "../../data/palette";
 
@@ -17,17 +18,18 @@ export function SavedList({ children }: { children: ReactNode }) {
 export function SavedRow({
   name,
   detail,
+  onOpen,
   testId,
 }: {
   name: string;
   detail: string;
+  /** Opens its editor. Without one the row is only shown. */
+  onOpen?: () => void;
   testId: string;
 }) {
-  return (
-    <li
-      data-testid={testId}
-      className="flex items-center gap-3 border-b border-wv-hairline px-3 py-2.5 last:border-b-0"
-    >
+  const row = "flex w-full items-center gap-3 px-3 py-2.5";
+  const cells = (
+    <>
       <Square color={WV.green} />
       <span className="min-w-0 flex-1 truncate font-wv-mono text-[12px] text-wv-fg">
         {name}
@@ -35,6 +37,27 @@ export function SavedRow({
       <span className="min-w-0 truncate font-wv-mono text-[11px] text-wv-muted">
         {detail}
       </span>
+    </>
+  );
+  return (
+    <li
+      data-testid={testId}
+      className="border-b border-wv-hairline last:border-b-0"
+    >
+      {onOpen ? (
+        <button
+          type="button"
+          onClick={onOpen}
+          className={cn(
+            row,
+            "cursor-pointer text-left hover:bg-wv-button-hover wv-touch:min-h-11",
+          )}
+        >
+          {cells}
+        </button>
+      ) : (
+        <div className={row}>{cells}</div>
+      )}
     </li>
   );
 }
