@@ -1330,7 +1330,7 @@ export const NetworkFlow = memo(function NetworkFlow({
       laneOrder(
         order.legs,
         order.egresses.map((egress) => egress.id),
-      ).map((leg) => ({ key: legKey(leg), path: leg.path })),
+      ).map(({ leg, ends }) => ({ key: legKey(leg), path: leg.path, ends })),
     );
     const legs = new Map(order.legs.map((leg) => [legKey(leg), leg]));
     const rowTops = new Map(rows.map((row) => [legKey(row.leg), row.y]));

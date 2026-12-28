@@ -6,6 +6,8 @@ import { test } from "node:test";
 import type { Leg, Rung } from "../src/lib/networking.ts";
 import {
   boxState,
+  crossed,
+  fewestCrossings,
   laneBoxes,
   laneOrder,
   proxyLane,
@@ -213,7 +215,111 @@ test("a route's legs cross the lane in the order of their egresses", () => {
   ];
   // Egress 1 stands above 3, which stands above 2; routes keep their order.
   assert.deepEqual(
-    laneOrder(legs, [1, 3, 2]).map((leg) => leg.key),
+    laneOrder(legs, [1, 3, 2]).map(({ leg }) => leg.key),
     ["a3", "a2", "a1", "a4", "b1"],
+  );
+});
+
+test("things in the lane change places while fewer lines cross", () => {
+  // Route a leaves from the lower egress and route b from the upper one,
+  // and both end at their own endpoints, a above b. Standing a's proxy first
+  // crosses on the way in; b's first crosses on the way out: neither is better.
+  const tied = proxyLane([
+    { key: "a", path: ladder([proxy(1)]), ends: { left: 1, right: 0 } },
+    { key: "b", path: ladder([proxy(2)]), ends: { left: 0, right: 1 } },
+  ]);
+  assert.deepEqual(names(tied.items), ["PROXY:1", "PROXY:2"]);
+
+  // Two legs of b through its proxy from above, against one of a from below:
+  // b's proxy stands first, crossing a's one line out instead of b's two in.
+  const moved = proxyLane([
+    { key: "a", path: ladder([proxy(1)]), ends: { left: 2, right: 0 } },
+    { key: "b1", path: ladder([proxy(2)]), ends: { left: 0, right: 0 } },
+    { key: "b2", path: ladder([proxy(2)]), ends: { left: 1, right: 0 } },
+  ]);
+  assert.deepEqual(names(moved.items), ["PROXY:2", "PROXY:1"]);
+
+  // Legs given no ends stand as their rows have them.
+  const plain = proxyLane([
+    { key: "a", path: ladder([proxy(1)]) },
+    { key: "b", path: ladder([proxy(2)]) },
+  ]);
+  assert.deepEqual(names(plain.items), ["PROXY:1", "PROXY:2"]);
+});
+
+test("lines cross when they end in the other order than they start", () => {
+  assert.equal(crossed([]), 0);
+  assert.equal(
+    crossed([
+      [0, 0],
+      [1, 1],
+      [2, 2],
+    ]),
+    0,
+  );
+  assert.equal(
+    crossed([
+      [0, 1],
+      [1, 0],
+    ]),
+    1,
+  );
+  assert.equal(
+    crossed([
+      [0, 2],
+      [1, 1],
+      [2, 0],
+    ]),
+    3,
+  );
+  // Lines from one row, or into one row, do not cross each other.
+  assert.equal(
+    crossed([
+      [0, 1],
+      [0, 0],
+      [1, 1],
+      [2, 1],
+    ]),
+    0,
+  );
+});
+
+test("the egresses stand in the order that crosses the fewest lines", () => {
+  const direct = { kind: "DIRECT" } as Parameters<
+    typeof proxyLane
+  >[0][0]["path"];
+  // Nothing crosses as given: the order stays.
+  assert.deepEqual(
+    fewestCrossings(
+      [
+        { consumer: "a", egressId: 1, path: direct },
+        { consumer: "b", egressId: 2, path: direct },
+      ],
+      [1, 2],
+    ),
+    [1, 2],
+  );
+  // Route a leaves on egress 2 and b on egress 1: standing 2 first uncrosses them.
+  assert.deepEqual(
+    fewestCrossings(
+      [
+        { consumer: "a", egressId: 2, path: direct },
+        { consumer: "b", egressId: 1, path: direct },
+      ],
+      [1, 2],
+    ),
+    [2, 1],
+  );
+  // Three routes on three egresses in reverse: every order is tried, and none crosses.
+  assert.deepEqual(
+    fewestCrossings(
+      [
+        { consumer: "a", egressId: 3, path: direct },
+        { consumer: "b", egressId: 2, path: direct },
+        { consumer: "c", egressId: 1, path: direct },
+      ],
+      [1, 2, 3],
+    ),
+    [3, 2, 1],
   );
 });
