@@ -1957,7 +1957,7 @@ export const nextJa: LocaleDictionary = {
   "next.torrentImport.selectNone": "選択を解除",
   "next.torrentImport.progress": "{{done}} / {{total}}",
   "next.torrentImport.none":
-    "このフォルダーに .fastresume ファイルはありません",
+    "このフォルダーに .fastresume ファイルはありません。",
   "next.torrentImport.fileUnreadable":
     "ファイルを読み取れません。フォルダーを選び直してください。",
   "next.torrentImport.pathMapFrom":
@@ -4151,7 +4151,7 @@ export const nextJa: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "一致",
   "next.rules.candidate.WAITING": "待機中",
   "next.rules.candidate.ACTED": "実行済み",
-  "next.rules.candidates.none": "一致なし",
+  "next.rules.candidates.none": "一致なし。",
   "next.rules.column.download": "ダウンロード",
   "next.rules.column.state": "状態",
   "next.rules.column.firstMatch": "最初の一致",
@@ -4176,7 +4176,7 @@ export const nextJa: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "対象外",
   "next.rules.result.JOB_GONE": "ダウンロードがありません",
   "next.rules.result.FAILED": "失敗",
-  "next.rules.actions.none": "動作なし",
+  "next.rules.actions.none": "動作なし。",
   "next.rules.template.tag-private": "プライベート torrent にタグを付ける",
   "next.rules.template.limit-upload-after-ratio":
     "比率到達後にアップロードを制限",

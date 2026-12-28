@@ -1938,7 +1938,7 @@ export const nextTr: LocaleDictionary = {
   "next.torrentImport.selected": "Seçilen",
   "next.torrentImport.selectNone": "Seçimi kaldır",
   "next.torrentImport.progress": "{{done}} / {{total}}",
-  "next.torrentImport.none": "Bu klasörde .fastresume dosyası yok",
+  "next.torrentImport.none": "Bu klasörde .fastresume dosyası yok.",
   "next.torrentImport.fileUnreadable":
     "Dosya okunamıyor. Klasörü yeniden seçin.",
   "next.torrentImport.pathMapFrom":
@@ -4096,7 +4096,7 @@ export const nextTr: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Eşleşti",
   "next.rules.candidate.WAITING": "Bekliyor",
   "next.rules.candidate.ACTED": "Uygulandı",
-  "next.rules.candidates.none": "Eşleşme yok",
+  "next.rules.candidates.none": "Eşleşme yok.",
   "next.rules.column.download": "İndirme",
   "next.rules.column.state": "Durum",
   "next.rules.column.firstMatch": "İlk eşleşme",
@@ -4121,7 +4121,7 @@ export const nextTr: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Uygulanamaz",
   "next.rules.result.JOB_GONE": "İndirme artık yok",
   "next.rules.result.FAILED": "Başarısız",
-  "next.rules.actions.none": "İşlem yok",
+  "next.rules.actions.none": "İşlem yok.",
   "next.rules.template.tag-private": "Özel torrentleri etiketle",
   "next.rules.template.limit-upload-after-ratio":
     "Orandan sonra yüklemeyi sınırla",

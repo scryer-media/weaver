@@ -343,7 +343,7 @@ test("a host added to a tracker rule leaves focus on the field for the next one"
   await page.getByTestId("add-trackerRules").focus();
   await page.keyboard.press("Enter");
   const form = page.getByRole("dialog");
-  await form.getByRole("radio", { name: "Public Tracker" }).focus();
+  await form.getByRole("radio", { name: "Public tracker" }).focus();
   await page.keyboard.press("Enter");
   const host = form.getByPlaceholder("tracker.example").last();
   await host.focus();

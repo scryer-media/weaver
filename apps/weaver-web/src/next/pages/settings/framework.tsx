@@ -131,8 +131,13 @@ export type FieldControl =
     }
   | {
       kind: "number";
-      value: number;
+      /** Null while nothing is set: the box is empty and shows `ghost`. */
+      value: number | null;
       onChange: (next: number) => void;
+      /** What an empty box shows: the value in effect while none is set. */
+      ghost?: string;
+      /** Emptying the box sets nothing. */
+      onClear?: () => void;
       min?: number;
       max?: number;
       step?: number;
@@ -297,6 +302,8 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           suffix={control.suffix}
           zeroSuffix={control.zeroSuffix}
           precision={control.precision}
+          ghost={control.ghost}
+          onClear={control.onClear}
           testId={testId}
         />
       );
@@ -456,6 +463,11 @@ function sheetSummary(control: FieldControl): string | undefined {
     case "path":
       return control.value || (control.placeholder ?? "");
     case "number":
+      if (control.value === null) {
+        return control.suffix === undefined || control.ghost === undefined
+          ? (control.ghost ?? "")
+          : `${control.ghost} ${control.suffix}`;
+      }
       return control.suffix === undefined
         ? String(control.value)
         : `${control.value} ${numberUnit(control.value, control.suffix, control.zeroSuffix)}`;

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useState, type FormEvent } from "react";
+import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { claimPairCode } from "@/lib/pair-fragment";
 import {
@@ -15,6 +16,7 @@ import {
 } from "@/lib/pairing";
 import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
+import { PrimaryButton, SecondaryButton } from "../components/controls";
 import { useNow } from "../data/clock";
 import { settingsIds } from "../testids";
 
@@ -74,72 +76,82 @@ export default function PairPage({ onSignIn }: { onSignIn?: () => void }) {
   return (
     <div
       className={cn(
-        "flex min-h-dvh items-center justify-center bg-wv-app p-6 text-[18px] text-wv-fg",
+        "flex min-h-dvh items-center justify-center bg-wv-app p-6 text-wv-fg",
         tvSafe("screen"),
       )}
     >
-      <form
-        onSubmit={submit}
-        className="flex w-full max-w-[528px] flex-col gap-7 font-wv-ui"
-      >
-        <h1 className="font-wv-title text-[36px] leading-[1.2] font-semibold text-wv-strong">
-          Weaver
-        </h1>
-        <div className="break-all text-wv-muted">{window.location.host}</div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pair-code" className="text-[15px] text-wv-muted">
-            {t("next.pair.code")}
-          </label>
-          <input
-            id="pair-code"
-            data-testid={settingsIds.pairCode}
-            type="text"
-            autoComplete="one-time-code"
-            autoCapitalize="characters"
-            autoCorrect="off"
-            spellCheck={false}
-            autoFocus={!handedOver}
-            // Room for a pasted code with spaces; the format takes its length.
-            maxLength={PAIR_CODE_DISPLAY_LENGTH * 2}
-            value={code}
-            aria-invalid={told?.kind === "wrong"}
-            aria-describedby={told === null ? undefined : "pair-problem"}
-            onChange={(event) => {
-              setCode(formatPairCode(event.target.value));
-              if (!paused) setProblem(null);
-            }}
-            className="h-[72px] w-full rounded-[14px] border-2 border-wv-control bg-wv-input px-6 text-[34px] tracking-[8px] text-wv-strong outline-none focus:border-wv-accent"
-          />
-        </div>
-        {told === null ? null : (
-          <div
-            id="pair-problem"
-            role="alert"
-            data-problem={told.kind}
-            className="text-[16px] text-wv-error-text"
-          >
-            {problemText(t, told, now)}
+      <div className="flex w-full max-w-[340px] flex-col items-stretch gap-8">
+        <div className="flex flex-col items-center gap-3">
+          <BrandLockup className="h-[26px] w-auto text-wv-strong" />
+          <div className="font-wv-mono text-[12px] break-all text-wv-muted">
+            {window.location.host}
           </div>
-        )}
-        <button
-          type="submit"
-          data-testid={settingsIds.pairSubmit}
-          disabled={!ready}
-          className="h-14 cursor-pointer rounded-[16px] bg-wv-accent font-semibold text-wv-on-accent disabled:cursor-default disabled:bg-wv-button-hover disabled:text-wv-disabled"
+        </div>
+        <form
+          onSubmit={submit}
+          className="flex flex-col gap-4 border border-wv-control bg-wv-chrome p-6 shadow-wv-menu wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none"
         >
-          {t("next.pair.submit")}
-        </button>
-        {onSignIn === undefined ? null : (
-          <button
-            type="button"
-            data-testid={settingsIds.pairSignIn}
-            onClick={onSignIn}
-            className="h-14 cursor-pointer rounded-[16px] border border-wv-control font-semibold"
+          <div className="flex flex-col gap-[7px]">
+            <label
+              htmlFor="pair-code"
+              className="text-[12px] font-medium text-wv-secondary"
+            >
+              {t("next.pair.code")}
+            </label>
+            <input
+              id="pair-code"
+              data-testid={settingsIds.pairCode}
+              type="text"
+              autoComplete="one-time-code"
+              autoCapitalize="characters"
+              autoCorrect="off"
+              spellCheck={false}
+              autoFocus={!handedOver}
+              // Room for a pasted code with spaces; the format takes its length.
+              maxLength={PAIR_CODE_DISPLAY_LENGTH * 2}
+              value={code}
+              aria-invalid={told?.kind === "wrong"}
+              aria-describedby={told === null ? undefined : "pair-problem"}
+              onChange={(event) => {
+                setCode(formatPairCode(event.target.value));
+                if (!paused) setProblem(null);
+              }}
+              // The app's own field, larger: a code is read off another screen.
+              className={cn(
+                "h-12 w-full border border-wv-control bg-wv-input px-3 text-center font-wv-mono text-[20px] tracking-[6px] text-wv-strong outline-none focus:border-wv-control-focus wv-touch:px-4",
+                told?.kind === "wrong" && "!border-wv-error",
+              )}
+            />
+          </div>
+          {told === null ? null : (
+            <div
+              id="pair-problem"
+              role="alert"
+              data-problem={told.kind}
+              className="text-[12.5px] leading-[1.45] text-wv-error-text"
+            >
+              {problemText(t, told, now)}
+            </div>
+          )}
+          <PrimaryButton
+            type="submit"
+            disabled={!ready}
+            className="mt-1 w-full justify-center"
+            testId={settingsIds.pairSubmit}
           >
-            {t("next.login.submit")}
-          </button>
-        )}
-      </form>
+            {t("next.pair.submit")}
+          </PrimaryButton>
+          {onSignIn === undefined ? null : (
+            <SecondaryButton
+              onClick={onSignIn}
+              className="w-full justify-center"
+              testId={settingsIds.pairSignIn}
+            >
+              {t("next.login.submit")}
+            </SecondaryButton>
+          )}
+        </form>
+      </div>
     </div>
   );
 }

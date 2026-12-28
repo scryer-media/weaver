@@ -1975,7 +1975,7 @@ export const nextCs: LocaleDictionary = {
   "next.torrentImport.selected": "Vybráno",
   "next.torrentImport.selectNone": "Zrušit výběr",
   "next.torrentImport.progress": "{{done}} z {{total}}",
-  "next.torrentImport.none": "V této složce nejsou žádné soubory .fastresume",
+  "next.torrentImport.none": "V této složce nejsou žádné soubory .fastresume.",
   "next.torrentImport.fileUnreadable":
     "Soubor nelze přečíst. Vyberte složku znovu.",
   "next.torrentImport.pathMapFrom":
@@ -4148,7 +4148,7 @@ export const nextCs: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Shoda",
   "next.rules.candidate.WAITING": "Čeká",
   "next.rules.candidate.ACTED": "Provedeno",
-  "next.rules.candidates.none": "Žádné shody",
+  "next.rules.candidates.none": "Žádné shody.",
   "next.rules.column.download": "Stahování",
   "next.rules.column.state": "Stav",
   "next.rules.column.firstMatch": "První shoda",
@@ -4173,7 +4173,7 @@ export const nextCs: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Nelze použít",
   "next.rules.result.JOB_GONE": "Stahování neexistuje",
   "next.rules.result.FAILED": "Selhalo",
-  "next.rules.actions.none": "Žádné akce",
+  "next.rules.actions.none": "Žádné akce.",
   "next.rules.template.tag-private": "Označit soukromé torrenty",
   "next.rules.template.limit-upload-after-ratio":
     "Omezit odesílání po dosažení poměru",

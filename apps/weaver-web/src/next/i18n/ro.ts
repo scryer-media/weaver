@@ -2035,7 +2035,7 @@ export const nextRo: LocaleDictionary = {
   "next.torrentImport.selected": "Selectate",
   "next.torrentImport.selectNone": "Deselectează tot",
   "next.torrentImport.progress": "{{done}} din {{total}}",
-  "next.torrentImport.none": "Niciun fișier .fastresume în acest folder",
+  "next.torrentImport.none": "Niciun fișier .fastresume în acest folder.",
   "next.torrentImport.fileUnreadable":
     "Fișierul nu poate fi citit. Alegeți din nou folderul.",
   "next.torrentImport.pathMapFrom":
@@ -4260,7 +4260,7 @@ export const nextRo: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Potrivită",
   "next.rules.candidate.WAITING": "În așteptare",
   "next.rules.candidate.ACTED": "Executată",
-  "next.rules.candidates.none": "Nicio potrivire",
+  "next.rules.candidates.none": "Nicio potrivire.",
   "next.rules.column.download": "Descărcare",
   "next.rules.column.state": "Stare",
   "next.rules.column.firstMatch": "Prima potrivire",
@@ -4285,7 +4285,7 @@ export const nextRo: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Nu se aplică",
   "next.rules.result.JOB_GONE": "Descărcarea nu mai există",
   "next.rules.result.FAILED": "Eșuată",
-  "next.rules.actions.none": "Nicio acțiune",
+  "next.rules.actions.none": "Nicio acțiune.",
   "next.rules.template.tag-private": "Etichetează torrentele private",
   "next.rules.template.limit-upload-after-ratio":
     "Limitează încărcarea după raport",

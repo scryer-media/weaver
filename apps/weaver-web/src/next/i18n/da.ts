@@ -1935,7 +1935,7 @@ export const nextDa: LocaleDictionary = {
   "next.torrentImport.selected": "Valgt",
   "next.torrentImport.selectNone": "Fravælg alle",
   "next.torrentImport.progress": "{{done}} af {{total}}",
-  "next.torrentImport.none": "Ingen .fastresume-filer i denne mappe",
+  "next.torrentImport.none": "Ingen .fastresume-filer i denne mappe.",
   "next.torrentImport.fileUnreadable":
     "Filen kan ikke læses. Vælg mappen igen.",
   "next.torrentImport.pathMapFrom":
@@ -4092,7 +4092,7 @@ export const nextDa: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Matchet",
   "next.rules.candidate.WAITING": "Venter",
   "next.rules.candidate.ACTED": "Udført",
-  "next.rules.candidates.none": "Ingen match",
+  "next.rules.candidates.none": "Ingen match.",
   "next.rules.column.download": "Download",
   "next.rules.column.state": "Tilstand",
   "next.rules.column.firstMatch": "Første match",
@@ -4117,7 +4117,7 @@ export const nextDa: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Ikke relevant",
   "next.rules.result.JOB_GONE": "Download findes ikke længere",
   "next.rules.result.FAILED": "Mislykkedes",
-  "next.rules.actions.none": "Ingen handlinger",
+  "next.rules.actions.none": "Ingen handlinger.",
   "next.rules.template.tag-private": "Mærk private torrents",
   "next.rules.template.limit-upload-after-ratio": "Begræns upload efter ratio",
   "next.rules.template.stop-idle-seeds": "Stop inaktive seeds",

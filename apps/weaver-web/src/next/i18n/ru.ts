@@ -2018,7 +2018,7 @@ export const nextRu: LocaleDictionary = {
   "next.torrentImport.selected": "Выбрано",
   "next.torrentImport.selectNone": "Снять выбор",
   "next.torrentImport.progress": "{{done}} из {{total}}",
-  "next.torrentImport.none": "В этой папке нет файлов .fastresume",
+  "next.torrentImport.none": "В этой папке нет файлов .fastresume.",
   "next.torrentImport.fileUnreadable":
     "Не удаётся прочитать файл. Выберите папку ещё раз.",
   "next.torrentImport.pathMapFrom":
@@ -4219,7 +4219,7 @@ export const nextRu: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Совпало",
   "next.rules.candidate.WAITING": "Ожидает",
   "next.rules.candidate.ACTED": "Выполнено",
-  "next.rules.candidates.none": "Нет совпадений",
+  "next.rules.candidates.none": "Нет совпадений.",
   "next.rules.column.download": "Загрузка",
   "next.rules.column.state": "Состояние",
   "next.rules.column.firstMatch": "Первое совпадение",
@@ -4244,7 +4244,7 @@ export const nextRu: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Неприменимо",
   "next.rules.result.JOB_GONE": "Загрузки больше нет",
   "next.rules.result.FAILED": "Ошибка",
-  "next.rules.actions.none": "Нет действий",
+  "next.rules.actions.none": "Нет действий.",
   "next.rules.template.tag-private": "Помечать приватные торренты",
   "next.rules.template.limit-upload-after-ratio":
     "Ограничить отдачу после рейтинга",

@@ -1980,7 +1980,7 @@ export const nextNl: LocaleDictionary = {
   "next.torrentImport.selected": "Geselecteerd",
   "next.torrentImport.selectNone": "Niets selecteren",
   "next.torrentImport.progress": "{{done}} van {{total}}",
-  "next.torrentImport.none": "Geen .fastresume-bestanden in deze map",
+  "next.torrentImport.none": "Geen .fastresume-bestanden in deze map.",
   "next.torrentImport.fileUnreadable":
     "Het bestand kan niet worden gelezen. Kies de map opnieuw.",
   "next.torrentImport.pathMapFrom":
@@ -4181,7 +4181,7 @@ export const nextNl: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Komt overeen",
   "next.rules.candidate.WAITING": "Wacht",
   "next.rules.candidate.ACTED": "Uitgevoerd",
-  "next.rules.candidates.none": "Geen overeenkomsten",
+  "next.rules.candidates.none": "Geen overeenkomsten.",
   "next.rules.column.download": "Download",
   "next.rules.column.state": "Status",
   "next.rules.column.firstMatch": "Eerste overeenkomst",
@@ -4206,7 +4206,7 @@ export const nextNl: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Niet van toepassing",
   "next.rules.result.JOB_GONE": "Download bestaat niet meer",
   "next.rules.result.FAILED": "Mislukt",
-  "next.rules.actions.none": "Geen acties",
+  "next.rules.actions.none": "Geen acties.",
   "next.rules.template.tag-private": "Privétorrents labelen",
   "next.rules.template.limit-upload-after-ratio": "Upload beperken na ratio",
   "next.rules.template.stop-idle-seeds": "Inactieve seeds stoppen",

@@ -1913,7 +1913,7 @@ export const nextKo: LocaleDictionary = {
   "next.torrentImport.selected": "선택됨",
   "next.torrentImport.selectNone": "선택 해제",
   "next.torrentImport.progress": "{{done}} / {{total}}",
-  "next.torrentImport.none": "이 폴더에 .fastresume 파일이 없음",
+  "next.torrentImport.none": "이 폴더에 .fastresume 파일이 없음.",
   "next.torrentImport.fileUnreadable":
     "파일을 읽을 수 없습니다. 폴더를 다시 선택하세요.",
   "next.torrentImport.pathMapFrom":
@@ -4038,7 +4038,7 @@ export const nextKo: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "일치함",
   "next.rules.candidate.WAITING": "대기 중",
   "next.rules.candidate.ACTED": "실행됨",
-  "next.rules.candidates.none": "일치 항목 없음",
+  "next.rules.candidates.none": "일치 항목 없음.",
   "next.rules.column.download": "다운로드",
   "next.rules.column.state": "상태",
   "next.rules.column.firstMatch": "첫 일치",
@@ -4063,7 +4063,7 @@ export const nextKo: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "해당 없음",
   "next.rules.result.JOB_GONE": "다운로드가 없음",
   "next.rules.result.FAILED": "실패",
-  "next.rules.actions.none": "동작 없음",
+  "next.rules.actions.none": "동작 없음.",
   "next.rules.template.tag-private": "비공개 토렌트에 태그 지정",
   "next.rules.template.limit-upload-after-ratio": "비율 도달 후 업로드 제한",
   "next.rules.template.stop-idle-seeds": "유휴 시드 중지",

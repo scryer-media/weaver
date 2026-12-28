@@ -167,6 +167,7 @@ export function TrackerSetupStep({
                 <SecondaryButton
                   onClick={onContinue}
                   disabled={busy}
+                  className="ml-auto"
                   testId={firstRunIds.trackerSkip}
                 >
                   {t("next.firstRun.skip")}
@@ -176,7 +177,8 @@ export function TrackerSetupStep({
                 icon="add"
                 onClick={() => void add()}
                 disabled={busy || form.hostPatterns.length === 0}
-                className="ml-auto"
+                // Beside Skip at the right, as on every step that has one.
+                className={rules.length > 0 ? "ml-auto" : undefined}
                 testId={firstRunIds.trackerSave}
               >
                 {busy

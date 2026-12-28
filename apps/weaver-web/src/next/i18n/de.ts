@@ -1995,7 +1995,7 @@ export const nextDe: LocaleDictionary = {
   "next.torrentImport.selected": "Ausgewählt",
   "next.torrentImport.selectNone": "Nichts auswählen",
   "next.torrentImport.progress": "{{done}} von {{total}}",
-  "next.torrentImport.none": "Keine .fastresume-Dateien in diesem Ordner",
+  "next.torrentImport.none": "Keine .fastresume-Dateien in diesem Ordner.",
   "next.torrentImport.fileUnreadable":
     "Die Datei kann nicht gelesen werden. Wähle den Ordner erneut aus.",
   "next.torrentImport.pathMapFrom":
@@ -4226,7 +4226,7 @@ export const nextDe: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Getroffen",
   "next.rules.candidate.WAITING": "Wartet",
   "next.rules.candidate.ACTED": "Ausgeführt",
-  "next.rules.candidates.none": "Keine Treffer",
+  "next.rules.candidates.none": "Keine Treffer.",
   "next.rules.column.download": "Download",
   "next.rules.column.state": "Status",
   "next.rules.column.firstMatch": "Erster Treffer",
@@ -4251,7 +4251,7 @@ export const nextDe: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Nicht anwendbar",
   "next.rules.result.JOB_GONE": "Download nicht mehr vorhanden",
   "next.rules.result.FAILED": "Fehlgeschlagen",
-  "next.rules.actions.none": "Keine Aktionen",
+  "next.rules.actions.none": "Keine Aktionen.",
   "next.rules.template.tag-private": "Private Torrents taggen",
   "next.rules.template.limit-upload-after-ratio": "Upload nach Ratio begrenzen",
   "next.rules.template.stop-idle-seeds": "Inaktive Seeds beenden",

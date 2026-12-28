@@ -1977,7 +1977,7 @@ export const nextSr: LocaleDictionary = {
   "next.torrentImport.selected": "Изабрано",
   "next.torrentImport.selectNone": "Поништи избор",
   "next.torrentImport.progress": "{{done}} од {{total}}",
-  "next.torrentImport.none": "Нема .fastresume датотека у овој фасцикли",
+  "next.torrentImport.none": "Нема .fastresume датотека у овој фасцикли.",
   "next.torrentImport.fileUnreadable":
     "Датотека не може да се прочита. Поново изаберите фасциклу.",
   "next.torrentImport.pathMapFrom":
@@ -4154,7 +4154,7 @@ export const nextSr: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Поклапа се",
   "next.rules.candidate.WAITING": "Чека",
   "next.rules.candidate.ACTED": "Извршено",
-  "next.rules.candidates.none": "Нема поклапања",
+  "next.rules.candidates.none": "Нема поклапања.",
   "next.rules.column.download": "Преузимање",
   "next.rules.column.state": "Стање",
   "next.rules.column.firstMatch": "Прво поклапање",
@@ -4179,7 +4179,7 @@ export const nextSr: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Није применљиво",
   "next.rules.result.JOB_GONE": "Преузимање више не постоји",
   "next.rules.result.FAILED": "Неуспешно",
-  "next.rules.actions.none": "Нема радњи",
+  "next.rules.actions.none": "Нема радњи.",
   "next.rules.template.tag-private": "Означи приватне торенте",
   "next.rules.template.limit-upload-after-ratio":
     "Ограничи отпремање после односа",

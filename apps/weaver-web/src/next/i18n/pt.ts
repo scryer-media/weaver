@@ -1978,7 +1978,7 @@ export const nextPt: LocaleDictionary = {
   "next.torrentImport.selected": "Selecionados",
   "next.torrentImport.selectNone": "Desmarcar todos",
   "next.torrentImport.progress": "{{done}} de {{total}}",
-  "next.torrentImport.none": "Nenhum arquivo .fastresume nesta pasta",
+  "next.torrentImport.none": "Nenhum arquivo .fastresume nesta pasta.",
   "next.torrentImport.fileUnreadable":
     "Não é possível ler o arquivo. Escolha a pasta novamente.",
   "next.torrentImport.pathMapFrom":
@@ -4194,7 +4194,7 @@ export const nextPt: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Corresponde",
   "next.rules.candidate.WAITING": "Aguardando",
   "next.rules.candidate.ACTED": "Executada",
-  "next.rules.candidates.none": "Nenhuma correspondência",
+  "next.rules.candidates.none": "Nenhuma correspondência.",
   "next.rules.column.download": "Download",
   "next.rules.column.state": "Estado",
   "next.rules.column.firstMatch": "Primeira correspondência",
@@ -4219,7 +4219,7 @@ export const nextPt: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Não aplicável",
   "next.rules.result.JOB_GONE": "O download não existe mais",
   "next.rules.result.FAILED": "Falhou",
-  "next.rules.actions.none": "Nenhuma ação",
+  "next.rules.actions.none": "Nenhuma ação.",
   "next.rules.template.tag-private": "Etiquetar torrents privados",
   "next.rules.template.limit-upload-after-ratio":
     "Limitar upload após a proporção",

@@ -1940,7 +1940,7 @@ export const nextSv: LocaleDictionary = {
   "next.torrentImport.selected": "Valda",
   "next.torrentImport.selectNone": "Avmarkera alla",
   "next.torrentImport.progress": "{{done}} av {{total}}",
-  "next.torrentImport.none": "Inga .fastresume-filer i den här mappen",
+  "next.torrentImport.none": "Inga .fastresume-filer i den här mappen.",
   "next.torrentImport.fileUnreadable":
     "Filen kan inte läsas. Välj mappen igen.",
   "next.torrentImport.pathMapFrom":
@@ -4106,7 +4106,7 @@ export const nextSv: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Träff",
   "next.rules.candidate.WAITING": "Väntar",
   "next.rules.candidate.ACTED": "Utförd",
-  "next.rules.candidates.none": "Inga träffar",
+  "next.rules.candidates.none": "Inga träffar.",
   "next.rules.column.download": "Nedladdning",
   "next.rules.column.state": "Tillstånd",
   "next.rules.column.firstMatch": "Första träff",
@@ -4131,7 +4131,7 @@ export const nextSv: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Ej tillämpligt",
   "next.rules.result.JOB_GONE": "Nedladdningen finns inte längre",
   "next.rules.result.FAILED": "Misslyckades",
-  "next.rules.actions.none": "Inga åtgärder",
+  "next.rules.actions.none": "Inga åtgärder.",
   "next.rules.template.tag-private": "Tagga privata torrenter",
   "next.rules.template.limit-upload-after-ratio":
     "Begränsa uppladdning efter kvot",

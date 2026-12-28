@@ -1958,7 +1958,7 @@ export const nextFi: LocaleDictionary = {
   "next.torrentImport.selected": "Valittu",
   "next.torrentImport.selectNone": "Poista valinnat",
   "next.torrentImport.progress": "{{done}} / {{total}}",
-  "next.torrentImport.none": "Tässä kansiossa ei ole .fastresume-tiedostoja",
+  "next.torrentImport.none": "Tässä kansiossa ei ole .fastresume-tiedostoja.",
   "next.torrentImport.fileUnreadable":
     "Tiedostoa ei voi lukea. Valitse kansio uudelleen.",
   "next.torrentImport.pathMapFrom":
@@ -4158,7 +4158,7 @@ export const nextFi: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Osuma",
   "next.rules.candidate.WAITING": "Odottaa",
   "next.rules.candidate.ACTED": "Suoritettu",
-  "next.rules.candidates.none": "Ei osumia",
+  "next.rules.candidates.none": "Ei osumia.",
   "next.rules.column.download": "Lataus",
   "next.rules.column.state": "Tila",
   "next.rules.column.firstMatch": "Ensimmäinen osuma",
@@ -4183,7 +4183,7 @@ export const nextFi: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Ei sovellettavissa",
   "next.rules.result.JOB_GONE": "Lataus poistunut",
   "next.rules.result.FAILED": "Epäonnistui",
-  "next.rules.actions.none": "Ei toimintoja",
+  "next.rules.actions.none": "Ei toimintoja.",
   "next.rules.template.tag-private": "Merkitse yksityiset torrentit",
   "next.rules.template.limit-upload-after-ratio":
     "Rajoita lähetystä suhdeluvun jälkeen",

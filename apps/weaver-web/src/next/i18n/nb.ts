@@ -1948,7 +1948,7 @@ export const nextNb: LocaleDictionary = {
   "next.torrentImport.selected": "Valgt",
   "next.torrentImport.selectNone": "Velg ingen",
   "next.torrentImport.progress": "{{done}} av {{total}}",
-  "next.torrentImport.none": "Ingen .fastresume-filer i denne mappen",
+  "next.torrentImport.none": "Ingen .fastresume-filer i denne mappen.",
   "next.torrentImport.fileUnreadable":
     "Filen kan ikke leses. Velg mappen på nytt.",
   "next.torrentImport.pathMapFrom":
@@ -4112,7 +4112,7 @@ export const nextNb: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Treff",
   "next.rules.candidate.WAITING": "Venter",
   "next.rules.candidate.ACTED": "Utført",
-  "next.rules.candidates.none": "Ingen treff",
+  "next.rules.candidates.none": "Ingen treff.",
   "next.rules.column.download": "Nedlasting",
   "next.rules.column.state": "Tilstand",
   "next.rules.column.firstMatch": "Første treff",
@@ -4137,7 +4137,7 @@ export const nextNb: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Ikke aktuelt",
   "next.rules.result.JOB_GONE": "Nedlastingen finnes ikke lenger",
   "next.rules.result.FAILED": "Mislyktes",
-  "next.rules.actions.none": "Ingen handlinger",
+  "next.rules.actions.none": "Ingen handlinger.",
   "next.rules.template.tag-private": "Merk private torrenter",
   "next.rules.template.limit-upload-after-ratio":
     "Begrens opplasting etter forholdstall",

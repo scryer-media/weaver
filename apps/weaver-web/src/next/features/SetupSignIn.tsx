@@ -190,9 +190,17 @@ function SignInStep({ start, onDone }: { start: Start; onDone: () => void }) {
           <div className={ROWS}>
             <FieldRows
               fields={[
-                ...editor.connectionFields(
-                  view.saved?.hasClientSecret === true,
-                ),
+                // Each field under its label, as the account step before it.
+                ...editor
+                  .connectionFields(view.saved?.hasClientSecret === true)
+                  .map((field) => ({
+                    ...field,
+                    stacked: true,
+                    control:
+                      field.control.kind === "text"
+                        ? { ...field.control, className: "w-full" }
+                        : field.control,
+                  })),
                 { ...addresses.callback, stacked: true },
               ]}
             />

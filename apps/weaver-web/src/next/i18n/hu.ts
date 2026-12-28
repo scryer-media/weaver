@@ -1967,7 +1967,7 @@ export const nextHu: LocaleDictionary = {
   "next.torrentImport.selected": "Kijelölve",
   "next.torrentImport.selectNone": "Kijelölés törlése",
   "next.torrentImport.progress": "{{done}} / {{total}}",
-  "next.torrentImport.none": "Nincs .fastresume fájl ebben a mappában",
+  "next.torrentImport.none": "Nincs .fastresume fájl ebben a mappában.",
   "next.torrentImport.fileUnreadable":
     "A fájl nem olvasható. Válassza ki újra a mappát.",
   "next.torrentImport.pathMapFrom":
@@ -4159,7 +4159,7 @@ export const nextHu: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Találat",
   "next.rules.candidate.WAITING": "Várakozik",
   "next.rules.candidate.ACTED": "Végrehajtva",
-  "next.rules.candidates.none": "Nincs találat",
+  "next.rules.candidates.none": "Nincs találat.",
   "next.rules.column.download": "Letöltés",
   "next.rules.column.state": "Állapot",
   "next.rules.column.firstMatch": "Első találat",
@@ -4184,7 +4184,7 @@ export const nextHu: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Nem alkalmazható",
   "next.rules.result.JOB_GONE": "A letöltés már nem létezik",
   "next.rules.result.FAILED": "Sikertelen",
-  "next.rules.actions.none": "Nincsenek műveletek",
+  "next.rules.actions.none": "Nincsenek műveletek.",
   "next.rules.template.tag-private": "Privát torrentek címkézése",
   "next.rules.template.limit-upload-after-ratio":
     "Feltöltés korlátozása az arány után",
