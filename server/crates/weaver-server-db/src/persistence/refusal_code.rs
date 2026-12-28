@@ -438,6 +438,8 @@ codes! { WebhookRefusalCode:
     SecretLength => "WEBHOOK_SECRET_LENGTH",
     SecretNotBase64 => "WEBHOOK_SECRET_NOT_BASE64",
     KeyNotKept => "WEBHOOK_KEY_NOT_KEPT",
+    SecretUnknown => "WEBHOOK_SECRET_UNKNOWN",
+    SecretUnusable => "WEBHOOK_SECRET_UNUSABLE",
 }
 
 // What a refused SMB share, or a folder on one, answers with.

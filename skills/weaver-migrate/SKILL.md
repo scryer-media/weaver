@@ -62,7 +62,7 @@ Each file's leading comment gives its purpose and a variables example.
 - **Never edit a file in Weaver's scripts directory.** A changed script is a
   copy in the work directory; the operator installs it.
 - **Never delete** a script job or a secret. Give the web UI area:
-  Settings → Scripts.
+  Settings → Scripts for a job, Settings → Secrets for a secret.
 - **Global script settings** change only after a yes that names each setting.
   `SetScriptSettings` clears an interpreter left out: copy all four from
   `ScriptSettings`. Never change the scripts directory: changing it turns

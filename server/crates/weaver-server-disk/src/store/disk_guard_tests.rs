@@ -62,6 +62,7 @@ const CRATES: &[(&str, usize)] = &[
     ("server/crates/weaver-server-rules-jobs", 0),
     ("server/crates/weaver-server-rules-store", 0),
     ("server/crates/weaver-server-script-runtimes", 0),
+    ("server/crates/weaver-server-secrets", 0),
     ("server/crates/weaver-server-settings", 2),
     ("server/crates/weaver-server-speedtest", 0),
     ("server/crates/weaver-server-torrent-create", 2),

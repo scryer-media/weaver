@@ -308,8 +308,9 @@ release a rate limit is a failed request like any other.
    what request the source takes: `method`, `url`, `headers` and `body` are
    sent as written, and Weaver adds nothing to them but a user agent when no
    header names one. `{query}` stands for the words searched for and `{key}`
-   for the secret, escaped for where each stands; no other word stands in
-   braces but in a body. The secret goes in with
+   for the secret, escaped for where each stands. `{secret:NAME}` stands for
+   the named secret `NAME` (`ListSecrets` of `weaver-migrate`) wherever `{key}`
+   may; no other word stands in braces but in a body. The secret goes in with
    `sh "$S"/scripts/add-secret.sh vars.json secret vars.json --file <path>`,
    never in the URL, a header or the body: write `{key}` there.
    `show-change.sh` shows the rest. The source answers with a feed: items with

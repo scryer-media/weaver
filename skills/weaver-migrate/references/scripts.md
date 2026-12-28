@@ -24,9 +24,10 @@ scripts directory; a **script job** wires it to one trigger with its inputs.
 ## Execution switch
 
 - `scriptOffer` `NOT_OFFERED_ON_PLATFORM` (Weaver on Android): nothing runs,
-  whatever the settings say. Adding or changing a script job, a secret or a
-  script setting, a test run and running a job's scripts again are refused
-  (`SCRIPTS_NOT_OFFERED`). What is stored still reads. The web UI has no
+  whatever the settings say. Adding or changing a script job or a script
+  setting, a test run and running a job's scripts again are refused
+  (`SCRIPTS_NOT_OFFERED`). What is stored still reads, and named secrets, which
+  webhooks and search sources link too, can still be changed. The web UI has no
   Scripts settings. Stop.
 - `executionEnabled` is off on a new install. Off: scripts are listed, never
   run, and test runs are refused (`CONFLICT`). Web label: **Run scripts**.
@@ -282,7 +283,8 @@ Scheduler, feed and rule scripts: no commands. A command not allowed logs
 
 - Plain input: `{"name", "value"}`. Read back as written.
 - Named secret: `CreateSecret`, then `{"name", "secretId"}`. Write-only;
-  shared by every job that links it; `UpdateSecret` changes all of them.
+  shared by every job, webhook and search source that links it;
+  `UpdateSecret` changes all of them.
 - Sealed input: `{"name", "value", "secret": true}`, kept with the job only.
   On update `{"name", "secret": true}` keeps it. This skill links named
   secrets instead, so values come only from `add-script-secret.sh`.

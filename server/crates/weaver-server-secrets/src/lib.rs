@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Named secrets: the store that keeps them, what links each, and the
+// placeholder a text names one with. A value leaves only to what fills a
+// request or runs a script with it.
+
+pub mod placeholder;
+pub mod reference;
+pub mod store;
+
+pub use placeholder::{BraceRule, UnknownSecret};
+pub use reference::{SecretId, SecretRef, SecretUse, SecretUseKind};
+pub use store::{
+    NamedSecrets, PostProcessingSecretsQueries, Secret, SecretError, SecretUsage, SecretValue,
+    SecretValues,
+};

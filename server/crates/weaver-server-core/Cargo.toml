@@ -63,6 +63,7 @@ weaver-server-torrent-create = { path = "../weaver-server-torrent-create" }
 weaver-server-posting-store = { path = "../weaver-server-posting-store" }
 weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
 weaver-server-script-runtimes = { path = "../weaver-server-script-runtimes" }
+weaver-server-secrets = { path = "../weaver-server-secrets" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-torrents = { path = "../weaver-server-torrents" }
 weaver-server-webhooks = { path = "../weaver-server-webhooks" }

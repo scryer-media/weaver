@@ -1149,7 +1149,8 @@ A header a search source is asked with.
 type CrossSeedSearchHeader {
 	name: String!
 	"""
-	Its value as written, with `{key}` where the secret goes.
+	Its value as written, with `{key}` where the secret goes and
+	`{secret:NAME}` where a named one does.
 	"""
 	value: String!
 }
@@ -1234,7 +1235,8 @@ enum CrossSeedSearchRoute {
 """
 A source searched for cross-seeds, and the request it is asked with.
 `{query}` in the URL, a header value or the body stands for the words
-searched for, and `{key}` for the secret.
+searched for, `{key}` for the secret, and `{secret:NAME}` for the named
+secret it links.
 """
 type CrossSeedSearchSource {
 	id: Int!
@@ -1282,8 +1284,9 @@ type CrossSeedSearchSourceFault {
 
 """
 A source to search for cross-seeds, and the request it is asked with.
-`{query}` stands for the words searched for and `{key}` for the secret,
-in the URL, a header value or the body: `{query}` at least once.
+`{query}` stands for the words searched for, `{key}` for the secret and
+`{secret:NAME}` for the named secret of that name, in the URL past its host
+and port, a header value or the body: `{query}` at least once.
 """
 input CrossSeedSearchSourceInput {
 	name: String!
@@ -1319,11 +1322,13 @@ enum CrossSeedSearchSourceStatus {
 	"""
 	OK
 	"""
-	Its stored secret does not open with this instance's key.
+	Its stored secret, or a named one it links, does not open with this
+	instance's key.
 	"""
 	SECRET_SEALED
 	"""
-	Its request holds a secret, and none is stored.
+	Its request holds a secret, and none is stored, or links a named one
+	that is gone.
 	"""
 	SECRET_MISSING
 	"""
@@ -5223,19 +5228,20 @@ type MutationRoot {
 	"""
 	createScriptInstance(input: ScriptInstanceInput!): ScriptInstance!
 	"""
-	Keep a value encrypted under a name, for script inputs to link. The
-	value can be replaced but never read back. Adding one changes nothing
-	already saved, so it asks for no recent password check; changing or
-	removing one does.
+	Keep a value encrypted under a name, for script inputs, webhooks and
+	search sources to link. The value can be replaced but never read back.
+	Adding one changes nothing already saved, so it asks for no recent
+	password check; changing or removing one does.
 	"""
 	createSecret(name: String!, value: String!): Secret!
 	"""
 	Rename a secret, replace its value, or both. Whatever links it follows
-	along: the next run is handed the new value.
+	along: the next run, delivery or search is handed the new value.
 	"""
 	updateSecret(id: String!, name: String, value: String): Secret!
 	"""
-	Remove a secret. Refused while any script job links it.
+	Remove a secret. Refused while a script job, a webhook or a search
+	source links it.
 	"""
 	deleteSecret(id: String!): Boolean!
 	"""
@@ -5561,14 +5567,16 @@ type MutationRoot {
 	removeTorrents(ids: [Int!]!, deleteFiles: Boolean! = false): QueueBatchResult!
 	"""
 	Add a source to search for cross-seeds. It is searched once the
-	`crossSeedSearch` setting is on. A build without cross-seeding refuses
+	`crossSeedSearch` setting is on. One that links a named secret needs a
+	recent password check. A build without cross-seeding refuses
 	this and every other change to a source, and a test of one
 	(`NOT_IN_BUILD`).
 	"""
 	addCrossSeedSearchSource(input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
 	Change a search source. One given another request or secret is no
-	longer snoozed, and its last fault is forgotten.
+	longer snoozed, and its last fault is forgotten. Linking a named secret
+	it does not link yet needs a recent password check.
 	"""
 	updateCrossSeedSearchSource(id: Int!, input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
@@ -5662,12 +5670,14 @@ type MutationRoot {
 	"""
 	removeScriptRuntime(runtime: ScriptRuntimeName!): [ScriptRuntime!]!
 	"""
-	Add a webhook: at most 100 are kept.
+	Add a webhook: at most 100 are kept. One that links a secret needs a
+	recent password check.
 	"""
 	addWebhook(input: WebhookInput!): WebhookRow!
 	"""
 	Save a webhook. What it is still owed is sent as it now is, and
-	dropped when it is turned off.
+	dropped when it is turned off. Linking a secret it does not link yet
+	needs a recent password check.
 	"""
 	updateWebhook(id: Int!, input: WebhookInput!): WebhookRow!
 	"""
@@ -7389,8 +7399,8 @@ type QueryRoot {
 	"""
 	scriptInstance(id: String!): ScriptInstance
 	"""
-	Every named secret, by name, with the script jobs that link it. Values
-	are never returned.
+	Every named secret, by name, with what links it: script jobs, webhooks
+	and search sources. Values are never returned.
 	"""
 	secrets: [Secret!]!
 	"""
@@ -7662,7 +7672,8 @@ type QueryRoot {
 	webhookRoutes: [WebhookRouteChoice!]!
 	"""
 	Fill a template from an event's sample, the one a test sends. A fact
-	none of `events` has is unknown.
+	none of `events` has is unknown. A secret stands as `{secret:NAME}`,
+	never as its value.
 	"""
 	previewWebhookTemplate(field: WebhookTemplateField!, template: String!, contentType: WebhookContentType!, events: [ScriptQueueEvent!]!, sample: ScriptQueueEvent!): WebhookPreview!
 	"""
@@ -10488,8 +10499,8 @@ enum ScriptUnconfinedCause {
 }
 
 """
-A value kept encrypted under its own name, for script inputs to link.
-The value is write-only.
+A value kept encrypted under its own name, for script inputs, webhooks and
+search sources to link. The value is write-only.
 """
 type Secret {
 	id: String!
@@ -10500,14 +10511,39 @@ type Secret {
 	The script jobs that link it, by name.
 	"""
 	usedBy: [ScriptInstanceRef!]!
+	"""
+	Everything that links it, by kind, then by name.
+	"""
+	uses: [SecretUse!]!
 }
 
 """
-A named secret an input is linked to.
+A named secret something is linked to.
 """
 type SecretRef {
 	id: String!
 	name: String!
+}
+
+"""
+A script job, a webhook or a search source that links a secret.
+"""
+type SecretUse {
+	kind: SecretUseKind!
+	"""
+	The id of what links it, among those of its kind.
+	"""
+	id: String!
+	name: String!
+}
+
+"""
+What links a secret.
+"""
+enum SecretUseKind {
+	SCRIPT_JOB
+	WEBHOOK
+	SEARCH_SOURCE
 }
 
 type SecurityUpgradeNotice {
@@ -15430,7 +15466,8 @@ type Webhook {
 	events: [ScriptQueueEvent!]!
 	method: WebhookMethod!
 	"""
-	Where it is sent: a template. Null when what is stored does not open
+	Where it is sent: a template, with each secret it links as
+	`{secret:NAME}`. Null when what is stored does not open
 	with this instance's key.
 	"""
 	address: String
@@ -15440,7 +15477,8 @@ type Webhook {
 	"""
 	contentType: WebhookContentType!
 	"""
-	Null sends the default message.
+	Each secret it links stands as `{secret:NAME}`. Null sends the default
+	message.
 	"""
 	bodyTemplate: String
 	headers: [WebhookHeader!]!
@@ -15448,11 +15486,22 @@ type Webhook {
 	The HTTP Basic user name.
 	"""
 	username: String
+	"""
+	Whether it has a password, typed or linked.
+	"""
 	hasPassword: Boolean!
+	"""
+	The named secret that is its password; null for a typed one.
+	"""
+	passwordSecret: SecretRef
 	"""
 	Whether each message is signed.
 	"""
 	hasSigningSecret: Boolean!
+	"""
+	The named secret each message is signed with; null for a typed one.
+	"""
+	signingSecret: SecretRef
 }
 
 """
@@ -15557,6 +15606,11 @@ enum WebhookFailure {
 	"""
 	SECRET_SEALED
 	"""
+	A linked secret holds what cannot stand where it is linked: a header's
+	value, or the signing secret.
+	"""
+	SECRET_UNUSABLE
+	"""
 	Too much was owed to the webhook already.
 	"""
 	QUEUE_FULL
@@ -15584,7 +15638,8 @@ A header a webhook is to add.
 input WebhookHeaderInput {
 	name: String!
 	"""
-	Plain text, not blank. Left out, the value stored under that name is kept.
+	Not blank. `{secret:NAME}` stands for the value of that secret, and
+	all else is sent as it is. Left out, the value stored under that name is kept.
 	"""
 	value: String
 }
@@ -15598,7 +15653,8 @@ input WebhookInput {
 	events: [ScriptQueueEvent!]!
 	method: WebhookMethod!
 	"""
-	An http or https address: a template past its host and port.
+	An http or https address: a template past its host and port, where
+	`{secret:NAME}` stands for the value of that secret.
 	"""
 	address: String!
 	route: WebhookRouteInput!
@@ -15607,6 +15663,7 @@ input WebhookInput {
 	"""
 	contentType: WebhookContentType!
 	"""
+	A template, where `{secret:NAME}` stands for the value of that secret.
 	Null sends the default message.
 	"""
 	bodyTemplate: String
@@ -15624,12 +15681,22 @@ input WebhookInput {
 	"""
 	password: String
 	"""
+	The id of the named secret that is the password, in place of a typed
+	one. Left out or null, `password` says what becomes of it.
+	"""
+	passwordSecretId: String
+	"""
 	What each message is signed with, by the Standard Webhooks
 	convention: a key of 16 to 512 bytes in base64, padded or not, with
 	or without `whsec_` ahead of it. Left out, the stored one is kept;
 	null removes it.
 	"""
 	signingSecret: String
+	"""
+	The id of the named secret each message is signed with, in place of a
+	typed one. Left out or null, `signingSecret` says what becomes of it.
+	"""
+	signingSecretId: String
 }
 
 """
@@ -15815,6 +15882,14 @@ enum WebhookTemplateProblemCode {
 	PADDING_ON_LIST
 	LIST_FILTER_ON_TEXT
 	JSON_LIST_OUTSIDE_JSON
+	"""
+	No secret is called `name`.
+	"""
+	SECRET_UNKNOWN
+	"""
+	A secret takes no filter.
+	"""
+	SECRET_FILTER
 }
 
 enum WebhookTestOutcome {

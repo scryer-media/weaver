@@ -6,7 +6,7 @@
 // operator adds; `signature` signs the body that goes out.
 //
 // Nothing here dials, stores or reads a setting: facts come through
-// `template::Facts` and secrets are handed in.
+// `template::Facts`, and secrets through `template::Secrets` or handed in.
 
 mod escape;
 pub mod headers;
@@ -23,4 +23,7 @@ pub use signature::{
     ID_HEADER, SIGNATURE_HEADER, SecretError, Signature, SignatureError, SignatureScheme,
     SigningKey, TIMESTAMP_HEADER, sign, verify,
 };
-pub use template::{Fact, FactKind, Facts, FilterName, RenderError, Template, TemplateError};
+pub use template::{
+    Fact, FactKind, Facts, FilterName, NoSecrets, RenderError, SecretText, Secrets, Template,
+    TemplateError,
+};

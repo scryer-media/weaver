@@ -98,8 +98,8 @@ impl PostProcessingQuery {
         })
     }
 
-    /// Every named secret, by name, with the script jobs that link it. Values
-    /// are never returned.
+    /// Every named secret, by name, with what links it: script jobs, webhooks
+    /// and search sources. Values are never returned.
     #[graphql(guard = "AdminGuard")]
     async fn secrets(&self, ctx: &Context<'_>) -> Result<Vec<SecretGql>> {
         let db = ctx.data::<Database>()?.clone();

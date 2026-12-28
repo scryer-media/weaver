@@ -680,6 +680,25 @@ mod tests {
         .await;
     }
 
+    // 0206: a link holds its secret, and leaves with its owner.
+    #[tokio::test]
+    async fn postgres_0206_links_hold_their_secret_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::secret_links_v206::{
+            OWNERS, links_hold_their_secret_and_leave_with_their_owner,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 205, |pool| async move {
+                sqlx::raw_sql(OWNERS).execute(&pool).await.unwrap();
+            })
+            .await;
+            links_hold_their_secret_and_leave_with_their_owner(&StoreDatastore::Postgres { pool })
+                .await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

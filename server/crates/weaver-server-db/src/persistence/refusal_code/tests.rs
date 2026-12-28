@@ -309,6 +309,8 @@ fn every_domains_codes_are_as_released() {
             "WEBHOOK_SECRET_LENGTH",
             "WEBHOOK_SECRET_NOT_BASE64",
             "WEBHOOK_KEY_NOT_KEPT",
+            "WEBHOOK_SECRET_UNKNOWN",
+            "WEBHOOK_SECRET_UNUSABLE",
         ]
     );
     assert_eq!(

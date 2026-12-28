@@ -11,6 +11,7 @@ pub mod types;
 
 pub use crate::schema::auth_mutation as mutation;
 pub use crate::schema::auth_query as query;
+pub(crate) use guards::require_fresh_admin;
 pub use guards::{
     AdminGuard, ControlGuard, FreshAdminGuard, ReadGuard, graphql_error, internal_error,
     invalid_input, not_found,

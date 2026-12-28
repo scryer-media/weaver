@@ -4,6 +4,7 @@
 use weaver_server_net::proxies::Consumer;
 use weaver_server_postproc::post_processing::handlers::WebhookId;
 use weaver_server_postproc::post_processing::model::QueueEvent;
+use weaver_server_secrets::{SecretId, SecretRef};
 
 macro_rules! stored_words {
     ($of:ty { $($variant:path => $word:literal),+ $(,)? }) => {
@@ -146,12 +147,55 @@ impl std::fmt::Debug for StoredSecret {
     }
 }
 
+// A password or a signing secret: typed for this webhook, or a named secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credential {
+    Typed(StoredSecret),
+    Linked(SecretRef),
+}
+
+impl Credential {
+    pub fn is_stored(&self) -> bool {
+        match self {
+            Self::Typed(secret) => secret.is_stored(),
+            Self::Linked(_) => true,
+        }
+    }
+
+    pub fn linked(&self) -> Option<&SecretRef> {
+        match self {
+            Self::Typed(_) => None,
+            Self::Linked(secret) => Some(secret),
+        }
+    }
+}
+
+// The part of a webhook that links a named secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SecretSlot {
+    Address,
+    Header,
+    Body,
+    Password,
+    Signing,
+}
+
+stored_words!(SecretSlot {
+    SecretSlot::Address => "address",
+    SecretSlot::Header => "header",
+    SecretSlot::Body => "body",
+    SecretSlot::Password => "password",
+    SecretSlot::Signing => "signing",
+});
+
 // What an edit makes of a secret.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SecretEdit {
     Keep,
     Clear,
     Set(String),
+    // The named secret takes the place of what was typed.
+    Link(SecretId),
 }
 
 // Never the secret itself.
@@ -161,6 +205,7 @@ impl std::fmt::Debug for SecretEdit {
             Self::Keep => "Keep",
             Self::Clear => "Clear",
             Self::Set(_) => "Set(..)",
+            Self::Link(_) => "Link(..)",
         })
     }
 }
@@ -180,6 +225,7 @@ pub struct Webhook {
     pub events: Vec<QueueEvent>,
     pub method: Method,
     // A template. A secret whole: a token may stand anywhere past its host.
+    // Here, in a body and in a header's value, `{secret:ID}` links a secret.
     pub address: StoredSecret,
     // The address's scheme, host and port.
     pub destination: String,
@@ -189,8 +235,10 @@ pub struct Webhook {
     pub body_template: Option<String>,
     pub headers: Vec<WebhookHeader>,
     pub username: Option<String>,
-    pub password: StoredSecret,
-    pub signing_secret: StoredSecret,
+    pub password: Credential,
+    pub signing_secret: Credential,
+    // Every named secret it links, each once.
+    pub secrets: Vec<SecretRef>,
 }
 
 // A header as it is saved.

@@ -591,6 +591,7 @@ async fn a_build_without_cross_seeding_sets_up_no_search() {
         body: None,
         secret: weaver_server_core::torrents::search_sources::SecretEdit::Set(KEY.to_owned()),
         needs_secret: true,
+        linked: Vec::new(),
     };
     h.db.add_cross_seed_search_source(stored).unwrap();
     for refused in [

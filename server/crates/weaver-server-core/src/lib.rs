@@ -30,6 +30,7 @@ pub use weaver_server_pipeline::{
 };
 pub mod auth;
 pub use weaver_server_script_runtimes as script_runtimes;
+pub use weaver_server_secrets as secrets;
 pub use weaver_server_settings::categories;
 pub mod application_upgrade;
 pub mod i2p_starter;

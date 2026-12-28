@@ -136,58 +136,64 @@ pub struct FreshAdminGuard;
 
 impl Guard for FreshAdminGuard {
     async fn check(&self, ctx: &Context<'_>) -> Result<()> {
-        AdminGuard.check(ctx).await?;
-        let security = ctx
-            .data::<weaver_server_core::security::RuntimeSecurityConfig>()
-            .map_err(|_| internal_error("missing runtime security"))?;
-        if !security.authenticated_access_mode() {
+        require_fresh_admin(ctx).await
+    }
+}
+
+// An administrator who typed the password lately. For a change that needs it
+// only for what it holds, its resolver asks this once it knows.
+pub(crate) async fn require_fresh_admin(ctx: &Context<'_>) -> Result<()> {
+    AdminGuard.check(ctx).await?;
+    let security = ctx
+        .data::<weaver_server_core::security::RuntimeSecurityConfig>()
+        .map_err(|_| internal_error("missing runtime security"))?;
+    if !security.authenticated_access_mode() {
+        return Ok(());
+    }
+    let identity = ctx
+        .data::<CallerIdentity>()
+        .map_err(|_| internal_error("missing caller identity"))?;
+    let hash = match identity {
+        // A machine credential, and the app this server runs in, have no
+        // password to have typed recently. Nor does a device paired with
+        // that app.
+        CallerIdentity::ApiKey(_) | CallerIdentity::Device | CallerIdentity::PairedDevice(_) => {
             return Ok(());
         }
-        let identity = ctx
-            .data::<CallerIdentity>()
-            .map_err(|_| internal_error("missing caller identity"))?;
-        let hash = match identity {
-            // A machine credential, and the app this server runs in, have no
-            // password to have typed recently. Nor does a device paired with
-            // that app.
-            CallerIdentity::ApiKey(_)
-            | CallerIdentity::Device
-            | CallerIdentity::PairedDevice(_) => return Ok(()),
-            // A linked app never passes: what it made here, an API key above
-            // all, would outlive the removal of its link.
-            CallerIdentity::OauthGrant(_) => {
-                return Err(graphql_error(
-                    RefusalCode::Forbidden,
-                    "a linked app cannot make this change",
-                ));
-            }
-            CallerIdentity::Local(_) | CallerIdentity::ScriptRun(_) => {
-                return Err(graphql_error(
-                    RefusalCode::ReauthRequired,
-                    "recent password verification required",
-                ));
-            }
-            CallerIdentity::Jwt(hash) => hash,
-        };
-        let token_hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-        let db = ctx
-            .data::<weaver_server_core::Database>()
-            .map_err(|_| internal_error("missing database"))?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        let verified_at = db
-            .browser_session_password_verified_at(&token_hash, now)
-            .map_err(|error| internal_error(error.to_string()))?;
-        if verified_at.is_none_or(|then| then > now || now - then >= 15 * 60) {
+        // A linked app never passes: what it made here, an API key above
+        // all, would outlive the removal of its link.
+        CallerIdentity::OauthGrant(_) => {
+            return Err(graphql_error(
+                RefusalCode::Forbidden,
+                "a linked app cannot make this change",
+            ));
+        }
+        CallerIdentity::Local(_) | CallerIdentity::ScriptRun(_) => {
             return Err(graphql_error(
                 RefusalCode::ReauthRequired,
                 "recent password verification required",
             ));
         }
-        Ok(())
+        CallerIdentity::Jwt(hash) => hash,
+    };
+    let token_hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let db = ctx
+        .data::<weaver_server_core::Database>()
+        .map_err(|_| internal_error("missing database"))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let verified_at = db
+        .browser_session_password_verified_at(&token_hash, now)
+        .map_err(|error| internal_error(error.to_string()))?;
+    if verified_at.is_none_or(|then| then > now || now - then >= 15 * 60) {
+        return Err(graphql_error(
+            RefusalCode::ReauthRequired,
+            "recent password verification required",
+        ));
     }
+    Ok(())
 }
 
 impl Guard for ControlGuard {

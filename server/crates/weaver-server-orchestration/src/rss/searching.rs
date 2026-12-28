@@ -32,7 +32,7 @@ use crate::proxies::{
 use crate::rss::persistence::guid_hash;
 use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
 use crate::rss::search_request::{
-    FillFault, RequestTemplate, SearchRequest, headers_hold_key, search_words,
+    FillFault, RequestTemplate, SearchRequest, headers_hold_key, linked_secrets, search_words,
 };
 use crate::settings::model::{CrossSeeding, CrossSeedingLeftOut, TorrentConfig};
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
@@ -44,6 +44,7 @@ use crate::torrents::snatches::{
     BegunSnatch, CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, SnatchKey,
 };
 use crate::{Database, StateError};
+use weaver_server_secrets::{PostProcessingSecretsQueries, SecretId, SecretValues};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
 /// Between two requests to one source, whatever they are for.
@@ -107,9 +108,10 @@ pub enum SearchSourceFault {
     NotInBuild(CrossSeedingLeftOut),
     /// There is none of that id.
     Gone,
-    /// Its stored secret does not open.
+    /// Its stored secret, or a named one it links, does not open.
     SecretSealed,
-    /// Its request holds a secret, and none is stored.
+    /// Its request holds a secret, and none is stored, or links a named one
+    /// that is gone.
     SecretMissing,
     /// It asked not to be asked anything before this time.
     Snoozed(i64),
@@ -285,7 +287,8 @@ impl From<AnswerFault> for SearchSourceFault {
 impl From<FillFault> for SearchSourceFault {
     fn from(fault: FillFault) -> Self {
         match fault {
-            FillFault::NoSecret => Self::SecretMissing,
+            FillFault::NoSecret | FillFault::LinkedGone => Self::SecretMissing,
+            FillFault::LinkedSealed => Self::SecretSealed,
             FillFault::Unusable => Self::Url,
         }
     }
@@ -1563,7 +1566,8 @@ impl RssService {
             body: parts.body.as_deref(),
         };
         let secret = secret_of(source, template.holds_key())?;
-        Ok(template.fill(words, secret)?)
+        let linked = self.linked_values(template.linked_secrets()).await?;
+        Ok(template.fill(words, secret, &linked)?)
     }
 
     // The request for the .torrent at `url`, a result of `source`. Only the
@@ -1578,7 +1582,20 @@ impl RssService {
         }
         let headers = self.parts_of(source).await?.headers;
         let secret = secret_of(source, headers_hold_key(&headers))?;
-        Ok(SearchRequest::with_headers(url, &headers, secret)?)
+        let ids = headers
+            .iter()
+            .flat_map(|header| linked_secrets(&header.value));
+        let linked = self.linked_values(ids.collect()).await?;
+        Ok(SearchRequest::with_headers(url, &headers, secret, &linked)?)
+    }
+
+    // What the named secrets of `ids` hold as a request is made: one read, and
+    // none for a request that links none.
+    async fn linked_values(&self, ids: Vec<SecretId>) -> Result<SecretValues, SearchSourceFault> {
+        if ids.is_empty() {
+            return Ok(SecretValues::default());
+        }
+        Ok(self.ask(move |db| db.secret_values(&ids)).await?)
     }
 
     // The headers and the body `source` is asked with, while it is as it was

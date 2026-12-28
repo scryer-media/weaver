@@ -14,6 +14,7 @@ use tokio::sync::{broadcast, watch};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Metadata, Subscriber, span};
 use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
+use weaver_server_secrets::{PostProcessingSecretsQueries, SecretId};
 
 use super::*;
 use crate::SchedulerError;
@@ -186,6 +187,7 @@ fn edit(url: String) -> SearchSourceEdit {
         body: None,
         secret: SecretEdit::Set(KEY.to_owned()),
         needs_secret: true,
+        linked: Vec::new(),
     }
 }
 
@@ -393,7 +395,9 @@ impl Searched {
         };
         match self.db.add_cross_seed_search_source(edit).unwrap() {
             AddedSource::Added(id) => id,
-            AddedSource::Full | AddedSource::NoSecret => panic!("it is added"),
+            AddedSource::Full | AddedSource::NoSecret | AddedSource::LinkedGone => {
+                panic!("it is added")
+            }
         }
     }
 
@@ -732,6 +736,55 @@ async fn a_request_with_no_secret_to_hold_is_not_made() {
         Err(SearchSourceFault::SecretMissing)
     );
     assert_eq!(searched.served.requests(), 0);
+}
+
+// A source asks with the value its linked secret has now, whatever the
+// secret is called, and not at all once that does not open.
+#[tokio::test]
+async fn a_source_asks_with_the_secret_it_links() {
+    let searched = Searched::new().await;
+    let made = searched.db.create_secret("Token", "l1nked/value").unwrap();
+    let id = SecretId::new(&made.id);
+    searched.edits(SearchSourceEdit {
+        headers: vec![SearchHeader {
+            name: "X-Key".to_owned(),
+            value: format!("Bearer {{secret:{}}}", made.id),
+        }],
+        linked: vec![id],
+        ..edit(format!(
+            "{}&s={{secret:{}}}",
+            template(&searched.base),
+            made.id
+        ))
+    });
+    let asked_with = async |value: &str, in_url: &str| {
+        assert_eq!(searched.service.test_source(1).await, Ok(0));
+        let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
+        let [asked] = &asked[..] else {
+            panic!("one request is made");
+        };
+        assert!(asked.query.ends_with(&format!("&s={in_url}")));
+        let handed = format!("Bearer {value}");
+        assert_eq!(asked.headers["x-key"].to_str().unwrap(), handed);
+    };
+    asked_with("l1nked/value", "l1nked%2Fvalue").await;
+    let changed = searched
+        .db
+        .update_secret(&made.id, Some("Renamed"), Some("n3w"));
+    assert_eq!(changed.unwrap().name, "Renamed");
+    asked_with("n3w", "n3w").await;
+
+    execute(
+        &searched.db,
+        "UPDATE secrets SET value = 'enc:v1:AAAA'",
+        vec![],
+    );
+    let requests = searched.served.requests();
+    assert_eq!(
+        searched.service.test_source(1).await,
+        Err(SearchSourceFault::SecretSealed)
+    );
+    assert_eq!(searched.served.requests(), requests);
 }
 
 // A torrent whose download ends is searched for at once on every enabled

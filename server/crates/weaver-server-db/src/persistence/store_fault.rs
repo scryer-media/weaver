@@ -1020,6 +1020,7 @@ pub enum WebhookColumn {
     Route,
     ContentType,
     Id,
+    SecretSlot,
 }
 
 impl std::fmt::Display for WebhookColumn {
@@ -1030,6 +1031,7 @@ impl std::fmt::Display for WebhookColumn {
             Self::Route => "route",
             Self::ContentType => "content type",
             Self::Id => "id",
+            Self::SecretSlot => "secret's part",
         })
     }
 }

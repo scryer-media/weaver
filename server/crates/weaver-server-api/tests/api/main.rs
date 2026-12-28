@@ -28,6 +28,7 @@ mod rules;
 mod schedules;
 mod script_run;
 mod script_runtimes;
+mod secrets;
 mod security_policy;
 mod server_management;
 mod settings;

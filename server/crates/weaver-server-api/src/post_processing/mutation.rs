@@ -469,10 +469,10 @@ impl PostProcessingMutation {
         Ok(view(ctx, instance).await)
     }
 
-    /// Keep a value encrypted under a name, for script inputs to link. The
-    /// value can be replaced but never read back. Adding one changes nothing
-    /// already saved, so it asks for no recent password check; changing or
-    /// removing one does.
+    /// Keep a value encrypted under a name, for script inputs, webhooks and
+    /// search sources to link. The value can be replaced but never read back.
+    /// Adding one changes nothing already saved, so it asks for no recent
+    /// password check; changing or removing one does.
     #[graphql(guard = "AdminGuard")]
     async fn create_secret(
         &self,
@@ -480,7 +480,6 @@ impl PostProcessingMutation {
         name: String,
         value: String,
     ) -> Result<SecretGql> {
-        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(move || db.create_secret(&name, &value), secret_error)
             .await
@@ -488,7 +487,7 @@ impl PostProcessingMutation {
     }
 
     /// Rename a secret, replace its value, or both. Whatever links it follows
-    /// along: the next run is handed the new value.
+    /// along: the next run, delivery or search is handed the new value.
     #[graphql(guard = "FreshAdminGuard")]
     async fn update_secret(
         &self,
@@ -497,7 +496,6 @@ impl PostProcessingMutation {
         name: Option<String>,
         value: Option<String>,
     ) -> Result<SecretGql> {
-        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
             move || db.update_secret(&id, name.as_deref(), value.as_deref()),
@@ -507,7 +505,8 @@ impl PostProcessingMutation {
         .map(Into::into)
     }
 
-    /// Remove a secret. Refused while any script job links it.
+    /// Remove a secret. Refused while a script job, a webhook or a search
+    /// source links it.
     #[graphql(guard = "FreshAdminGuard")]
     async fn delete_secret(&self, ctx: &Context<'_>, id: String) -> Result<bool> {
         let db = ctx.data::<Database>()?.clone();

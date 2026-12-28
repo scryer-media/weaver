@@ -39,6 +39,7 @@ fn edit(url: &str, secret: SecretEdit) -> SearchSourceEdit {
         body: Some("{query}".to_owned()),
         secret,
         needs_secret: false,
+        linked: Vec::new(),
     }
 }
 
@@ -46,7 +47,9 @@ fn add_source(db: &Database, secret: SecretEdit) -> u32 {
     let new = edit("https://files.test/", secret);
     match db.add_cross_seed_search_source(new).unwrap() {
         AddedSource::Added(id) => id,
-        AddedSource::Full | AddedSource::NoSecret => panic!("it is added"),
+        AddedSource::Full | AddedSource::NoSecret | AddedSource::LinkedGone => {
+            panic!("it is added")
+        }
     }
 }
 

@@ -7,9 +7,12 @@ use std::collections::HashMap;
 
 use crate::template::{
     Filter, FilterName, MAX_FILTERS, MAX_JOIN_BYTES, MAX_LIST_LIMIT, MAX_PADDING_WIDTH,
-    MAX_TEMPLATE_BYTES, MAX_TOKENS, MAX_TRUNCATE_CHARS, NameUse, Padding, Part, Step, Template,
-    TemplateError, Token,
+    MAX_TEMPLATE_BYTES, MAX_TOKENS, MAX_TRUNCATE_CHARS, NameUse, Padding, Part, SecretUse, Step,
+    Template, TemplateError, Token,
 };
+
+/// What opens a secret's placeholder. The rest of it is the secret's id.
+const SECRET_OPEN: &str = "{secret:";
 
 pub(crate) fn parse(text: &str) -> Result<Template, TemplateError> {
     if text.len() > MAX_TEMPLATE_BYTES {
@@ -22,13 +25,22 @@ pub(crate) fn parse(text: &str) -> Result<Template, TemplateError> {
         at: 0,
         tokens: 0,
         names: HashMap::new(),
+        secrets: HashMap::new(),
     };
     let parts = parser.parts(Within::Template)?;
-    let mut names = vec![String::new(); parser.names.len()];
-    for (name, position) in parser.names {
-        names[position] = name;
+    Ok(Template {
+        parts,
+        names: by_position(parser.names),
+        secrets: by_position(parser.secrets),
+    })
+}
+
+fn by_position(found: HashMap<String, usize>) -> Vec<String> {
+    let mut ordered = vec![String::new(); found.len()];
+    for (text, position) in found {
+        ordered[position] = text;
     }
-    Ok(Template { parts, names })
+    ordered
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +57,7 @@ struct Parser<'t> {
     at: usize,
     tokens: usize,
     names: HashMap<String, usize>,
+    secrets: HashMap<String, usize>,
 }
 
 impl<'t> Parser<'t> {
@@ -71,6 +84,8 @@ impl<'t> Parser<'t> {
                     Within::Template => parts.push(self.group(offset)?),
                     Within::Group { .. } => return Err(TemplateError::NestedGroup { offset }),
                 }
+            } else if rest.starts_with(SECRET_OPEN) {
+                parts.push(Part::Secret(self.secret(offset)?));
             } else if rest.starts_with('{') {
                 parts.push(Part::Token(self.token(offset)?));
             } else if rest.starts_with('}') {
@@ -126,6 +141,29 @@ impl<'t> Parser<'t> {
         self.at = offset + 2 + end + 1;
         let body = self.parts(Within::Group { offset })?;
         Ok(Part::Group { guard, body })
+    }
+
+    fn secret(&mut self, offset: usize) -> Result<SecretUse, TemplateError> {
+        let start = offset + SECRET_OPEN.len();
+        let inside = &self.text[start..];
+        let end = inside
+            .find(['{', '}'])
+            .filter(|end| inside[*end..].starts_with('}'))
+            .ok_or(TemplateError::UnmatchedOpen { offset })?;
+        let id = &inside[..end];
+        if let Some(at) = id.find('|') {
+            return Err(TemplateError::SecretFilter {
+                offset: text_start(&id[at + 1..], start + at + 1),
+            });
+        }
+        if id.trim().is_empty() {
+            return Err(TemplateError::EmptyName { offset });
+        }
+        self.count_token(offset)?;
+        self.at = start + end + 1;
+        let next = self.secrets.len();
+        let secret = *self.secrets.entry(id.to_owned()).or_insert(next);
+        Ok(SecretUse { secret, offset })
     }
 
     fn token(&mut self, offset: usize) -> Result<Token, TemplateError> {
@@ -185,6 +223,13 @@ impl<'t> Parser<'t> {
         if name.is_empty() {
             return Err(TemplateError::EmptyName { offset });
         }
+        self.count_token(offset)?;
+        let next = self.names.len();
+        let name = *self.names.entry(name.to_lowercase()).or_insert(next);
+        Ok(NameUse { name, offset })
+    }
+
+    fn count_token(&mut self, offset: usize) -> Result<(), TemplateError> {
         if self.tokens == MAX_TOKENS {
             return Err(TemplateError::TooManyTokens {
                 offset,
@@ -192,9 +237,7 @@ impl<'t> Parser<'t> {
             });
         }
         self.tokens += 1;
-        let next = self.names.len();
-        let name = *self.names.entry(name.to_lowercase()).or_insert(next);
-        Ok(NameUse { name, offset })
+        Ok(())
     }
 }
 

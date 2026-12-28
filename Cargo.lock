@@ -7532,6 +7532,7 @@ dependencies = [
  "weaver-server-rules-jobs",
  "weaver-server-rules-store",
  "weaver-server-script-runtimes",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-torrent-create",
  "weaver-server-torrents",
@@ -7798,6 +7799,7 @@ dependencies = [
  "weaver-server-oidc",
  "weaver-server-postproc",
  "weaver-server-rss",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-speedtest",
  "weaver-server-torrent-store",
@@ -7851,6 +7853,7 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-ingest",
  "weaver-server-pipeline",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-tunnel",
  "zstd",
@@ -8008,6 +8011,7 @@ dependencies = [
  "weaver-server-net",
  "weaver-server-posting-store",
  "weaver-server-rss",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "windows-sys 0.101.0",
  "zstd",
@@ -8094,6 +8098,18 @@ dependencies = [
  "weaver-server-net-runtime",
  "weaver-server-postproc",
  "weaver-server-settings",
+]
+
+[[package]]
+name = "weaver-server-secrets"
+version = "0.18.2"
+dependencies = [
+ "chrono",
+ "getrandom 0.4.4",
+ "hex",
+ "serde",
+ "thiserror 2.0.21",
+ "weaver-server-db",
 ]
 
 [[package]]
@@ -8189,6 +8205,7 @@ dependencies = [
  "weaver-server-jobs",
  "weaver-server-net",
  "weaver-server-postproc",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-torrent",
  "weaver-tunnel",
@@ -8275,6 +8292,7 @@ dependencies = [
  "weaver-server-net",
  "weaver-server-net-runtime",
  "weaver-server-postproc",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-webhook-message",
 ]

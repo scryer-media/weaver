@@ -68,11 +68,12 @@ A source not saved is refused with `INVALID_INPUT` and one
 |---|---|
 | `NAME_INVALID` | The name is empty or over 200 characters |
 | `TOO_MANY_SOURCES` | There are as many sources as Weaver keeps |
-| `SECRET_INVALID` | The secret is over 2,000 characters or holds a control character |
+| `SECRET_INVALID` | The secret, or a named one it links, is over 2,000 characters, holds a control character or does not open |
+| `SECRET_UNKNOWN` | `{secret:NAME}` names no stored secret; `extensions.name` is the name |
 | `SECRET_MISSING` | `{key}` is used and no secret is stored or given |
 | `URL_INVALID` | The URL is not http or https, has no host, holds a placeholder in its host, or is over 2,000 bytes |
 | `URL_HAS_CREDENTIALS`, `URL_HAS_FRAGMENT` | The URL holds a user name or password, or a `#` |
-| `PLACEHOLDER_UNKNOWN` | The URL or a header value holds a brace that is not of `{query}` or `{key}` |
+| `PLACEHOLDER_UNKNOWN` | The URL or a header value holds a brace that is not of `{query}`, `{key}` or `{secret:NAME}` |
 | `QUERY_MISSING` | `{query}` is in none of the URL, the headers and the body |
 | `TOO_MANY_HEADERS` | Over 16 headers |
 | `HEADER_NAME_INVALID`, `HEADER_VALUE_INVALID` | A name that is no header name or over 128 bytes; a value over 2,000 bytes or with a character no header takes |
@@ -94,8 +95,8 @@ are in it alone.
 | `ROUTES_CHANGING` | The routes are being saved | Test again. |
 | `SNOOZED`, `RATE_LIMITED` | It asked not to be asked for now | Wait until `snoozedUntil`. |
 | `UNAUTHORIZED` | It does not take the secret | The operator checks the secret; `UpdateCrossSeedSearchSource` with a new one. |
-| `SECRET_SEALED` | The stored secret cannot be read | Set it again. |
-| `SECRET_MISSING` | The request holds `{key}` and no secret is stored | Set one. |
+| `SECRET_SEALED` | The stored secret, or a named one it links, cannot be read | Set it again. |
+| `SECRET_MISSING` | The request holds `{key}` and no secret is stored, or links a named secret that is gone | Set one. |
 | `NAME_UNRESOLVED`, `CONNECTION_FAILED`, `TIMED_OUT`, `TLS_FAILED` | It could not be reached on the route | Check the host, port and scheme with the operator. |
 | `ADDRESS_REFUSED` | Its address is one Weaver does not ask | Report it. |
 | `BAD_URL` | Its URL, or one it redirects to, cannot be asked | Check the URL. |
@@ -133,13 +134,15 @@ value or a secret.
 | `WEBHOOK_NO_EVENTS` | No event was chosen | Ask which; `WebhookOptions` lists them. |
 | `WEBHOOK_EVENT_NOT_OFFERED` | Weaver never raises `event` | Pick one `WebhookOptions` lists. |
 | `WEBHOOK_ROUTE_UNKNOWN` | The feed whose route was named is gone, or `feedId` does not go with `kind` | Pick one `WebhookOptions` lists. |
-| `WEBHOOK_ADDRESS_INVALID` | Not an http or https address, or a template stands in its host | Fix the address. Facts go past the host only. |
-| `WEBHOOK_TEMPLATE_INVALID` | `field` has `code` at byte `offset`, with `limit`, `filter` or `name` where one goes with it | Fix it, and check with `PreviewWebhookTemplate`. |
-| `WEBHOOK_HEADER_INVALID` | Header `index` of the list, from 0: `reason` | `SET_BY_SENDER`: Weaver sets that one, leave it out. `VALUE_MISSING`: its value is blank, or left out with none stored under that name, so give one. Else fix the name or value. |
+| `WEBHOOK_ADDRESS_INVALID` | Not an http or https address, or a template stands in its host | Fix the address. Facts and secrets go past the host only. |
+| `WEBHOOK_TEMPLATE_INVALID` | `field` has `code` at byte `offset`, with `limit`, `filter` or `name` where one goes with it | Fix it, and check with `PreviewWebhookTemplate`. `SECRET_UNKNOWN`: no secret is called `name`. |
+| `WEBHOOK_HEADER_INVALID` | Header `index` of the list, from 0: `reason` | `SET_BY_SENDER`: Weaver sets that one, leave it out. `VALUE_MISSING`: its value is blank, or left out with none stored under that name, so give one. `SECRET_UNKNOWN`: no secret is called `name`. Else fix the name or value. |
 | `WEBHOOK_USERNAME_INVALID` | The user name holds a colon or a control character | Ask for another. |
 | `WEBHOOK_BASIC_LENGTH` | `field` is over `limit` bytes | Ask for a shorter one. |
 | `WEBHOOK_SECRET_LENGTH` | The signing secret decodes to fewer than `minimum` or more than `maximum` bytes | Ask for another, or make one with `NewWebhookSecret`. |
 | `WEBHOOK_SECRET_NOT_BASE64` | The signing secret, past `whsec_` where it has that, is not base64 | Ask for it again, copied whole, or make one with `NewWebhookSecret`. |
+| `WEBHOOK_SECRET_UNKNOWN` | The secret linked in `field` is gone | Read `ListSecrets` (`weaver-migrate`) and link another. |
+| `WEBHOOK_SECRET_UNUSABLE` | The secret linked as `field` does not open with this instance's key | The operator sets its value again. |
 | `WEBHOOK_KEY_NOT_KEPT` | Weaver holds its encryption key in memory only | The operator configures a key store or sets `WEAVER_ENCRYPTION_KEY`. |
 
 `FEED_ROUTE_IN_USE` refuses to delete an RSS feed while `webhook` is sent on
@@ -156,7 +159,8 @@ its route: give the webhook another route first.
 | `ADDRESS_REFUSED` | Its address is one Weaver does not ask | Report it. |
 | `BAD_ADDRESS` | With the event's facts in it, the address is not one | Check with `PreviewWebhookTemplate`. |
 | `MESSAGE_TOO_LONG` | With the facts in it, the address or body is too long | Shorten the template. |
-| `SECRET_SEALED` | A stored secret does not open with this instance's key | Set the address and secrets again. |
+| `SECRET_SEALED` | A stored or linked secret does not open with this instance's key, or a linked one is gone | Set the address and secrets again. |
+| `SECRET_UNUSABLE` | A linked secret holds what no header takes, or is no signing key | The operator sets its value again. |
 | `QUEUE_FULL` | 1,000 deliveries were owed already | Repair what holds the others up. |
 | `EXPIRED` | It was owed for over 24 hours | Repair what held it up. |
 | `INTERNAL` | The message could not be written | Report it. |

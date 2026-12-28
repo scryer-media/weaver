@@ -16,6 +16,7 @@ weaver-server-composition = { path = "../weaver-server-composition" }
 weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-ingest = { path = "../weaver-server-ingest" }
 weaver-server-pipeline = { path = "../weaver-server-pipeline" }
+weaver-server-secrets = { path = "../weaver-server-secrets" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-model = { path = "../../../shared/crates/weaver-model", default-features = false }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false }

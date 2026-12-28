@@ -20,14 +20,18 @@ use weaver_server_postproc::post_processing::handlers::{
     DeliveryId, HandlerInstallation, WebhookId, install_handler, queue_now_ms,
 };
 use weaver_server_postproc::post_processing::model::QueueEvent;
+use weaver_server_secrets::{PostProcessingSecretsQueries, placeholder};
 use weaver_server_webhook_message::signature::ENCODED_SECRET_PREFIX;
-use weaver_server_webhook_message::{RenderError, TemplateError};
+use weaver_server_webhook_message::{RenderError, SecretText, Secrets, TemplateError};
 
 use crate::bounds::{MAX_BODY_BYTES, MAX_SENT_ADDRESS_BYTES};
 use crate::check::{CheckedEdit, body_escape, offered, template};
 use crate::handler::{WebhookHandler, blocking};
-use crate::model::{ContentType, Webhook, WebhookEdit, WebhookName, WebhookRoute, WebhookSummary};
-use crate::refusal::{TemplateField, TemplateProblem, WebhookRefusal};
+use crate::links::{IN_TEMPLATE, LinkedEdit, LinkedTemplate, shown, sql};
+use crate::model::{
+    ContentType, StoredSecret, Webhook, WebhookEdit, WebhookName, WebhookRoute, WebhookSummary,
+};
+use crate::refusal::{TemplateField, TemplateProblem, TemplateProblemCode, WebhookRefusal};
 use crate::sender::{Told, Tried, send};
 use crate::{sample, store};
 
@@ -65,6 +69,29 @@ pub struct Preview {
     pub events: Vec<QueueEvent>,
     // The event whose sample fills it.
     pub sample: QueueEvent,
+}
+
+// What a preview shows for each secret, by the secret's id.
+struct Named(HashMap<String, String>);
+
+impl Secrets for Named {
+    fn secret(&self, id: &str) -> Option<SecretText<'_>> {
+        self.0.get(id).map(|text| SecretText::Shown(text))
+    }
+}
+
+// An edit that may be saved.
+pub struct PreparedWebhook {
+    id: Option<WebhookId>,
+    checked: CheckedEdit,
+    adds_link: bool,
+}
+
+impl PreparedWebhook {
+    // Whether it links a secret the webhook does not link yet.
+    pub fn adds_secret_link(&self) -> bool {
+        self.adds_link
+    }
 }
 
 // How a test went: delivered when there is no cause.
@@ -113,8 +140,23 @@ impl<D: PostprocDatabase> WebhookService<D> {
         store::names(self.db())
     }
 
+    // A webhook as the operator edits it: its address and its body name the
+    // secrets they link.
     pub fn webhook(&self, id: WebhookId) -> Result<Option<Webhook>, StateError> {
-        store::webhook(self.db(), id)
+        Ok(store::webhook(self.db(), id)?.map(|mut webhook| {
+            let address = match &webhook.address {
+                StoredSecret::Open(address) => StoredSecret::Open(shown(&webhook, address)),
+                StoredSecret::None => StoredSecret::None,
+                StoredSecret::Sealed => StoredSecret::Sealed,
+            };
+            let body = webhook
+                .body_template
+                .as_ref()
+                .map(|body| shown(&webhook, body));
+            webhook.address = address;
+            webhook.body_template = body;
+            webhook
+        }))
     }
 
     pub fn summary(&self, id: WebhookId) -> Result<WebhookSummary, StateError> {
@@ -160,20 +202,47 @@ impl<D: PostprocDatabase> WebhookService<D> {
             .collect())
     }
 
-    fn checked(
+    // `edit` as it would be saved, as a new webhook or over the one of `id`,
+    // or what is wrong with it.
+    pub fn prepare(
         &self,
+        id: Option<WebhookId>,
         edit: WebhookEdit,
-        stored: Option<&Webhook>,
-    ) -> Result<CheckedEdit, StateError> {
-        let feed_known = store::feed_known(self.db(), edit.route)?;
-        Ok(edit.checked(feed_known, &|name| {
-            stored.is_some_and(|stored| {
-                stored
-                    .headers
-                    .iter()
-                    .any(|header| header.name.eq_ignore_ascii_case(name))
-            })
-        })?)
+    ) -> Result<PreparedWebhook, StateError> {
+        let stored = match id {
+            Some(id) => Some(store::webhook(self.db(), id)?.ok_or(WebhookRefusal::NotFound)?),
+            None => None,
+        };
+        let linked = LinkedEdit::of(self.db(), edit)?;
+        let adds_link = linked.adds_to(stored.as_ref());
+        let feed_known = store::feed_known(self.db(), linked.edit.route)?;
+        let values = linked.whole_values(self.db())?;
+        let checked = linked.checked(
+            feed_known,
+            &|name| {
+                stored.as_ref().is_some_and(|stored| {
+                    stored
+                        .headers
+                        .iter()
+                        .any(|header| header.name.eq_ignore_ascii_case(name))
+                })
+            },
+            &values,
+        )?;
+        Ok(PreparedWebhook {
+            id,
+            checked,
+            adds_link,
+        })
+    }
+
+    pub fn save(&self, prepared: PreparedWebhook) -> Result<WebhookId, StateError> {
+        let PreparedWebhook { id, checked, .. } = prepared;
+        let now_ms = queue_now_ms(self.db());
+        self.changing(|| match id {
+            Some(id) => store::update(self.db(), id, checked, now_ms).map(|()| id),
+            None => store::add(self.db(), checked, now_ms),
+        })
     }
 
     fn changing<T>(&self, change: impl FnOnce() -> Result<T, StateError>) -> Result<T, StateError> {
@@ -187,16 +256,11 @@ impl<D: PostprocDatabase> WebhookService<D> {
     }
 
     pub fn add(&self, edit: WebhookEdit) -> Result<WebhookId, StateError> {
-        let checked = self.checked(edit, None)?;
-        let now_ms = queue_now_ms(self.db());
-        self.changing(|| store::add(self.db(), checked, now_ms))
+        self.save(self.prepare(None, edit)?)
     }
 
     pub fn update(&self, id: WebhookId, edit: WebhookEdit) -> Result<(), StateError> {
-        let stored = self.webhook(id)?.ok_or(WebhookRefusal::NotFound)?;
-        let checked = self.checked(edit, Some(&stored))?;
-        let now_ms = queue_now_ms(self.db());
-        self.changing(|| store::update(self.db(), id, checked, now_ms))
+        self.save(self.prepare(Some(id), edit)?).map(drop)
     }
 
     pub fn set_enabled(&self, id: WebhookId, enabled: bool) -> Result<(), StateError> {
@@ -208,20 +272,34 @@ impl<D: PostprocDatabase> WebhookService<D> {
         self.changing(|| store::remove(self.db(), id))
     }
 
-    // `preview` filled from its sample event, or what is wrong with it.
+    // `preview` filled from its sample event, or what is wrong with it. A
+    // secret stands in it by its name, never by its value.
     pub fn preview(
         &self,
         preview: &Preview,
     ) -> Result<Result<String, TemplateProblem>, StateError> {
+        let names: Vec<_> = placeholder::names(&preview.template, IN_TEMPLATE).collect();
+        let named = sql(self.db()).secrets_named(&names)?;
+        let linked = match LinkedTemplate::of(preview.template.clone(), &named) {
+            Ok(linked) => linked,
+            Err(problem) => return Ok(Err(problem)),
+        };
         let template = match template(
             preview.field,
-            &preview.template,
+            &linked.stored,
             preview.content_type,
             &preview.events,
         ) {
             Ok(template) => template,
-            Err(problem) => return Ok(Err(problem)),
+            Err(problem) => return Ok(Err(linked.as_written(problem))),
         };
+        let named = Named(
+            sql(self.db())
+                .secret_names(&linked.links)?
+                .into_iter()
+                .map(|(id, name)| (id.into_string(), format!("{}{name}}}", placeholder::OPEN)))
+                .collect(),
+        );
         if !offered(preview.sample) {
             return Err(WebhookRefusal::EventNotOffered(preview.sample).into());
         }
@@ -240,13 +318,21 @@ impl<D: PostprocDatabase> WebhookService<D> {
             TemplateField::Body => (body_escape(preview.content_type), MAX_BODY_BYTES),
         };
         Ok(template
-            .render(&Told(&message), escape, limit)
+            .render(&Told(&message), &named, escape, limit)
             .map_err(|error| {
-                let error = match error {
-                    RenderError::TooLong { limit } => TemplateError::TooLong { limit },
-                    RenderError::Template(error) => error,
-                };
-                TemplateProblem::of(&preview.template, error)
+                let problem = |error| TemplateProblem::of(&linked.stored, error);
+                linked.as_written(match error {
+                    RenderError::TooLong { limit } => problem(TemplateError::TooLong { limit }),
+                    // Deleted since its name was read.
+                    RenderError::NoSecret { offset } => TemplateProblem {
+                        code: TemplateProblemCode::SecretUnknown,
+                        offset: Some(offset),
+                        limit: None,
+                        filter: None,
+                        name: None,
+                    },
+                    RenderError::Template(error) => problem(error),
+                })
             }))
     }
 
@@ -257,7 +343,7 @@ impl<D: PostprocDatabase> WebhookService<D> {
             return Err(WebhookRefusal::EventNotOffered(event).into());
         }
         let db = self.db().clone();
-        let webhook = blocking(move || store::webhook(&db, id))
+        let (webhook, secrets) = blocking(move || store::to_send(&db, id))
             .await?
             .ok_or(WebhookRefusal::NotFound)?;
         let facts = sample::facts(event)?;
@@ -269,7 +355,7 @@ impl<D: PostprocDatabase> WebhookService<D> {
             delivery_id: delivery_id.as_str(),
             facts: &facts,
         };
-        let (tried, took) = send(&self.handler.proxies, &webhook, &message, now_ms).await;
+        let (tried, took) = send(&self.handler.proxies, &webhook, &secrets, &message, now_ms).await;
         let (cause, status) = match tried {
             Tried::Delivered(status) => (None, Some(status)),
             Tried::RouteDown(cause) => (Some(cause), None),

@@ -4,13 +4,15 @@
 // The saved webhooks. Reads name their columns: only what sends a webhook or
 // edits it opens its secrets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::store_fault::WebhookColumn;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, seal_value};
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::sql_runtime::{
+    SqlArg, SqlRow, SqlRuntime, SqlTx, is_foreign_key_violation, max_rows_for_tx,
+};
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::deliveries::{
     drop_owed_tx, forget_webhook_tx, lock_sequence_tx,
@@ -18,11 +20,17 @@ use weaver_server_postproc::post_processing::deliveries::{
 use weaver_server_postproc::post_processing::handlers::WebhookId;
 use weaver_server_postproc::post_processing::model::QueueEvent;
 
+use weaver_server_secrets::store::secrets_exist_tx;
+use weaver_server_secrets::{
+    PostProcessingSecretsQueries, SecretId, SecretRef, SecretValues, placeholder,
+};
+
 use crate::bounds::{MAX_ROUTES_OFFERED, MAX_WEBHOOKS};
 use crate::check::CheckedEdit;
+use crate::links::{IN_HEADER, sql};
 use crate::model::{
-    ContentType, HeaderEdit, Method, SecretEdit, StoredSecret, Webhook, WebhookEdit, WebhookHeader,
-    WebhookIdentity, WebhookName, WebhookRoute, WebhookSummary,
+    ContentType, Credential, HeaderEdit, Method, SecretEdit, SecretSlot, StoredSecret, Webhook,
+    WebhookEdit, WebhookHeader, WebhookIdentity, WebhookName, WebhookRoute, WebhookSummary,
 };
 use crate::refusal::WebhookRefusal;
 
@@ -61,9 +69,17 @@ impl SealedEdit {
     fn of(key: Option<&EncryptionKey>, edit: &SecretEdit) -> Result<Self, StateError> {
         Ok(match edit {
             SecretEdit::Keep => Self::Keep,
-            SecretEdit::Clear => Self::Write(None),
+            // The row that links it is all there is of a linked one.
+            SecretEdit::Clear | SecretEdit::Link(_) => Self::Write(None),
             SecretEdit::Set(secret) => Self::Write(Some(seal(key, secret)?)),
         })
+    }
+
+    fn keeps(&self) -> bool {
+        match self {
+            Self::Keep => true,
+            Self::Write(_) => false,
+        }
     }
 }
 
@@ -75,6 +91,7 @@ struct SealedWebhook {
     address: String,
     password: SealedEdit,
     signing_secret: SealedEdit,
+    links: BTreeSet<(SecretSlot, SecretId)>,
 }
 
 impl SealedWebhook {
@@ -82,6 +99,7 @@ impl SealedWebhook {
         let CheckedEdit {
             mut edit,
             destination,
+            links,
         } = checked;
         for header in &mut edit.headers {
             if let Some(value) = &mut header.value {
@@ -100,6 +118,7 @@ impl SealedWebhook {
             )?,
             edit,
             destination,
+            links: links.into_iter().collect(),
         })
     }
 
@@ -281,6 +300,27 @@ pub(crate) fn webhook<D: PostprocDatabase>(
             )
             .await?,
         )?;
+        let mut secrets = BTreeMap::new();
+        let mut whole = BTreeMap::new();
+        for row in SqlRuntime::fetch_all(
+            datastore.read_exec(),
+            "SELECT webhook_secrets.slot AS slot, secrets.id AS id, secrets.name AS name FROM webhook_secrets JOIN secrets ON secrets.id = webhook_secrets.secret_id WHERE webhook_secrets.webhook_id = {}",
+            &arg,
+        )
+        .await?
+        {
+            let slot = slot_of(&row)?;
+            let secret = SecretRef {
+                id: row.text("id")?,
+                name: row.text("name")?,
+            };
+            whole.insert(slot, secret.clone());
+            secrets.insert(secret.id.clone(), secret);
+        }
+        let mut credential = |slot, stored| match whole.remove(&slot) {
+            Some(secret) => Credential::Linked(secret),
+            None => Credential::Typed(open(key, stored)),
+        };
         let feed = row
             .opt_i64("route_feed")?
             .map(u32::try_from)
@@ -309,10 +349,32 @@ pub(crate) fn webhook<D: PostprocDatabase>(
                 })
                 .collect::<Result<_, StateError>>()?,
             username: row.opt_text("username")?,
-            password: open(key, row.opt_text("password")?),
-            signing_secret: open(key, row.opt_text("signing_secret")?),
+            password: credential(SecretSlot::Password, row.opt_text("password")?),
+            signing_secret: credential(SecretSlot::Signing, row.opt_text("signing_secret")?),
+            secrets: secrets.into_values().collect(),
         }))
     })
+}
+
+fn slot_of(row: &SqlRow) -> Result<SecretSlot, StateError> {
+    SecretSlot::from_persisted(&row.text("slot")?).ok_or_else(|| corrupt(WebhookColumn::SecretSlot))
+}
+
+// A webhook with what the secrets it links hold.
+pub(crate) fn to_send<D: PostprocDatabase>(
+    db: &D,
+    id: WebhookId,
+) -> Result<Option<(Webhook, SecretValues)>, StateError> {
+    let Some(webhook) = webhook(db, id)? else {
+        return Ok(None);
+    };
+    let ids: Vec<_> = webhook
+        .secrets
+        .iter()
+        .map(|secret| SecretId::new(secret.id.as_str()))
+        .collect();
+    let values = sql(db).secret_values(&ids)?;
+    Ok(Some((webhook, values)))
 }
 
 // Whether the feed whose route a webhook takes exists; true for another kind
@@ -371,14 +433,98 @@ async fn require_feed(tx: &mut SqlTx<'_>, route: WebhookRoute) -> Result<(), Sta
     Ok(())
 }
 
+// The secrets a webhook links, in place of those stored. `kept_headers` are
+// the sealed values of the headers the edit kept.
+async fn write_links(
+    tx: &mut SqlTx<'_>,
+    id: i64,
+    key: Option<&EncryptionKey>,
+    edit: &SealedWebhook,
+    kept_headers: &[String],
+) -> Result<(), StateError> {
+    let mut stored = BTreeSet::new();
+    for row in tx
+        .fetch_all(
+            "SELECT slot, secret_id FROM webhook_secrets WHERE webhook_id = {}",
+            &[SqlArg::I64(id)],
+        )
+        .await?
+    {
+        stored.insert((slot_of(&row)?, SecretId::new(row.text("secret_id")?)));
+    }
+    let mut links = edit.links.clone();
+    let mut keeps_headers = false;
+    for sealed in kept_headers {
+        match open(key, Some(sealed.clone())) {
+            StoredSecret::Open(value) => links.extend(
+                placeholder::ids(&value, IN_HEADER).map(|secret| (SecretSlot::Header, secret)),
+            ),
+            // What it links cannot be read out of it.
+            StoredSecret::Sealed => keeps_headers = true,
+            StoredSecret::None => {}
+        }
+    }
+    links.extend(
+        stored
+            .iter()
+            .filter(|(slot, _)| match slot {
+                SecretSlot::Address | SecretSlot::Body => false,
+                SecretSlot::Header => keeps_headers,
+                SecretSlot::Password => edit.password.keeps(),
+                SecretSlot::Signing => edit.signing_secret.keeps(),
+            })
+            .cloned(),
+    );
+    if links == stored {
+        return Ok(());
+    }
+    for (slot, secret) in links.difference(&stored) {
+        if !secrets_exist_tx(tx, &[secret.as_str().to_owned()]).await? {
+            return Err(WebhookRefusal::SecretUnknown(*slot).into());
+        }
+    }
+    tx.execute(
+        "DELETE FROM webhook_secrets WHERE webhook_id = {}",
+        &[SqlArg::I64(id)],
+    )
+    .await?;
+    let links: Vec<_> = links.into_iter().collect();
+    for links in links.chunks(max_rows_for_tx(tx, 3)) {
+        let rows = vec!["({}, {}, {})"; links.len()].join(", ");
+        let args: Vec<_> = links
+            .iter()
+            .flat_map(|(slot, secret)| {
+                [
+                    SqlArg::I64(id),
+                    SqlArg::Text(slot.as_str().into()),
+                    SqlArg::Text(secret.as_str().into()),
+                ]
+            })
+            .collect();
+        tx.execute(
+            &format!("INSERT INTO webhook_secrets (webhook_id, slot, secret_id) VALUES {rows}"),
+            &args,
+        )
+        .await
+        .map_err(|error| match links.first() {
+            // One was deleted since it was looked for.
+            Some((slot, _)) if is_foreign_key_violation(&error) => {
+                WebhookRefusal::SecretUnknown(*slot).into()
+            }
+            Some(_) | None => error,
+        })?;
+    }
+    Ok(())
+}
+
 // The headers and events of an edit, in place of those stored. A header with
-// no value takes the one stored under its name.
+// no value takes the one stored under its name: those taken are returned.
 async fn write_lists(
     tx: &mut SqlTx<'_>,
     id: i64,
     headers: Vec<HeaderEdit>,
     events: Vec<QueueEvent>,
-) -> Result<(), StateError> {
+) -> Result<Vec<String>, StateError> {
     let mut stored = HashMap::new();
     for row in tx
         .fetch_all(
@@ -396,20 +542,27 @@ async fn write_lists(
         )
         .await?;
     }
+    let mut kept = Vec::new();
     // Both lists are bounded far below what one statement may bind.
     if !headers.is_empty() {
         let rows = vec!["({}, {}, {}, {})"; headers.len()].join(", ");
         let mut args = Vec::with_capacity(headers.len() * 4);
         for (position, header) in headers.into_iter().enumerate() {
-            let value = header
-                .value
-                .or_else(|| stored.remove(&header.name.to_ascii_lowercase()))
-                .ok_or_else(|| {
-                    WebhookRefusal::HeaderInvalid(crate::refusal::HeaderProblem::at(
-                        position,
-                        crate::refusal::HeaderReason::ValueMissing,
-                    ))
-                })?;
+            let value = match header.value {
+                Some(value) => value,
+                None => {
+                    let value = stored
+                        .remove(&header.name.to_ascii_lowercase())
+                        .ok_or_else(|| {
+                            WebhookRefusal::HeaderInvalid(crate::refusal::HeaderProblem::at(
+                                position,
+                                crate::refusal::HeaderReason::ValueMissing,
+                            ))
+                        })?;
+                    kept.push(value.clone());
+                    value
+                }
+            };
             args.extend([
                 SqlArg::I64(id),
                 SqlArg::I64(position as i64),
@@ -435,7 +588,7 @@ async fn write_lists(
         &args,
     )
     .await?;
-    Ok(())
+    Ok(kept)
 }
 
 pub(crate) fn add<D: PostprocDatabase>(
@@ -443,11 +596,12 @@ pub(crate) fn add<D: PostprocDatabase>(
     checked: CheckedEdit,
     now_ms: i64,
 ) -> Result<WebhookId, StateError> {
-    let new = SealedWebhook::of(db.encryption_key(), checked)?;
+    let key = db.encryption_key().cloned();
+    let new = SealedWebhook::of(key.as_ref(), checked)?;
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
         SqlRuntime::run_in_transaction(&datastore, WriteLabel::AddWebhook, |tx| {
-            let new = new.clone();
+            let (new, key) = (new.clone(), key.clone());
             Box::pin(async move {
                 lock_sequence_tx(tx).await?;
                 let (kept, last) = match tx
@@ -496,7 +650,9 @@ pub(crate) fn add<D: PostprocDatabase>(
                     &args,
                 )
                 .await?;
-                write_lists(tx, id, new.edit.headers, new.edit.events).await?;
+                let kept =
+                    write_lists(tx, id, new.edit.headers.clone(), new.edit.events.clone()).await?;
+                write_links(tx, id, key.as_ref(), &new, &kept).await?;
                 Ok(WebhookId(id))
             })
         })
@@ -511,11 +667,12 @@ pub(crate) fn update<D: PostprocDatabase>(
     checked: CheckedEdit,
     now_ms: i64,
 ) -> Result<(), StateError> {
-    let edit = SealedWebhook::of(db.encryption_key(), checked)?;
+    let key = db.encryption_key().cloned();
+    let edit = SealedWebhook::of(key.as_ref(), checked)?;
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
         SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateWebhook, |tx| {
-            let edit = edit.clone();
+            let (edit, key) = (edit.clone(), key.clone());
             Box::pin(async move {
                 lock_sequence_tx(tx).await?;
                 require_feed(tx, edit.edit.route).await?;
@@ -543,7 +700,10 @@ pub(crate) fn update<D: PostprocDatabase>(
                 if changed == 0 {
                     return Err(WebhookRefusal::NotFound.into());
                 }
-                write_lists(tx, id.0, edit.edit.headers, edit.edit.events).await?;
+                let kept =
+                    write_lists(tx, id.0, edit.edit.headers.clone(), edit.edit.events.clone())
+                        .await?;
+                write_links(tx, id.0, key.as_ref(), &edit, &kept).await?;
                 if !edit.edit.enabled {
                     drop_owed_tx(tx, id).await?;
                 }

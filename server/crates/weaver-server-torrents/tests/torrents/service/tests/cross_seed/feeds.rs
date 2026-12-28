@@ -439,6 +439,7 @@ async fn a_result_of_a_search_is_added_and_seeds() {
         body: None,
         secret: SecretEdit::Clear,
         needs_secret: false,
+        linked: Vec::new(),
     });
     let AddedSource::Added(source) = added.unwrap() else {
         panic!("it is added");
