@@ -544,6 +544,11 @@ const STATE_SQL: &str = "SELECT search_source_id, snoozed_until, swept_at, fault
             fault_status, fault_at \
       FROM cross_seed_search_source_state";
 const LINKED_SQL: &str = "SELECT secret_id FROM search_source_secrets WHERE search_source_id = {}";
+// A source that links none is one row, with no secret in it.
+const ASKED_WITH_SQL: &str = "SELECT s.url, l.secret_id \
+      FROM cross_seed_search_sources s \
+      LEFT JOIN search_source_secrets l ON l.search_source_id = s.id \
+      WHERE s.id = {}";
 // The position a source's body is read at, before its headers.
 const BODY_POSITION: i64 = -1;
 
@@ -710,6 +715,14 @@ async fn are_there_tx<'a>(
     secrets_exist_tx(tx, &ids).await
 }
 
+/// Where a search source is asked, and the named secrets it is asked with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LinkedSource {
+    /// As it is stored. A secret may have been written in it.
+    pub url: String,
+    pub secrets: BTreeSet<SecretId>,
+}
+
 pub trait CrossSeedSearchSources {
     /// Every search source, by id: at most [`MAX_SEARCH_SOURCES`].
     fn cross_seed_search_sources(&self) -> Result<Vec<SearchSource>, StateError>;
@@ -720,8 +733,9 @@ pub trait CrossSeedSearchSources {
         &self,
         ids: &[u32],
     ) -> Result<BTreeMap<u32, SearchParts>, StateError>;
-    /// The named secrets the search source `id` links.
-    fn cross_seed_search_source_linked(&self, id: u32) -> Result<BTreeSet<SecretId>, StateError>;
+    /// Where the search source `id` is asked and the named secrets it links,
+    /// in one read; none for one that is gone.
+    fn cross_seed_search_source_linked(&self, id: u32) -> Result<Option<LinkedSource>, StateError>;
     fn add_cross_seed_search_source(
         &self,
         new: SearchSourceEdit,
@@ -1007,15 +1021,20 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
         })
     }
 
-    fn cross_seed_search_source_linked(&self, id: u32) -> Result<BTreeSet<SecretId>, StateError> {
+    fn cross_seed_search_source_linked(&self, id: u32) -> Result<Option<LinkedSource>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
             let args = [SqlArg::I64(i64::from(id))];
-            SqlRuntime::fetch_all(datastore.read_exec(), LINKED_SQL, &args)
-                .await?
-                .iter()
-                .map(|row| Ok(SecretId::new(row.text("secret_id")?)))
-                .collect()
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), ASKED_WITH_SQL, &args).await?;
+            let Some(first) = rows.first() else {
+                return Ok(None);
+            };
+            let url = first.text("url")?;
+            let mut secrets = BTreeSet::new();
+            for row in &rows {
+                secrets.extend(row.opt_text("secret_id")?.map(SecretId::new));
+            }
+            Ok(Some(LinkedSource { url, secrets }))
         })
     }
 

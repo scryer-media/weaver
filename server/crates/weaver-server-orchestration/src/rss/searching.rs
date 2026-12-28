@@ -19,7 +19,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinSet;
 
 use super::holding::settled;
-use super::matching::{BodyFailure, FetchFault, fetchable, turn_of_seen};
+use super::matching::{BodyFailure, FetchFault, requestable, turn_of_seen};
 use super::owned::owned;
 use super::service::RssService;
 
@@ -309,6 +309,8 @@ struct Unanswered {
     counts: bool,
     // Whether it was sent on, and is what another host said.
     elsewhere: bool,
+    // Whether it was sent on to an address that is neither http nor https.
+    other_scheme: bool,
 }
 
 impl From<SearchSourceFault> for Unanswered {
@@ -317,6 +319,7 @@ impl From<SearchSourceFault> for Unanswered {
             fault,
             counts: true,
             elsewhere: false,
+            other_scheme: false,
         }
     }
 }
@@ -1414,11 +1417,13 @@ impl RssService {
             .await
             .map(|told| told.body);
         let fault = fetched.as_ref().err().map(|unanswered| unanswered.fault);
-        let fetched = fetched.map_err(|Unanswered { fault, counts, .. }| match fault {
+        let fetched = fetched.map_err(|unanswered| match unanswered.fault {
+            // The result's own, and it leads there however often it is asked.
+            _ if unanswered.other_scheme => BodyFailure::NotATorrent,
             SearchSourceFault::TooLarge => BodyFailure::TooLarge(BodyError::TooLarge {
                 limit: MAX_TORRENT_FILE_BYTES as u64,
             }),
-            fault if counts => BodyFailure::Failed(FetchFault::Search(fault)),
+            fault if unanswered.counts => BodyFailure::Failed(FetchFault::Search(fault)),
             fault => BodyFailure::Unsent(FetchFault::Search(fault)),
         });
         if self.keep_fetched(key, fetched).await.is_ok() {
@@ -1448,8 +1453,7 @@ impl RssService {
                 let mut alike: Vec<_> = results
                     .iter()
                     .filter_map(|result| {
-                        let (url, size) = fetchable(&result.item).ok()?;
-                        let url = Url::parse(url).ok()?;
+                        let (url, size) = requestable(&result.item).ok()?;
                         let guid = guid_hash(&result.item.item_id);
                         (leeway.about(size).is_of(total) && seen.insert(guid)).then_some((
                             guid,
@@ -1622,6 +1626,7 @@ impl RssService {
             fault,
             counts: false,
             elsewhere: false,
+            other_scheme: false,
         };
         let runtime = self.inner.handle.proxy_runtime();
         let runtime = runtime.ok_or_else(|| unsent(SearchSourceFault::NoRoute))?;
@@ -1645,13 +1650,17 @@ impl RssService {
                 turn.left = left_before;
                 return Err(unsent(failure.kind.into()));
             }
-            Err(failure) => return Err(SearchSourceFault::from(failure.kind).into()),
+            Err(failure) => {
+                return Err(Unanswered {
+                    other_scheme: failure.of_other_scheme(),
+                    ..SearchSourceFault::from(failure.kind).into()
+                });
+            }
         };
         let elsewhere = response.url().host_str() != host_of(source).as_deref();
         let failed = |fault| Unanswered {
-            fault,
-            counts: true,
             elsewhere,
+            ..Unanswered::from(fault)
         };
         let status = response.status();
         if !status.is_success() {

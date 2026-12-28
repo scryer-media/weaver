@@ -16,7 +16,7 @@ use weaver_server_core::proxies::{Consumer, LegPath, ProxiesPersistenceQueries};
 use weaver_server_core::rss::SearchSourceFault;
 use weaver_server_core::rss::search_request::{
     MAX_BODY_BYTES, MAX_HEADER_NAME_BYTES, MAX_HEADER_VALUE_BYTES, MAX_HEADERS, MAX_NAME_CHARS,
-    MAX_URL_BYTES, RequestTemplate, TemplateFault, is_secret, linked_secrets, shown,
+    MAX_URL_BYTES, RequestTemplate, TemplateFault, is_secret, linked_secrets, moved, shown,
 };
 use weaver_server_core::secrets::{
     NamedSecrets, PostProcessingSecretsQueries, SecretId, SecretValue,
@@ -419,8 +419,9 @@ impl CrossSeedSearchSourceInput {
     }
 }
 
-// What `input` makes of the source `id`, or of a new one, and whether it links
-// a named secret that source does not.
+// What `input` makes of the source `id`, or of a new one, and whether only who
+// may change secrets may save it: it links a named secret that source does not,
+// or has one sent to another scheme, host or port than that source is asked at.
 fn prepare(
     db: &Database,
     id: Option<u32>,
@@ -442,14 +443,20 @@ fn prepare(
         Some(id) if !edit.linked.is_empty() => db
             .cross_seed_search_source_linked(id)
             .map_err(state_error)?,
-        Some(_) | None => BTreeSet::new(),
+        Some(_) | None => None,
     };
-    let adds = edit.linked.iter().any(|id| !before.contains(id));
-    Ok((edit, adds))
+    let directs_secret = match before {
+        Some(before) => {
+            moved(&before.url, &edit.url)
+                || edit.linked.iter().any(|id| !before.secrets.contains(id))
+        }
+        None => !edit.linked.is_empty(),
+    };
+    Ok((edit, directs_secret))
 }
 
-// Saves `input` as a new source, or over the one of `id`. A named secret it
-// does not link yet is linked only by who may change secrets.
+// Saves `input` as a new source, or over the one of `id`. Where a named secret
+// is sent is changed only by who may change secrets.
 async fn save(
     ctx: &Context<'_>,
     id: Option<u32>,
@@ -457,11 +464,11 @@ async fn save(
 ) -> Result<CrossSeedSearchSourceGql> {
     require_cross_seeding(ctx).await?;
     let db = ctx.data::<Database>()?.clone();
-    let (edit, adds) = {
+    let (edit, needs_fresh_admin) = {
         let db = db.clone();
         spawn_blocking_with(move || prepare(&db, id, input), |error| error).await?
     };
-    if adds {
+    if needs_fresh_admin {
         require_fresh_admin(ctx).await?;
     }
     let saved = spawn_blocking_with(
@@ -785,7 +792,8 @@ impl CrossSeedSearchSourcesMutation {
 
     /// Change a search source. One given another request or secret is no
     /// longer snoozed, and its last fault is forgotten. Linking a named secret
-    /// it does not link yet needs a recent password check.
+    /// it does not link yet, or changing the scheme, host or port of one that
+    /// links any, needs a recent password check.
     #[graphql(guard = "AdminGuard")]
     async fn update_cross_seed_search_source(
         &self,

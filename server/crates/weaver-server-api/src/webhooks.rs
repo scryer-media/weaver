@@ -835,8 +835,8 @@ impl WebhooksQuery {
     }
 }
 
-// Save `input` as a new webhook, or over the one of `id`. A secret it does
-// not link yet is linked only by who may change secrets.
+// Save `input` as a new webhook, or over the one of `id`. Where a linked
+// secret is sent is changed only by who may change secrets.
 async fn save(
     ctx: &Context<'_>,
     id: Option<WebhookId>,
@@ -844,7 +844,7 @@ async fn save(
     asked: bool,
 ) -> Result<WebhookRowGql> {
     let prepared = blocking(ctx, move |service| service.prepare(id, input.edit()?)).await?;
-    if prepared.adds_secret_link() {
+    if prepared.needs_fresh_admin() {
         require_fresh_admin(ctx).await?;
     }
     blocking(ctx, move |service| {
@@ -871,8 +871,9 @@ impl WebhooksMutation {
     }
 
     /// Save a webhook. What it is still owed is sent as it now is, and
-    /// dropped when it is turned off. Linking a secret it does not link yet
-    /// needs a recent password check.
+    /// dropped when it is turned off. Linking a secret it does not link yet,
+    /// or changing the scheme, host or port of one that links any, needs a
+    /// recent password check.
     #[graphql(guard = "AdminGuard")]
     async fn update_webhook(
         &self,

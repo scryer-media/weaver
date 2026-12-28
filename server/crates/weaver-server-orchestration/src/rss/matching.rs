@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use reqwest::StatusCode;
+use reqwest::{StatusCode, Url};
 use tokio::sync::broadcast;
 use tokio::time::Instant;
 
@@ -411,6 +411,8 @@ pub(super) enum BodyFailure {
     /// The request got no .torrent, and another may.
     Failed(FetchFault),
     TooLarge(BodyError),
+    /// It leads to what no request can fetch, a magnet link or the like.
+    NotATorrent,
 }
 
 impl From<FetchFault> for BodyFailure {
@@ -617,7 +619,9 @@ impl RssService {
                     Err(error) => Err(failed(FetchFault::Unkept(error)).await),
                 };
             }
-            Ok(_) => (SnatchDecision::NotATorrent, Unmatched::NotATorrent),
+            Ok(_) | Err(BodyFailure::NotATorrent) => {
+                (SnatchDecision::NotATorrent, Unmatched::NotATorrent)
+            }
             Err(BodyFailure::TooLarge(error)) => {
                 (SnatchDecision::TooLarge, Unmatched::TooLarge(error))
             }
@@ -1090,6 +1094,16 @@ pub(super) fn fetchable(item: &FeedItem) -> Result<(&str, u64), NotFetchable> {
     match item.size_bytes {
         Some(size) if size > 0 => Ok((url, size)),
         _ => Err(NotFetchable::NoSize),
+    }
+}
+
+// The same of a search's result, whose link is one a request can be made of:
+// one that is not http or https is no .torrent's.
+pub(super) fn requestable(item: &FeedItem) -> Result<(Url, u64), NotFetchable> {
+    let (url, size) = fetchable(item)?;
+    match Url::parse(url) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok((url, size)),
+        Ok(_) | Err(_) => Err(NotFetchable::NoTorrent),
     }
 }
 

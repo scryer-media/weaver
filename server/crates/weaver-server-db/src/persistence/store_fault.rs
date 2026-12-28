@@ -295,6 +295,8 @@ pub enum StoreFault {
     Routes(Source),
     #[error("invalid RSS rule action: {0}")]
     UnknownRssAction(String),
+    #[error("unknown part of an RSS feed links a secret: {0}")]
+    UnknownRssSecretSlot(String),
     #[error("setting {0} was not stored")]
     SettingNotStored(String),
     #[error("bad usage day {day:?}: {error}")]
@@ -360,6 +362,7 @@ impl StoreFault {
             | Self::Scripts(_)
             | Self::Rules(_)
             | Self::UnknownRssAction(_)
+            | Self::UnknownRssSecretSlot(_)
             | Self::SettingNotStored(_)
             | Self::UsageDay { .. }
             | Self::AppearanceWriterGone => None,

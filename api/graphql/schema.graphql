@@ -5228,20 +5228,20 @@ type MutationRoot {
 	"""
 	createScriptInstance(input: ScriptInstanceInput!): ScriptInstance!
 	"""
-	Keep a value encrypted under a name, for script inputs, webhooks and
-	search sources to link. The value can be replaced but never read back.
-	Adding one changes nothing already saved, so it asks for no recent
+	Keep a value encrypted under a name, for script inputs, webhooks, search
+	sources and RSS feeds to link. The value can be replaced but never read
+	back. Adding one changes nothing already saved, so it asks for no recent
 	password check; changing or removing one does.
 	"""
 	createSecret(name: String!, value: String!): Secret!
 	"""
 	Rename a secret, replace its value, or both. Whatever links it follows
-	along: the next run, delivery or search is handed the new value.
+	along: the next run, delivery, search or poll is handed the new value.
 	"""
 	updateSecret(id: String!, name: String, value: String): Secret!
 	"""
-	Remove a secret. Refused while a script job, a webhook or a search
-	source links it.
+	Remove a secret. Refused while a script job, a webhook, a search source
+	or an RSS feed links it.
 	"""
 	deleteSecret(id: String!): Boolean!
 	"""
@@ -5576,7 +5576,8 @@ type MutationRoot {
 	"""
 	Change a search source. One given another request or secret is no
 	longer snoozed, and its last fault is forgotten. Linking a named secret
-	it does not link yet needs a recent password check.
+	it does not link yet, or changing the scheme, host or port of one that
+	links any, needs a recent password check.
 	"""
 	updateCrossSeedSearchSource(id: Int!, input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
@@ -5676,8 +5677,9 @@ type MutationRoot {
 	addWebhook(input: WebhookInput!): WebhookRow!
 	"""
 	Save a webhook. What it is still owed is sent as it now is, and
-	dropped when it is turned off. Linking a secret it does not link yet
-	needs a recent password check.
+	dropped when it is turned off. Linking a secret it does not link yet,
+	or changing the scheme, host or port of one that links any, needs a
+	recent password check.
 	"""
 	updateWebhook(id: Int!, input: WebhookInput!): WebhookRow!
 	"""
@@ -7399,8 +7401,8 @@ type QueryRoot {
 	"""
 	scriptInstance(id: String!): ScriptInstance
 	"""
-	Every named secret, by name, with what links it: script jobs, webhooks
-	and search sources. Values are never returned.
+	Every named secret, by name, with what links it: script jobs, webhooks,
+	search sources and RSS feeds. Values are never returned.
 	"""
 	secrets: [Secret!]!
 	"""
@@ -8459,11 +8461,22 @@ type RssFeed {
 	scriptInstanceIds: [String!]!
 	id: Int!
 	name: String!
+	"""
+	`{secret:NAME}` stands for a named secret, by the name it has now.
+	"""
 	url: String!
 	enabled: Boolean!
 	pollIntervalSecs: Int!
 	username: String
+	"""
+	Whether it has a password, typed or a named secret.
+	"""
 	hasPassword: Boolean!
+	"""
+	The named secret that is its password. Null when it has none, or one
+	that was typed.
+	"""
+	passwordSecret: SecretRef
 	defaultCategory: String
 	defaultMetadata: [MetadataEntry!]!
 	etag: String
@@ -8487,11 +8500,25 @@ input RssFeedInput {
 	routing: RoutingPolicyInput
 	route: RouteInput
 	name: String!
+	"""
+	Its path and its query may hold `{secret:NAME}`, which stands for the
+	named secret and is sent escaped.
+	"""
 	url: String!
 	enabled: Boolean! = true
 	pollIntervalSecs: Int
 	username: String
+	"""
+	On an update, the password is kept when neither this nor
+	`passwordSecretId` is given. An empty one leaves the feed none, typed
+	or linked.
+	"""
 	password: String
+	"""
+	The named secret that is the password, in place of one that was typed.
+	It goes before `password`.
+	"""
+	passwordSecretId: String
 	defaultCategory: String
 	defaultMetadata: [MetadataInput!]
 }
@@ -10499,8 +10526,8 @@ enum ScriptUnconfinedCause {
 }
 
 """
-A value kept encrypted under its own name, for script inputs, webhooks and
-search sources to link. The value is write-only.
+A value kept encrypted under its own name, for script inputs, webhooks,
+search sources and RSS feeds to link. The value is write-only.
 """
 type Secret {
 	id: String!
@@ -10526,7 +10553,8 @@ type SecretRef {
 }
 
 """
-A script job, a webhook or a search source that links a secret.
+A script job, a webhook, a search source or an RSS feed that links a
+secret.
 """
 type SecretUse {
 	kind: SecretUseKind!
@@ -10544,6 +10572,7 @@ enum SecretUseKind {
 	SCRIPT_JOB
 	WEBHOOK
 	SEARCH_SOURCE
+	RSS_FEED
 }
 
 type SecurityUpgradeNotice {

@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Named secrets: a value the operator types once, stored encrypted, and
-// linked by reference from any number of instance inputs, webhooks and
-// search sources.
+// linked by reference from any number of instance inputs, webhooks, search
+// sources and RSS feeds.
 //
 // A secret's value never leaves this module except to a run that resolves a
 // linked input and to what fills a request with it. Listings carry names and
@@ -14,7 +14,7 @@ use weaver_server_db::persistence::WriteLabel;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::encryption::{decrypt_value, seal_value};
+use weaver_server_db::persistence::encryption::{EncryptionKey, decrypt_value, seal_value};
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, is_foreign_key_violation, is_unique_violation,
     max_rows_for_engine, max_rows_for_tx,
@@ -51,6 +51,14 @@ pub enum SecretValue {
     Open(String),
     // One that the instance key does not open.
     Sealed,
+}
+
+impl SecretValue {
+    // The value `sealed` holds, as the secrets table keeps it.
+    pub fn of_stored(key: Option<&EncryptionKey>, sealed: &str) -> Self {
+        key.and_then(|key| decrypt_value(key, sealed).ok())
+            .map_or(Self::Sealed, Self::Open)
+    }
 }
 
 // Never the value itself.
@@ -124,7 +132,7 @@ pub enum SecretError {
 
 fn in_use_names(uses: &[SecretUse]) -> String {
     if uses.is_empty() {
-        return "a script job, a webhook or a search source".to_string();
+        return "a script job, a webhook, a search source or an RSS feed".to_string();
     }
     uses.iter()
         .map(|usage| usage.name.as_str())
@@ -185,6 +193,13 @@ fn uses_sql(kind: SecretUseKind, one: bool) -> String {
                     o.name AS owner_name
                FROM search_source_secrets l
                JOIN cross_seed_search_sources o ON o.id = l.search_source_id
+              WHERE l.secret_id "
+        }
+        SecretUseKind::RssFeed => {
+            "SELECT DISTINCT l.secret_id AS secret_id, CAST(o.id AS TEXT) AS owner_id,
+                    o.name AS owner_name
+               FROM rss_feed_secrets l
+               JOIN rss_feeds o ON o.id = l.feed_id
               WHERE l.secret_id "
         }
     };
@@ -348,10 +363,7 @@ impl PostProcessingSecretsQueries for SqlDatabase {
         )?
         .iter()
         .map(|row| {
-            let sealed = row.text("value")?;
-            let value = key
-                .and_then(|key| decrypt_value(key, &sealed).ok())
-                .map_or(SecretValue::Sealed, SecretValue::Open);
+            let value = SecretValue::of_stored(key, &row.text("value")?);
             Ok((SecretId::new(row.text("id")?), value))
         })
         .collect()

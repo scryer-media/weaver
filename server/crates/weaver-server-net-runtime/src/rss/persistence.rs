@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::feed_secrets::{FeedLinkIds, are_there_tx, set_links_tx};
 use crate::database::NetDatabase;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::WriteLabel;
@@ -225,6 +226,15 @@ impl<D: NetDatabase> RssPersistenceInternalQueries for D {
     }
 }
 
+/// What came of saving a feed with what it links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum SavedFeed {
+    Saved,
+    /// A secret it links is gone: nothing was saved.
+    LinkedGone,
+}
+
 pub trait RssPersistenceQueries {
     fn insert_rss_feed(&self, feed: &RssFeedRow) -> Result<(), StateError>;
     fn insert_rss_feed_with_routing(
@@ -232,12 +242,26 @@ pub trait RssPersistenceQueries {
         feed: &RssFeedRow,
         routing: Option<&crate::proxies::RoutingPolicy>,
     ) -> Result<(), StateError>;
+    /// Adds a feed that links `links`.
+    fn insert_linked_rss_feed(
+        &self,
+        feed: &RssFeedRow,
+        links: FeedLinkIds,
+        routing: Option<&crate::proxies::RoutingPolicy>,
+    ) -> Result<SavedFeed, StateError>;
     fn update_rss_feed(&self, feed: &RssFeedRow) -> Result<(), StateError>;
     fn update_rss_feed_with_routing(
         &self,
         feed: &RssFeedRow,
         routing: Option<&crate::proxies::RoutingPolicy>,
     ) -> Result<(), StateError>;
+    /// Writes over a feed, which links `links` from then on.
+    fn update_linked_rss_feed(
+        &self,
+        feed: &RssFeedRow,
+        links: FeedLinkIds,
+        routing: Option<&crate::proxies::RoutingPolicy>,
+    ) -> Result<SavedFeed, StateError>;
     fn delete_rss_feed(&self, id: u32) -> Result<bool, StateError>;
     fn insert_rss_rule(&self, rule: &RssRuleRow) -> Result<(), StateError>;
     fn update_rss_rule(&self, rule: &RssRuleRow) -> Result<(), StateError>;
@@ -281,6 +305,16 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         feed: &RssFeedRow,
         routing: Option<&crate::proxies::RoutingPolicy>,
     ) -> Result<(), StateError> {
+        self.insert_linked_rss_feed(feed, FeedLinkIds::new(), routing)
+            .map(|_| ())
+    }
+
+    fn insert_linked_rss_feed(
+        &self,
+        feed: &RssFeedRow,
+        links: FeedLinkIds,
+        routing: Option<&crate::proxies::RoutingPolicy>,
+    ) -> Result<SavedFeed, StateError> {
         use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
 
         let datastore = self.borrow().datastore();
@@ -297,8 +331,12 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                 let args = args.clone(); let routing = routing.clone();
                 let scripts = scripts.clone();
                 let attributes = attributes.clone();
+                let links = links.clone();
                 Box::pin(async move {
             crate::proxies::lock_network(tx).await?;
+            if !are_there_tx(tx, &links).await? {
+                return Ok(SavedFeed::LinkedGone);
+            }
             tx.execute(
                 "INSERT INTO rss_feeds
                     (id, name, url, enabled, poll_interval_secs, username, password, default_category,
@@ -312,9 +350,10 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                 .set(tx, i64::from(feed_id), &attributes)
                 .await?;
             weaver_server_postproc::post_processing::instances::set_feed_scripts_tx(tx, feed_id, &scripts).await?;
+            set_links_tx(tx, feed_id, &links).await?;
             crate::proxies::persistence::write_routing(tx, consumer, routing.as_ref())
                 .await?;
-            Ok(())
+            Ok(SavedFeed::Saved)
                 })
             }).await
         });
@@ -328,64 +367,21 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         self.update_rss_feed_with_routing(feed, None)
     }
 
+    fn update_linked_rss_feed(
+        &self,
+        feed: &RssFeedRow,
+        links: FeedLinkIds,
+        routing: Option<&crate::proxies::RoutingPolicy>,
+    ) -> Result<SavedFeed, StateError> {
+        update_feed(self, feed, Some(links), routing)
+    }
+
     fn update_rss_feed_with_routing(
         &self,
         feed: &RssFeedRow,
         routing: Option<&crate::proxies::RoutingPolicy>,
     ) -> Result<(), StateError> {
-        use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
-
-        let datastore = self.borrow().datastore();
-        let encrypted_password =
-            encrypt_secret_for_write(self.borrow().encryption_key(), &feed.password)?;
-        let encrypted_url = sealed_feed_url(self.borrow(), feed)?;
-        let mut args = rss_feed_args(feed, encrypted_password, encrypted_url);
-        let id = args.remove(0);
-        args.push(id);
-        let routing = routing.cloned();
-        let consumer = crate::proxies::Consumer::Rss(feed.id);
-        let (feed_id, scripts) = (feed.id, feed.scripts.clone());
-        let attributes = feed.default_metadata.clone();
-        let result = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
-                let args = args.clone();
-                let routing = routing.clone();
-                let scripts = scripts.clone();
-                let attributes = attributes.clone();
-                Box::pin(async move {
-                    crate::proxies::lock_network(tx).await?;
-                    let changed = tx
-                        .execute(
-                            "UPDATE rss_feeds
-                    SET name = {}, url = {}, enabled = {}, poll_interval_secs = {}, username = {},
-                        password = {}, default_category = {}, etag = {},
-                        last_modified = {}, last_polled_at = {}, last_success_at = {},
-                        last_error = {}, consecutive_failures = {}
-                  WHERE id = {}",
-                            &args,
-                        )
-                        .await?;
-                    // A feed that is gone takes no rows.
-                    if changed > 0 {
-                        RSS_FEED_ATTRIBUTES
-                            .set(tx, i64::from(feed_id), &attributes)
-                            .await?;
-                    }
-                    weaver_server_postproc::post_processing::instances::set_feed_scripts_tx(
-                        tx, feed_id, &scripts,
-                    )
-                    .await?;
-                    crate::proxies::persistence::write_routing(tx, consumer, routing.as_ref())
-                        .await?;
-                    Ok(())
-                })
-            })
-            .await
-        });
-        if result.is_ok() {
-            self.invalidate_rss_schedules();
-        }
-        result
+        update_feed(self, feed, None, routing).map(|_| ())
     }
 
     fn delete_rss_feed(&self, id: u32) -> Result<bool, StateError> {
@@ -773,6 +769,76 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         }
         result
     }
+}
+
+// Writes over `feed`. What it links stays when no links are given.
+fn update_feed<D: NetDatabase>(
+    db: &D,
+    feed: &RssFeedRow,
+    links: Option<FeedLinkIds>,
+    routing: Option<&crate::proxies::RoutingPolicy>,
+) -> Result<SavedFeed, StateError> {
+    use weaver_server_db::persistence::encryption::encrypt_secret_for_write;
+
+    let datastore = db.borrow().datastore();
+    let encrypted_password =
+        encrypt_secret_for_write(db.borrow().encryption_key(), &feed.password)?;
+    let encrypted_url = sealed_feed_url(db.borrow(), feed)?;
+    let mut args = rss_feed_args(feed, encrypted_password, encrypted_url);
+    let id = args.remove(0);
+    args.push(id);
+    let routing = routing.cloned();
+    let consumer = crate::proxies::Consumer::Rss(feed.id);
+    let (feed_id, scripts) = (feed.id, feed.scripts.clone());
+    let attributes = feed.default_metadata.clone();
+    let result = db.borrow().run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveConsumerRouting, |tx| {
+            let args = args.clone();
+            let routing = routing.clone();
+            let scripts = scripts.clone();
+            let attributes = attributes.clone();
+            let links = links.clone();
+            Box::pin(async move {
+                crate::proxies::lock_network(tx).await?;
+                if let Some(links) = &links
+                    && !are_there_tx(tx, links).await?
+                {
+                    return Ok(SavedFeed::LinkedGone);
+                }
+                let changed = tx
+                    .execute(
+                        "UPDATE rss_feeds
+                    SET name = {}, url = {}, enabled = {}, poll_interval_secs = {}, username = {},
+                        password = {}, default_category = {}, etag = {},
+                        last_modified = {}, last_polled_at = {}, last_success_at = {},
+                        last_error = {}, consecutive_failures = {}
+                  WHERE id = {}",
+                        &args,
+                    )
+                    .await?;
+                // A feed that is gone takes no rows.
+                if changed > 0 {
+                    RSS_FEED_ATTRIBUTES
+                        .set(tx, i64::from(feed_id), &attributes)
+                        .await?;
+                    if let Some(links) = &links {
+                        set_links_tx(tx, feed_id, links).await?;
+                    }
+                }
+                weaver_server_postproc::post_processing::instances::set_feed_scripts_tx(
+                    tx, feed_id, &scripts,
+                )
+                .await?;
+                crate::proxies::persistence::write_routing(tx, consumer, routing.as_ref()).await?;
+                Ok(SavedFeed::Saved)
+            })
+        })
+        .await
+    });
+    if result.is_ok() {
+        db.invalidate_rss_schedules();
+    }
+    result
 }
 
 // A feed's URL as it is stored: encrypted, as its password is, for a

@@ -29,16 +29,44 @@ pub struct SecretRef {
     pub name: String,
 }
 
+// What an edit makes of a secret something holds.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SecretEdit {
+    Keep,
+    Clear,
+    Set(String),
+    // The named secret takes the place of what was typed.
+    Link(SecretId),
+}
+
+// Never the secret itself.
+impl std::fmt::Debug for SecretEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Keep => "Keep",
+            Self::Clear => "Clear",
+            Self::Set(_) => "Set(..)",
+            Self::Link(_) => "Link(..)",
+        })
+    }
+}
+
 // What may link a secret, in the order its uses are listed.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub enum SecretUseKind {
     ScriptJob,
     Webhook,
     SearchSource,
+    RssFeed,
 }
 
 impl SecretUseKind {
-    pub const ALL: [Self; 3] = [Self::ScriptJob, Self::Webhook, Self::SearchSource];
+    pub const ALL: [Self; 4] = [
+        Self::ScriptJob,
+        Self::Webhook,
+        Self::SearchSource,
+        Self::RssFeed,
+    ];
 }
 
 // Something that links a secret.

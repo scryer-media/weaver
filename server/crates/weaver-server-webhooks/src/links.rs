@@ -13,7 +13,8 @@ use weaver_server_secrets::{
     BraceRule, NamedSecrets, PostProcessingSecretsQueries, SecretId, SecretValue, SecretValues,
 };
 
-use crate::model::{SecretEdit, SecretSlot, Webhook, WebhookEdit};
+use crate::check::CheckedEdit;
+use crate::model::{Credential, SecretEdit, SecretSlot, StoredSecret, Webhook, WebhookEdit};
 use crate::refusal::{
     HeaderProblem, HeaderReason, TemplateField, TemplateProblem, TemplateProblemCode,
     WebhookRefusal,
@@ -168,6 +169,36 @@ impl LinkedEdit {
     }
 }
 
+// Whether `checked`, saved over `stored`, links any secret: one it names, or
+// one in what it keeps.
+pub(crate) fn links_any(checked: &CheckedEdit, stored: &Webhook) -> bool {
+    let keeps = |edit: &SecretEdit, stored: &Credential| match edit {
+        SecretEdit::Keep => stored.linked().is_some(),
+        SecretEdit::Clear | SecretEdit::Set(_) | SecretEdit::Link(_) => false,
+    };
+    let kept_header = |name: &str| {
+        let mut named = stored
+            .headers
+            .iter()
+            .filter(|header| header.name.eq_ignore_ascii_case(name));
+        named.any(|header| match &header.value {
+            StoredSecret::Open(value) => placeholder::ids(value, IN_HEADER).next().is_some(),
+            // What it links cannot be read out of it: any the webhook links
+            // may be in it.
+            StoredSecret::Sealed => !stored.secrets.is_empty(),
+            StoredSecret::None => false,
+        })
+    };
+    let edit = &checked.edit;
+    !checked.links.is_empty()
+        || keeps(&edit.password, &stored.password)
+        || keeps(&edit.signing_secret, &stored.signing_secret)
+        || edit
+            .headers
+            .iter()
+            .any(|header| header.value.is_none() && kept_header(&header.name))
+}
+
 // The value of the secret linked whole as `slot`.
 pub(crate) fn whole<'v>(
     values: &'v SecretValues,
@@ -190,4 +221,108 @@ pub(crate) fn shown(webhook: &Webhook, text: &str) -> String {
             .find(|linked| linked.id == id.as_str())
             .map(|linked| linked.name.clone())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use weaver_server_postproc::post_processing::handlers::WebhookId;
+    use weaver_server_postproc::post_processing::model::QueueEvent;
+    use weaver_server_secrets::SecretRef;
+
+    use super::*;
+    use crate::model::{ContentType, HeaderEdit, Method, WebhookHeader, WebhookRoute};
+
+    fn token() -> SecretRef {
+        SecretRef {
+            id: "a1".into(),
+            name: "Token".into(),
+        }
+    }
+
+    // One that links a secret in its address and nowhere else.
+    fn stored() -> Webhook {
+        Webhook {
+            id: WebhookId(1),
+            name: "Chat".into(),
+            enabled: true,
+            events: vec![QueueEvent::RouteDown],
+            method: Method::Post,
+            address: StoredSecret::Open("https://chat.test/{secret:a1}".into()),
+            destination: "https://chat.test:443".into(),
+            route: WebhookRoute::Outbound,
+            content_type: ContentType::Json,
+            body_template: None,
+            headers: Vec::new(),
+            username: None,
+            password: Credential::Typed(StoredSecret::None),
+            signing_secret: Credential::Typed(StoredSecret::None),
+            secrets: vec![token()],
+        }
+    }
+
+    // An edit that names no secret, and keeps all it does not hold.
+    fn plain() -> CheckedEdit {
+        CheckedEdit {
+            edit: WebhookEdit {
+                name: "Chat".into(),
+                enabled: true,
+                events: vec![QueueEvent::RouteDown],
+                method: Method::Post,
+                address: "https://other.test/".into(),
+                route: WebhookRoute::Outbound,
+                content_type: ContentType::Json,
+                body_template: None,
+                headers: Vec::new(),
+                username: None,
+                password: SecretEdit::Keep,
+                signing_secret: SecretEdit::Keep,
+            },
+            destination: "https://other.test:443".into(),
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_an_edit_keeps_links_what_it_linked() {
+        // The address is given anew, so the link in it is gone.
+        assert!(!links_any(&plain(), &stored()));
+        let mut named = plain();
+        named.links = vec![(SecretSlot::Body, SecretId::new("a1"))];
+        assert!(links_any(&named, &stored()));
+
+        let mut password = stored();
+        password.password = Credential::Linked(token());
+        assert!(links_any(&plain(), &password));
+        let mut signing = stored();
+        signing.signing_secret = Credential::Linked(token());
+        assert!(links_any(&plain(), &signing));
+        for given in [SecretEdit::Clear, SecretEdit::Set("typed".into())] {
+            let mut edit = plain();
+            edit.edit.password = given.clone();
+            edit.edit.signing_secret = given;
+            assert!(!links_any(&edit, &password) && !links_any(&edit, &signing));
+        }
+
+        for (value, links) in [
+            (StoredSecret::Open("Bearer {secret:a1}".into()), true),
+            (StoredSecret::Open("Bearer typed".into()), false),
+            (StoredSecret::Sealed, true),
+        ] {
+            let mut header = stored();
+            header.headers = vec![WebhookHeader {
+                name: "X-Key".into(),
+                value,
+            }];
+            let mut edit = plain();
+            // One left out is dropped, one given a value is replaced.
+            assert!(!links_any(&edit, &header));
+            edit.edit.headers = vec![HeaderEdit {
+                name: "x-key".into(),
+                value: Some("typed".into()),
+            }];
+            assert!(!links_any(&edit, &header));
+            edit.edit.headers[0].value = None;
+            assert_eq!(links_any(&edit, &header), links);
+        }
+    }
 }

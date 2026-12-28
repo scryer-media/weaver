@@ -384,7 +384,13 @@ The operator sets the other program up; this skill does not post to it.
 
 ## Match the items of a feed
 
-RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
+RSS feeds and their rules are set in the web UI. A feed's URL may hold
+`{secret:NAME}` in its path and query, which stands for the named secret of
+that name (`ListSecrets` in `weaver-migrate`), and its password may be a named
+secret. A poll that finds one gone or not opening fails, and the feed's last
+error says so.
+
+A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; nothing is downloaded, but for what a

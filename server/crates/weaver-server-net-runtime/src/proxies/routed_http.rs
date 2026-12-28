@@ -807,6 +807,12 @@ impl FetchFailure {
         Self { asked, ..self }
     }
 
+    // Whether it was asked for, or sent on to, an address that is neither
+    // http nor https.
+    pub fn of_other_scheme(&self) -> bool {
+        self.cause == FetchCause::Url(UrlRefused::Scheme)
+    }
+
     // Whether the fetch ended for its route or its dial, with nothing sent:
     // made again, it is the first request the destination has of it. What
     // is wrong with the URL or with who answered is that however often.

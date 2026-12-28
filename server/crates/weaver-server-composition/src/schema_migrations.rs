@@ -5842,7 +5842,7 @@ mod tests {
              WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%'
                AND m.name NOT LIKE 'cross_seed_usenet%'
                AND m.name NOT LIKE 'cross_seed_excluded%'
-               AND m.name <> 'search_source_secrets' ORDER BY 1";
+               AND m.name NOT IN ('search_source_secrets', 'rss_feed_secrets') ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];

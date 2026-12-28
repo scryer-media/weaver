@@ -27,3 +27,20 @@ CREATE TABLE search_source_secrets (
     PRIMARY KEY (search_source_id, secret_id)
 );
 CREATE INDEX search_source_secrets_secret ON search_source_secrets (secret_id);
+
+-- The named secrets an RSS feed is asked with. A saved feed takes its rows'
+-- place, and they leave with it: there are no more than its own URL can name,
+-- and one besides.
+--
+-- What a restart loses without each column: which secret is a feed's
+-- password, which is written nowhere else, and for its URL what keeps a
+-- linked secret from being deleted.
+--   slot       url or password.
+--   secret_id  the secret, which is not deleted while a row names it.
+CREATE TABLE rss_feed_secrets (
+    feed_id   INTEGER NOT NULL REFERENCES rss_feeds (id) ON DELETE CASCADE,
+    slot      TEXT NOT NULL CHECK (slot IN ('url', 'password')),
+    secret_id TEXT NOT NULL REFERENCES secrets (id) ON DELETE RESTRICT,
+    PRIMARY KEY (feed_id, slot, secret_id)
+);
+CREATE INDEX rss_feed_secrets_secret ON rss_feed_secrets (secret_id);

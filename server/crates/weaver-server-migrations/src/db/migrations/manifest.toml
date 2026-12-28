@@ -3264,7 +3264,7 @@ scope = "all"
 
 [[migration]]
 version = 206
-description = "The named secrets webhooks and search sources link"
+description = "The named secrets webhooks, search sources and RSS feeds link"
 checksum_algo = "blake3"
 
 [[migration.steps]]

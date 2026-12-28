@@ -18,12 +18,14 @@ use crate::ingest::{Kind, SubmissionOptions, classify, submit_nzb_bytes_with_opt
 use crate::jobs::class::{AddRefusal, ClassIntake, RefusalReason, Route, Submission};
 use crate::jobs::{CallerScopedIdempotency, SubmissionOrigin};
 use crate::proxies::{BodyError, Consumer, FetchFailure, FetchOptions, read_body, routed_fetch};
+use crate::rss::feed_secrets::RssFeedSecretsQueries;
 use crate::rss::matching::Unmatched;
 use crate::rss::model::{
     FeedFault, FeedItem, apply_basic_auth, build_submission_metadata, unix_now_secs,
 };
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
+use crate::rss::search_request::LinkFault;
 use crate::settings::SharedConfig;
 use crate::torrents::snatches::Jitter;
 use crate::{Database, RssFeedRow, RssRuleRow, RssSeenDecision, RssSeenItemRow};
@@ -117,6 +119,9 @@ pub enum FeedUnfetched {
     Status { feed_id: u32, status: StatusCode },
     #[error("{0}")]
     Url(UrlFault),
+    /// Its URL or its password links a named secret it cannot be asked with.
+    #[error("{0}")]
+    Secret(#[from] LinkFault),
     #[error("RSS request has no route")]
     NoRoute,
     #[error("{0}")]
@@ -543,6 +548,21 @@ impl RssService {
         conditional: bool,
     ) -> Result<reqwest::Response, RssServiceError> {
         Ok(self.request_on_feed_route(feed, url, conditional).await?)
+    }
+
+    // `feed` as it is asked for, holding what the secrets it links hold: it is
+    // not to be stored or written to a log.
+    pub(super) async fn filled_feed(
+        &self,
+        feed: RssFeedRow,
+    ) -> Result<RssFeedRow, RssServiceError> {
+        let (db, id) = (self.inner.db.clone(), feed.id);
+        let credentials = tokio::task::spawn_blocking(move || db.rss_feed_credentials(id))
+            .await??
+            .ok_or(RssServiceError::FeedNotFound(id))?;
+        credentials
+            .fill(feed)
+            .map_err(|fault| RssServiceError::Http(fault.into()))
     }
 
     // One request on the route of `feed`, by what it came to.

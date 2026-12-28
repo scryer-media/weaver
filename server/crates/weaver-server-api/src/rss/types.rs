@@ -3,7 +3,10 @@
 
 use graphql_turbo::{Enum, InputObject, SimpleObject};
 
+use weaver_server_core::rss::feed_secrets::FeedLinks;
+
 use crate::jobs::types::{MetadataEntry, MetadataInput};
+use crate::post_processing::types::SecretRefGql;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum RssRuleActionGql {
@@ -94,11 +97,16 @@ pub struct RssFeed {
     pub scripts: Vec<String>,
     pub id: u32,
     pub name: String,
+    /// `{secret:NAME}` stands for a named secret, by the name it has now.
     pub url: String,
     pub enabled: bool,
     pub poll_interval_secs: u32,
     pub username: Option<String>,
+    /// Whether it has a password, typed or a named secret.
     pub has_password: bool,
+    /// The named secret that is its password. Null when it has none, or one
+    /// that was typed.
+    pub password_secret: Option<SecretRefGql>,
     pub default_category: Option<String>,
     pub default_metadata: Vec<MetadataEntry>,
     pub etag: Option<String>,
@@ -111,16 +119,22 @@ pub struct RssFeed {
 }
 
 impl RssFeed {
-    pub fn from_row(feed: &weaver_server_core::RssFeedRow, rules: Vec<RssRule>) -> Self {
+    pub fn from_row(
+        feed: &weaver_server_core::RssFeedRow,
+        links: &FeedLinks,
+        rules: Vec<RssRule>,
+    ) -> Self {
+        let password_secret = links.password().cloned().map(SecretRefGql::from);
         Self {
             id: feed.id,
             scripts: feed.scripts.clone(),
             name: feed.name.clone(),
-            url: feed.url.clone(),
+            url: links.shown_url(&feed.url),
             enabled: feed.enabled,
             poll_interval_secs: feed.poll_interval_secs,
             username: feed.username.clone(),
-            has_password: feed.password.is_some(),
+            has_password: feed.password.is_some() || password_secret.is_some(),
+            password_secret,
             default_category: feed.default_category.clone(),
             default_metadata: feed
                 .default_metadata
@@ -150,12 +164,20 @@ pub struct RssFeedInput {
     pub routing: Option<crate::proxies::RoutingPolicyInput>,
     pub route: Option<crate::networking::RouteInput>,
     pub name: String,
+    /// Its path and its query may hold `{secret:NAME}`, which stands for the
+    /// named secret and is sent escaped.
     pub url: String,
     #[graphql(default = true)]
     pub enabled: bool,
     pub poll_interval_secs: Option<u32>,
     pub username: Option<String>,
+    /// On an update, the password is kept when neither this nor
+    /// `passwordSecretId` is given. An empty one leaves the feed none, typed
+    /// or linked.
     pub password: Option<String>,
+    /// The named secret that is the password, in place of one that was typed.
+    /// It goes before `password`.
+    pub password_secret_id: Option<String>,
     pub default_category: Option<String>,
     pub default_metadata: Option<Vec<MetadataInput>>,
 }

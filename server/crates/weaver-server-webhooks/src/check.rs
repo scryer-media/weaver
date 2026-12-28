@@ -90,6 +90,16 @@ pub(crate) fn destination(address: &str) -> Option<String> {
     origin(&format!("{scheme}://{authority}"))
 }
 
+// Whether what is sent to `saved` goes elsewhere than to `stored`: another
+// scheme, host or port. Both are destinations; one that is none is no place
+// that is known, so it is elsewhere.
+pub(crate) fn moved(stored: &str, saved: &str) -> bool {
+    match (url::Url::parse(stored), url::Url::parse(saved)) {
+        (Ok(stored), Ok(saved)) => stored.origin() != saved.origin(),
+        (Err(_), _) | (_, Err(_)) => true,
+    }
+}
+
 fn signing_key(secret: &str) -> Result<(), WebhookRefusal> {
     match SigningKey::of(secret) {
         Ok(_) => Ok(()),
@@ -227,4 +237,26 @@ pub(crate) struct CheckedEdit {
     pub edit: WebhookEdit,
     pub destination: String,
     pub links: Vec<(SecretSlot, SecretId)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_webhook_moves_by_its_scheme_host_or_port_alone() {
+        let stored = destination("https://chat.test/a/{name}").unwrap();
+        for (address, elsewhere) in [
+            ("https://chat.test/b?of={event}", false),
+            ("HTTPS://Chat.Test:443", false),
+            ("https://chat.test:8443/a/{name}", true),
+            ("http://chat.test:443/a/{name}", true),
+            ("http://chat.test/a/{name}", true),
+            ("https://chat.test.example/a/{name}", true),
+        ] {
+            let saved = destination(address).unwrap();
+            assert_eq!(moved(&stored, &saved), elsewhere, "{address}");
+        }
+        assert!(moved("", &stored));
+    }
 }

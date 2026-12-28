@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use graphql_turbo::{Context, Object, Result};
+use graphql_turbo::{Context, ErrorExtensions, Object, Result};
 use regex::Regex;
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
+use weaver_server_core::rss::feed_secrets::{
+    FeedLinkIds, FeedLinks, FeedSecretSlot, FeedUrlFault, RssFeedSecretsQueries, check_placement,
+    secret_names, stored_url,
+};
+use weaver_server_core::rss::persistence::SavedFeed;
+use weaver_server_core::rss::search_request::{is_secret, moved};
+use weaver_server_core::secrets::{
+    PostProcessingSecretsQueries, SecretEdit, SecretId, SecretValue,
+};
 
-use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found};
+use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found, require_fresh_admin};
 use crate::jobs::types::MetadataInput;
 use crate::observability::{spawn_blocking_with, state_error};
 use crate::post_processing::mutation::require_scripts_offered;
@@ -67,23 +76,32 @@ impl RssMutation {
         )?;
 
         let db = ctx.data::<Database>()?.clone();
+        let (row, links) = {
+            let db = db.clone();
+            spawn_blocking_with(
+                move || {
+                    weaver_server_core::post_processing::feed::validate_feed_script_selection(
+                        &db,
+                        input.scripts.as_deref().unwrap_or_default(),
+                    )
+                    .map_err(state_error)?;
+                    let links = linking(&db, None, &input)?;
+                    let id = db.next_rss_feed_id().map_err(state_error)?;
+                    Ok((rss_feed_row_from_create(id, input, &links), links))
+                },
+                |error| error,
+            )
+            .await?
+        };
+        if links.directs_secret {
+            require_fresh_admin(ctx).await?;
+        }
         let feed = spawn_blocking_with(
             move || {
-                weaver_server_core::post_processing::feed::validate_feed_script_selection(
-                    &db,
-                    input.scripts.as_deref().unwrap_or_default(),
-                )?;
-                let id = db.next_rss_feed_id()?;
-                let row = rss_feed_row_from_create(id, input);
-                db.insert_rss_feed_with_routing(&row, routing.as_ref())?;
-                let rules = db
-                    .list_rss_rules(row.id)?
-                    .iter()
-                    .map(RssRule::from_row)
-                    .collect();
-                Ok::<_, weaver_server_core::StateError>(RssFeed::from_row(&row, rules))
+                let saved = db.insert_linked_rss_feed(&row, links.ids, routing.as_ref());
+                saved_feed(&db, &row, saved.map_err(state_error)?)
             },
-            state_error,
+            |error| error,
         )
         .await?;
 
@@ -115,7 +133,8 @@ impl RssMutation {
         )?;
 
         let db = ctx.data::<Database>()?.clone();
-        let feed = spawn_blocking_with(
+        let prepare = {
+            let db = db.clone();
             move || {
                 let Some(existing) = db.get_rss_feed(id).map_err(state_error)? else {
                     return Err(not_found(format!(
@@ -134,21 +153,24 @@ impl RssMutation {
                 {
                     require_scripts_offered(&db)?;
                 }
-                let row = rss_feed_row_from_update(existing, input);
+                let links = linking(&db, Some(&existing), &input)?;
+                let row = rss_feed_row_from_update(existing, input, &links);
                 weaver_server_core::post_processing::feed::validate_feed_script_selection(
                     &db,
                     &row.scripts,
                 )
                 .map_err(state_error)?;
-                db.update_rss_feed_with_routing(&row, routing.as_ref())
-                    .map_err(state_error)?;
-                let rules = db
-                    .list_rss_rules(row.id)
-                    .map_err(state_error)?
-                    .iter()
-                    .map(RssRule::from_row)
-                    .collect();
-                Ok(RssFeed::from_row(&row, rules))
+                Ok((row, links))
+            }
+        };
+        let (row, links) = spawn_blocking_with(prepare, |error| error).await?;
+        if links.directs_secret {
+            require_fresh_admin(ctx).await?;
+        }
+        let feed = spawn_blocking_with(
+            move || {
+                let saved = db.update_linked_rss_feed(&row, links.ids, routing.as_ref());
+                saved_feed(&db, &row, saved.map_err(state_error)?)
             },
             |error| error,
         )
@@ -291,7 +313,125 @@ fn check_feed_name(name: &str, existing: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+// Why a feed is refused with `INVALID_INPUT` for the named secrets it links,
+// given under `reason`.
+crate::wire_word::wire_words! {
+    RssFeedReason {
+        UrlInvalid => "URL_INVALID",
+        SecretMisplaced => "SECRET_MISPLACED",
+        SecretUnknown => "SECRET_UNKNOWN",
+        SecretInvalid => "SECRET_INVALID",
+    }
+}
+
+impl RssFeedReason {
+    fn refusal(self) -> graphql_turbo::Error {
+        let message = match self {
+            Self::UrlInvalid => "the URL is none, whatever the secrets it links hold",
+            Self::SecretMisplaced => {
+                "the URL can link a secret in its path and its query, and nowhere else"
+            }
+            Self::SecretUnknown => "there is no such secret to link",
+            Self::SecretInvalid => {
+                "a secret it links is too long, holds a control character or does not open"
+            }
+        };
+        invalid_input(message).extend_with(|_, extensions| extensions.set("reason", self))
+    }
+}
+
+// With the name no secret has, `name`, beside the reason.
+fn url_refused(fault: FeedUrlFault) -> graphql_turbo::Error {
+    match fault {
+        FeedUrlFault::Url => RssFeedReason::UrlInvalid.refusal(),
+        FeedUrlFault::Misplaced => RssFeedReason::SecretMisplaced.refusal(),
+        FeedUrlFault::Unknown(name) => RssFeedReason::SecretUnknown
+            .refusal()
+            .extend_with(|_, extensions| extensions.set("name", name.as_str())),
+    }
+}
+
+// A feed's URL and password as they are stored, and what they link.
+struct Linking {
+    url: String,
+    password: Option<String>,
+    ids: FeedLinkIds,
+    // Whether only who may change secrets may save it.
+    directs_secret: bool,
+}
+
+fn password_edit(input: &RssFeedInput) -> SecretEdit {
+    match (&input.password_secret_id, &input.password) {
+        (Some(id), _) => SecretEdit::Link(SecretId::new(id)),
+        (None, None) => SecretEdit::Keep,
+        (None, Some(typed)) => match normalize_optional_string(Some(typed.clone())) {
+            Some(typed) => SecretEdit::Set(typed),
+            None => SecretEdit::Clear,
+        },
+    }
+}
+
+// What `input` makes of `existing`, or of a new feed. It is for who may change
+// secrets when it links one that feed does not, or has one sent to another
+// scheme, host or port than that feed is asked at.
+fn linking(db: &Database, existing: Option<&RssFeedRow>, input: &RssFeedInput) -> Result<Linking> {
+    let before = match existing {
+        Some(feed) => db.rss_feed_links(feed.id).map_err(state_error)?,
+        None => FeedLinks::default(),
+    };
+    let named = db
+        .secrets_named(&secret_names(&input.url))
+        .map_err(state_error)?;
+    let (url, in_url) = stored_url(&input.url, &named).map_err(url_refused)?;
+    let (password, password_secret) = match password_edit(input) {
+        SecretEdit::Keep => (
+            existing.and_then(|feed| feed.password.clone()),
+            before.password().map(|secret| SecretId::new(&secret.id)),
+        ),
+        SecretEdit::Clear => (None, None),
+        SecretEdit::Set(typed) => (Some(typed), None),
+        SecretEdit::Link(id) => (None, Some(id)),
+    };
+    let in_url = in_url.into_iter().map(|id| (FeedSecretSlot::Url, id));
+    let ids: FeedLinkIds = in_url
+        .chain(password_secret.map(|id| (FeedSecretSlot::Password, id)))
+        .collect();
+    let linked: Vec<_> = ids.iter().map(|(_, id)| id.clone()).collect();
+    let values = db.secret_values(&linked).map_err(state_error)?;
+    for id in &linked {
+        match values.get(id) {
+            Some(SecretValue::Open(value)) if is_secret(value) => {}
+            Some(SecretValue::Open(_) | SecretValue::Sealed) => {
+                return Err(RssFeedReason::SecretInvalid.refusal());
+            }
+            None => return Err(RssFeedReason::SecretUnknown.refusal()),
+        }
+    }
+    let elsewhere = existing.is_none_or(|feed| moved(&feed.url, &url));
+    let directs_secret =
+        !linked.is_empty() && (elsewhere || linked.iter().any(|id| !before.holds(id)));
+    Ok(Linking {
+        url,
+        password,
+        ids,
+        directs_secret,
+    })
+}
+
+// `row` as it was saved, unless a secret it links went first.
+fn saved_feed(db: &Database, row: &RssFeedRow, saved: SavedFeed) -> Result<RssFeed> {
+    match saved {
+        SavedFeed::Saved => {}
+        SavedFeed::LinkedGone => return Err(RssFeedReason::SecretUnknown.refusal()),
+    }
+    let links = db.rss_feed_links(row.id).map_err(state_error)?;
+    let rules = db.list_rss_rules(row.id).map_err(state_error)?;
+    let rules = rules.iter().map(RssRule::from_row).collect();
+    Ok(RssFeed::from_row(row, &links, rules))
+}
+
 fn validate_feed_input(input: &RssFeedInput) -> Result<()> {
+    check_placement(&input.url).map_err(url_refused)?;
     let url = reqwest::Url::parse(&input.url)
         .map_err(|e| invalid_input(format!("invalid RSS feed URL: {e}")))?;
     match url.scheme() {
@@ -335,16 +475,16 @@ async fn check_rule_in_build(ctx: &Context<'_>, input: &RssRuleInput) -> Result<
     }
 }
 
-fn rss_feed_row_from_create(id: u32, input: RssFeedInput) -> RssFeedRow {
+fn rss_feed_row_from_create(id: u32, input: RssFeedInput, links: &Linking) -> RssFeedRow {
     RssFeedRow {
         scripts: input.scripts.unwrap_or_default(),
         id,
         name: input.name,
-        url: input.url,
+        url: links.url.clone(),
         enabled: input.enabled,
         poll_interval_secs: input.poll_interval_secs.unwrap_or(900),
         username: normalize_optional_string(input.username),
-        password: normalize_optional_string(input.password),
+        password: links.password.clone(),
         default_category: normalize_optional_string(input.default_category),
         default_metadata: metadata_input_to_pairs(input.default_metadata),
         etag: None,
@@ -356,18 +496,22 @@ fn rss_feed_row_from_create(id: u32, input: RssFeedInput) -> RssFeedRow {
     }
 }
 
-fn rss_feed_row_from_update(existing: RssFeedRow, input: RssFeedInput) -> RssFeedRow {
+fn rss_feed_row_from_update(
+    existing: RssFeedRow,
+    input: RssFeedInput,
+    links: &Linking,
+) -> RssFeedRow {
     RssFeedRow {
         scripts: input.scripts.unwrap_or(existing.scripts),
         id: existing.id,
         name: input.name,
-        url: input.url,
+        url: links.url.clone(),
         enabled: input.enabled,
         poll_interval_secs: input
             .poll_interval_secs
             .unwrap_or(existing.poll_interval_secs.max(1)),
         username: merge_optional_string(existing.username, input.username),
-        password: merge_optional_string(existing.password, input.password),
+        password: links.password.clone(),
         default_category: merge_optional_string(existing.default_category, input.default_category),
         default_metadata: input
             .default_metadata

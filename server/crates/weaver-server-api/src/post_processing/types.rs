@@ -434,6 +434,7 @@ pub enum SecretUseKindGql {
     ScriptJob,
     Webhook,
     SearchSource,
+    RssFeed,
 }
 
 impl From<SecretUseKind> for SecretUseKindGql {
@@ -442,11 +443,13 @@ impl From<SecretUseKind> for SecretUseKindGql {
             SecretUseKind::ScriptJob => Self::ScriptJob,
             SecretUseKind::Webhook => Self::Webhook,
             SecretUseKind::SearchSource => Self::SearchSource,
+            SecretUseKind::RssFeed => Self::RssFeed,
         }
     }
 }
 
-/// A script job, a webhook or a search source that links a secret.
+/// A script job, a webhook, a search source or an RSS feed that links a
+/// secret.
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(name = "SecretUse")]
 pub struct SecretUseGql {
@@ -466,8 +469,8 @@ impl From<SecretUse> for SecretUseGql {
     }
 }
 
-/// A value kept encrypted under its own name, for script inputs, webhooks and
-/// search sources to link. The value is write-only.
+/// A value kept encrypted under its own name, for script inputs, webhooks,
+/// search sources and RSS feeds to link. The value is write-only.
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(name = "Secret")]
 pub struct SecretGql {

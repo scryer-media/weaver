@@ -57,8 +57,10 @@ and so does a preview. A webhook follows a secret that is renamed or given
 another value, and a secret it links cannot be deleted.
 
 Names and ids are in `ListSecrets`, and `CreateSecret` keeps a new one (both
-`weaver-migrate`). In a browser, linking a secret the webhook does not link yet
-needs a recent password check; an app linked with OAuth may not link one.
+`weaver-migrate`). In a browser, linking a secret the webhook does not link yet,
+or changing the scheme, host or port of a webhook that links any, needs a
+recent password check (`REAUTH_REQUIRED`). An app linked with OAuth may do
+neither (`FORBIDDEN`). Search sources and RSS feeds go by the same rule.
 
 ## Add, edit, test
 

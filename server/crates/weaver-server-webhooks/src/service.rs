@@ -25,9 +25,9 @@ use weaver_server_webhook_message::signature::ENCODED_SECRET_PREFIX;
 use weaver_server_webhook_message::{RenderError, SecretText, Secrets, TemplateError};
 
 use crate::bounds::{MAX_BODY_BYTES, MAX_SENT_ADDRESS_BYTES};
-use crate::check::{CheckedEdit, body_escape, offered, template};
+use crate::check::{CheckedEdit, body_escape, moved, offered, template};
 use crate::handler::{WebhookHandler, blocking};
-use crate::links::{IN_TEMPLATE, LinkedEdit, LinkedTemplate, shown, sql};
+use crate::links::{IN_TEMPLATE, LinkedEdit, LinkedTemplate, links_any, shown, sql};
 use crate::model::{
     ContentType, StoredSecret, Webhook, WebhookEdit, WebhookName, WebhookRoute, WebhookSummary,
 };
@@ -84,13 +84,15 @@ impl Secrets for Named {
 pub struct PreparedWebhook {
     id: Option<WebhookId>,
     checked: CheckedEdit,
-    adds_link: bool,
+    directs_secret: bool,
 }
 
 impl PreparedWebhook {
-    // Whether it links a secret the webhook does not link yet.
-    pub fn adds_secret_link(&self) -> bool {
-        self.adds_link
+    // Whether only who may change secrets may save it: it links a secret the
+    // webhook does not link yet, or has one sent to another scheme, host or
+    // port than the webhook is sent to.
+    pub fn needs_fresh_admin(&self) -> bool {
+        self.directs_secret
     }
 }
 
@@ -229,10 +231,13 @@ impl<D: PostprocDatabase> WebhookService<D> {
             },
             &values,
         )?;
+        let moves_link = stored.as_ref().is_some_and(|stored| {
+            moved(&stored.destination, &checked.destination) && links_any(&checked, stored)
+        });
         Ok(PreparedWebhook {
             id,
             checked,
-            adds_link,
+            directs_secret: adds_link || moves_link,
         })
     }
 

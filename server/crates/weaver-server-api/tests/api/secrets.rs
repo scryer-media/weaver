@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The named secrets, and the webhooks and search sources that link them.
+// The named secrets, and the webhooks, search sources and RSS feeds that link
+// them.
 
 use serde_json::{Value, json};
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
@@ -15,6 +16,9 @@ use weaver_server_core::post_processing::offer::ScriptOffer;
 use weaver_server_core::post_processing::secrets::{
     PostProcessingSecretsQueries, SecretError, SecretUse, SecretUseKind,
 };
+use weaver_server_core::rss::feed_secrets::{FeedLinkIds, FeedSecretSlot};
+use weaver_server_core::rss::persistence::SavedFeed;
+use weaver_server_core::rss::{RssPersistenceQueries, RssQueries};
 use weaver_server_core::secrets::SecretId;
 use weaver_server_core::security::{AUTHENTICATED_POLICY_REVISION, RuntimeSecurityConfig};
 use weaver_server_core::torrents::search_sources::{
@@ -52,6 +56,19 @@ fn save_source(update: bool, input: &str) -> String {
         "addCrossSeedSearchSource(input:"
     };
     format!(r#"mutation {{ {call} {{ name: "Files", enabled: true, {input} }}) {{ id url }} }}"#)
+}
+
+// The same of an RSS feed.
+fn save_feed(update: bool, url: &str, more: &str) -> String {
+    let call = if update {
+        "updateRssFeed(id: 1, input:"
+    } else {
+        "addRssFeed(input:"
+    };
+    format!(
+        r#"mutation {{ {call} {{ name: "News", url: "{url}" {more} }})
+           {{ url hasPassword passwordSecret {{ id name }} }} }}"#
+    )
 }
 
 async fn answer(h: &TestHarness, operation: &str) -> Value {
@@ -301,6 +318,13 @@ async fn a_linked_secret_is_not_deleted() {
         &save_source(false, r#"url: "https://files.test/{query}/{secret:Token}""#),
     )
     .await;
+    // Linked twice, it is one use.
+    let whole = format!(r#", passwordSecretId: "{id}""#);
+    answer(
+        &h,
+        &save_feed(false, "https://news.test/{secret:Token}", &whole),
+    )
+    .await;
     let job =
         h.db.create_script_instance(
             ScriptInstanceDraft::new(
@@ -319,6 +343,7 @@ async fn a_linked_secret_is_not_deleted() {
         used(SecretUseKind::ScriptJob, &job.id, &job.name),
         used(SecretUseKind::Webhook, "1", "Chat"),
         used(SecretUseKind::SearchSource, "1", "Files"),
+        used(SecretUseKind::RssFeed, "1", "News"),
     ];
     assert_eq!(
         answer(&h, "{ secrets { uses { kind id name } usedBy { id } } }").await["secrets"],
@@ -327,6 +352,7 @@ async fn a_linked_secret_is_not_deleted() {
                 { "kind": "SCRIPT_JOB", "id": job.id, "name": job.name },
                 { "kind": "WEBHOOK", "id": "1", "name": "Chat" },
                 { "kind": "SEARCH_SOURCE", "id": "1", "name": "Files" },
+                { "kind": "RSS_FEED", "id": "1", "name": "News" },
             ],
             "usedBy": [{ "id": job.id }],
         }])
@@ -352,6 +378,16 @@ async fn a_linked_secret_is_not_deleted() {
     answer(
         &h,
         &save_source(true, r#"url: "https://files.test/{query}""#),
+    )
+    .await;
+    uses.remove(0);
+    held(&uses).await;
+    // The password alone still holds it.
+    answer(&h, &save_feed(true, "https://news.test/", "")).await;
+    held(&uses).await;
+    answer(
+        &h,
+        &save_feed(true, "https://news.test/", r#", password: """#),
     )
     .await;
     answer(&h, &delete).await;
@@ -383,18 +419,21 @@ async fn a_source_links_no_secret_that_is_gone() {
     assert_eq!(added.unwrap(), AddedSource::Added(1));
     let edited = h.db.edit_cross_seed_search_source(1, gone()).unwrap();
     assert_eq!(edited, EditedSource::LinkedGone);
-    let linked = || h.db.cross_seed_search_source_linked(1).unwrap();
+    let linked = || {
+        h.db.cross_seed_search_source_linked(1)
+            .unwrap()
+            .unwrap()
+            .secrets
+    };
     assert_eq!(linked().into_iter().collect::<Vec<_>>(), [id.clone()]);
     let edited = h.db.edit_cross_seed_search_source(1, edit(vec![]));
     assert_eq!(edited.unwrap(), EditedSource::Edited);
     assert!(linked().is_empty());
 }
 
-// To link a secret is to have it sent where the link says, so a save that
-// links one more needs what changing a secret does. One that links no more
-// is as any other.
-#[tokio::test]
-async fn linking_a_secret_needs_a_recent_password_check() {
+// A server that asks for a password, and a browser session 7 that signed in
+// an hour ago and has not typed it since.
+async fn signed_in_an_hour_ago() -> TestHarness {
     let security = RuntimeSecurityConfig::default();
     security.apply_stored_access_policy_revision(None, Some(AUTHENTICATED_POLICY_REVISION), true);
     let h = TestHarness::new_with_security(security).await;
@@ -402,7 +441,6 @@ async fn linking_a_secret_needs_a_recent_password_check() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    // Signed in an hour ago, and the password not typed since.
     h.db.create_browser_session(&BrowserSession {
         token_hash: "07".repeat(32),
         csrf_verifier: "test-verifier".into(),
@@ -415,16 +453,37 @@ async fn linking_a_secret_needs_a_recent_password_check() {
         sign_in: SignInMethod::Password,
     })
     .unwrap();
+    h
+}
+
+fn browser() -> CallerIdentity {
+    CallerIdentity::Jwt([7; 32])
+}
+
+fn api_key() -> CallerIdentity {
+    CallerIdentity::ApiKey([9; 32])
+}
+
+async fn run_as(
+    h: &TestHarness,
+    operation: &str,
+    identity: CallerIdentity,
+) -> graphql_turbo::Response {
+    let request = graphql_turbo::Request::new(operation)
+        .data(CallerScope::Admin)
+        .data(identity);
+    h.schema.execute(request).await
+}
+
+// To link a secret is to have it sent where the link says, so a save that
+// links one more needs what changing a secret does. One that links no more
+// is as any other.
+#[tokio::test]
+async fn linking_a_secret_needs_a_recent_password_check() {
+    let h = signed_in_an_hour_ago().await;
     h.db.create_secret("Token", VALUE).unwrap();
     let other = h.db.create_secret("Other", SIGNING).unwrap().id;
-    let run = async |operation: &str, identity: CallerIdentity| {
-        let request = graphql_turbo::Request::new(operation)
-            .data(CallerScope::Admin)
-            .data(identity);
-        h.schema.execute(request).await
-    };
-    let browser = || CallerIdentity::Jwt([7; 32]);
-    let api_key = || CallerIdentity::ApiKey([9; 32]);
+    let run = async |operation: &str, identity| run_as(&h, operation, identity).await;
 
     let source = |update, path: &str| {
         save_source(
@@ -487,5 +546,324 @@ async fn linking_a_secret_needs_a_recent_password_check() {
             "REAUTH_REQUIRED",
             "{operation}"
         );
+    }
+}
+
+// So is to have a linked one sent elsewhere: to another scheme, host or port.
+#[tokio::test]
+async fn moving_what_links_a_secret_needs_a_recent_password_check() {
+    let h = signed_in_an_hour_ago().await;
+    let id = h.db.create_secret("Token", SIGNING).unwrap().id;
+    let whole = format!(r#", username: "a", passwordSecretId: "{id}""#);
+    let signed = format!(r#", signingSecretId: "{id}""#);
+    let header = r#", headers: [{ name: "X-A", value: "{secret:Token}" }]"#;
+    let body = r#", bodyTemplate: "{secret:Token}""#;
+    let source = |update, url: &str, more: &str| {
+        save_source(update, &format!(r#"url: "{url}/{{query}}" {more}"#))
+    };
+    let place = async |webhook: bool| {
+        let (read, field) = if webhook {
+            ("{ webhook(id: 1) { address } }", &["webhook", "address"])
+        } else {
+            (
+                "{ crossSeedSearchSource(id: 1) { url } }",
+                &["crossSeedSearchSource", "url"],
+            )
+        };
+        let shown = run_as(&h, read, api_key()).await;
+        assert_no_errors(&shown);
+        response_data(&shown)[field[0]][field[1]]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let allowed = async |operation: &str, identity| {
+        assert_no_errors(&run_as(&h, operation, identity).await);
+    };
+
+    // What an owner is made to link, and what an edit then says of it: the
+    // link again, or nothing of what it keeps.
+    type Save<'a> = Box<dyn Fn(bool, &str, &str) -> String + 'a>;
+    let saves_webhook = || -> Save<'_> {
+        Box::new(|update, at, more| {
+            save_webhook(update, "/x", more).replace("https://chat.test", at)
+        })
+    };
+    let saves_source = || -> Save<'_> { Box::new(&source) };
+    for (webhook, save, links, again) in [
+        (true, saves_webhook(), body, body),
+        (
+            true,
+            saves_webhook(),
+            header,
+            r#", headers: [{ name: "x-a" }]"#,
+        ),
+        (true, saves_webhook(), whole.as_str(), r#", username: "a""#),
+        (true, saves_webhook(), signed.as_str(), ""),
+        (false, saves_source(), header, header),
+    ] {
+        let home = "https://chat.test";
+        let elsewhere = [
+            "https://other.test",
+            "https://chat.test:8443",
+            "http://chat.test:443",
+        ];
+        // One that links nothing goes anywhere, and so does its own secret.
+        let own = if webhook {
+            r#", password: "typed""#
+        } else {
+            r#", headers: [{ name: "X-A", value: "{key}" }], secret: "typed""#
+        };
+        let exists = place_exists(&h, webhook).await;
+        allowed(&save(exists, home, own), browser()).await;
+        for at in elsewhere {
+            allowed(&save(true, at, own), browser()).await;
+        }
+
+        let cleared = if webhook {
+            ", password: null, signingSecret: null"
+        } else {
+            ""
+        };
+        allowed(&save(true, home, cleared), api_key()).await;
+        allowed(&save(true, home, links), api_key()).await;
+        let before = place(webhook).await;
+        for at in elsewhere {
+            for (identity, code) in [
+                (browser(), "REAUTH_REQUIRED"),
+                (CallerIdentity::OauthGrant(1), "FORBIDDEN"),
+            ] {
+                let refused = run_as(&h, &save(true, at, again), identity).await;
+                assert_has_errors(&refused);
+                assert_eq!(extension(&refused, "code"), code, "{at} {again}");
+                assert_eq!(place(webhook).await, before);
+            }
+        }
+        // The port a scheme has anyway is no other one, nor is a path.
+        for at in ["https://CHAT.test:443", "https://chat.test/other"] {
+            allowed(&save(true, at, again), browser()).await;
+            allowed(&save(true, at, again), CallerIdentity::OauthGrant(1)).await;
+        }
+        for at in elsewhere {
+            allowed(&save(true, at, again), api_key()).await;
+        }
+        // One that takes every link away takes nothing along.
+        allowed(&save(true, "https://last.test", cleared), browser()).await;
+        assert!(place(webhook).await.starts_with("https://last.test/"));
+    }
+}
+
+// Whether there is a webhook, or a search source, 1.
+async fn place_exists(h: &TestHarness, webhook: bool) -> bool {
+    if webhook {
+        let read = run_as(h, "{ webhook(id: 1) { id } }", api_key()).await;
+        assert_no_errors(&read);
+        !response_data(&read)["webhook"].is_null()
+    } else {
+        h.db.cross_seed_search_source(1).unwrap().is_some()
+    }
+}
+
+async fn feed(h: &TestHarness) -> Value {
+    let read = "{ rssFeed(id: 1) { url username hasPassword passwordSecret { id name } }
+                  rssFeeds { url username hasPassword passwordSecret { id name } } }";
+    let read = answer(h, read).await;
+    assert_eq!(read["rssFeeds"], json!([read["rssFeed"]]));
+    read["rssFeed"].clone()
+}
+
+// A feed shows the names its secrets have now, whichever part links them, and
+// its password is typed or linked, never both.
+#[tokio::test]
+async fn a_feed_links_secrets_in_its_url_and_as_its_password() {
+    let h = TestHarness::new().await;
+    let token = h.db.create_secret("Feed token", VALUE).unwrap().id;
+    let word = h.db.create_secret("Word", SIGNING).unwrap().id;
+    let whole = format!(r#", username: "operator", passwordSecretId: "{word}""#);
+    let url = "https://news.test/{secret:feed TOKEN}/rss?t={secret:Feed token}&b={b}";
+    let made = answer(&h, &save_feed(false, url, &whole)).await;
+    let shown = |name: &str, password: Value| {
+        json!({
+            "url": format!("https://news.test/{{secret:{name}}}/rss?t={{secret:{name}}}&b={{b}}"),
+            "username": "operator",
+            "hasPassword": true,
+            "passwordSecret": password,
+        })
+    };
+    let linked = |name: &str| json!({ "id": word, "name": name });
+    assert_eq!(made["addRssFeed"]["passwordSecret"], linked("Word"));
+    assert_eq!(feed(&h).await, shown("Feed token", linked("Word")));
+    let stored = h.db.get_rss_feed(1).unwrap().unwrap();
+    assert_eq!(
+        (stored.url, stored.password),
+        (
+            format!("https://news.test/{{secret:{token}}}/rss?t={{secret:{token}}}&b={{b}}"),
+            None
+        )
+    );
+
+    h.db.update_secret(&token, Some("Renamed"), None).unwrap();
+    h.db.update_secret(&word, Some("Other"), None).unwrap();
+    assert_eq!(feed(&h).await, shown("Renamed", linked("Other")));
+
+    let url = "https://news.test/{secret:Renamed}/rss?t={secret:renamed}&b={b}";
+    let password = async |more: &str| {
+        answer(&h, &save_feed(true, url, more)).await;
+        let feed = feed(&h).await;
+        let stored = h.db.get_rss_feed(1).unwrap().unwrap().password;
+        assert_eq!(feed["url"], shown("Renamed", json!(null))["url"]);
+        (
+            feed["hasPassword"].clone(),
+            feed["passwordSecret"].clone(),
+            stored,
+        )
+    };
+    let link = format!(r#", passwordSecretId: "{word}""#);
+    let both = format!(r#"{link}, password: "typed""#);
+    let of_link = (json!(true), linked("Other"), None);
+    let of_typed = (json!(true), json!(null), Some("typed".to_owned()));
+    let of_none = (json!(false), json!(null), None);
+    // What is not given is kept, linked or typed.
+    assert_eq!(password("").await, of_link);
+    assert_eq!(password(", password: null").await, of_link);
+    assert_eq!(password(r#", password: "typed""#).await, of_typed);
+    assert_eq!(password("").await, of_typed);
+    assert_eq!(password(&link).await, of_link);
+    assert_eq!(password(r#", password: "typed""#).await, of_typed);
+    assert_eq!(password(&both).await, of_link);
+    assert_eq!(password(r#", password: """#).await, of_none);
+    assert_eq!(password("").await, of_none);
+}
+
+// A feed is refused by the reason of what is wrong with a link, and nothing of
+// it is kept.
+#[tokio::test]
+async fn a_feed_is_refused_a_secret_it_cannot_link() {
+    let h = TestHarness::new().await;
+    h.db.create_secret("Token", VALUE).unwrap();
+    let lines = h.db.create_secret("Lines", "two\nlines").unwrap().id;
+    let gone = r#", passwordSecretId: "gone""#.to_owned();
+    let lines = format!(r#", passwordSecretId: "{lines}""#);
+    for (url, more, reason, name) in [
+        ("https://{secret:Token}/x", "", "SECRET_MISPLACED", None),
+        (
+            "https://news.test:{secret:Token}/",
+            "",
+            "SECRET_MISPLACED",
+            None,
+        ),
+        (
+            "https://a:{secret:Token}@news.test/",
+            "",
+            "SECRET_MISPLACED",
+            None,
+        ),
+        ("{secret:Token}://news.test/", "", "URL_INVALID", None),
+        ("{secret:Token}", "", "URL_INVALID", None),
+        (
+            "https://news.test/{secret:Nobody}",
+            "",
+            "SECRET_UNKNOWN",
+            Some("Nobody"),
+        ),
+        (
+            "https://news.test/{secret:Lines}",
+            "",
+            "SECRET_INVALID",
+            None,
+        ),
+        ("https://news.test/", &gone, "SECRET_UNKNOWN", None),
+        ("https://news.test/", &lines, "SECRET_INVALID", None),
+    ] {
+        let refused = h.execute(&save_feed(false, url, more)).await;
+        assert_has_errors(&refused);
+        let said = serde_json::to_string(&refused).unwrap();
+        assert!(!said.contains(VALUE) && !said.contains(".test"), "{said}");
+        assert_eq!(extension(&refused, "code"), "INVALID_INPUT", "{url}");
+        assert_eq!(extension(&refused, "reason"), reason, "{url}");
+        assert_eq!(extension(&refused, "name"), json!(name), "{url}");
+    }
+    assert!(h.db.list_rss_feeds().unwrap().is_empty());
+}
+
+// One that is gone by the time a feed is saved is not linked, and nothing of
+// that save is kept.
+#[tokio::test]
+async fn a_feed_links_no_secret_that_is_gone() {
+    let h = TestHarness::new().await;
+    answer(&h, &save_feed(false, "https://news.test/", "")).await;
+    let before = h.db.get_rss_feed(1).unwrap().unwrap();
+    let links = FeedLinkIds::from([(FeedSecretSlot::Password, SecretId::new("gone"))]);
+    let changed = weaver_server_core::RssFeedRow {
+        name: "Changed".to_owned(),
+        ..before.clone()
+    };
+    let saved = h.db.update_linked_rss_feed(&changed, links.clone(), None);
+    assert_eq!(saved.unwrap(), SavedFeed::LinkedGone);
+    let other = weaver_server_core::RssFeedRow { id: 2, ..changed };
+    let saved = h.db.insert_linked_rss_feed(&other, links, None);
+    assert_eq!(saved.unwrap(), SavedFeed::LinkedGone);
+    assert_eq!(h.db.list_rss_feeds().unwrap(), [before]);
+}
+
+// To link a secret a feed does not link, or to have one it links sent to
+// another scheme, host or port, needs what changing a secret does.
+#[tokio::test]
+async fn where_a_feed_sends_a_secret_needs_a_recent_password_check() {
+    let h = signed_in_an_hour_ago().await;
+    let id = h.db.create_secret("Token", VALUE).unwrap().id;
+    let other = h.db.create_secret("Other", SIGNING).unwrap().id;
+    let whole = format!(r#", passwordSecretId: "{id}""#);
+    let another = format!(r#", passwordSecretId: "{other}""#);
+    let allowed = async |operation: &str, identity| {
+        assert_no_errors(&run_as(&h, operation, identity).await);
+    };
+    let refused = async |operation: &str| {
+        let before = h.db.list_rss_feeds().unwrap();
+        for (identity, code) in [
+            (browser(), "REAUTH_REQUIRED"),
+            (CallerIdentity::OauthGrant(1), "FORBIDDEN"),
+        ] {
+            let refused = run_as(&h, operation, identity).await;
+            assert_has_errors(&refused);
+            assert_eq!(extension(&refused, "code"), code, "{operation}");
+        }
+        assert_eq!(h.db.list_rss_feeds().unwrap(), before);
+    };
+    let home = "https://news.test/";
+    let elsewhere = [
+        "https://other.test/",
+        "https://news.test:8443/",
+        "http://news.test:443/",
+    ];
+    refused(&save_feed(false, "https://news.test/{secret:Token}", "")).await;
+    refused(&save_feed(false, home, &whole)).await;
+    allowed(&save_feed(false, home, ""), browser()).await;
+    // One that links none goes anywhere, a typed password too.
+    for at in elsewhere {
+        allowed(&save_feed(true, at, r#", password: "typed""#), browser()).await;
+    }
+
+    for (path, more, again) in [("{secret:Token}", "", ""), ("", whole.as_str(), "")] {
+        let at = |place: &str| format!("{place}{path}");
+        allowed(&save_feed(true, home, r#", password: """#), browser()).await;
+        refused(&save_feed(true, &at(home), more)).await;
+        allowed(&save_feed(true, &at(home), more), api_key()).await;
+        // What it links already, as it was or said again.
+        for more in [again, more] {
+            for place in [home, "https://NEWS.test:443/other/"] {
+                allowed(&save_feed(true, &at(place), more), browser()).await;
+                let app = CallerIdentity::OauthGrant(1);
+                allowed(&save_feed(true, &at(place), more), app).await;
+            }
+        }
+        refused(&save_feed(true, &at(home), &another)).await;
+        for place in elsewhere {
+            refused(&save_feed(true, &at(place), again)).await;
+        }
+        allowed(&save_feed(true, &at(elsewhere[0]), again), api_key()).await;
+        // One that takes every link away takes nothing along.
+        let cleared = save_feed(true, home, r#", password: """#);
+        allowed(&cleared, browser()).await;
     }
 }

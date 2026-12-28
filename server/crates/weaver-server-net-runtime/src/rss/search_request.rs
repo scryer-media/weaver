@@ -81,6 +81,49 @@ pub enum FillFault {
     Unusable,
 }
 
+/// Why a named secret that is linked cannot be put into a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkFault {
+    Gone,
+    /// It does not open with this instance's key.
+    Sealed,
+    /// It holds what no request can: see [`is_secret`].
+    Unusable,
+}
+
+impl std::fmt::Display for LinkFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Gone => "a secret it links is gone",
+            Self::Sealed => "a secret it links does not open with this instance's key",
+            Self::Unusable => "a secret it links is too long or holds a control character",
+        })
+    }
+}
+
+impl std::error::Error for LinkFault {}
+
+impl From<LinkFault> for FillFault {
+    fn from(fault: LinkFault) -> Self {
+        match fault {
+            LinkFault::Gone => Self::LinkedGone,
+            LinkFault::Sealed => Self::LinkedSealed,
+            LinkFault::Unusable => Self::Unusable,
+        }
+    }
+}
+
+/// The value of the named secret `id` among `values`, for a request. It may
+/// have been changed since it was linked.
+pub fn linked_value<'v>(values: &'v SecretValues, id: &SecretId) -> Result<&'v str, LinkFault> {
+    match values.get(id) {
+        Some(SecretValue::Open(value)) if is_secret(value) => Ok(value),
+        Some(SecretValue::Open(_)) => Err(LinkFault::Unusable),
+        Some(SecretValue::Sealed) => Err(LinkFault::Sealed),
+        None => Err(LinkFault::Gone),
+    }
+}
+
 /// What a search source is asked with, as the operator wrote it.
 #[derive(Clone, Copy)]
 pub struct RequestTemplate<'a> {
@@ -104,6 +147,16 @@ pub struct LinkedParts {
 /// secret in it by its name.
 pub fn shown(text: &str, names: &BTreeMap<SecretId, String>) -> String {
     placeholder::to_shown(text, BRACES, &|id| names.get(id).cloned())
+}
+
+/// Whether a source or a feed asked at `saved` is asked elsewhere than at
+/// `stored`: at another scheme, host or port. One that is no URL is asked
+/// nowhere that is known, so it is elsewhere.
+pub fn moved(stored: &str, saved: &str) -> bool {
+    match (Url::parse(stored), Url::parse(saved)) {
+        (Ok(stored), Ok(saved)) => stored.origin() != saved.origin(),
+        (Err(_), _) | (_, Err(_)) => true,
+    }
 }
 
 /// The named secrets `text`, a stored part of a request, links.
@@ -256,21 +309,13 @@ impl Filling<'_> {
                 Piece::Key => {
                     filled.push_str(&key.text(self.secret.ok_or(FillFault::NoSecret)?));
                 }
-                Piece::Secret(id) => filled.push_str(&key.text(self.linked(id)?)),
+                Piece::Secret(id) => {
+                    let value = linked_value(self.linked, &SecretId::new(id))?;
+                    filled.push_str(&key.text(value));
+                }
             }
         }
         Ok(filled)
-    }
-
-    // The value of the named secret of `id`. It may have been changed since
-    // it was linked.
-    fn linked(&self, id: &str) -> Result<&str, FillFault> {
-        match self.linked.get(&SecretId::new(id)) {
-            Some(SecretValue::Open(value)) if is_secret(value) => Ok(value),
-            Some(SecretValue::Open(_)) => Err(FillFault::Unusable),
-            Some(SecretValue::Sealed) => Err(FillFault::LinkedSealed),
-            None => Err(FillFault::LinkedGone),
-        }
     }
 }
 
@@ -582,6 +627,21 @@ mod tests {
         }
         for name in ["", " ", "...", "[]"] {
             assert_eq!(search_words(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_moves_by_its_scheme_host_or_port_alone() {
+        for (saved, elsewhere) in [
+            (URL, false),
+            ("https://H.test:443/{secret:a1}/other?q={query}", false),
+            ("https://h.test:8443/api?t=search&q={query}", true),
+            ("http://h.test:443/api?t=search&q={query}", true),
+            ("https://h.test.example/api?t=search&q={query}", true),
+            ("h.test/{query}", true),
+        ] {
+            assert_eq!(moved(URL, saved), elsewhere, "{saved}");
+            assert_eq!(moved(saved, URL), elsewhere, "{saved}");
         }
     }
 

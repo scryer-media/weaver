@@ -4,7 +4,8 @@
 use weaver_server_net::proxies::Consumer;
 use weaver_server_postproc::post_processing::handlers::WebhookId;
 use weaver_server_postproc::post_processing::model::QueueEvent;
-use weaver_server_secrets::{SecretId, SecretRef};
+pub use weaver_server_secrets::SecretEdit;
+use weaver_server_secrets::SecretRef;
 
 macro_rules! stored_words {
     ($of:ty { $($variant:path => $word:literal),+ $(,)? }) => {
@@ -187,28 +188,6 @@ stored_words!(SecretSlot {
     SecretSlot::Password => "password",
     SecretSlot::Signing => "signing",
 });
-
-// What an edit makes of a secret.
-#[derive(Clone, PartialEq, Eq)]
-pub enum SecretEdit {
-    Keep,
-    Clear,
-    Set(String),
-    // The named secret takes the place of what was typed.
-    Link(SecretId),
-}
-
-// Never the secret itself.
-impl std::fmt::Debug for SecretEdit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Keep => "Keep",
-            Self::Clear => "Clear",
-            Self::Set(_) => "Set(..)",
-            Self::Link(_) => "Link(..)",
-        })
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebhookHeader {

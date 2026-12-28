@@ -6,7 +6,7 @@
 use super::i2p_source_kinds_v201::upgraded_from;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
 
-/// A webhook, a search source and a secret, as 205 held them.
+/// A webhook, a search source, an RSS feed and a secret, as 205 held them.
 pub(crate) const OWNERS: &str = "
     INSERT INTO secrets (id, name, name_key, value, created_at_ms, updated_at_ms)
         VALUES ('a1', 'Token', 'token', 'sealed', 1, 1);
@@ -14,11 +14,14 @@ pub(crate) const OWNERS: &str = "
                           content_type, created_at, updated_at)
         VALUES (4, 'Phone', 1, 'post', 'sealed', 'https://example.invalid', 'outbound', 'json', 1, 1);
     INSERT INTO cross_seed_search_sources (id, name, method, url, enabled)
-        VALUES (7, 'Source', 'get', 'https://example.invalid/', 1);";
+        VALUES (7, 'Source', 'get', 'https://example.invalid/', 1);
+    INSERT INTO rss_feeds (id, name, url) VALUES (9, 'Feed', 'https://example.invalid/');";
 
-const LINKS: [&str; 2] = [
+const LINKS: [&str; 4] = [
     "INSERT INTO webhook_secrets (webhook_id, slot, secret_id) VALUES (4, 'address', 'a1')",
     "INSERT INTO search_source_secrets (search_source_id, secret_id) VALUES (7, 'a1')",
+    "INSERT INTO rss_feed_secrets (feed_id, slot, secret_id) VALUES (9, 'url', 'a1')",
+    "INSERT INTO rss_feed_secrets (feed_id, slot, secret_id) VALUES (9, 'password', 'a1')",
 ];
 
 pub(crate) async fn links_hold_their_secret_and_leave_with_their_owner(db: &StoreDatastore) {
@@ -27,13 +30,17 @@ pub(crate) async fn links_hold_their_secret_and_leave_with_their_owner(db: &Stor
         run(link).await.unwrap();
         assert!(run(link).await.is_err(), "a link is kept once");
     }
-    let unknown_slot =
-        "INSERT INTO webhook_secrets (webhook_id, slot, secret_id) VALUES (4, 'title', 'a1')";
-    assert!(run(unknown_slot).await.is_err());
+    for unknown_slot in [
+        "INSERT INTO webhook_secrets (webhook_id, slot, secret_id) VALUES (4, 'title', 'a1')",
+        "INSERT INTO rss_feed_secrets (feed_id, slot, secret_id) VALUES (9, 'title', 'a1')",
+    ] {
+        assert!(run(unknown_slot).await.is_err());
+    }
 
     for owner in [
         "DELETE FROM webhooks WHERE id = 4",
         "DELETE FROM cross_seed_search_sources WHERE id = 7",
+        "DELETE FROM rss_feeds WHERE id = 9",
     ] {
         assert!(run("DELETE FROM secrets").await.is_err(), "it is linked");
         assert_eq!(run(owner).await.unwrap(), 1);

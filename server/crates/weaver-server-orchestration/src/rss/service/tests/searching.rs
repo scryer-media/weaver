@@ -133,7 +133,7 @@ impl ClassIntake for Torrents {
     }
 }
 
-fn execute(db: &Database, sql: &str, args: Vec<SqlArg>) {
+pub(super) fn execute(db: &Database, sql: &str, args: Vec<SqlArg>) {
     let (datastore, sql) = (db.datastore(), sql.to_owned());
     db.run_sql_blocking(
         async move { SqlRuntime::execute(datastore.write_exec(), &sql, &args).await },
@@ -232,8 +232,12 @@ struct Served {
     fetched: AtomicUsize,
     // The headers each .torrent was asked for with.
     fetched_with: StdMutex<Vec<axum::http::HeaderMap>>,
+    // The path and query of each.
+    fetched_at: StdMutex<Vec<String>>,
     // Where a request to its address goes on to, by name.
     sent_on: StdMutex<Option<String>>,
+    // Where the .torrent of each path is said to be instead.
+    moved: StdMutex<HashMap<String, String>>,
 }
 
 impl Served {
@@ -300,7 +304,9 @@ impl Searched {
             searches: watch::Sender::new(0),
             fetched: AtomicUsize::new(0),
             fetched_with: StdMutex::default(),
+            fetched_at: StdMutex::default(),
             sent_on: StdMutex::default(),
+            moved: StdMutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -315,6 +321,12 @@ impl Searched {
                 let headers = asked.headers().clone();
                 dl.fetched_with.lock().unwrap().push(headers);
                 dl.fetched.fetch_add(1, Ordering::SeqCst);
+                let at = asked.uri().to_string();
+                let moved = dl.moved.lock().unwrap().get(&at).cloned();
+                dl.fetched_at.lock().unwrap().push(at);
+                if let Some(to) = moved {
+                    return Redirect::temporary(&to).into_response();
+                }
                 dl.torrent.lock().unwrap().give()
             }))
             .layer(middleware::from_fn(move |asked: Request, next: Next| {
@@ -1379,6 +1391,97 @@ async fn a_result_of_the_size_is_fetched_once() {
     assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
 }
 
+// A result that links to what is no http or https address, or is sent on to
+// one, is passed over: nothing of the source failed, and it is not asked for
+// again.
+#[tokio::test]
+async fn a_result_of_another_scheme_is_passed_over() {
+    let searched = Searched::new().await;
+    searched.holds(7, NAME);
+    let magnet = "magnet:?xt=urn:btih:00000000000000000000000000000000000000aa";
+    let linked = |name: &str, link: &str| {
+        let item = searched.item(name, SIZE);
+        item.replace(
+            &format!(r#"url="{}""#, searched.link(name)),
+            &format!(r#"url="{link}""#),
+        )
+    };
+    let found = [
+        linked("magnet", magnet),
+        linked("ftp", "ftp://127.0.0.1/a.torrent"),
+        searched.item("moved", SIZE),
+        searched.item("good", SIZE),
+    ];
+    let path = |name: &str| searched.link(name).replace(&searched.base, "");
+    let moved = HashMap::from([(path("moved"), magnet.to_owned())]);
+    *searched.served.moved.lock().unwrap() = moved;
+    searched
+        .served
+        .set_search(Answer::ok(results(&found.concat())));
+    for searches in 1..=2 {
+        searched.run(SEARCH_AGAIN_SECS + SWEEP_EVERY_SECS).await;
+        assert!(searched.served.searches() >= searches);
+        let mut fetched = searched.served.fetched_at.lock().unwrap().clone();
+        fetched.sort_unstable();
+        assert_eq!(fetched, [path("good"), path("moved")]);
+        assert_eq!(searched.snatch("magnet"), None);
+        assert_eq!(searched.snatch("ftp"), None);
+        assert_eq!(
+            searched.snatch("moved").unwrap().decision,
+            Some(SnatchDecision::NotATorrent)
+        );
+        assert_eq!(searched.snatch("good").unwrap().state, SnatchState::Fetched);
+        let state = searched.state();
+        assert_eq!((state.last_fault, state.snoozed_until), (None, None));
+    }
+}
+
+// A source asked by a query of its own, the words and the secret where the
+// template puts them, that says size and hash in elements of its own beside
+// the enclosure: the result that fits is fetched from it.
+#[tokio::test]
+async fn a_search_goes_from_its_template_to_the_torrent() {
+    let searched = Searched::new().await;
+    searched.edits(edit(format!(
+        "{}/api?t=search&q={{query}}&apikey={{key}}",
+        searched.base
+    )));
+    searched.holds(7, NAME);
+    let item = |name: &str, size: u64, hash: u64| {
+        let link = searched.link(name);
+        format!(
+            r#"<item><title>{NAME}</title><guid isPermaLink="false">{link}</guid>
+               <enclosure url="{link}" type="application/x-bittorrent"/>
+               <x:attr name="size" value="{size}"/>
+               <x:attr name="infohash" value="{hash:040x}"/></item>"#
+        )
+    };
+    let found = [
+        item("held", SIZE, 7),
+        item("large", SIZE * 2, 8),
+        item("fits", SIZE, 9),
+    ];
+    searched
+        .served
+        .set_search(Answer::ok(results(&found.concat())));
+    searched.run(2 * SEARCH_SPACING_SECS).await;
+    let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
+    let [asked] = &asked[..] else {
+        panic!("one search is made");
+    };
+    assert_eq!(asked.method, axum::http::Method::GET);
+    assert_eq!(
+        asked.query,
+        format!("t=search&q=Unsaid%20Name&apikey={KEY}")
+    );
+    assert_eq!(
+        *searched.served.fetched_at.lock().unwrap(),
+        [searched.link("fits").replace(&searched.base, "")]
+    );
+    assert_eq!(searched.snatch("fits").unwrap().state, SnatchState::Fetched);
+    assert_eq!(count(&searched.db, "cross_seed_snatches"), 1);
+}
+
 // A fetch that fails is made again by a later search, three times in all;
 // one search makes only so many.
 #[tokio::test]
@@ -1752,7 +1855,7 @@ async fn searches_that_are_off_do_nothing() {
 
 // Every event of Weaver's and of what it asks with, its fields spelled out.
 #[derive(Clone, Default)]
-struct Lines(Arc<StdMutex<String>>);
+pub(super) struct Lines(pub(super) Arc<StdMutex<String>>);
 
 impl Visit for Lines {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
