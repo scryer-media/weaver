@@ -22,6 +22,7 @@ import {
   SHARE_DISCOVERY_CONSUMER,
   type ConsumerKind,
   type Egress,
+  type FailingHop,
   type LegFlow,
   type LegPublicAddress,
   type NetworkFlow,
@@ -187,6 +188,39 @@ export function rungReport(
     return state;
   }
   return failing || state === "FAILING" ? "FAILING" : "IDLE";
+}
+
+/** The failure known at a rung of a leg, in our sentence for its code. */
+export function rungFailure(
+  t: Translate,
+  leg: LegFlow,
+  rungIndex: number,
+): FailingHop | null {
+  const hop = leg.failingHops?.find(
+    (candidate) => candidate.rung === rungIndex,
+  );
+  return hop
+    ? {
+        ...hop,
+        reason: proxyFaultSentence(t, { ...hop, message: hop.reason }),
+      }
+    : null;
+}
+
+/** What a rung's mark says for its leg: a lone proxy known to be failing says so, whatever it still holds open. */
+export function rungMark(
+  leg: LegFlow,
+  rungIndex: number,
+  kind: Rung["kind"],
+  failing: boolean,
+): RungStatus {
+  const status = rungStatus(leg, rungIndex, false);
+  return kind === "PROXY" &&
+    failing &&
+    status !== "DOWN" &&
+    status !== "COOLDOWN"
+    ? "FAILING"
+    : status;
 }
 
 export type MemberState =
@@ -604,13 +638,7 @@ export function rungSteps(
   if (!rung) return [];
   const profile = (id: number | null) =>
     shared.profiles.find((candidate) => candidate.id === id);
-  const hop = leg.failingHops?.find(
-    (candidate) => candidate.rung === way.index,
-  );
-  const failing = hop && {
-    ...hop,
-    reason: proxyFaultSentence(t, { ...hop, message: hop.reason }),
-  };
+  const failing = rungFailure(t, leg, way.index);
   const rungTestId = (state: string) =>
     networkIds.flowRung(leg.position, way.index, state);
   if (rung.kind === "POOL") {
@@ -673,6 +701,57 @@ export function rungSteps(
       target: { kind: "proxy", id },
     };
   });
+}
+
+/**
+ * The steps of one rung where its boxes are drawn elsewhere: each proxy's or
+ * the pool's name, and what it is doing for this leg. What holds of the proxy
+ * itself is its own box's to say.
+ */
+export function rungReferences(
+  t: Translate,
+  leg: LegFlow,
+  way: Way,
+  name: (id: number) => string,
+  poolName: (id: number | null) => string,
+): FlowStep[] {
+  const rung = way.rung;
+  if (!rung) return [];
+  const failing = rungFailure(t, leg, way.index);
+  const mark = rungMark(leg, way.index, rung.kind, failing !== null);
+  const step = (
+    id: number,
+    state: RungStatus | "DISABLED" | "UP" | "UNREACHED",
+  ): FlowStep => ({
+    key: `proxy:${way.index}:${id}`,
+    icon: "proxies",
+    title: name(id),
+    detail: "",
+    state,
+    target: { kind: "proxy", id },
+  });
+  switch (rung.kind) {
+    case "POOL":
+      return [
+        {
+          key: `pool:${way.index}`,
+          icon: "proxies",
+          title: poolName(rung.poolId),
+          detail: "",
+          state: mark,
+          target:
+            rung.poolId != null ? { kind: "pool", id: rung.poolId } : undefined,
+        },
+      ];
+    case "CHAIN": {
+      const failingAt = failing ? rung.chainIds.indexOf(failing.proxyId) : -1;
+      return rung.chainIds.map((id, position) =>
+        step(id, hopState(position, failingAt, mark, true)),
+      );
+    }
+    case "PROXY":
+      return rung.proxyId == null ? [] : [step(rung.proxyId, mark)];
+  }
 }
 
 /** The icon of the box a route ends at: peers for torrents, a server, a share, or a feed. */

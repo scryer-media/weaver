@@ -26,7 +26,6 @@ import {
   type NetworkFlow as Flow,
   type PathOverride,
   type PoolFlow,
-  type PoolMemberFlow,
   type ProxyPool,
 } from "@/lib/networking";
 import {
@@ -38,8 +37,7 @@ import {
   type LegLookup,
   type LookupDestination,
 } from "@/lib/dns";
-import { proxyFaultSentence } from "@/lib/proxy-fault";
-import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
+import type { ProxyProfile } from "@/lib/proxies";
 import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
@@ -54,35 +52,34 @@ import {
   quotaSummary,
 } from "./egress-quota";
 import {
+  boxFacts,
+  boxTitle,
+  heldBy,
+  memberWords,
+  type BoxFacts,
+  type BoxHop,
+  type BoxMember,
+  type BoxSlot,
+} from "./box-facts";
+import {
   canCheck,
   heldPublicCheck,
   DNS_PAGE,
   endpointIcon,
   EGRESS_PAGE,
-  hopState,
   legKey,
   PROXIES_PAGE,
   routeOrder,
   routePage,
-  rungReport,
   rungStatus,
-  sharedMember,
   sustained,
   usePublicChecks,
   type FlowConsumer,
   type FlowEndpoint,
   type FlowTarget,
-  type MemberState,
   type PublicCheck,
-  type RungStatus,
 } from "./flow-facts";
-import {
-  boxState,
-  proxyLane,
-  stackLane,
-  type BoxState,
-  type LaneBox,
-} from "./proxy-lane";
+import { proxyLane, slotOrdinal, stackLane, type LaneBox } from "./proxy-lane";
 import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
 
 export type { FlowEndpoint, FlowTarget } from "./flow-facts";
@@ -181,14 +178,7 @@ const DNS_CARD_NOTE = 18;
 const DNS_TURN = 28;
 
 type Point = [number, number];
-type Member = {
-  id: number;
-  state: MemberState | "DOWN";
-  live: PoolMemberFlow | undefined;
-  /** The pool has timed the member's connections or measured what they deliver. */
-  measured: boolean;
-  /** The member holds connections for the pool right now. */
-  carrying: boolean;
+type Member = BoxMember & {
   /** Why the member is out of use, broken to fit its row. */
   note: string[];
   /** Where the member's row starts, below its box's top. */
@@ -196,16 +186,8 @@ type Member = {
   height: number;
 };
 /** One leg's line through a box: what the box is doing for that leg, and where the line meets it. */
-type Slot = {
-  leg: LegFlow;
-  rung: number;
-  /** What the line wears. */
-  status: RungStatus | "BLOCKED";
-  /** What the slot's mark says. */
-  state: RungStatus | "BLOCKED";
-  /** The failure this leg met at the box, in our words. */
-  reason: string | null;
-  /** That failure broken to fit the slot, when the box does not already say it for every leg. */
+type Slot = BoxSlot & {
+  /** What the leg alone met at the box, broken to fit the slot. */
   note: string[];
   /** Where the slot's row starts, below the box's top. */
   top: number;
@@ -216,8 +198,6 @@ type Slot = {
    */
   carriers: { at: number; open: number }[];
 };
-/** One hop of a chain, and the failures legs met at it. */
-type Hop = { id: number; state: BoxState; reasons: string[] };
 /** The lookups that leave through a box for one DNS profile, and the legs they are for. */
 type BoxAsk = {
   legs: LegFlow[];
@@ -232,8 +212,7 @@ type Block = {
   height: number;
   /** How tall the box's own words are, above its members and slots. */
   head: number;
-  /** What holds of the box whichever leg asks. */
-  state: BoxState | "BLOCKED";
+  state: BoxFacts["state"];
   /** The box carries a leg right now. */
   active: boolean;
   /** Every failure met at the box, once each. */
@@ -241,7 +220,7 @@ type Block = {
   /** The failure every leg through the box met, broken to fit it, and the chain's hop that says it. */
   note: string[];
   noteHop: number;
-  hops: Hop[];
+  hops: BoxHop[];
   members: Member[];
   slots: Slot[];
   asks: BoxAsk[];
@@ -376,69 +355,11 @@ function laneBlock(
   },
 ): Block {
   const { target } = box;
-  const enabled = (id: number | null) =>
-    profiles.find((profile) => profile.id === id)?.enabled !== false;
-  const switchedOff = (id: number | null) =>
-    id !== null &&
-    overrides !== undefined &&
-    isDown(overrides, { kind: "proxy", id });
-  const uses = box.slots.flatMap(({ leg: key, rung }) => {
-    const leg = legs.get(key);
-    if (!leg) return [];
-    const hop = leg.failingHops?.find((candidate) => candidate.rung === rung);
-    // The hop's failure in our sentence for its code.
-    const failing = hop && {
-      ...hop,
-      reason: proxyFaultSentence(t, { ...hop, message: hop.reason }),
-    };
-    return [{ key, leg, rung, failing }];
-  });
-  type Use = (typeof uses)[number];
-  /** What a leg says of the box. A pool's one failing member says nothing of the pool. */
-  const report = ({ leg, rung, failing }: Use) => {
-    const said = rungReport(
-      leg,
-      rung,
-      target.kind !== "POOL" && failing !== undefined,
-    );
-    // A lone proxy that just failed is failing, whatever it still holds open.
-    return target.kind === "PROXY" && failing && said === "ACTIVE"
-      ? "FAILING"
-      : said;
-  };
-
-  const configured =
-    target.kind === "POOL"
-      ? pools.find((candidate) => candidate.id === target.id)
-      : undefined;
-  // A pool is measured on each egress it leaves by; its box adds up those its legs use.
-  const live =
-    target.kind === "POOL"
-      ? flows.filter(
-          (flow) =>
-            flow.poolId === target.id &&
-            uses.some(({ leg }) => leg.egressId === flow.egressId),
-        )
-      : [];
-  const memberIds =
-    target.kind === "POOL"
-      ? (configured?.memberIds ?? [
-          ...new Set(
-            live.flatMap((flow) => flow.members.map((member) => member.id)),
-          ),
-        ])
-      : [];
-  /** The members holding connections for the pool on the egress a leg carried by it leaves by. */
-  const holding = ({ leg, rung }: Use) =>
-    rungStatus(leg, rung, false) === "ACTIVE"
-      ? (live
-          .find((flow) => flow.egressId === leg.egressId)
-          ?.members.filter((member) => member.open > 0) ?? [])
-      : [];
-  const linesTo = new Map<number, Use[]>();
-  for (const use of uses) {
-    for (const { id } of holding(use)) {
-      linesTo.set(id, [...(linesTo.get(id) ?? []), use]);
+  const facts = boxFacts(box, { t, legs, flows, pools, profiles, overrides });
+  const linesTo = new Map<number, BoxSlot[]>();
+  for (const slot of facts.slots) {
+    for (const { id } of slot.holding) {
+      linesTo.set(id, [...(linesTo.get(id) ?? []), slot]);
     }
   }
 
@@ -447,71 +368,29 @@ function laneBlock(
     ? hopWidth(proxyLaneAt, chainIds.length)
     : proxyLaneAt.width;
   const noteLines = chainIds.length ? 4 : 2;
-  // A failing hop says why inside its own box: the hop's in a chain, the member's row in a pool. What
-  // every leg met alike is the box's to say; otherwise each leg's slot says what that leg met.
-  const met = uses.map(({ failing }) =>
-    failing && !memberIds.includes(failing.proxyId) ? failing : null,
-  );
-  const [firstMet] = met;
-  const shared =
-    firstMet &&
-    met.every(
-      (failing) =>
-        failing?.proxyId === firstMet.proxyId &&
-        failing.reason === firstMet.reason,
-    )
-      ? firstMet
-      : null;
+  const { shared } = facts;
   const note = shared ? wrap(shared.reason, boxWidth - 26, 9.5, noteLines) : [];
   const head = BOX_HEIGHT + noteHeight(note.length);
 
-  const members = memberIds.map((id) => {
-    const { member, state } = sharedMember(live, id, enabled(id));
-    const measured =
-      member != null &&
-      (member.connectMs != null || member.bytesPerSecond != null);
-    const carrying = (member?.open ?? 0) > 0;
-    const said =
-      member?.blocked ??
-      [
-        ...new Set(
-          uses.flatMap(({ failing }) =>
-            failing?.proxyId === id ? [failing.reason] : [],
-          ),
-        ),
-      ].join(" ");
-    const lines = said
-      ? wrap(said, proxyLaneAt.width - 45 - toggleWidth, 9.5, 2)
+  const members = facts.members.map((member): Member => {
+    const lines = member.said
+      ? wrap(member.said, proxyLaneAt.width - 45 - toggleWidth, 9.5, 2)
       : [];
     return {
-      id,
-      live: member,
-      state: switchedOff(id) ? ("DOWN" as const) : state,
-      measured,
-      carrying,
+      ...member,
       note: lines,
       top: 0,
       // Each line into the member has a ribbon's height of its row.
       height: Math.max(
-        (measured || carrying ? 32 : 20) + lines.length * NOTE_LINE,
-        (linesTo.get(id)?.length ?? 0) * SLOT_ROW + 2,
+        (member.measured || member.carrying ? 32 : 20) +
+          lines.length * NOTE_LINE,
+        (linesTo.get(member.id)?.length ?? 0) * SLOT_ROW + 2,
       ),
     };
   });
-  // What carries the pool's traffic first, then the quickest to connect; the unmeasured last.
-  const latency = (member: Member) =>
-    member.live?.connectMs ?? Number.POSITIVE_INFINITY;
-  members.sort(
-    (a, b) =>
-      Number(b.state === "ACTIVE") - Number(a.state === "ACTIVE") ||
-      latency(a) - latency(b) ||
-      0,
-  );
   // The slots follow the box's own words, then a pool's members a gap below them.
-  const slotNotes = met.map((failing) =>
-    failing && !shared
-      ? wrap(failing.reason, boxWidth - 45, 9.5, noteLines)
-      : [],
+  const slotNotes = facts.slots.map(({ said }) =>
+    said ? wrap(said, boxWidth - 45, 9.5, noteLines) : [],
   );
   let bottom =
     head +
@@ -527,27 +406,14 @@ function laneBlock(
   bottom += members.length ? MEMBER_GAP : 0;
 
   let slotTop = head;
-  const slots = uses.map((use, index): Slot => {
-    const { leg, rung, failing } = use;
-    const status =
-      target.kind === "KILL_SWITCH" ? "BLOCKED" : rungStatus(leg, rung, false);
+  const slots = facts.slots.map((through, index): Slot => {
     const lines = slotNotes[index]!;
     const slot: Slot = {
-      leg,
-      rung,
-      status,
-      state:
-        target.kind === "PROXY" &&
-        failing &&
-        status !== "DOWN" &&
-        status !== "COOLDOWN"
-          ? "FAILING"
-          : status,
-      reason: failing?.reason ?? null,
+      ...through,
       note: lines,
       top: slotTop,
       height: SLOT_ROW + noteHeight(lines.length),
-      carriers: holding(use).flatMap(({ id, open }) => {
+      carriers: through.holding.flatMap(({ id, open }) => {
         const member = members.find((candidate) => candidate.id === id);
         const sharing = linesTo.get(id);
         if (!member || !sharing) return [];
@@ -555,7 +421,7 @@ function laneBlock(
           {
             at:
               member.top +
-              ((member.height - 2) * (sharing.indexOf(use) + 0.5)) /
+              ((member.height - 2) * (sharing.indexOf(through) + 0.5)) /
                 sharing.length,
             open,
           },
@@ -571,7 +437,7 @@ function laneBlock(
   // A lookup at the proxy carrying a leg stands at the bottom of that rung's box, one pill for each
   // profile and way of asking, with the legs it asks for.
   const asks = new Map<string, BoxAsk>();
-  for (const { key, leg, rung } of uses) {
+  for (const { key, leg, rung } of facts.slots) {
     const found = lookups.get(key);
     if (found?.lookup.at !== "proxy" || rung !== (leg.selectedRung ?? 0)) {
       continue;
@@ -597,50 +463,16 @@ function laneBlock(
     }
   }
 
-  const reports = uses.map(report);
   return {
     box,
     height: bottom,
     head,
-    state:
-      target.kind === "KILL_SWITCH"
-        ? "BLOCKED"
-        : (target.kind === "PROXY" && !enabled(target.id)) ||
-            configured?.enabled === false
-          ? "DISABLED"
-          : target.kind === "PROXY" && switchedOff(target.id)
-            ? "DOWN"
-            : boxState(reports),
+    state: facts.state,
     active: slots.some((slot) => slot.status === "ACTIVE"),
-    reasons: [
-      ...new Set(met.flatMap((failing) => (failing ? [failing.reason] : []))),
-    ],
+    reasons: facts.reasons,
     note,
     noteHop: shared ? Math.max(0, chainIds.indexOf(shared.proxyId)) : 0,
-    hops: chainIds.map((id, position) => ({
-      id,
-      state: switchedOff(id)
-        ? "DOWN"
-        : enabled(id)
-          ? boxState(
-              uses.map(({ failing }, index) =>
-                hopState(
-                  position,
-                  failing ? chainIds.indexOf(failing.proxyId) : -1,
-                  reports[index]!,
-                  true,
-                ),
-              ),
-            )
-          : "DISABLED",
-      reasons: [
-        ...new Set(
-          uses.flatMap(({ failing }) =>
-            failing?.proxyId === id ? [failing.reason] : [],
-          ),
-        ),
-      ],
-    })),
+    hops: facts.hops,
     members,
     slots,
     asks: [...asks.values()],
@@ -2176,10 +2008,8 @@ export const NetworkFlow = memo(function NetworkFlow({
         ? toggle({ kind: "rung", leg: leg.position, rung }, rungName)
         : undefined;
       const room = boxWidth - 45 - (rungToggle ? toggleWidth + 8 : 0);
-      const ordinal =
-        (layout.lines.get(legKey(leg))?.length ?? 1) > 1
-          ? [String(rung + 1)]
-          : [];
+      const nth = slotOrdinal(layout.lines, { leg: legKey(leg), rung });
+      const ordinal = nth === null ? [] : [String(nth)];
       const said = stateLabel(t, state);
       /** Whose the line is and which of their rungs, in `chars` characters. */
       const whose = (chars: number) =>
@@ -2289,7 +2119,7 @@ export const NetworkFlow = memo(function NetworkFlow({
           <g
             key={box.key}
             role="group"
-            aria-label={target.ids.map(name).join(" > ")}
+            aria-label={boxTitle(t, target, { profiles, pools })}
             {...around}
           >
             {ground}
@@ -2321,10 +2151,7 @@ export const NetworkFlow = memo(function NetworkFlow({
         );
       }
       case "POOL": {
-        const held = members.reduce(
-          (sum, member) => sum + (member.live?.open ?? 0),
-          0,
-        );
+        const held = heldBy(members);
         return (
           <g key={box.key} {...around}>
             {why}
@@ -2339,9 +2166,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                   y={y}
                   width={PROXY.width}
                   height={block.head}
-                  title={t("next.networking.flow.poolRung", {
-                    name: poolName(target.id),
-                  })}
+                  title={boxTitle(t, target, { profiles, pools })}
                   aside={
                     held > 0
                       ? countLabel(t, "next.networking.flow.holding", held)
@@ -2364,42 +2189,9 @@ export const NetworkFlow = memo(function NetworkFlow({
             >
               {members.map((member) => {
                 const top = y + member.top;
-                // Only what the pool has measured: a figure it has not taken is left out, not dashed.
-                const ms = member.measured ? member.live?.connectMs : null;
-                const speed =
-                  member.measured && member.live?.bytesPerSecond != null
-                    ? t("next.networking.flow.memberSpeed", {
-                        rate: formatRate(member.live.bytesPerSecond),
-                      })
-                    : null;
-                const timings = (latency: string | null) =>
-                  member.measured
-                    ? [latency, speed]
-                        .filter((part) => part !== null)
-                        .join(" · ")
-                    : null;
-                // The hover has no room for the signal mark, so it says what the figure is.
-                const timing = timings(
-                  ms == null
-                    ? null
-                    : t("next.networking.flow.memberConnect", {
-                        ms: ms.toFixed(0),
-                      }),
-                );
-                // A member carrying traffic shows what it carries now; its timings move to the hover.
-                const signal = !member.carrying && ms != null;
-                const detail = member.carrying
-                  ? t("next.networking.flow.egressLoad", {
-                      open: member.live?.open ?? 0,
-                      rate: formatRate(member.live?.liveBytesPerSecond ?? 0),
-                    })
-                  : timings(
-                      ms == null
-                        ? null
-                        : t("next.networking.flow.memberLatency", {
-                            ms: ms.toFixed(0),
-                          }),
-                    );
+                // The hover has no room for the signal mark, so it says what the figure is. A member
+                // carrying traffic shows what it carries now; its timings move to the hover.
+                const { detail, timing, signal } = memberWords(t, member);
                 const detailX = PROXY.x + 29 + (signal ? 14 : 0);
                 return card(
                   proxyTarget(member.id),
@@ -2464,8 +2256,7 @@ export const NetworkFlow = memo(function NetworkFlow({
           </g>
         );
       }
-      case "PROXY": {
-        const hop = profile(target.id);
+      case "PROXY":
         return (
           <g key={box.key} {...around}>
             {why}
@@ -2479,7 +2270,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                   y={y}
                   width={PROXY.width}
                   height={height}
-                  title={`${name(target.id ?? 0)} · ${hop ? proxyLabel(t, hop) : t("next.networking.flow.proxy")}`}
+                  title={boxTitle(t, target, { profiles, pools })}
                   state={state}
                   label={stateLabel(t, state)}
                   note={block.note}
@@ -2490,7 +2281,6 @@ export const NetworkFlow = memo(function NetworkFlow({
             )}
           </g>
         );
-      }
       case "KILL_SWITCH":
         return (
           <g key={box.key} {...around}>
@@ -2500,7 +2290,7 @@ export const NetworkFlow = memo(function NetworkFlow({
               y={y}
               width={PROXY.width}
               height={height}
-              title={t("next.networking.killSwitch")}
+              title={boxTitle(t, target, { profiles, pools })}
               state={state}
               label={`${stateLabel(t, state)} · ${t("next.networking.flow.killSwitchNote")}`}
               active={false}

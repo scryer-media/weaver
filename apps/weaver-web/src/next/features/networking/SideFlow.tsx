@@ -31,6 +31,7 @@ import {
   routeFooter,
   routeHead,
   routeKind,
+  rungReferences,
   rungSteps,
   stepNames,
   usePublicChecks,
@@ -45,6 +46,8 @@ import { stateColor, stateLabel } from "./presentation";
 /** A box's width, and the box a route ends at, which is wider. */
 const BOX_WIDTH = 196;
 const END_WIDTH = 232;
+/** A step that only names a proxy: a box's width without the padding its frame adds. */
+const REFERENCE_WIDTH = 184;
 /** The shortest line between two boxes. */
 const LINK_MIN = 54;
 /** What a card adds around its boxes: its margin on the page and its padding. */
@@ -62,25 +65,25 @@ function rungBoxes(way: Way | undefined): number {
 /**
  * The width a route's card needs to lay its widest row of boxes side by side:
  * the egress, the proxies, and the box it ends at, with the shortest line
- * between each two.
+ * between each two. With `proxiesApart` its proxies are named, not boxed.
  */
-export function sidewaysWidth(legs: LegFlow[]): number {
+export function sidewaysWidth(legs: LegFlow[], proxiesApart: boolean): number {
+  const step = proxiesApart ? REFERENCE_WIDTH : BOX_WIDTH;
   let widest = 0;
   for (const leg of legs) {
     const ways = legWays(leg);
     const inUse = wayInUse(ways);
     const closed = closedPath(leg.path);
     const now = closed
-      ? 2 * BOX_WIDTH
-      : BOX_WIDTH * (1 + rungBoxes(ways[inUse])) + END_WIDTH;
+      ? BOX_WIDTH + step
+      : BOX_WIDTH + step * rungBoxes(ways[inUse]) + END_WIDTH;
     const boxes = closed ? 2 : 2 + rungBoxes(ways[inUse]);
     widest = Math.max(widest, now + LINK_MIN * (boxes - 1));
     if (!closed) {
       for (const lost of ways.slice(0, inUse)) {
-        const count = 1 + rungBoxes(lost);
         widest = Math.max(
           widest,
-          BOX_WIDTH * count + LINK_MIN * Math.max(0, count - 1),
+          BOX_WIDTH + (step + LINK_MIN) * rungBoxes(lost),
         );
       }
     }
@@ -149,6 +152,7 @@ function Box({
   end,
   label,
   onOpen,
+  reference = false,
   children,
 }: {
   icon: IconName;
@@ -163,6 +167,8 @@ function Box({
   /** What opening it edits. */
   label?: string;
   onOpen?: () => void;
+  /** It names a box drawn elsewhere, so it has no frame of its own. */
+  reference?: boolean;
   children?: ReactNode;
 }) {
   const bad = FAILED_STATES.has(state) || state === "BLOCKED";
@@ -184,9 +190,14 @@ function Box({
     </>
   );
   const frame = cn(
-    "flex min-h-[92px] flex-none flex-col gap-[5px] rounded-wv-control border bg-wv-chrome px-[14px] py-3 text-left",
-    end ? "w-[232px]" : "w-[196px]",
-    bad ? "border-wv-error" : "border-wv-card-line",
+    "flex min-h-[92px] flex-none flex-col gap-[5px] rounded-wv-control border py-3 text-left",
+    reference
+      ? "w-[184px] border-transparent px-2"
+      : [
+          "bg-wv-chrome px-[14px]",
+          end ? "w-[232px]" : "w-[196px]",
+          bad ? "border-wv-error" : "border-wv-card-line",
+        ],
   );
   return onOpen ? (
     <button
@@ -247,6 +258,8 @@ type Shared = {
   onEdit?: (target: FlowTarget) => void;
   /** What the flow ends at in place of the route itself, such as what a speed test measures against. */
   endpoint?: FlowEndpoint;
+  /** Each proxy's box is drawn once in a section of its own, so a route's steps through proxies only name them. */
+  proxiesApart: boolean;
 };
 
 /** One leg as rows of boxes: each way it tried and lost, then the way it goes now. */
@@ -275,7 +288,7 @@ function LegRows({
   const inUse = wayInUse(ways);
   const carrying = leg.open > 0;
 
-  const boxOf = (step: FlowStep) => (
+  const boxOf = (step: FlowStep, reference = false) => (
     <Box
       key={step.key}
       icon={step.icon}
@@ -285,10 +298,20 @@ function LegRows({
       stateTestId={step.stateTestId}
       label={step.title}
       onOpen={onEdit && step.target ? () => onEdit(step.target!) : undefined}
+      reference={reference}
     />
   );
   const egressBox = (direct: boolean) =>
     egress ? boxOf(egressStep(t, egress, direct)) : null;
+  /** The proxy steps of one rung: boxes, or their names where the boxes are drawn apart. */
+  const rungBoxesOf = (way: Way) =>
+    shared.proxiesApart
+      ? rungReferences(t, leg, way, name, poolName).map((step) =>
+          boxOf(step, true),
+        )
+      : rungSteps(t, leg, way, shared, name, poolName).map((step) =>
+          boxOf(step),
+        );
   /** Boxes one after another, the line between each two; the first line says what the leg carries. */
   const row = (
     boxes: ReactNode[],
@@ -378,14 +401,19 @@ function LegRows({
           key="closed"
           icon="lock"
           title={t("next.networking.killSwitch")}
-          detail={t("next.networking.flow.killSwitchNote")}
+          detail={
+            shared.proxiesApart
+              ? undefined
+              : t("next.networking.flow.killSwitchNote")
+          }
           state="BLOCKED"
+          reference={shared.proxiesApart}
         />,
       ]
     : way
       ? [
           egressBox(way.rung === null && ways.length > 1),
-          ...rungSteps(t, leg, way, shared, name, poolName).map(boxOf),
+          ...rungBoxesOf(way),
           end,
         ]
       : [egressBox(false)];
@@ -404,15 +432,9 @@ function LegRows({
       ) : null}
       {failed.map((lost) => (
         <div key={`lost:${lost.index}`} className="flex flex-col gap-2">
-          {row(
-            [
-              egressBox(false),
-              ...rungSteps(t, leg, lost, shared, name, poolName).map(boxOf),
-            ],
-            lost.status,
-            false,
-            { text: linkWords(t, leg, holds, false) },
-          )}
+          {row([egressBox(false), ...rungBoxesOf(lost)], lost.status, false, {
+            text: linkWords(t, leg, holds, false),
+          })}
           <div className="flex min-h-[28px] items-center gap-3 pl-[14px] font-wv-mono text-[13px] text-wv-warn">
             <Icon name="moveDown" size={16} className="flex-none" />
             {t("next.networking.flow.fallbackInUse")}

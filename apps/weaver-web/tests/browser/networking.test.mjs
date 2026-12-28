@@ -1096,6 +1096,7 @@ test("on touch screens a route lies sideways where its boxes fit the flow's widt
     const backup = wordsOf("flow-public-check-server:2-0", "8/20 open");
     const primary = wordsOf("flow-public-check-server:1-0", "24/30 open");
     const down = document.querySelector("[data-testid='flow-leg-2-DOWN']");
+    // The route cards come before the Proxies section, so the first is the feed's own step.
     const relay = (name) =>
       [...document.querySelectorAll("button")]
         .find((button) => button.textContent.trim().startsWith(name))
@@ -1152,6 +1153,51 @@ test("on touch screens a route lies sideways where its boxes fit the flow's widt
   // And a wider one brings the sideways cards back.
   await page.setViewportSize({ width: 1000, height: 2600 });
   await settled(true);
+  assert.equal(errors.length, 0, errors.join("\n"));
+  await page.close();
+});
+test("on touch screens a proxy two routes use has one card, with a row for each route, and the route cards only name it", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 420, height: 3200 },
+  });
+  page.setDefaultTimeout(0);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(
+    `${baseUrl}/tests/browser/networking.html?shared&touch&width=400`,
+  );
+  const section = page.getByTestId("flow-proxies");
+  const card = section.getByTestId("flow-proxy-PROXY:2");
+  await card.waitFor();
+  assert.equal(await page.getByTestId("flow-proxy-PROXY:2").count(), 1);
+  // The proxy carries one route and fails the other: it is up, and each row says what it does for its own route.
+  const rows = card.getByTestId(/^flow-rung-/);
+  assert.equal(await rows.count(), 2);
+  assert.match(
+    await card.innerText(),
+    /Frankfurt · WireGuard\s+Up\s+News backup\s+Active\s+2 · Feed mirror\s+Failing/,
+  );
+  assert.equal(await card.getByTestId("flow-rung-0-0-ACTIVE").count(), 1);
+  assert.equal(await card.getByTestId("flow-rung-0-1-FAILING").count(), 1);
+  // Every row belongs to a proxy's card: a route's own card names its proxies and says nothing of them.
+  assert.equal(
+    await page.getByTestId(/^flow-rung-/).count(),
+    await section.getByTestId(/^flow-rung-/).count(),
+  );
+  const step = page.getByRole("button", { name: "Frankfurt", exact: true });
+  assert.equal(await step.count(), 2);
+  assert.equal((await step.first().innerText()).includes("WireGuard"), false);
+  // A chain's card opens nothing itself; each of its hops opens its own proxy.
+  const chain = section.getByTestId("flow-proxy-CHAIN:4>5>6");
+  assert.equal(await chain.getByRole("button").count(), 3);
+  for (const hop of await chain.getByRole("button").all()) {
+    assert.ok((await hop.boundingBox()).height >= 44);
+  }
+  // What the kill switch holds opens its route.
+  await section
+    .getByTestId("flow-proxy-KILL_SWITCH")
+    .getByRole("button", { name: "Set a route for News archive" })
+    .waitFor();
   assert.equal(errors.length, 0, errors.join("\n"));
   await page.close();
 });
