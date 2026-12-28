@@ -6,6 +6,7 @@ package weaver
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -332,19 +333,19 @@ func dockerComposeUp(services ...string) error {
 func dockerComposeUpServices(services ...string) error {
 	// Two retries cover the transient causes below: a host port another
 	// process took between allocation and bind, or one API call the engine
-	// dropped under load. A third failure in a row is not transient.
-	const maxComposeUpRetries = 2
+	// dropped under load.
 	for attempt := 0; ; attempt++ {
 		log.Printf("starting docker services: %s", strings.Join(services, ", "))
 		args := append(dockerComposeArgs("up", "-d", "--quiet-pull"), services...)
 		cmd := containerengine.Command(args...)
 		cmd.Dir = e2eDir()
-		err := runExternalCommand(cmd, "docker compose up")
-		if err == nil || attempt == maxComposeUpRetries {
+		// The error already carries the command's output.
+		err := containerengine.ClassifyFailure(context.Background(), runExternalCommand(cmd, "docker compose up"), "")
+		if err == nil || attempt == containerengine.MaxTransientRetries {
 			return err
 		}
 		portCollision := isDockerHostPortBindCollision(err)
-		if !portCollision && !isContainerEngineAPITransportFailure(err) {
+		if !portCollision && containerengine.CauseOf(err) != containerengine.FailureTransport {
 			return err
 		}
 		// The failed attempt may have created some services already. A retry
@@ -360,13 +361,13 @@ func dockerComposeUpServices(services ...string) error {
 		}
 		if !portCollision {
 			// The ports were not the problem; keep them.
-			log.Printf("container engine API dropped a compose call; retrying compose with the same runtime ports (attempt %d/%d)", attempt+1, maxComposeUpRetries)
+			log.Printf("container engine API dropped a compose call; retrying compose with the same runtime ports (attempt %d/%d)", attempt+1, containerengine.MaxTransientRetries)
 			continue
 		}
 		if retryErr := reallocateRuntimePortsForDockerRetry(); retryErr != nil {
 			return fmt.Errorf("%w; reallocate runtime ports for retry: %v", err, retryErr)
 		}
-		log.Printf("docker host-port collision; retrying compose with fresh runtime ports (attempt %d/%d)", attempt+1, maxComposeUpRetries)
+		log.Printf("docker host-port collision; retrying compose with fresh runtime ports (attempt %d/%d)", attempt+1, containerengine.MaxTransientRetries)
 	}
 }
 
