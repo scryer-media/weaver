@@ -2248,6 +2248,7 @@ fn fully_populated_render() -> String {
 
     let mut input = metrics::PrometheusRenderInput::new(&snapshot, &block);
     input.jobs = &jobs;
+    input.lane_held_articles = &[(JobId(42), 3)];
     input.server_health = &server_health;
     input.server_transfers = &transfers;
     input.egress_transfers = &transfers;

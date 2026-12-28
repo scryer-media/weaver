@@ -14,6 +14,7 @@ use weaver_server_core::bandwidth::schedule_metrics::{
     ActionOutcome, HoldReason, ScheduleMetricsSnapshot,
 };
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
+use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::operations::instrumentation::{
     DbRuntimeMetricsSnapshot, DiskSpaceSnapshot, HistogramSnapshot, HoldsMetricsSnapshot,
     HttpMetricsSnapshot, JobLifecycleMetricsSnapshot, LOOP_WAIT_KINDS, LOOP_WAIT_SITES,
@@ -78,6 +79,8 @@ pub(crate) struct PrometheusRenderInput<'a> {
     pub(crate) snapshot: &'a MetricsSnapshot,
     // The jobs exported a series of their own.
     pub(crate) jobs: &'a [JobInfo],
+    // The articles download lanes hold for each job that has any there.
+    pub(crate) lane_held_articles: &'a [(JobId, u64)],
     // Every job the runtime holds, counted by status.
     pub(crate) job_counts: &'a JobStatusCounts,
     pub(crate) pipeline_paused: bool,
@@ -133,6 +136,7 @@ impl<'a> PrometheusRenderInput<'a> {
         Self {
             snapshot,
             jobs: &[],
+            lane_held_articles: &[],
             job_counts: &JobStatusCounts::EMPTY,
             pipeline_paused: false,
             download_block,
@@ -204,6 +208,7 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     let PrometheusRenderInput {
         snapshot,
         jobs,
+        lane_held_articles,
         job_counts,
         pipeline_paused,
         download_block,
@@ -294,6 +299,14 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     render_par3(&mut out, &snapshot.par3);
     render_rates(&mut out, snapshot);
     render_jobs(&mut out, jobs, per_job_series);
+    for (job_id, held) in lane_held_articles {
+        let job_id = job_id.0.to_string();
+        out.sample(
+            &f::JOB_LANE_HELD_ARTICLES,
+            &[("job_id", job_id.as_str())],
+            *held,
+        );
+    }
     render_servers(&mut out, server_health, runtime_generation);
     render_server_transfers(&mut out, server_transfers, server_health);
     render_egress_quotas(&mut out, egress_transfers);

@@ -218,6 +218,25 @@ impl SharedPipelineState {
         })
     }
 
+    // How many articles download lanes hold for each queued job that has any
+    // on a lane, under `mode`: each count is an atomic the lanes keep, read
+    // under the read lock [`Self::metrics_jobs`] takes. A job no lane holds an
+    // article of has no entry, so there are at most as many as lanes.
+    pub fn lane_held_articles(&self, mode: crate::settings::PerJobSeries) -> Vec<(JobId, u64)> {
+        use crate::settings::PerJobSeries;
+        match mode {
+            PerJobSeries::Off => Vec::new(),
+            PerJobSeries::All | PerJobSeries::Active => self.queue.read(|inner| {
+                inner
+                    .jobs
+                    .iter()
+                    .map(|row| (row.id, row.counters.lane_held_articles()))
+                    .filter(|(_, held)| *held > 0)
+                    .collect()
+            }),
+        }
+    }
+
     // The names every queued job is known by in memory, by job id, for the
     // stand-in table of the diagnostics package: its name, category,
     // metadata, output directory and hash, copied under the read lock and
@@ -1518,6 +1537,12 @@ impl SchedulerHandle {
     // [`SharedPipelineState::metrics_jobs`].
     pub fn metrics_jobs(&self, mode: crate::settings::PerJobSeries) -> Vec<JobInfo> {
         self.state.metrics_jobs(mode)
+    }
+
+    // How many articles download lanes hold, by job (reads from shared state,
+    // no channel round-trip). See [`SharedPipelineState::lane_held_articles`].
+    pub fn lane_held_articles(&self, mode: crate::settings::PerJobSeries) -> Vec<(JobId, u64)> {
+        self.state.lane_held_articles(mode)
     }
 
     // The names every queued job is known by in memory (reads from shared

@@ -352,9 +352,33 @@ pub struct JobCounters {
     pub(crate) lane_refusals_sent: AtomicU64,
     pub(crate) lane_refusals_heard: AtomicU64,
     pub(crate) drained_through: AtomicU64,
+    // The job's articles its download lanes hold, leased and not yet asked
+    // for or on the wire. Written by the lanes alone, through the holds they
+    // keep; see [`Self::lane_held_articles`].
+    lane_held: AtomicU64,
 }
 
 impl JobCounters {
+    // A lane took `articles` of the job's from the pipeline.
+    pub(crate) fn record_lane_took(&self, articles: u64) {
+        self.lane_held
+            .fetch_add(articles, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // A lane is rid of `articles` it took: each one's result, or the article
+    // itself unfetched, is on its way to the pipeline.
+    pub(crate) fn record_lane_gave_up(&self, articles: u64) {
+        self.lane_held
+            .fetch_sub(articles, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // How many of the job's articles download lanes hold now. It falls as a
+    // lane sends, not as the pipeline receives, so it reaches zero whether or
+    // not the pipeline is taking what the lanes send.
+    pub(crate) fn lane_held_articles(&self) -> u64 {
+        self.lane_held.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn record_decoded(&self, bytes: u64) {
         self.decoded
             .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);

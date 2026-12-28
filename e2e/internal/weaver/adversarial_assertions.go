@@ -624,10 +624,9 @@ func adversarialMetricsURL(weaverURL string) string {
 	return weaverBaseURL(weaverURL) + "/metrics"
 }
 
-// fetchExtractionRejections reads weaver_extraction_rejections_total by
-// reason from the metrics endpoint.
-func fetchExtractionRejections(weaverURL string) (map[string]float64, error) {
-	response, err := weaverHTTPClient(weaverURL, 10*time.Second).Get(adversarialMetricsURL(weaverURL))
+// scrapeWeaverMetrics is one reading of Weaver's metrics endpoint, as text.
+func scrapeWeaverMetrics(weaverURL string, timeout time.Duration) ([]byte, error) {
+	response, err := weaverHTTPClient(weaverURL, timeout).Get(adversarialMetricsURL(weaverURL))
 	if err != nil {
 		return nil, fmt.Errorf("scrape metrics: %w", err)
 	}
@@ -638,6 +637,16 @@ func fetchExtractionRejections(weaverURL string) (map[string]float64, error) {
 	}
 	if response.StatusCode != 200 {
 		return nil, fmt.Errorf("metrics returned %d", response.StatusCode)
+	}
+	return body, nil
+}
+
+// fetchExtractionRejections reads weaver_extraction_rejections_total by
+// reason from the metrics endpoint.
+func fetchExtractionRejections(weaverURL string) (map[string]float64, error) {
+	body, err := scrapeWeaverMetrics(weaverURL, 10*time.Second)
+	if err != nil {
+		return nil, err
 	}
 	return prometheusSamplesByLabel(body, adversarialRejectionMetric, "reason"), nil
 }
