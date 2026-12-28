@@ -1804,6 +1804,8 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.stepDone": "완료",
   "next.firstRun.skipSetup": "설정 건너뛰기",
   "next.firstRun.readMore": "자세히 보기",
+  "next.firstRun.linkAccountSection": "VPN 제공업체 계정 연결(선택 사항)",
+  "next.firstRun.proxiesSection": "프록시 구성",
   "next.firstRun.skip": "건너뛰기",
   "next.firstRun.back": "뒤로",
   "next.firstRun.continue": "계속",

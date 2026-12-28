@@ -1904,6 +1904,9 @@ export const nextRu: LocaleDictionary = {
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустить настройку",
   "next.firstRun.readMore": "Подробнее",
+  "next.firstRun.linkAccountSection":
+    "Привязать аккаунт VPN-провайдера (необязательно)",
+  "next.firstRun.proxiesSection": "Настроить прокси",
   "next.firstRun.skip": "Пропустить",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Продолжить",

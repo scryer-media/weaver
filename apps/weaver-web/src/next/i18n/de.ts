@@ -1880,6 +1880,8 @@ export const nextDe: LocaleDictionary = {
   "next.firstRun.stepDone": "Fertig",
   "next.firstRun.skipSetup": "Einrichtung überspringen",
   "next.firstRun.readMore": "Mehr erfahren",
+  "next.firstRun.linkAccountSection": "VPN-Anbieterkonto verknüpfen (optional)",
+  "next.firstRun.proxiesSection": "Proxys konfigurieren",
   "next.firstRun.skip": "Überspringen",
   "next.firstRun.back": "Zurück",
   "next.firstRun.continue": "Weiter",

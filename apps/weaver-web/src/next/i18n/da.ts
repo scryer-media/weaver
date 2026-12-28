@@ -1822,6 +1822,9 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.stepDone": "Færdig",
   "next.firstRun.skipSetup": "Spring opsætning over",
   "next.firstRun.readMore": "Læs mere",
+  "next.firstRun.linkAccountSection":
+    "Tilknyt en konto hos en VPN-udbyder (valgfrit)",
+  "next.firstRun.proxiesSection": "Konfigurer proxyer",
   "next.firstRun.skip": "Spring over",
   "next.firstRun.back": "Tilbage",
   "next.firstRun.continue": "Fortsæt",

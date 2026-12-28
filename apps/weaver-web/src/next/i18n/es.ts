@@ -1862,6 +1862,9 @@ export const nextEs: LocaleDictionary = {
   "next.firstRun.stepDone": "Listo",
   "next.firstRun.skipSetup": "Omitir configuración",
   "next.firstRun.readMore": "Leer más",
+  "next.firstRun.linkAccountSection":
+    "Vincular una cuenta de proveedor de VPN (opcional)",
+  "next.firstRun.proxiesSection": "Configurar proxies",
   "next.firstRun.skip": "Omitir",
   "next.firstRun.back": "Atrás",
   "next.firstRun.continue": "Continuar",

@@ -1954,6 +1954,9 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустити налаштування",
   "next.firstRun.readMore": "Докладніше",
+  "next.firstRun.linkAccountSection":
+    "Прив’язати обліковий запис VPN-провайдера (необов’язково)",
+  "next.firstRun.proxiesSection": "Налаштувати проксі",
   "next.firstRun.skip": "Пропустити",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Продовжити",

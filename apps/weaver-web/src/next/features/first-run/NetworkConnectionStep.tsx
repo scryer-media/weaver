@@ -57,14 +57,12 @@ export function NetworkConnectionStep({
     query: VPN_PROVIDERS_QUERY,
   });
   const [open, setOpen] = useState<"proxy" | "account" | null>(null);
-  const [addingAnother, setAddingAnother] = useState(false);
 
   const proxies = data?.proxyProfiles ?? [];
   const accounts = accountData?.vpnProviderAccounts ?? [];
   const loaded =
     (data !== undefined || error !== undefined) &&
     (accountData !== undefined || accountError !== undefined);
-  const held = proxies.length > 0 || accounts.length > 0;
   const failure = error ?? accountError;
 
   useEffect(() => {
@@ -87,15 +85,6 @@ export function NetworkConnectionStep({
           >
             {t("next.firstRun.back")}
           </SecondaryButton>
-          {held && !addingAnother ? (
-            <SecondaryButton
-              icon="add"
-              onClick={() => setAddingAnother(true)}
-              testId={firstRunIds.connectionAddAnother}
-            >
-              {t("next.firstRun.addAnother")}
-            </SecondaryButton>
-          ) : null}
           <PrimaryButton
             onClick={onContinue}
             // What is saved decides which step comes next.
@@ -108,63 +97,66 @@ export function NetworkConnectionStep({
         </>
       }
     >
-      {proxies.length > 0 ? (
-        <section
-          className="flex flex-col gap-2"
-          data-testid={firstRunIds.connectionProxies}
-        >
-          <Eyebrow tone="rail">{t("next.settings.panel.proxies")}</Eyebrow>
-          <SavedList>
-            {proxies.map((proxy) => (
-              <SavedRow
-                key={`proxy-${proxy.id}`}
-                name={proxy.name}
-                detail={proxyLabel(t, proxy)}
-                testId={firstRunIds.connection(proxy.id)}
-              />
-            ))}
-          </SavedList>
-        </section>
-      ) : null}
-      {accounts.length > 0 ? (
-        <section
-          className="flex flex-col gap-2"
-          data-testid={firstRunIds.connectionAccounts}
-        >
-          <Eyebrow tone="rail">{t("next.vpn.accounts")}</Eyebrow>
-          <SavedList>
-            {accounts.map((account) => (
-              <SavedRow
-                key={`account-${account.id}`}
-                name={account.label}
-                detail={
-                  providerData?.vpnProviders.find(
-                    ({ id }) => id === account.provider,
-                  )?.name ?? ""
-                }
-                testId={firstRunIds.connectionAccount(account.id)}
-              />
-            ))}
-          </SavedList>
-        </section>
-      ) : null}
-      {loaded && (!held || addingAnother) ? (
-        <div className="flex flex-wrap gap-3">
-          <SecondaryButton
-            icon="add"
-            onClick={() => setOpen("proxy")}
-            testId={firstRunIds.connectionAddProxy}
+      {loaded ? (
+        <>
+          {/* An account is not a connection: it only supplies servers a proxy can be made from. */}
+          <section
+            className="flex flex-col items-start gap-3"
+            data-testid={firstRunIds.connectionAccounts}
           >
-            {t("next.proxies.add")}
-          </SecondaryButton>
-          <SecondaryButton
-            icon="add"
-            onClick={() => setOpen("account")}
-            testId={firstRunIds.connectionLinkAccount}
+            <Eyebrow tone="rail">
+              {t("next.firstRun.linkAccountSection")}
+            </Eyebrow>
+            {accounts.length > 0 ? (
+              <SavedList>
+                {accounts.map((account) => (
+                  <SavedRow
+                    key={`account-${account.id}`}
+                    name={account.label}
+                    detail={
+                      providerData?.vpnProviders.find(
+                        ({ id }) => id === account.provider,
+                      )?.name ?? ""
+                    }
+                    testId={firstRunIds.connectionAccount(account.id)}
+                  />
+                ))}
+              </SavedList>
+            ) : null}
+            <SecondaryButton
+              icon="add"
+              onClick={() => setOpen("account")}
+              testId={firstRunIds.connectionLinkAccount}
+            >
+              {t("next.vpn.link")}
+            </SecondaryButton>
+          </section>
+          <section
+            className="flex flex-col items-start gap-3"
+            data-testid={firstRunIds.connectionProxies}
           >
-            {t("next.vpn.link")}
-          </SecondaryButton>
-        </div>
+            <Eyebrow tone="rail">{t("next.firstRun.proxiesSection")}</Eyebrow>
+            {proxies.length > 0 ? (
+              <SavedList>
+                {proxies.map((proxy) => (
+                  <SavedRow
+                    key={`proxy-${proxy.id}`}
+                    name={proxy.name}
+                    detail={proxyLabel(t, proxy)}
+                    testId={firstRunIds.connection(proxy.id)}
+                  />
+                ))}
+              </SavedList>
+            ) : null}
+            <SecondaryButton
+              icon="add"
+              onClick={() => setOpen("proxy")}
+              testId={firstRunIds.connectionAddProxy}
+            >
+              {t("next.proxies.add")}
+            </SecondaryButton>
+          </section>
+        </>
       ) : null}
       {failure ? (
         <div className="flex flex-wrap items-center gap-3">
@@ -189,10 +181,7 @@ export function NetworkConnectionStep({
             profile={null}
             onSaved={onSaved}
             onClose={() => setOpen(null)}
-            onChanged={() => {
-              setAddingAnother(false);
-              reread({ requestPolicy: "network-only" });
-            }}
+            onChanged={() => reread({ requestPolicy: "network-only" })}
             onShowAccounts={() => setOpen("account")}
           />
         </DnsProfiles>
@@ -203,7 +192,6 @@ export function NetworkConnectionStep({
           onClose={() => setOpen(null)}
           onDone={() => {
             setOpen(null);
-            setAddingAnother(false);
             rereadAccounts({ requestPolicy: "network-only" });
           }}
         />

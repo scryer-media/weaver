@@ -1866,6 +1866,9 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.stepDone": "Klaar",
   "next.firstRun.skipSetup": "Installatie overslaan",
   "next.firstRun.readMore": "Meer lezen",
+  "next.firstRun.linkAccountSection":
+    "Account van VPN-aanbieder koppelen (optioneel)",
+  "next.firstRun.proxiesSection": "Proxy's configureren",
   "next.firstRun.skip": "Overslaan",
   "next.firstRun.back": "Terug",
   "next.firstRun.continue": "Doorgaan",
