@@ -104,7 +104,7 @@ const PANEL_COMPONENTS: Record<PanelSlug, ComponentType> = {
   schedules: SchedulesPanel,
   rules: RulesPanel,
   "scripts/configuration": ScriptConfigurationPanel,
-  "scripts/secrets": SecretsPanel,
+  secrets: SecretsPanel,
   "scripts/list": ScriptListPanel,
   "scripts/runs": ScriptRunsPanel,
   "webhooks/configuration": WebhooksPanel,

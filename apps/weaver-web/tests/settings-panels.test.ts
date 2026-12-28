@@ -209,12 +209,7 @@ test("without scripts, the Scripts group is no row and none of its addresses is 
   });
   assert.deepEqual(
     all.filter((panel) => !panels.includes(panel)).map((panel) => panel.slug),
-    [
-      "scripts/configuration",
-      "scripts/secrets",
-      "scripts/list",
-      "scripts/runs",
-    ],
+    ["scripts/configuration", "scripts/list", "scripts/runs"],
   );
   const rail = settingsRail(key, 0, panels);
   assert.equal(

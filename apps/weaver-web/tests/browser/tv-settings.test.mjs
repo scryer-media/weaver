@@ -377,7 +377,7 @@ test("a group's pages are tabs over its panel, and one Back still leaves Setting
     await page
       .locator('[data-testid^="tv-settings-pages-tab-"]')
       .evaluateAll((all) => all.map((one) => one.dataset.testid)),
-    ["configuration", "secrets", "list", "runs"].map(tab),
+    ["configuration", "list", "runs"].map(tab),
   );
   const pressed = (slug) =>
     page.getByTestId(tab(slug)).getAttribute("aria-pressed");
@@ -385,11 +385,12 @@ test("a group's pages are tabs over its panel, and one Back still leaves Setting
   await page.keyboard.press("ArrowRight");
   await press(page, "ArrowUp", tab(""), true);
   await press(page, "ArrowLeft", tab("configuration"));
-  await press(page, "ArrowRight", tab("secrets"));
+  await press(page, "ArrowRight", tab("list"));
   await page.keyboard.press("Enter");
-  await at(page, "/settings/scripts/secrets");
-  await page.getByTestId("add-secrets").waitFor();
-  assert.equal(await pressed("secrets"), "true");
+  await at(page, "/settings/scripts/list");
+  await page
+    .locator(`[data-testid="${tab("list")}"][aria-pressed="true"]`)
+    .waitFor();
   assert.equal(await pressed("configuration"), "false");
   assert.equal(
     await page
