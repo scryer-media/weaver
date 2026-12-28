@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { routeInput, type NetworkRoute } from "../src/lib/networking.ts";
 import {
+  changedRoute,
   connectionOf,
   defaultProviderConnection,
   providerConnections,
@@ -62,6 +63,53 @@ test("another connection keeps the route's DNS profile", () => {
   const current = { ...routeThrough(PROXY, null), dnsProfileId: 4 };
   assert.equal(routeThrough({ kind: "DIRECT" }, current).dnsProfileId, 4);
   assert.equal("dnsProfileId" in routeThrough(PROXY, null), false);
+});
+
+test("a route is made of the connection and the DNS profile chosen for it", () => {
+  const saved = { ...routeThrough(PROXY, null), dnsProfileId: 4 };
+  const direct = { kind: "DIRECT" } as const;
+  assert.equal(routeThrough(direct, saved, 0).dnsProfileId, 0);
+  assert.deepEqual(
+    changedRoute(saved, { connection: direct, dnsProfileId: 9 }),
+    { ...routeThrough(direct, null), dnsProfileId: 9 },
+  );
+  // One changed alone leaves the other as saved.
+  assert.deepEqual(changedRoute(saved, { connection: direct }), {
+    ...routeThrough(direct, null),
+    dnsProfileId: 4,
+  });
+  assert.deepEqual(changedRoute(saved, { dnsProfileId: 0 }), {
+    ...saved,
+    dnsProfileId: 0,
+  });
+  assert.deepEqual(changedRoute(null, { dnsProfileId: 9 }), {
+    ...routeThrough(direct, null),
+    dnsProfileId: 9,
+  });
+});
+
+test("another DNS profile alone keeps a route only the route editor can show", () => {
+  const single = routeThrough(PROXY, null);
+  const split = { ...single, legs: [single.legs[0]!, single.legs[0]!] };
+  assert.deepEqual(changedRoute(split, { dnsProfileId: 9 }), {
+    ...split,
+    dnsProfileId: 9,
+  });
+});
+
+test("a route chosen as it is saved is not sent", () => {
+  const plain = routeThrough(PROXY, null);
+  const saved = { ...plain, dnsProfileId: 4 };
+  for (const [current, choice] of [
+    [saved, {}],
+    [saved, { connection: PROXY }],
+    [saved, { dnsProfileId: 4 }],
+    [saved, { connection: PROXY, dnsProfileId: 4 }],
+    // One with no profile is on System.
+    [plain, { dnsProfileId: 0 }],
+    [null, { connection: { kind: "DIRECT" }, dnsProfileId: 0 }],
+  ] as const)
+    assert.equal(changedRoute(current, choice), null);
 });
 
 function proxy(

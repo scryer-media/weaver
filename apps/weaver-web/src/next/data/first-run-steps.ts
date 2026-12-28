@@ -9,6 +9,7 @@ export type FirstRunStep =
   | "network"
   | "networkConnection"
   | "networkRoutes"
+  | "networkOverview"
   | "provider"
   | "trackers"
   | "trackerSetup"
@@ -123,6 +124,7 @@ function shows(step: FirstRunStep, plan: FirstRunPlan): boolean {
     case "networkConnection":
       return plan.networking === "now";
     case "networkRoutes":
+    case "networkOverview":
       return plan.networking === "now" && canRoute(plan.routing, plan);
     case "provider":
       return plan.usenet;
@@ -143,6 +145,7 @@ const ORDER: readonly FirstRunStep[] = [
   "networkConnection",
   // Before the provider, whose first connection leaves on a route.
   "networkRoutes",
+  "networkOverview",
   "provider",
   "folders",
   // The torrent steps together, after what Usenet and torrents share.

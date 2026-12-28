@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "urql";
 import { FIRST_RUN_ROUTING_QUERY } from "@/graphql/networking";
 import {
@@ -17,14 +17,10 @@ import { Eyebrow } from "../../components/chrome";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import type { ConnectionChoice } from "../../data/first-run-routes";
 import { readsAnswered, type Routing } from "../../data/first-run-steps";
-import {
-  NextDataContext,
-  useDnsProfileReads,
-  type NextData,
-} from "../../data/next-data";
 import { ProxyEditor } from "../../pages/settings/panels/ProxiesPanel";
 import { LinkAccountDialog } from "../../pages/settings/panels/VpnAccounts";
 import { ErrorLine, StepBody } from "../FirstRunStepParts";
+import { DnsProfiles } from "./DnsProfiles";
 import { SavedList, SavedRow } from "./SavedList";
 
 /** Adds proxies and VPN accounts with the editors their settings page uses. */
@@ -213,15 +209,5 @@ export function NetworkConnectionStep({
         />
       ) : null}
     </StepBody>
-  );
-}
-
-/** The DNS profile reads the proxy editor takes from the interface's data, which the setup runs without. */
-function DnsProfiles({ children }: { children: ReactNode }) {
-  const reads = useDnsProfileReads();
-  return (
-    <NextDataContext.Provider value={reads as NextData}>
-      {children}
-    </NextDataContext.Provider>
   );
 }

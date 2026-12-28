@@ -96,6 +96,7 @@ import { ConnectionSelect } from "./first-run/ConnectionSelect";
 import { GateStep } from "./first-run/GateStep";
 import { InterestsStep } from "./first-run/InterestsStep";
 import { NetworkConnectionStep } from "./first-run/NetworkConnectionStep";
+import { NetworkOverviewStep } from "./first-run/NetworkOverviewStep";
 import { NetworkRoutesStep } from "./first-run/NetworkRoutesStep";
 import { TorrentImportStep } from "./first-run/TorrentImportStep";
 import { TrackerSetupStep } from "./first-run/TrackerSetupStep";
@@ -276,6 +277,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
     network: t("next.firstRun.network.title"),
     networkConnection: t("next.monitoring.connections"),
     networkRoutes: t("next.torrents.routes"),
+    networkOverview: t("settings.networkOverview"),
     provider: t("next.firstRun.stepProvider"),
     trackers: t("next.firstRun.trackers.title"),
     trackerSetup: t("next.firstRun.trackers.title"),
@@ -355,6 +357,14 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
             onContinue={onward}
           />
         );
+      case "networkOverview":
+        return (
+          <NetworkOverviewStep
+            interests={interests}
+            onBack={back}
+            onContinue={onward}
+          />
+        );
       case "provider":
         return (
           <ProviderStep
@@ -428,8 +438,10 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
       <div
         className={cn(
           "mx-auto flex w-full flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16",
-          // The torrents are a table of seven columns.
-          step === "torrentImport" ? "max-w-[960px]" : "max-w-[600px]",
+          // The torrents are a table of seven columns, and the overview a drawing.
+          step === "torrentImport" || step === "networkOverview"
+            ? "max-w-[960px]"
+            : "max-w-[600px]",
         )}
       >
         {/* Above the lockup on a phone; in the page's corner once there is room. */}

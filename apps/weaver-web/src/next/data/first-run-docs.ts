@@ -12,6 +12,7 @@ const PAGES: Record<FirstRunStep, string | null> = {
   network: "guides/advanced-networking/",
   networkConnection: "guides/advanced-networking/#proxy-types",
   networkRoutes: "guides/advanced-networking/#how-a-route-works",
+  networkOverview: "guides/advanced-networking/#the-overview-page",
   provider: "guides/servers/",
   trackers: "guides/private-trackers/",
   trackerSetup: "guides/private-trackers/",
