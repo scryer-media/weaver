@@ -25,6 +25,7 @@ import {
   SecondaryButton,
   Toggle,
 } from "@/next/components/controls";
+import { FormRow } from "@/next/components/rows";
 import { testIds } from "@/next/testids";
 
 /** The starter list in effect, and the three choices that make it. */
@@ -93,29 +94,33 @@ export function I2pStarterList({
     );
   }
   const updated = i2pUpdatedRelease(list);
-  const row = "flex flex-wrap items-center justify-between gap-3";
+  // A read-only value, as the settings pages draw one.
+  const value = "font-wv-mono text-[12px] break-all text-wv-muted";
+  // What the list says outside its rows, at the rows' own side padding.
+  const note = "border-b border-wv-hairline px-4 py-[14px] text-[13px] sm:px-6";
   return (
-    <div className="flex min-w-0 flex-col gap-3 px-4 py-4 text-[13px] sm:px-6">
-      <dl className="flex flex-col gap-2">
-        <div className={row}>
-          <dt>{t("next.i2p.builtInList")}</dt>
-          <dd data-testid={testIds.field("i2p-built-in-release")}>
-            v{list.builtInRelease}
-            {list.builtInDisabled && <> · {t("next.common.off")}</>}
-          </dd>
-        </div>
-        {updated !== null && (
-          <div className={row}>
-            <dt>{t("next.i2p.updatedList")}</dt>
-            <dd data-testid={testIds.field("i2p-updated-release")}>
-              v{updated}
-            </dd>
-          </div>
-        )}
-      </dl>
+    <div className="flex min-w-0 flex-col">
+      <FormRow label={t("next.i2p.builtInList")}>
+        <span
+          data-testid={testIds.field("i2p-built-in-release")}
+          className={value}
+        >
+          v{list.builtInRelease}
+          {list.builtInDisabled && <> · {t("next.common.off")}</>}
+        </span>
+      </FormRow>
+      {updated !== null && (
+        <FormRow label={t("next.i2p.updatedList")}>
+          <span
+            data-testid={testIds.field("i2p-updated-release")}
+            className={value}
+          >
+            v{updated}
+          </span>
+        </FormRow>
+      )}
       {list.autoUpdateOffered && (
-        <div className={row}>
-          <span>{t("next.i2p.autoUpdate")}</span>
+        <FormRow label={t("next.i2p.autoUpdate")}>
           <Toggle
             testId={testIds.field("i2p-auto-update")}
             label={t("next.i2p.autoUpdate")}
@@ -125,19 +130,18 @@ export function I2pStarterList({
               void change(() => saveSettings({ input: { autoUpdate } }))
             }
           />
-        </div>
+        </FormRow>
       )}
       {list.autoUpdateOffered && list.autoUpdate && list.updateFailure && (
         <p
           role="status"
           data-testid={testIds.field("i2p-update-failure")}
-          className="text-wv-error-text"
+          className={`${note} text-wv-error-text`}
         >
           {t(i2pUpdateFailureKey[list.updateFailure])}
         </p>
       )}
-      <div className={row}>
-        <span>{t("next.i2p.enableBuiltIn")}</span>
+      <FormRow label={t("next.i2p.enableBuiltIn")}>
         <Toggle
           testId={testIds.field("i2p-enable-built-in")}
           label={t("next.i2p.enableBuiltIn")}
@@ -149,10 +153,9 @@ export function I2pStarterList({
             )
           }
         />
-      </div>
-      <div className={row}>
-        <span>{t("next.i2p.ownList")}</span>
-        <div className="flex flex-wrap items-center gap-2">
+      </FormRow>
+      <FormRow label={t("next.i2p.ownList")}>
+        <div className="flex flex-wrap items-center justify-end gap-3">
           {onTv() ? null : (
             <>
               <input
@@ -193,32 +196,42 @@ export function I2pStarterList({
             </DangerButton>
           )}
         </div>
-      </div>
+      </FormRow>
       {list.release === null && !list.ownList && (
-        <p data-testid={testIds.tableEmpty("i2p-sources")}>
+        <p data-testid={testIds.tableEmpty("i2p-sources")} className={note}>
           {t("next.i2p.blocked.needsSources")}
         </p>
       )}
-      {changing && <p role="status">{t("settings.saving")}</p>}
+      {changing && (
+        <p role="status" className={note}>
+          {t("settings.saving")}
+        </p>
+      )}
       {read.error && (
-        <SecondaryButton
-          testId={testIds.tableAction("i2p-list-retry")}
-          onClick={() => refresh({ requestPolicy: "network-only" })}
-        >
-          {t("next.networking.retry")}
-        </SecondaryButton>
+        <div className={note}>
+          <SecondaryButton
+            testId={testIds.tableAction("i2p-list-retry")}
+            onClick={() => refresh({ requestPolicy: "network-only" })}
+          >
+            {t("next.networking.retry")}
+          </SecondaryButton>
+        </div>
       )}
       {error && (
         <p
           role="alert"
           data-testid={testIds.field("i2p-list-error")}
-          className="text-wv-error-text"
+          className={`${note} text-wv-error-text`}
         >
           {error}
         </p>
       )}
       {saved && (
-        <p role="status" data-testid={testIds.field("i2p-list-saved")}>
+        <p
+          role="status"
+          data-testid={testIds.field("i2p-list-saved")}
+          className={note}
+        >
           {t("next.settings.saved")}
         </p>
       )}
