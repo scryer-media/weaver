@@ -76,7 +76,10 @@ export function meanRows<K>(reached: Iterable<readonly [K, number]>) {
  */
 export function laneOrder<
   L extends { consumer: string; egressId: number | null },
->(legs: readonly L[], egresses: readonly (number | null)[]): L[] {
+>(
+  legs: readonly L[],
+  egresses: readonly (number | null)[],
+): { leg: L; ends: LaneEnds }[] {
   const routes = new Map<string, number>();
   for (const leg of legs) {
     if (!routes.has(leg.consumer)) routes.set(leg.consumer, routes.size);
@@ -91,7 +94,54 @@ export function laneOrder<
         row(a.leg) - row(b.leg) ||
         a.given - b.given,
     )
-    .map(({ leg }) => leg);
+    .map(({ leg }) => ({
+      leg,
+      ends: { left: row(leg), right: routes.get(leg.consumer)! },
+    }));
+}
+
+/** The rows a leg's line runs between: its egress on the way in, its endpoint on the way out. */
+export type LaneEnds = { left: number; right: number };
+
+/** How many lines of `above` cross lines of `below` when it stands over it. */
+function crossings(above: readonly LaneEnds[], below: readonly LaneEnds[]) {
+  let count = 0;
+  for (const a of above) {
+    for (const b of below) {
+      if (a.left > b.left) count += 1;
+      if (a.right > b.right) count += 1;
+    }
+  }
+  return count;
+}
+
+/** Passes over the lane are bounded: each is one walk down it, and a lane that still changes after these is left as it stands. */
+const UNCROSS_PASSES = 8;
+
+/**
+ * Moves neighbours past each other while that leaves fewer lines crossing.
+ * A line into something comes from its leg's egress and leaves for its
+ * endpoint, so two things standing in the other order than their legs' ends
+ * cross there. Things whose lines cross the same either way stay as given.
+ */
+function uncross<T>(given: readonly T[], ends: (item: T) => LaneEnds[]): T[] {
+  const items = given.map((item) => ({ item, ends: ends(item) }));
+  for (let pass = 0; pass < UNCROSS_PASSES; pass += 1) {
+    let moved = false;
+    for (let at = 0; at + 1 < items.length; at += 1) {
+      const above = items[at]!;
+      const below = items[at + 1]!;
+      if (
+        crossings(above.ends, below.ends) > crossings(below.ends, above.ends)
+      ) {
+        items[at] = below;
+        items[at + 1] = above;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return items.map(({ item }) => item);
 }
 
 /**
@@ -100,17 +150,27 @@ export function laneOrder<
  * names it, in the legs' order, so lines into a box do not cross. The boxes
  * stand at the mean row of their legs, as egresses do; those at the same row
  * stand in ladder order. A leg that may go direct has a line of its own
- * there too, after its rungs.
+ * there too, after its rungs. Neighbours then change places while that
+ * leaves fewer lines crossing between the egresses, the lane and the
+ * endpoints.
  */
 export function proxyLane(
-  legs: readonly { key: string; path: Leg["path"] }[],
+  legs: readonly { key: string; path: Leg["path"]; ends?: LaneEnds }[],
 ): ProxyLane {
   type Placed = { item: LaneItem; first: number };
   const placed = new Map<string, Placed>();
   const boxes = new Map<string, LaneBox>();
   const reached: [string, number][] = [];
   const lines = new Map<string, LaneLine[]>();
-  for (const [row, { key: leg, path }] of legs.entries()) {
+  const through = new Map<string, LaneEnds[]>();
+  const passes = (key: string, ends: LaneEnds) => {
+    const held = through.get(key);
+    if (held) held.push(ends);
+    else through.set(key, [ends]);
+  };
+  for (const [row, { key: leg, path, ends: given }] of legs.entries()) {
+    // Without its ends a leg's line runs level with its row, and nothing is moved for it.
+    const ends = given ?? { left: row, right: row };
     const own: LaneLine[] = [];
     const direct = path.kind === "DIRECT";
     const rungs = direct ? [] : path.rungs;
@@ -128,6 +188,7 @@ export function proxyLane(
       const at = placed.get(key)!;
       at.first = Math.min(at.first, rung);
       reached.push([key, row]);
+      passes(key, ends);
       own.push({ kind: "box", box: key, slot: box.slots.length });
       box.slots.push({ leg, rung });
     }
@@ -138,18 +199,147 @@ export function proxyLane(
         first: rungs.length,
       });
       reached.push([key, row]);
+      passes(key, ends);
       own.push({ kind: "direct" });
     }
     lines.set(leg, own);
   }
   const rows = meanRows(reached);
-  const items = [...placed]
-    .sort(
-      ([a, one], [b, other]) =>
-        rows.get(a)! - rows.get(b)! || one.first - other.first,
-    )
-    .map(([, { item }]) => item);
+  const stood = [...placed].sort(
+    ([a, one], [b, other]) =>
+      rows.get(a)! - rows.get(b)! || one.first - other.first,
+  );
+  const items = uncross(stood, ([key]) => through.get(key) ?? []).map(
+    ([, { item }]) => item,
+  );
   return { items, lines };
+}
+
+/** How many pairs of lines cross between two lanes, each line given by its row in the one and in the other. */
+export function crossed(lines: readonly (readonly [number, number])[]): number {
+  // Lines from one row fan out in the order they arrive, so they never cross each other.
+  const far = [...lines]
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    .map(([, row]) => row);
+  // Inversions by merge sort: a line ending above one that started above it.
+  let count = 0;
+  const sort = (rows: number[]): number[] => {
+    if (rows.length < 2) return rows;
+    const half = rows.length >> 1;
+    const left = sort(rows.slice(0, half));
+    const right = sort(rows.slice(half));
+    const merged: number[] = [];
+    let l = 0;
+    let r = 0;
+    while (l < left.length && r < right.length) {
+      if (left[l]! <= right[r]!) merged.push(left[l++]!);
+      else {
+        count += left.length - l;
+        merged.push(right[r++]!);
+      }
+    }
+    return merged.concat(left.slice(l), right.slice(r));
+  };
+  sort(far);
+  return count;
+}
+
+type DrawnLeg = {
+  consumer: string;
+  egressId: number | null;
+  path: Leg["path"];
+};
+
+/** The lane for legs in their rows' order, with the egresses standing as `egresses` has them. */
+function laneOver(legs: readonly DrawnLeg[], egresses: readonly number[]) {
+  const keyed = legs.map((leg, row) => ({ ...leg, key: String(row) }));
+  return proxyLane(
+    laneOrder(keyed, egresses).map(({ leg, ends }) => ({
+      key: leg.key,
+      path: leg.path,
+      ends,
+    })),
+  );
+}
+
+/** Every line crossing in the flow: legs to egresses, egresses to the lane, the lane to the endpoints. */
+function flowCrossings(legs: readonly DrawnLeg[], egresses: readonly number[]) {
+  const egressRow = new Map(egresses.map((id, row) => [id, row]));
+  const routes = new Map<string, number>();
+  for (const leg of legs) {
+    if (!routes.has(leg.consumer)) routes.set(leg.consumer, routes.size);
+  }
+  const out = (leg: DrawnLeg) =>
+    egressRow.get(leg.egressId ?? Number.NaN) ?? egresses.length;
+  const lane = laneOver(legs, egresses);
+  const intoLane: [number, number][] = [];
+  const outOfLane: [number, number][] = [];
+  for (const [row, item] of lane.items.entries()) {
+    const through =
+      item.kind === "box" ? item.box.slots.map((slot) => slot.leg) : [item.leg];
+    for (const key of through) {
+      const leg = legs[Number(key)]!;
+      intoLane.push([out(leg), row]);
+      outOfLane.push([row, routes.get(leg.consumer)!]);
+    }
+  }
+  return (
+    crossed(legs.map((leg, row) => [row, out(leg)] as const)) +
+    crossed(intoLane) +
+    crossed(outOfLane)
+  );
+}
+
+/** Up to this many egresses every order is tried (120 of them); past it, neighbours change places while that helps. */
+const EVERY_ORDER = 5;
+const SWAP_PASSES = 8;
+
+function* orders<T>(items: readonly T[]): Generator<T[]> {
+  if (items.length < 2) {
+    yield [...items];
+    return;
+  }
+  for (const [at, first] of items.entries()) {
+    for (const rest of orders(items.filter((_, index) => index !== at))) {
+      yield [first, ...rest];
+    }
+  }
+}
+
+/**
+ * The order to stand the egresses in so the fewest lines cross in the whole
+ * flow, the routes and endpoints keeping their rows. `egresses` is where
+ * they would stand otherwise, and they stay so when nothing is fewer. A few
+ * egresses are tried in every order, so that is the fewest there can be;
+ * with more, it is the fewest that changing neighbours reaches.
+ */
+export function fewestCrossings(
+  legs: readonly DrawnLeg[],
+  egresses: readonly number[],
+): number[] {
+  let best = [...egresses];
+  let fewest = flowCrossings(legs, best);
+  if (fewest === 0) return best;
+  if (egresses.length <= EVERY_ORDER) {
+    for (const order of orders(egresses)) {
+      const count = flowCrossings(legs, order);
+      if (count < fewest) [best, fewest] = [order, count];
+    }
+    return best;
+  }
+  for (let pass = 0; pass < SWAP_PASSES; pass += 1) {
+    let moved = false;
+    for (let at = 0; at + 1 < best.length; at += 1) {
+      const order = [...best];
+      [order[at], order[at + 1]] = [order[at + 1]!, order[at]!];
+      const count = flowCrossings(legs, order);
+      if (count < fewest) {
+        [best, fewest, moved] = [order, count, true];
+      }
+    }
+    if (!moved) break;
+  }
+  return best;
 }
 
 /**

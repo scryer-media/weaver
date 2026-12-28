@@ -36,7 +36,7 @@ import { proxyFaultSentence } from "@/lib/proxy-fault";
 import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { formatRate, stateColor, stateLabel } from "./presentation";
-import { meanRows, type RungReport } from "./proxy-lane";
+import { fewestCrossings, meanRows, type RungReport } from "./proxy-lane";
 import { networkIds } from "@/next/testids";
 import type { IconName } from "../../components/icons";
 import { countLabel } from "../../i18n/labels";
@@ -118,7 +118,7 @@ export const sustained = (consumer: string) =>
 /**
  * The legs in their routes' order, each route's legs together and in their own order, and the
  * egresses in the order of the legs that leave on them: an egress stands at the mean row of its
- * legs. An egress no shown leg leaves on keeps its place after the ones one does.
+ * legs, unless another order of them crosses fewer lines in the whole flow. An egress no shown leg leaves on keeps its place after the ones one does.
  */
 export function routeOrder(
   consumers: FlowConsumer[],
@@ -137,9 +137,17 @@ export function routeOrder(
     rows.map((leg, index) => [leg.egressId, index] as const),
   );
   const middle = (egress: Egress) => middles.get(egress.id) ?? rows.length;
+  const stood = [...egresses].sort((a, b) => middle(a) - middle(b));
+  // The ones a leg leaves on then take the order that crosses the fewest lines.
+  const used = stood.filter((egress) => middles.has(egress.id));
+  const byId = new Map(used.map((egress) => [egress.id, egress]));
+  const fewest = fewestCrossings(
+    rows,
+    used.map((egress) => egress.id),
+  ).map((id) => byId.get(id)!);
   return {
     legs: rows,
-    egresses: [...egresses].sort((a, b) => middle(a) - middle(b)),
+    egresses: [...fewest, ...stood.filter((egress) => !middles.has(egress.id))],
   };
 }
 
