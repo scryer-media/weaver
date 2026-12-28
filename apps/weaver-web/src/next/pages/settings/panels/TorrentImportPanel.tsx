@@ -41,13 +41,14 @@ export function TorrentImportPanel() {
       torrents={torrents}
       view={view}
       config={{
-        kind: "custom",
-        id: "torrent-import-config",
-        title: CONFIG_FILES,
-        searchText: CONFIG_FILES,
-        body: (
-          <ConfigFiles torrents={torrents} disabled={view.phase !== "IDLE"} />
-        ),
+        id: "torrent-import-config-files",
+        label: CONFIG_FILES,
+        control: {
+          kind: "custom",
+          control: (
+            <ConfigFiles torrents={torrents} disabled={view.phase !== "IDLE"} />
+          ),
+        },
       }}
       renderBlocks={(blocks) => <SettingsBlocks blocks={blocks} />}
     />
@@ -124,7 +125,7 @@ function ConfigFiles({
   };
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 sm:px-6">
+    <div className="flex min-w-0 flex-col items-end gap-1.5">
       <input
         ref={inputRef}
         type="file"
@@ -143,7 +144,12 @@ function ConfigFiles({
           }
         }}
       />
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-3">
+        {taken === null ? null : (
+          <span className="min-w-0 truncate font-wv-mono text-[12px] text-wv-muted">
+            {taken}
+          </span>
+        )}
         <SecondaryButton
           icon="browse"
           onClick={() => inputRef.current?.click()}
@@ -152,11 +158,6 @@ function ConfigFiles({
         >
           {t("next.posting.chooseFile")}
         </SecondaryButton>
-        {taken === null ? null : (
-          <span className="min-w-0 truncate font-wv-mono text-[12px] text-wv-muted">
-            {taken}
-          </span>
-        )}
       </div>
       {error === null ? null : (
         <span

@@ -5,7 +5,7 @@ import { remoteFirst } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { TouchFact } from "@/next/components/cards";
 import { StateChip, Tag } from "@/next/components/chrome";
-import { SecondaryButton } from "@/next/components/controls";
+import { PrimaryButton } from "@/next/components/controls";
 import { ListRow, RowIconButton } from "@/next/components/rows";
 import { EM_DASH, formatCount, formatDate } from "@/next/data/format";
 import { testIds } from "@/next/testids";
@@ -139,15 +139,16 @@ export function RulesList({
           />
         ))}
       </div>
-      <div className="flex px-4 py-[14px] sm:px-6">
-        <SecondaryButton
+      {/* Centred and primary, as the add under every settings table is. */}
+      <div className="flex justify-center px-4 py-3 sm:px-6">
+        <PrimaryButton
           icon="add"
           disabled={disabled}
           onClick={onCreate}
           testId={testIds.tableAdd("rules")}
         >
           {t("next.rules.list.add")}
-        </SecondaryButton>
+        </PrimaryButton>
       </div>
     </div>
   );

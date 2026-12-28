@@ -971,8 +971,11 @@ export function NumberField({
   precision = 0,
   testId,
   narrow,
+  ghost,
+  onClear,
 }: {
-  value: number;
+  /** Null while nothing is set: the box is empty and shows `ghost`. */
+  value: number | null;
   onChange: (next: number) => void;
   label: string;
   min?: number;
@@ -988,12 +991,19 @@ export function NumberField({
   testId?: string;
   /** Room for two digits only, for a value such as a percentage. */
   narrow?: boolean;
+  /** What an empty box shows: the value in effect while none is set. */
+  ghost?: string;
+  /** Emptying the box sets nothing; without this an emptied box keeps its value. */
+  onClear?: () => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
 
   const commit = (raw: string) => {
     const parsed = Number(raw);
     if (raw.trim() === "" || !Number.isFinite(parsed)) {
+      if (raw.trim() === "" && onClear !== undefined && value !== null) {
+        onClear();
+      }
       setDraft(null);
       return;
     }
@@ -1029,7 +1039,8 @@ export function NumberField({
         max={max}
         step={step}
         disabled={disabled}
-        value={draft ?? String(value)}
+        placeholder={ghost}
+        value={draft ?? (value === null ? "" : String(value))}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={(event) => commit(event.target.value)}
         onKeyDown={(event) => {
@@ -1038,7 +1049,7 @@ export function NumberField({
           }
         }}
         className={cn(
-          "h-full min-w-0 bg-transparent pl-3 font-wv-mono text-[12px] text-wv-fg outline-none wv-touch:pl-4 wv-touch:text-[16px]",
+          "h-full min-w-0 bg-transparent pl-3 font-wv-mono text-[12px] text-wv-fg outline-none placeholder:text-wv-muted wv-touch:pl-4 wv-touch:text-[16px]",
           suffix === undefined
             ? "flex-1 pr-3"
             : narrow
@@ -1056,7 +1067,7 @@ export function NumberField({
             narrow ? "pl-0.5" : "pl-2",
           )}
         >
-          {draft?.trim() === ""
+          {draft?.trim() === "" || (draft === null && value === null)
             ? suffix
             : numberUnit(Number(draft ?? value), suffix, zeroSuffix)}
         </span>

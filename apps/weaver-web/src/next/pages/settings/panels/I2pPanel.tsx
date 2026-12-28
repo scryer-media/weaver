@@ -386,31 +386,22 @@ function RouterForm({
     const mode = i2pResourceMode[key];
     const auto = draft[mode];
     const value = draft.profile[key];
-    const unit = suffix ? ` ${suffix}` : "";
+    // Empty is automatic, and shows what automatic comes to.
     return [
-      toggle(
-        mode,
-        `${label} · ${t("next.posting.pieceSizeAuto")} (${value}${unit})`,
-        auto,
-        (enabled) =>
-          edit({
-            [mode]: enabled,
-            [key]: enabled || saved[mode] ? value : saved[key],
-          }),
-      ),
-      ...(auto
-        ? []
-        : [
-            number(
-              key,
-              label,
-              draft[key],
-              min,
-              max,
-              (n) => edit({ [key]: n }),
-              suffix,
-            ),
-          ]),
+      {
+        id: key,
+        label,
+        control: {
+          kind: "number",
+          value: auto ? null : draft[key],
+          ghost: String(value),
+          min,
+          max,
+          suffix,
+          onChange: (n) => edit({ [mode]: false, [key]: n }),
+          onClear: () => edit({ [mode]: true, [key]: value }),
+        },
+      },
     ];
   };
   const r = draft.relay;
@@ -446,24 +437,20 @@ function RouterForm({
   const addresses: FieldSpec[] = [
     toggle("ipv4", "IPv4", draft.ipv4, (ipv4) => edit({ ipv4 })),
     toggle("ipv6", "IPv6", draft.ipv6, (ipv6) => edit({ ipv6 })),
-    toggle(
-      "autoPort",
-      `${t("next.proxies.port")} · ${t("next.posting.pieceSizeAuto")}`,
-      draft.listenPort === null,
-      (auto) => edit({ listenPort: auto ? null : (saved.listenPort ?? 7654) }),
-    ),
-    ...(draft.listenPort === null
-      ? []
-      : [
-          number(
-            "listenPort",
-            t("next.proxies.port"),
-            draft.listenPort,
-            1024,
-            65535,
-            (listenPort) => edit({ listenPort }),
-          ),
-        ]),
+    // Empty is a port the router picks.
+    {
+      id: "listenPort",
+      label: t("next.proxies.port"),
+      control: {
+        kind: "number",
+        value: draft.listenPort,
+        ghost: t("next.posting.pieceSizeAuto"),
+        min: 1024,
+        max: 65535,
+        onChange: (listenPort) => edit({ listenPort }),
+        onClear: () => edit({ listenPort: null }),
+      },
+    },
     {
       id: "reachability",
       label: t("next.i2p.reachability"),
@@ -581,7 +568,7 @@ function RouterForm({
               [
                 {
                   id: "routerDns",
-                  label: "DNS · HTTPS",
+                  label: t("next.dnsWire.HTTPS"),
                   control: {
                     kind: "select",
                     value: String(draft.dnsProfileId ?? ""),

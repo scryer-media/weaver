@@ -79,15 +79,15 @@ test("the built-in I2P list is in use at first and survives the router's setting
     const addresses = section("i2p-addresses");
     await expect(settings.getByTestId(testIds.selected(field("routerDns"), String(profileId))), "the router has the DNS profile confirmed").toBeVisible();
     const memory = resources.getByTestId(field("memoryMib"));
-    const auto = resources.getByTestId(field("autoMemory"));
     const relay = section("i2p-relay").getByTestId(field("relay"));
     await expect(relay, "a fresh router is client-only").not.toBeChecked();
     await choose(page, addresses, field("reachability"), "FIREWALLED");
     if (before.i2pRouterSettings.autoMemory) {
-      await expect(memory, "automatic memory follows the hardware profile").toHaveCount(0);
-      await auto.click();
+      await expect(memory, "automatic memory is an empty field").toHaveValue("");
+      await expect(memory, "automatic memory shows what the hardware profile gives").toHaveAttribute("placeholder", String(before.i2pRouterSettings.memoryMib));
+    } else {
+      await expect(memory, "a manual limit shows as saved").toHaveValue(String(before.i2pRouterSettings.memoryMib));
     }
-    await expect(memory, "manual editing starts at the current allowance").toHaveValue(String(before.i2pRouterSettings.memoryMib));
     const changed = before.i2pRouterSettings.memoryMib === 128 ? "192" : "128";
     await memory.fill(changed);
     await memory.blur();
@@ -108,8 +108,9 @@ test("the built-in I2P list is in use at first and survives the router's setting
     await memory.fill(changed);
     await memory.blur();
     await expect(action("i2p-save"), "reverting the edit leaves the running configuration alone").toBeDisabled();
-    await auto.click();
-    await expect(memory, "resuming automatic memory removes the manual limit").toHaveCount(0);
+    await memory.fill("");
+    await memory.blur();
+    await expect(memory, "an emptied field is automatic memory again").toHaveValue("");
     const resumed = operationResponse(page, "SaveI2pSettings");
     await action("i2p-save").click();
     await resumed;

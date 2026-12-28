@@ -709,7 +709,7 @@ function ProviderStep({
               <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
                 {servers.length > 0 ? null : (
                   <SecondaryButton onClick={onContinue}>
-                    {t("next.firstRun.provider.skip")}
+                    {t("next.firstRun.skip")}
                   </SecondaryButton>
                 )}
                 <SecondaryButton

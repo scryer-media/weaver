@@ -2007,7 +2007,7 @@ export const nextEl: LocaleDictionary = {
   "next.torrentImport.selectNone": "Αποεπιλογή όλων",
   "next.torrentImport.progress": "{{done}} από {{total}}",
   "next.torrentImport.none":
-    "Δεν υπάρχουν αρχεία .fastresume σε αυτόν τον φάκελο",
+    "Δεν υπάρχουν αρχεία .fastresume σε αυτόν τον φάκελο.",
   "next.torrentImport.fileUnreadable":
     "Δεν είναι δυνατή η ανάγνωση του αρχείου. Επιλέξτε ξανά τον φάκελο.",
   "next.torrentImport.pathMapFrom":
@@ -4258,7 +4258,7 @@ export const nextEl: LocaleDictionary = {
   "next.rules.candidate.MATCHED": "Αντιστοιχεί",
   "next.rules.candidate.WAITING": "Σε αναμονή",
   "next.rules.candidate.ACTED": "Εκτελέστηκε",
-  "next.rules.candidates.none": "Καμία αντιστοιχία",
+  "next.rules.candidates.none": "Καμία αντιστοιχία.",
   "next.rules.column.download": "Λήψη",
   "next.rules.column.state": "Κατάσταση",
   "next.rules.column.firstMatch": "Πρώτη αντιστοιχία",
@@ -4283,7 +4283,7 @@ export const nextEl: LocaleDictionary = {
   "next.rules.result.NOT_APPLICABLE": "Δεν ισχύει",
   "next.rules.result.JOB_GONE": "Η λήψη δεν υπάρχει πια",
   "next.rules.result.FAILED": "Απέτυχε",
-  "next.rules.actions.none": "Καμία ενέργεια",
+  "next.rules.actions.none": "Καμία ενέργεια.",
   "next.rules.template.tag-private": "Ετικέτα σε ιδιωτικά torrent",
   "next.rules.template.limit-upload-after-ratio":
     "Όριο αποστολής μετά την αναλογία",
@@ -4296,7 +4296,7 @@ export const nextEl: LocaleDictionary = {
   "next.rules.try.failed.RUNTIME": "Σφάλμα κανόνα",
   "next.rules.try.failed.OUTPUT": "Μη έγκυρο αποτέλεσμα",
   "next.rules.try.failed.INPUT_TOO_LARGE": "Πολύ μεγάλη είσοδος",
-  "next.rules.list.none": "Κανένας κανόνας",
+  "next.rules.list.none": "Κανένας κανόνας.",
   "next.rules.tab.actions": "Αρχείο ενεργειών",
   "next.rules.tab.revisions": "Αναθεωρήσεις",
   "next.rules.actionsPerRun": "Ενέργειες ανά εκτέλεση",
@@ -4729,7 +4729,7 @@ export const nextEl: LocaleDictionary = {
   "next.shares.add": "Προσθήκη κοινόχρηστου φακέλου",
   "next.shares.remove": "Αφαίρεση κοινόχρηστου φακέλου",
   "next.shares.removeBody": "Αφαίρεση του {{name}};",
-  "next.shares.empty": "Κανένας κοινόχρηστος φάκελος SMB",
+  "next.shares.empty": "Κανένας κοινόχρηστος φάκελος SMB.",
   "next.shares.share": "Κοινόχρηστος φάκελος",
   "next.shares.encryption": "Απαίτηση κρυπτογράφησης",
   "next.shares.verify": "Επαλήθευση μεταφορτώσεων",

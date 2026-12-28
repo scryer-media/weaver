@@ -1508,7 +1508,7 @@ test("the setup's scripts step saves on Continue, every interpreter at once, and
         .map((entry) => entry.variables),
     );
   await toProvider(page);
-  await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "Skip", exact: true }).click();
   await page.getByTestId("first-run-trackers-skip").click();
   await page.getByRole("heading", { name: "Setup folders" }).waitFor();
   await page.getByRole("button", { name: "Continue" }).click();

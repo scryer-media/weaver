@@ -12,6 +12,7 @@ import { useQuery } from "urql";
 import { authHeaders } from "@/graphql/client";
 import { SERVER_PLATFORM_QUERY } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import { torrentImportIds } from "@/next/testids";
 import { Eyebrow, StateChip, Tag } from "../components/chrome";
 import {
@@ -47,7 +48,7 @@ import {
   type TorrentAnswer,
   type TorrentImport,
 } from "../data/torrent-import";
-import type { SettingsBlock } from "../pages/settings/framework";
+import type { FieldSpec, SettingsBlock } from "../pages/settings/framework";
 
 /** Imports qBittorrent's torrents from the folder it keeps their state in. */
 
@@ -116,7 +117,7 @@ export function TorrentImportBody({
   /** The pairs `torrents` began with. */
   initialPathMap?: readonly PathPair[];
   /** Takes qBittorrent's config, on a screen that has none yet. */
-  config?: SettingsBlock;
+  config?: FieldSpec;
   renderBlocks: (blocks: readonly SettingsBlock[]) => ReactNode;
 }) {
   const t = useTranslate();
@@ -127,13 +128,22 @@ export function TorrentImportBody({
 
   const blocks: SettingsBlock[] = [
     {
-      kind: "custom",
+      kind: "section",
       id: "torrent-import-folder",
-      title: "qBittorrent BT_backup",
-      searchText: "qBittorrent BT_backup fastresume",
-      body: <ImportControls torrents={torrents} view={view} />,
+      title: "qBittorrent",
+      fields: [
+        {
+          id: "torrent-import-backup",
+          label: "BT_backup",
+          keywords: "qBittorrent fastresume",
+          control: {
+            kind: "custom",
+            control: <FolderPick torrents={torrents} view={view} />,
+          },
+        },
+        ...(config === undefined ? [] : [config]),
+      ],
     },
-    ...(config === undefined ? [] : [config]),
     {
       kind: "custom",
       id: "torrent-import-path-map",
@@ -143,6 +153,7 @@ export function TorrentImportBody({
         .join(" ")}`,
       body: (
         <PathMap
+          settings
           rows={pathMap}
           pathStyle={pathStyle}
           disabled={view.phase === "IMPORT"}
@@ -152,6 +163,13 @@ export function TorrentImportBody({
       ),
     },
   ];
+  blocks.push({
+    kind: "custom",
+    id: "torrent-import-run",
+    title: t("next.torrentImport.title"),
+    searchText: t("next.torrentImport.title"),
+    body: <ImportControls torrents={torrents} view={view} />,
+  });
   if (view.picked) {
     blocks.push({
       kind: "table",
@@ -197,7 +215,8 @@ export function TorrentImportBody({
   );
 }
 
-function ImportControls({
+/** Picks the folder the other client keeps its torrents in. */
+function FolderPick({
   torrents,
   view,
 }: {
@@ -206,11 +225,10 @@ function ImportControls({
 }) {
   const t = useTranslate();
   const inputRef = useRef<HTMLInputElement>(null);
-  const { totals, progress } = view;
   const idle = view.phase === "IDLE";
 
   return (
-    <div className="flex flex-col gap-3 px-4 py-3 sm:px-6">
+    <>
       <input
         ref={(input) => {
           inputRef.current = input;
@@ -232,53 +250,34 @@ function ImportControls({
           }
         }}
       />
-      <div className="flex flex-wrap items-center gap-3">
-        <SecondaryButton
-          icon="browse"
-          onClick={() => inputRef.current?.click()}
-          disabled={!idle}
-          testId={torrentImportIds.picker}
-        >
-          {t("next.posting.chooseFolder")}
-        </SecondaryButton>
-        <SecondaryButton
-          icon="inspectFile"
-          onClick={() => void torrents.preview()}
-          disabled={!idle || view.total === 0}
-          testId={torrentImportIds.preview}
-        >
-          {t("next.torrents.trackerFilePreview")}
-        </SecondaryButton>
-        <PrimaryButton
-          onClick={() => void torrents.importSelected()}
-          disabled={!idle || totals.selected === 0}
-          testId={torrentImportIds.import}
-        >
-          {t("next.torrentImport.title")}
-        </PrimaryButton>
-        <SecondaryButton
-          icon="stopScripts"
-          onClick={torrents.stop}
-          disabled={idle}
-          testId={torrentImportIds.stop}
-        >
-          {t("next.networking.speed.stopComparing")}
-        </SecondaryButton>
-        {progress === null ? null : (
-          <span
-            role="status"
-            data-testid={torrentImportIds.progress}
-            className="font-wv-mono text-[12px] text-wv-muted"
-          >
-            {t("next.torrentImport.progress", {
-              done: formatCount(progress.done),
-              total: formatCount(progress.of),
-            })}
-          </span>
-        )}
-      </div>
+      <SecondaryButton
+        icon="browse"
+        onClick={() => inputRef.current?.click()}
+        disabled={!idle}
+        testId={torrentImportIds.picker}
+      >
+        {t("next.posting.chooseFolder")}
+      </SecondaryButton>
+    </>
+  );
+}
+
+/** What the folder holds, and the run over it: its actions at the right, the one that imports last. */
+function ImportControls({
+  torrents,
+  view,
+}: {
+  torrents: TorrentImport;
+  view: ImportView;
+}) {
+  const t = useTranslate();
+  const { totals, progress } = view;
+  const idle = view.phase === "IDLE";
+
+  return (
+    <div className="flex flex-col">
       {view.total === 0 ? null : (
-        <div className="flex flex-wrap gap-x-5 gap-y-2">
+        <div className="flex flex-wrap gap-x-5 gap-y-2 border-b border-wv-hairline px-4 py-[14px] sm:px-6">
           <Total
             id="torrents"
             label={t("next.settings.panel.torrents")}
@@ -321,6 +320,43 @@ function ImportControls({
           />
         </div>
       )}
+      <div className="flex flex-wrap items-center justify-end gap-3 border-b border-wv-hairline px-4 py-3 sm:px-6">
+        {progress === null ? null : (
+          <span
+            role="status"
+            data-testid={torrentImportIds.progress}
+            className="font-wv-mono text-[12px] text-wv-muted"
+          >
+            {t("next.torrentImport.progress", {
+              done: formatCount(progress.done),
+              total: formatCount(progress.of),
+            })}
+          </span>
+        )}
+        <SecondaryButton
+          icon="inspectFile"
+          onClick={() => void torrents.preview()}
+          disabled={!idle || view.total === 0}
+          testId={torrentImportIds.preview}
+        >
+          {t("next.torrents.trackerFilePreview")}
+        </SecondaryButton>
+        <SecondaryButton
+          icon="stopScripts"
+          onClick={torrents.stop}
+          disabled={idle}
+          testId={torrentImportIds.stop}
+        >
+          {t("next.networking.speed.stopComparing")}
+        </SecondaryButton>
+        <PrimaryButton
+          onClick={() => void torrents.importSelected()}
+          disabled={!idle || totals.selected === 0}
+          testId={torrentImportIds.import}
+        >
+          {t("next.torrentImport.title")}
+        </PrimaryButton>
+      </div>
     </div>
   );
 }
@@ -353,9 +389,12 @@ export function PathMap({
   pathStyle,
   problemKey = pairProblemKey,
   disabled,
+  settings = false,
   onChange,
   onCommit,
 }: {
+  /** As a settings list: a ruled row for each pair, and the add centred under them. */
+  settings?: boolean;
   rows: readonly MapRow[];
   pathStyle: PathStyle;
   /** What is said of a pair the daemon would refuse. */
@@ -372,10 +411,17 @@ export function PathMap({
     onChange(rows.map((row) => (row.key === key ? { ...row, ...next } : row)));
   };
 
+  const add = () =>
+    onChange([...rows, { key: (rows.at(-1)?.key ?? 0) + 1, from: "", to: "" }]);
+  const addDisabled = disabled || rows.length >= PATH_MAP_MAX;
+
   return (
     <fieldset
       disabled={disabled}
-      className="flex flex-col gap-2 px-4 py-3 sm:px-6"
+      className={cn(
+        "flex min-w-0 flex-col",
+        !settings && "gap-2 px-4 py-3 sm:px-6",
+      )}
     >
       {rows.map((row, index) => {
         const problem =
@@ -384,7 +430,10 @@ export function PathMap({
           <div
             key={row.key}
             data-testid={torrentImportIds.mapRow(index)}
-            className="flex flex-col gap-1.5"
+            className={cn(
+              "flex flex-col gap-1.5",
+              settings && "border-b border-wv-hairline px-4 py-[14px] sm:px-6",
+            )}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget)) {
                 setEditing(null);
@@ -392,7 +441,9 @@ export function PathMap({
               }
             }}
           >
-            <div className="flex items-center gap-2">
+            <div
+              className={cn("flex items-center", settings ? "gap-3" : "gap-2")}
+            >
               <TextField
                 label={t("next.usage.from")}
                 placeholder={t("next.usage.from")}
@@ -434,21 +485,29 @@ export function PathMap({
           </div>
         );
       })}
-      <SecondaryButton
-        icon="add"
-        size="compact"
-        onClick={() =>
-          onChange([
-            ...rows,
-            { key: (rows.at(-1)?.key ?? 0) + 1, from: "", to: "" },
-          ])
-        }
-        disabled={disabled || rows.length >= PATH_MAP_MAX}
-        className="self-start"
-        testId={torrentImportIds.mapAdd}
-      >
-        {t("next.tags.add")}
-      </SecondaryButton>
+      {settings ? (
+        <div className="flex justify-center border-b border-wv-hairline px-4 py-3 sm:px-6">
+          <PrimaryButton
+            icon="add"
+            onClick={add}
+            disabled={addDisabled}
+            testId={torrentImportIds.mapAdd}
+          >
+            {t("next.tags.add")}
+          </PrimaryButton>
+        </div>
+      ) : (
+        <SecondaryButton
+          icon="add"
+          size="compact"
+          onClick={add}
+          disabled={addDisabled}
+          className="self-start"
+          testId={torrentImportIds.mapAdd}
+        >
+          {t("next.tags.add")}
+        </SecondaryButton>
+      )}
     </fieldset>
   );
 }
