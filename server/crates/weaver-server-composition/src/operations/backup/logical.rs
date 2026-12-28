@@ -3223,6 +3223,12 @@ mod logical_reader_tests {
     fn named_secrets_and_their_links_round_trip_through_a_bundle() {
         use crate::post_processing::instances::{InstanceTrigger, ScriptInstanceDraft};
         use crate::post_processing::model::{OptionValue, ScriptName};
+        use crate::post_processing::secrets::SecretError;
+        use crate::proxies::{
+            DnsServerList, ListedServer, ListedWire, ProxiesDnsPersistenceQueries,
+        };
+        use crate::settings::model::TorrentConfig;
+        use crate::settings::service::SettingsServiceQueries;
 
         let source = Database::open_in_memory().unwrap();
         let token = source.create_secret("Mail token", "round-trip").unwrap();
@@ -3235,12 +3241,41 @@ mod logical_reader_tests {
                 )
                 .input("Host", "mail.example.invalid")
                 .secret_input("Token", &token.id)
-                .sealed_input("Password", "kept-with-the-instance"),
+                .sealed_input("Password", "kept-with-the-instance")
+                .input("Url", "https://mail.example.invalid/{secret:Mail token}"),
             )
+            .unwrap();
+        // One that only a DNS server list links, and one the IP filter does.
+        let resolver = source.create_secret("Resolver", "for-dns").unwrap();
+        let filter = source.create_secret("Filter", "for-list").unwrap();
+        let list = source
+            .save_dns_server_list(
+                DnsServerList {
+                    id: 0,
+                    name: "Resolvers".into(),
+                    servers: vec![ListedServer {
+                        address: "192.0.2.53:443".parse().unwrap(),
+                        wire: ListedWire::Https {
+                            path: format!("/{{secret:{}}}", resolver.id),
+                            name: None,
+                        },
+                    }],
+                },
+                true,
+            )
+            .unwrap();
+        source
+            .save_torrent_config(&TorrentConfig {
+                blocklist: Some(format!(
+                    "https://lists.example.invalid/{{secret:{}}}",
+                    filter.id
+                )),
+                ..TorrentConfig::default()
+            })
             .unwrap();
         let archive = source.export_logical_backup().unwrap();
         let tables = archive.staging.path().join("tables");
-        assert_eq!(archive.tables["secrets"].rows, 2);
+        assert_eq!(archive.tables["secrets"].rows, 4);
         // The bundle carries the value sealed, never in clear.
         let rows = read_table_objects(archive.staging.path(), "secrets").unwrap();
         assert!(
@@ -3249,7 +3284,7 @@ mod logical_reader_tests {
         );
         // So it does a secret of the instance's own, in the instance's row.
         let rows = read_table_objects(archive.staging.path(), "script_instance_inputs").unwrap();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert!(rows.iter().all(|row| {
             !serde_json::to_string(row)
                 .unwrap()
@@ -3277,7 +3312,9 @@ mod logical_reader_tests {
                 ))
                 .collect::<Vec<_>>(),
             [
+                (filter.id.as_str(), "Filter", 0),
                 (token.id.as_str(), "Mail token", 1),
+                (resolver.id.as_str(), "Resolver", 0),
                 (unused.id.as_str(), "Spare", 0),
             ]
         );
@@ -3308,6 +3345,26 @@ mod logical_reader_tests {
             OptionValue::Secret(value)
                 if value.expose_for_execution() == "kept-with-the-instance"
         ));
+        assert!(matches!(
+            run[3].value(),
+            OptionValue::Secret(value)
+                if value.expose_for_execution() == "https://mail.example.invalid/round-trip"
+        ));
+        assert_eq!(
+            target.load_dns().unwrap().lists[&list.id].servers[0].wire,
+            ListedWire::Https {
+                path: "/for-dns".into(),
+                name: None,
+            }
+        );
+        // Each is held by what links it there too.
+        for linked in [&token, &resolver, &filter] {
+            assert!(matches!(
+                target.delete_secret(&linked.id),
+                Err(SecretError::InUse(uses)) if uses.len() == 1
+            ));
+        }
+        target.delete_secret(&unused.id).unwrap();
         target
             .validate_encrypted_credentials(source.encryption_key().unwrap())
             .unwrap();

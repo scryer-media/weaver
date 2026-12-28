@@ -6,13 +6,13 @@ use regex::Regex;
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
 use weaver_server_core::rss::feed_secrets::{
-    FeedLinkIds, FeedLinks, FeedSecretSlot, FeedUrlFault, RssFeedSecretsQueries, check_placement,
-    secret_names, stored_url,
+    FeedLinkIds, FeedLinks, FeedSecretSlot, RssFeedSecretsQueries,
 };
 use weaver_server_core::rss::persistence::SavedFeed;
-use weaver_server_core::rss::search_request::{is_secret, moved};
+use weaver_server_core::secrets::address::{AddressFault, LinkedAddress, Parts, check_placement};
 use weaver_server_core::secrets::{
-    PostProcessingSecretsQueries, SecretEdit, SecretId, SecretValue,
+    LinkFault, PostProcessingSecretsQueries, SecretEdit, SecretId, directs_secret, linked_value,
+    moved,
 };
 
 use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found, require_fresh_admin};
@@ -24,6 +24,7 @@ use crate::rss::RssService;
 use crate::rss::types::{
     RssFeed, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
 };
+use crate::secret_text::{SecretTextReason, address_refusal};
 use weaver_server_core::{Database, RssFeedRow, RssRuleRow};
 
 #[derive(Default)]
@@ -313,17 +314,6 @@ fn check_feed_name(name: &str, existing: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-// Why a feed is refused with `INVALID_INPUT` for the named secrets it links,
-// given under `reason`.
-crate::wire_word::wire_words! {
-    RssFeedReason {
-        UrlInvalid => "URL_INVALID",
-        SecretMisplaced => "SECRET_MISPLACED",
-        SecretUnknown => "SECRET_UNKNOWN",
-        SecretInvalid => "SECRET_INVALID",
-    }
-}
-
 // The part of a feed a refusal for a linked secret is about, given under
 // `field`.
 crate::wire_word::wire_words! {
@@ -342,37 +332,9 @@ impl From<FeedSecretSlot> for RssFeedField {
     }
 }
 
-impl RssFeedReason {
-    // The refusal, for the secret linked at `slot`.
-    fn refusal_at(self, slot: FeedSecretSlot) -> graphql_turbo::Error {
-        self.refusal()
-            .extend_with(|_, extensions| extensions.set("field", RssFeedField::from(slot)))
-    }
-
-    fn refusal(self) -> graphql_turbo::Error {
-        let message = match self {
-            Self::UrlInvalid => "the URL is none, whatever the secrets it links hold",
-            Self::SecretMisplaced => {
-                "the URL can link a secret in its path and its query, and nowhere else"
-            }
-            Self::SecretUnknown => "there is no such secret to link",
-            Self::SecretInvalid => {
-                "a secret it links is too long, holds a control character or does not open"
-            }
-        };
-        invalid_input(message).extend_with(|_, extensions| extensions.set("reason", self))
-    }
-}
-
-// With the name no secret has, `name`, beside the reason.
-fn url_refused(fault: FeedUrlFault) -> graphql_turbo::Error {
-    match fault {
-        FeedUrlFault::Url => RssFeedReason::UrlInvalid.refusal(),
-        FeedUrlFault::Misplaced => RssFeedReason::SecretMisplaced.refusal(),
-        FeedUrlFault::Unknown(name) => RssFeedReason::SecretUnknown
-            .refusal()
-            .extend_with(|_, extensions| extensions.set("name", name.as_str())),
-    }
+// `refusal`, for the secret linked at `slot`.
+fn refused_at(refusal: graphql_turbo::Error, slot: FeedSecretSlot) -> graphql_turbo::Error {
+    refusal.extend_with(|_, extensions| extensions.set("field", RssFeedField::from(slot)))
 }
 
 // A feed's URL and password as they are stored, and what they link.
@@ -403,10 +365,17 @@ fn linking(db: &Database, existing: Option<&RssFeedRow>, input: &RssFeedInput) -
         Some(feed) => db.rss_feed_links(feed.id).map_err(state_error)?,
         None => FeedLinks::default(),
     };
-    let named = db
-        .secrets_named(&secret_names(&input.url))
-        .map_err(state_error)?;
-    let (url, in_url) = stored_url(&input.url, &named).map_err(url_refused)?;
+    let url = LinkedAddress::read(db, &input.url, Parts::PathAndQuery)
+        .map_err(state_error)?
+        .map_err(|fault| match fault {
+            AddressFault::Unusable(_) => refused_at(
+                SecretTextReason::SecretInvalid.refusal(),
+                FeedSecretSlot::Url,
+            ),
+            AddressFault::Url | AddressFault::Misplaced | AddressFault::Unknown(_) => {
+                address_refusal(fault)
+            }
+        })?;
     let (password, password_secret) = match password_edit(input) {
         SecretEdit::Keep => (
             existing.and_then(|feed| feed.password.clone()),
@@ -416,24 +385,26 @@ fn linking(db: &Database, existing: Option<&RssFeedRow>, input: &RssFeedInput) -
         SecretEdit::Set(typed) => (Some(typed), None),
         SecretEdit::Link(id) => (None, Some(id)),
     };
-    let in_url = in_url.into_iter().map(|id| (FeedSecretSlot::Url, id));
+    if let Some(id) = &password_secret {
+        let values = db
+            .secret_values(std::slice::from_ref(id))
+            .map_err(state_error)?;
+        let reason = match linked_value(&values, id) {
+            Ok(_) => None,
+            Err(LinkFault::Sealed | LinkFault::Unusable) => Some(SecretTextReason::SecretInvalid),
+            Err(LinkFault::Gone) => Some(SecretTextReason::SecretUnknown),
+        };
+        if let Some(reason) = reason {
+            return Err(refused_at(reason.refusal(), FeedSecretSlot::Password));
+        }
+    }
+    let in_url = url.secrets.into_iter().map(|id| (FeedSecretSlot::Url, id));
     let ids: FeedLinkIds = in_url
         .chain(password_secret.map(|id| (FeedSecretSlot::Password, id)))
         .collect();
-    let linked: Vec<_> = ids.iter().map(|(_, id)| id.clone()).collect();
-    let values = db.secret_values(&linked).map_err(state_error)?;
-    for (slot, id) in &ids {
-        match values.get(id) {
-            Some(SecretValue::Open(value)) if is_secret(value) => {}
-            Some(SecretValue::Open(_) | SecretValue::Sealed) => {
-                return Err(RssFeedReason::SecretInvalid.refusal_at(*slot));
-            }
-            None => return Err(RssFeedReason::SecretUnknown.refusal_at(*slot)),
-        }
-    }
+    let url = url.stored;
     let elsewhere = existing.is_none_or(|feed| moved(&feed.url, &url));
-    let directs_secret =
-        !linked.is_empty() && (elsewhere || linked.iter().any(|id| !before.holds(id)));
+    let directs_secret = directs_secret(&before.ids(), ids.iter().map(|(_, id)| id), elsewhere);
     Ok(Linking {
         url,
         password,
@@ -446,7 +417,7 @@ fn linking(db: &Database, existing: Option<&RssFeedRow>, input: &RssFeedInput) -
 fn saved_feed(db: &Database, row: &RssFeedRow, saved: SavedFeed) -> Result<RssFeed> {
     match saved {
         SavedFeed::Saved => {}
-        SavedFeed::LinkedGone => return Err(RssFeedReason::SecretUnknown.refusal()),
+        SavedFeed::LinkedGone => return Err(SecretTextReason::SecretUnknown.refusal()),
     }
     let links = db.rss_feed_links(row.id).map_err(state_error)?;
     let rules = db.list_rss_rules(row.id).map_err(state_error)?;
@@ -455,7 +426,7 @@ fn saved_feed(db: &Database, row: &RssFeedRow, saved: SavedFeed) -> Result<RssFe
 }
 
 fn validate_feed_input(input: &RssFeedInput) -> Result<()> {
-    check_placement(&input.url).map_err(url_refused)?;
+    check_placement(&input.url, Parts::PathAndQuery).map_err(address_refusal)?;
     let url = reqwest::Url::parse(&input.url)
         .map_err(|e| invalid_input(format!("invalid RSS feed URL: {e}")))?;
     match url.scheme() {

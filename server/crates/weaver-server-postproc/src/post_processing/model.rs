@@ -250,20 +250,42 @@ pub enum ScriptOptionType {
 
 // Secret option value that is deliberately impossible to deserialize through generic serde.
 #[derive(Clone, Eq, PartialEq)]
-pub struct SecretOptionValue(String);
+pub struct SecretOptionValue {
+    text: String,
+    // The secrets within `text`; none when it is one as a whole.
+    held: Vec<String>,
+}
 
 impl SecretOptionValue {
     // Construct a secret at an authenticated administrative input boundary.
     pub fn from_admin_input(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self::for_execution(value)
     }
 
     pub fn for_execution(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self::holding(value, Vec::new())
+    }
+
+    // A text with the secrets `held` put in it.
+    pub fn holding(text: impl Into<String>, held: Vec<String>) -> Self {
+        Self {
+            text: text.into(),
+            held,
+        }
     }
 
     pub fn expose_for_execution(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    // What the run's output may not show of it.
+    pub fn redacted(&self) -> impl Iterator<Item = &str> {
+        let whole = self.held.is_empty().then_some(self.text.as_str());
+        let held = self.held.iter().map(String::as_str);
+        whole
+            .into_iter()
+            .chain(held)
+            .filter(|part| !part.is_empty())
     }
 }
 

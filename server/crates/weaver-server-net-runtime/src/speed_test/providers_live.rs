@@ -127,7 +127,7 @@ async fn every_public_endpoint_answers() {
     for info in PROVIDERS.iter().filter(|info| !info.discovered()) {
         let endpoints = fixed_endpoints(info).expect("provider endpoints");
         let expected = endpoints.size.expect("a fixed provider's size");
-        rows.push(probe(&leg, info.id, &endpoints.download[0], expected, PREFIX).await);
+        rows.push(probe(&leg, info.id, endpoints.download[0].url(), expected, PREFIX).await);
     }
 
     let page = reqwest::Url::parse(FAST_COM_PAGE).unwrap();

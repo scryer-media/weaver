@@ -168,11 +168,14 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // credential in the bundle.
     table!("secrets", Export, Replace),
     table!("script_instance_inputs", Export, Replace),
-    // Which secrets a webhook, a search source and an RSS feed link travels
-    // with each.
+    // Which secrets a script job's plain inputs, a webhook, a search source, an
+    // RSS feed, a DNS server list and a setting link travels with each.
+    table!("script_instance_input_secrets", Export, Replace),
     table!("webhook_secrets", Export, RequireEmpty),
     table!("search_source_secrets", Export, RequireEmpty),
     table!("rss_feed_secrets", Export, RequireEmpty),
+    table!("dns_server_list_secrets", Export, RequireEmpty),
+    table!("setting_secrets", Export, Replace),
     table!("script_instance_categories", Export, Replace),
     // Folders the operator opens to scripts.
     table!("script_confinement_paths", Export, Replace),

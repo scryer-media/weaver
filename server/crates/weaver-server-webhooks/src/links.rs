@@ -5,6 +5,8 @@
 // body and its headers' values, and a whole password or signing secret. The
 // operator writes a name, and the secret's id is what is stored.
 
+use std::collections::BTreeSet;
+
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
@@ -14,7 +16,7 @@ use weaver_server_secrets::{
 };
 
 use crate::check::CheckedEdit;
-use crate::model::{Credential, SecretEdit, SecretSlot, StoredSecret, Webhook, WebhookEdit};
+use crate::model::{SecretEdit, SecretSlot, StoredSecret, Webhook, WebhookEdit, WebhookHeader};
 use crate::refusal::{
     HeaderProblem, HeaderReason, TemplateField, TemplateProblem, TemplateProblemCode,
     WebhookRefusal,
@@ -142,14 +144,6 @@ impl LinkedEdit {
         })
     }
 
-    // Whether it links a secret that `stored` does not.
-    pub(crate) fn adds_to(&self, stored: Option<&Webhook>) -> bool {
-        self.links.iter().any(|(_, id)| {
-            !stored
-                .is_some_and(|stored| stored.secrets.iter().any(|linked| linked.id == id.as_str()))
-        })
-    }
-
     // What the secrets linked whole hold, for the checks a typed one goes
     // through.
     pub(crate) fn whole_values<D: PostprocDatabase>(
@@ -169,34 +163,45 @@ impl LinkedEdit {
     }
 }
 
-// Whether `checked`, saved over `stored`, links any secret: one it names, or
-// one in what it keeps.
-pub(crate) fn links_any(checked: &CheckedEdit, stored: &Webhook) -> bool {
-    let keeps = |edit: &SecretEdit, stored: &Credential| match edit {
-        SecretEdit::Keep => stored.linked().is_some(),
-        SecretEdit::Clear | SecretEdit::Set(_) | SecretEdit::Link(_) => false,
-    };
-    let kept_header = |name: &str| {
-        let mut named = stored
-            .headers
-            .iter()
-            .filter(|header| header.name.eq_ignore_ascii_case(name));
-        named.any(|header| match &header.value {
-            StoredSecret::Open(value) => placeholder::ids(value, IN_HEADER).next().is_some(),
-            // What it links cannot be read out of it: any the webhook links
-            // may be in it.
-            StoredSecret::Sealed => !stored.secrets.is_empty(),
-            StoredSecret::None => false,
-        })
+// The secrets `checked`, saved over `stored`, links: those it names, and those
+// in what it keeps.
+pub(crate) fn links_after(checked: &CheckedEdit, stored: Option<&Webhook>) -> BTreeSet<SecretId> {
+    let mut links: BTreeSet<_> = checked.links.iter().map(|(_, id)| id.clone()).collect();
+    let Some(stored) = stored else {
+        return links;
     };
     let edit = &checked.edit;
-    !checked.links.is_empty()
-        || keeps(&edit.password, &stored.password)
-        || keeps(&edit.signing_secret, &stored.signing_secret)
-        || edit
-            .headers
-            .iter()
-            .any(|header| header.value.is_none() && kept_header(&header.name))
+    for (edit, credential) in [
+        (&edit.password, &stored.password),
+        (&edit.signing_secret, &stored.signing_secret),
+    ] {
+        match edit {
+            SecretEdit::Keep => {
+                links.extend(credential.linked().map(|linked| SecretId::new(&linked.id)));
+            }
+            SecretEdit::Clear | SecretEdit::Set(_) | SecretEdit::Link(_) => {}
+        }
+    }
+    for kept in edit.headers.iter().filter(|header| header.value.is_none()) {
+        let named = |header: &&WebhookHeader| header.name.eq_ignore_ascii_case(&kept.name);
+        for header in stored.headers.iter().filter(named) {
+            match &header.value {
+                StoredSecret::Open(value) => links.extend(placeholder::ids(value, IN_HEADER)),
+                // What it links cannot be read out of it: any the webhook
+                // links may be in it.
+                StoredSecret::Sealed => {
+                    links.extend(
+                        stored
+                            .secrets
+                            .iter()
+                            .map(|linked| SecretId::new(&linked.id)),
+                    );
+                }
+                StoredSecret::None => {}
+            }
+        }
+    }
+    links
 }
 
 // The value of the secret linked whole as `slot`.
@@ -230,7 +235,7 @@ mod tests {
     use weaver_server_secrets::SecretRef;
 
     use super::*;
-    use crate::model::{ContentType, HeaderEdit, Method, WebhookHeader, WebhookRoute};
+    use crate::model::{ContentType, Credential, HeaderEdit, Method, WebhookRoute};
 
     fn token() -> SecretRef {
         SecretRef {
@@ -280,6 +285,10 @@ mod tests {
             destination: "https://other.test:443".into(),
             links: Vec::new(),
         }
+    }
+
+    fn links_any(checked: &CheckedEdit, stored: &Webhook) -> bool {
+        !links_after(checked, Some(stored)).is_empty()
     }
 
     #[test]

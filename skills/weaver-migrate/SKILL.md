@@ -127,7 +127,9 @@ Each file's leading comment gives its purpose and a variables example.
    - Otherwise: `CreateScriptJob` with `"enabled": false`.
 
 7. **Inputs and secrets.**
-   - Plain input: in the job's `inputs` as `{"name", "value"}`.
+   - Plain input: in the job's `inputs` as `{"name", "value"}`. Where a secret
+     is only part of the value, such as a URL with a token, write
+     `{secret:NAME}` there.
    - Secret: check `ListSecrets` for an existing name. New one:
 
      ```sh

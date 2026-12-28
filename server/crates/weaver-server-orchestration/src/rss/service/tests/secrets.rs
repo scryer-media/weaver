@@ -12,7 +12,6 @@ use super::searching::{Lines, execute};
 use super::*;
 use crate::rss::feed_secrets::{FeedLinkIds, FeedSecretSlot};
 use crate::rss::persistence::SavedFeed;
-use crate::rss::search_request::LinkFault;
 
 const TOKEN: &str = "t0ken/va lue&x";
 const SENT_TOKEN: &str = "t0ken%2Fva%20lue%26x";

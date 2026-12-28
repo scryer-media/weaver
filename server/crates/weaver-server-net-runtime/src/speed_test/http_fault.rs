@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use tokio_rustls::rustls::pki_types::pem;
 use weaver_tunnel::pipe::DialError;
 
+use super::AskedUrl;
 use super::failure::SpeedTestFailure;
 use super::http::{EXTRA_ROOTS_ENV, NZB_LIMIT};
 use crate::proxies::{BridgeFault, Held, UrlRefused};
@@ -25,13 +26,39 @@ pub enum HttpFault {
     Roots(RootsFault),
     Client(reqwest::Error),
     Get {
-        url: reqwest::Url,
+        url: AskedUrl,
         error: reqwest::Error,
     },
     Post {
-        url: reqwest::Url,
+        url: AskedUrl,
         error: reqwest::Error,
     },
+}
+
+impl HttpFault {
+    pub(super) fn get(url: &AskedUrl, error: reqwest::Error) -> Self {
+        Self::Get {
+            url: url.clone(),
+            error: told_of(url, error),
+        }
+    }
+
+    pub(super) fn post(url: &AskedUrl, error: reqwest::Error) -> Self {
+        Self::Post {
+            url: url.clone(),
+            error: told_of(url, error),
+        }
+    }
+}
+
+// The failure of a request to `url`, which names the URL as it was asked:
+// without it when that holds a secret.
+fn told_of(url: &AskedUrl, error: reqwest::Error) -> reqwest::Error {
+    if url.holds_secret() {
+        error.without_url()
+    } else {
+        error
+    }
 }
 
 impl Display for HttpFault {
@@ -60,7 +87,7 @@ impl From<HttpFault> for SpeedTestFailure {
 // error alone says only "error sending request for url", and the cause, a
 // refused connection or a reset, is in its sources. A source whose text the
 // message already carries is not repeated.
-pub fn get_failed(url: &reqwest::Url, error: &(dyn Error + 'static)) -> String {
+pub fn get_failed(url: &impl Display, error: &(dyn Error + 'static)) -> String {
     let mut message = format!("GET {url} failed: {error}");
     let mut source = error.source();
     while let Some(cause) = source {
@@ -121,6 +148,13 @@ pub enum CappedFault {
     TooLarge { limit: usize },
     Unread(Held<reqwest::Error>),
     Empty,
+}
+
+impl CappedFault {
+    // A body that broke off, told of without its URL, which may hold a secret.
+    pub fn unread(error: reqwest::Error) -> Self {
+        Self::Unread(Held::new(error.without_url()))
+    }
 }
 
 impl Display for CappedFault {

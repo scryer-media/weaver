@@ -393,7 +393,8 @@ pub struct ScriptListingGql {
 #[graphql(name = "ScriptInstanceValue")]
 pub struct ScriptInstanceValueGql {
     pub name: String,
-    /// Empty when the input is a secret, linked or the script job's own.
+    /// Empty when the input is a secret, linked or the script job's own. A plain
+    /// value names each secret it links as `{secret:NAME}`.
     pub value: String,
     /// The named secret the input is linked to, or null.
     pub secret: Option<SecretRefGql>,
@@ -435,6 +436,8 @@ pub enum SecretUseKindGql {
     Webhook,
     SearchSource,
     RssFeed,
+    DnsServerList,
+    IpFilter,
 }
 
 impl From<SecretUseKind> for SecretUseKindGql {
@@ -444,12 +447,14 @@ impl From<SecretUseKind> for SecretUseKindGql {
             SecretUseKind::Webhook => Self::Webhook,
             SecretUseKind::SearchSource => Self::SearchSource,
             SecretUseKind::RssFeed => Self::RssFeed,
+            SecretUseKind::DnsServerList => Self::DnsServerList,
+            SecretUseKind::IpFilter => Self::IpFilter,
         }
     }
 }
 
-/// A script job, a webhook, a search source or an RSS feed that links a
-/// secret.
+/// A script job, a webhook, a search source, an RSS feed, a DNS server list or
+/// the IP filter that links a secret.
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(name = "SecretUse")]
 pub struct SecretUseGql {
@@ -470,7 +475,8 @@ impl From<SecretUse> for SecretUseGql {
 }
 
 /// A value kept encrypted under its own name, for script inputs, webhooks,
-/// search sources and RSS feeds to link. The value is write-only.
+/// search sources, RSS feeds, DNS server lists and the IP filter to link. The
+/// value is write-only.
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(name = "Secret")]
 pub struct SecretGql {
@@ -746,7 +752,8 @@ impl ScriptDirectoryView {
 #[graphql(name = "ScriptInstanceValueInput")]
 pub struct ScriptInstanceValueInput {
     pub name: String,
-    /// A plain value, or with `secret` the value to keep as a secret of the
+    /// A plain value, which links a named secret anywhere it holds
+    /// `{secret:NAME}`, or with `secret` the value to keep as a secret of the
     /// script job's own. Give this or `secretId`, not both.
     pub value: Option<String>,
     /// The named secret to link. Give this or `value`, not both, and never

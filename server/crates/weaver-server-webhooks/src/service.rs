@@ -20,14 +20,16 @@ use weaver_server_postproc::post_processing::handlers::{
     DeliveryId, HandlerInstallation, WebhookId, install_handler, queue_now_ms,
 };
 use weaver_server_postproc::post_processing::model::QueueEvent;
-use weaver_server_secrets::{PostProcessingSecretsQueries, placeholder};
+use weaver_server_secrets::{
+    PostProcessingSecretsQueries, SecretId, directs_secret, moved, placeholder,
+};
 use weaver_server_webhook_message::signature::ENCODED_SECRET_PREFIX;
 use weaver_server_webhook_message::{RenderError, SecretText, Secrets, TemplateError};
 
 use crate::bounds::{MAX_BODY_BYTES, MAX_SENT_ADDRESS_BYTES};
-use crate::check::{CheckedEdit, body_escape, moved, offered, template};
+use crate::check::{CheckedEdit, body_escape, offered, template};
 use crate::handler::{WebhookHandler, blocking};
-use crate::links::{IN_TEMPLATE, LinkedEdit, LinkedTemplate, links_any, shown, sql};
+use crate::links::{IN_TEMPLATE, LinkedEdit, LinkedTemplate, links_after, shown, sql};
 use crate::model::{
     ContentType, StoredSecret, Webhook, WebhookEdit, WebhookName, WebhookRoute, WebhookSummary,
 };
@@ -216,7 +218,6 @@ impl<D: PostprocDatabase> WebhookService<D> {
             None => None,
         };
         let linked = LinkedEdit::of(self.db(), edit)?;
-        let adds_link = linked.adds_to(stored.as_ref());
         let feed_known = store::feed_known(self.db(), linked.edit.route)?;
         let values = linked.whole_values(self.db())?;
         let checked = linked.checked(
@@ -231,13 +232,20 @@ impl<D: PostprocDatabase> WebhookService<D> {
             },
             &values,
         )?;
-        let moves_link = stored.as_ref().is_some_and(|stored| {
-            moved(&stored.destination, &checked.destination) && links_any(&checked, stored)
-        });
+        let before: Vec<_> = stored
+            .iter()
+            .flat_map(|stored| &stored.secrets)
+            .map(|linked| SecretId::new(&linked.id))
+            .collect();
+        let elsewhere = stored
+            .as_ref()
+            .is_none_or(|stored| moved(&stored.destination, &checked.destination));
+        let after = links_after(&checked, stored.as_ref());
+        let directs_secret = directs_secret(&before, &after, elsewhere);
         Ok(PreparedWebhook {
             id,
             checked,
-            directs_secret: adds_link || moves_link,
+            directs_secret,
         })
     }
 

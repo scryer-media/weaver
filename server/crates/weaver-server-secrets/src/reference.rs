@@ -58,14 +58,18 @@ pub enum SecretUseKind {
     Webhook,
     SearchSource,
     RssFeed,
+    DnsServerList,
+    IpFilter,
 }
 
 impl SecretUseKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::ScriptJob,
         Self::Webhook,
         Self::SearchSource,
         Self::RssFeed,
+        Self::DnsServerList,
+        Self::IpFilter,
     ];
 }
 

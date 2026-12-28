@@ -194,7 +194,7 @@ fn usenet_request(server: u32, nzb_url: String) -> SpeedTestRequest {
         route: Some(direct_route()),
         overrides: PathOverride::default(),
         kind: SpeedTestKind::Usenet {
-            nzb: TestNzbSource::Url(nzb_url.parse().unwrap()),
+            nzb: TestNzbSource::Url(reqwest::Url::parse(&nzb_url).unwrap().into()),
             connections: None,
             max_duration: Duration::from_secs(600),
         },
@@ -208,7 +208,7 @@ fn bandwidth_request(url: String) -> SpeedTestRequest {
         overrides: PathOverride::default(),
         kind: SpeedTestKind::Bandwidth {
             provider: BandwidthProvider::Custom {
-                url: url.parse().unwrap(),
+                url: reqwest::Url::parse(&url).unwrap().into(),
             },
             upload: UploadRequest::default(),
         },
@@ -1508,8 +1508,9 @@ async fn a_provider_without_an_upload_path_is_named_as_having_none() {
     let (http, _) = upload_fixture(&rig).await;
     let provider = BandwidthProvider::Custom {
         url: format!("https://127.0.0.1:{}/blob", http.addr.port())
-            .parse()
-            .unwrap(),
+            .parse::<reqwest::Url>()
+            .unwrap()
+            .into(),
     };
     let run = bandwidth_run_with_upload(&rig, provider, None).await;
 

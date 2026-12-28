@@ -17,7 +17,7 @@ use weaver_server_api::auth::CallerScope;
 const INSTANCE: &str = "id name script trigger queueEvent inputs { name value secret { id name } sealed } categories enabled blocking timeoutSeconds runOrder scriptProblem headerDrift";
 
 // Write a bare script into the harness's `data_dir/scripts`.
-async fn write_script(harness: &TestHarness, name: &str, body: &str) {
+pub(crate) async fn write_script(harness: &TestHarness, name: &str, body: &str) {
     let data_dir = std::path::PathBuf::from(harness.config.read().await.data_dir.clone());
     let scripts = data_dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();

@@ -9,6 +9,7 @@ use reqwest::StatusCode;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use tokio::sync::Mutex;
 use tracing::warn;
+use weaver_server_secrets::LinkFault;
 
 #[cfg(test)]
 use crate::RssRuleAction;
@@ -25,7 +26,6 @@ use crate::rss::model::{
 };
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
-use crate::rss::search_request::LinkFault;
 use crate::settings::SharedConfig;
 use crate::torrents::snatches::Jitter;
 use crate::{Database, RssFeedRow, RssRuleRow, RssSeenDecision, RssSeenItemRow};

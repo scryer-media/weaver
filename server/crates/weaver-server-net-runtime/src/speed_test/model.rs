@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::AskedUrl;
 use super::failure::SpeedTestFailure;
 use super::http::{NZB_LIMIT, TestArticle, TestNzbFault, parse_test_nzb};
 use super::torrent::TestTorrentSource;
@@ -81,7 +82,7 @@ pub enum BandwidthProvider {
     Builtin { id: String, server: Option<String> },
     // Any HTTPS URL. The egress block rules apply to it. It is pulled from,
     // never posted to.
-    Custom { url: reqwest::Url },
+    Custom { url: AskedUrl },
 }
 
 impl BandwidthProvider {
@@ -91,7 +92,10 @@ impl BandwidthProvider {
         match self {
             Self::Builtin { id, .. } => super::providers::provider(id)
                 .map_or_else(|| id.clone(), |provider| provider.name.to_owned()),
-            Self::Custom { url } => url.host_str().unwrap_or(url.as_str()).to_owned(),
+            Self::Custom { url } => url
+                .url()
+                .host_str()
+                .map_or_else(|| url.to_string(), str::to_owned),
         }
     }
 }
@@ -131,16 +135,18 @@ impl SabTestSize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TestNzbSource {
     SabnzbdTest { size: SabTestSize },
-    Url(reqwest::Url),
+    Url(AskedUrl),
     // An uploaded NZB; `run` is the held run it was taken from, when it was.
     Upload { nzb: UploadedNzb, run: Option<u32> },
 }
 
 impl TestNzbSource {
     // Where the NZB is fetched from; `None` for an upload.
-    pub fn url(&self) -> Result<Option<reqwest::Url>, UrlFault> {
+    pub fn url(&self) -> Result<Option<AskedUrl>, UrlFault> {
         match self {
-            Self::SabnzbdTest { size } => reqwest::Url::parse(size.url()).map(Some),
+            Self::SabnzbdTest { size } => {
+                reqwest::Url::parse(size.url()).map(|url| Some(url.into()))
+            }
             Self::Url(url) => Ok(Some(url.clone())),
             Self::Upload { .. } => Ok(None),
         }

@@ -6,6 +6,8 @@
 // writes names a secret by its name, a stored one by its id, and no text
 // holds both.
 
+use std::borrow::Cow;
+
 use crate::reference::SecretId;
 
 pub const OPEN: &str = "{secret:";
@@ -193,21 +195,17 @@ pub fn written_offset(written: &str, stored: &str, rule: BraceRule, offset: usiz
 
 // A stored text with each placeholder replaced by the value it links. What a
 // value holds is not read again. The first secret without a value fails it.
-pub fn filled<'v>(
+pub fn filled<'v, E>(
     text: &str,
     rule: BraceRule,
-    value_of: &dyn Fn(&SecretId) -> Option<&'v str>,
-) -> Result<String, SecretId> {
+    value_of: &dyn Fn(&SecretId) -> Result<Cow<'v, str>, E>,
+) -> Result<String, E> {
     let mut filled = String::with_capacity(text.len());
     for piece in pieces(text, rule) {
         match piece {
             Piece::Text(text) => filled.push_str(text),
             Piece::Secret { named, .. } => {
-                let id = SecretId::new(named);
-                match value_of(&id) {
-                    Some(value) => filled.push_str(value),
-                    None => return Err(id),
-                }
+                filled.push_str(&value_of(&SecretId::new(named))?);
             }
         }
     }
@@ -352,7 +350,10 @@ mod tests {
 
     #[test]
     fn a_value_is_put_in_and_never_read_as_a_placeholder() {
-        let value_of = |id: &SecretId| (id.as_str() == "a1").then_some("{secret:b2}");
+        let value_of = |id: &SecretId| match id.as_str() {
+            "a1" => Ok(Cow::Borrowed("{secret:b2}")),
+            _ => Err(id.clone()),
+        };
         assert_eq!(
             filled("x{secret:a1}y", BraceRule::Plain, &value_of),
             Ok("x{secret:b2}y".to_owned())

@@ -12,7 +12,9 @@ getrandom = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+url = { workspace = true }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-webhook-message = { path = "../weaver-server-webhook-message" }
 
 # The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
 [lints.rust]

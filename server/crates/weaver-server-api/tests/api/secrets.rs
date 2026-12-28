@@ -21,13 +21,17 @@ use weaver_server_core::rss::persistence::SavedFeed;
 use weaver_server_core::rss::{RssPersistenceQueries, RssQueries};
 use weaver_server_core::secrets::SecretId;
 use weaver_server_core::security::{AUTHENTICATED_POLICY_REVISION, RuntimeSecurityConfig};
+use weaver_server_core::settings::service::SettingsServiceQueries;
 use weaver_server_core::torrents::search_sources::{
     AddedSource, CrossSeedSearchSources, EditedSource, SearchMethod, SearchSourceEdit, SecretEdit,
 };
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use crate::post_processing::write_script;
 
 const VALUE: &str = "fixture-secret-value";
+// The id and the name of the use the IP filter is.
+const IP_FILTER: (&str, &str) = ("torrent.blocklist", "IP filter");
 const SIGNING: &str = "fixturesecretvaluefixturesecret0";
 
 fn extension(response: &graphql_turbo::Response, name: &str) -> Value {
@@ -68,6 +72,27 @@ fn save_feed(update: bool, url: &str, more: &str) -> String {
     format!(
         r#"mutation {{ {call} {{ name: "News", url: "{url}" {more} }})
            {{ url hasPassword passwordSecret {{ id name }} }} }}"#
+    )
+}
+
+// A list of one HTTPS server, a new one or in place of list `id`.
+fn save_resolvers(id: Option<u64>, path: &str) -> String {
+    save_resolvers_at(id, "192.0.2.53", path)
+}
+
+fn save_resolvers_at(id: Option<u64>, host: &str, path: &str) -> String {
+    let id = id.map(|id| format!("id: {id}, ")).unwrap_or_default();
+    format!(
+        r#"mutation {{ saveDnsServerList(input: {{ {id}name: "Resolvers", servers: [
+           {{ wire: HTTPS, address: "{host}", url: "https://{host}{path}" }}] }})
+           {{ id servers {{ url }} }} }}"#
+    )
+}
+
+fn save_ip_filter(address: &str) -> String {
+    format!(
+        r#"mutation {{ updateSettings(input: {{ torrent: {{ blocklist: "{address}" }} }})
+           {{ torrent {{ blocklist }} }} }}"#
     )
 }
 
@@ -325,13 +350,19 @@ async fn a_linked_secret_is_not_deleted() {
         &save_feed(false, "https://news.test/{secret:Token}", &whole),
     )
     .await;
+    let list =
+        answer(&h, &save_resolvers(None, "/{secret:Token}")).await["saveDnsServerList"]["id"]
+            .as_u64()
+            .unwrap();
+    answer(&h, &save_ip_filter("https://lists.test/{secret:Token}")).await;
     let job =
         h.db.create_script_instance(
             ScriptInstanceDraft::new(
                 ScriptName::new("tidy.sh").unwrap(),
                 InstanceTrigger::PostProcessing,
             )
-            .secret_input("Token", &id),
+            .secret_input("Token", &id)
+            .input("Url", "https://mail.test/{secret:Token}"),
         )
         .unwrap();
     let used = |kind, id: &str, name: &str| SecretUse {
@@ -344,6 +375,8 @@ async fn a_linked_secret_is_not_deleted() {
         used(SecretUseKind::Webhook, "1", "Chat"),
         used(SecretUseKind::SearchSource, "1", "Files"),
         used(SecretUseKind::RssFeed, "1", "News"),
+        used(SecretUseKind::DnsServerList, &list.to_string(), "Resolvers"),
+        used(SecretUseKind::IpFilter, IP_FILTER.0, IP_FILTER.1),
     ];
     assert_eq!(
         answer(&h, "{ secrets { uses { kind id name } usedBy { id } } }").await["secrets"],
@@ -353,6 +386,8 @@ async fn a_linked_secret_is_not_deleted() {
                 { "kind": "WEBHOOK", "id": "1", "name": "Chat" },
                 { "kind": "SEARCH_SOURCE", "id": "1", "name": "Files" },
                 { "kind": "RSS_FEED", "id": "1", "name": "News" },
+                { "kind": "DNS_SERVER_LIST", "id": list.to_string(), "name": "Resolvers" },
+                { "kind": "IP_FILTER", "id": IP_FILTER.0, "name": IP_FILTER.1 },
             ],
             "usedBy": [{ "id": job.id }],
         }])
@@ -390,6 +425,12 @@ async fn a_linked_secret_is_not_deleted() {
         &save_feed(true, "https://news.test/", r#", password: """#),
     )
     .await;
+    uses.remove(0);
+    held(&uses).await;
+    answer(&h, &save_resolvers(Some(list), "/dns-query")).await;
+    uses.remove(0);
+    held(&uses).await;
+    answer(&h, &save_ip_filter("")).await;
     answer(&h, &delete).await;
     assert!(h.db.secrets().unwrap().is_empty());
 }
@@ -889,5 +930,180 @@ async fn where_a_feed_sends_a_secret_needs_a_recent_password_check() {
         // One that takes every link away takes nothing along.
         let cleared = save_feed(true, home, r#", password: """#);
         allowed(&cleared, browser()).await;
+    }
+}
+
+// The DNS server list, the IP filter and a script job's plain input store a
+// secret by id and show the name it has now.
+#[tokio::test]
+async fn resolvers_the_ip_filter_and_script_jobs_show_the_names_they_link() {
+    let h = TestHarness::new().await;
+    write_script(&h, "tidy.sh", "#!/bin/sh\nexit 0\n").await;
+    let token = h.db.create_secret("Token", VALUE).unwrap().id;
+    let list = answer(&h, &save_resolvers(None, "/{secret:token}/q")).await;
+    assert_eq!(
+        list["saveDnsServerList"]["servers"][0]["url"],
+        "https://192.0.2.53/{secret:Token}/q"
+    );
+    let filter = answer(&h, &save_ip_filter("https://lists.test/a?k={secret:TOKEN}")).await;
+    assert_eq!(
+        filter["updateSettings"]["torrent"]["blocklist"],
+        "https://lists.test/a?k={secret:Token}"
+    );
+    let stored = Some(format!("https://lists.test/a?k={{secret:{token}}}"));
+    assert_eq!(h.config.read().await.torrent.blocklist, stored);
+    assert_eq!(h.db.load_config().unwrap().torrent.blocklist, stored);
+    answer(
+        &h,
+        r#"mutation { createScriptInstance(input: { script: "tidy.sh", trigger: POST_PROCESSING,
+           inputs: [{ name: "Url", value: "https://mail.test/{secret:token}" }] }) { id } }"#,
+    )
+    .await;
+
+    h.db.update_secret(&token, Some("Key"), None).unwrap();
+    assert_eq!(
+        answer(
+            &h,
+            "{ dnsServerLists { servers { url } } settings { torrent { blocklist } }
+               scriptInstances { inputs { value secret { id } } } }"
+        )
+        .await,
+        json!({
+            "dnsServerLists": [{ "servers": [{ "url": "https://192.0.2.53/{secret:Key}/q" }] }],
+            "settings": { "torrent": { "blocklist": "https://lists.test/a?k={secret:Key}" } },
+            "scriptInstances": [{ "inputs": [
+                { "value": "https://mail.test/{secret:Key}", "secret": null }
+            ] }],
+        })
+    );
+}
+
+#[tokio::test]
+async fn resolvers_the_ip_filter_and_script_jobs_are_refused_a_secret_they_cannot_link() {
+    let h = TestHarness::new().await;
+    write_script(&h, "tidy.sh", "#!/bin/sh\nexit 0\n").await;
+    h.db.create_secret("Token", VALUE).unwrap();
+    h.db.create_secret("Lines", "two\nlines").unwrap();
+    let refused = async |operation: &str| {
+        let refused = h.execute(operation).await;
+        assert_has_errors(&refused);
+        let said = serde_json::to_string(&refused).unwrap();
+        assert!(!said.contains(VALUE), "{said}");
+        refused
+    };
+    for (path, code, name) in [
+        (
+            "/{secret:Nobody}",
+            "PROXY_DNS_URL_SECRET_UNKNOWN",
+            json!("Nobody"),
+        ),
+        (
+            "/{secret:Lines}",
+            "PROXY_DNS_URL_SECRET_INVALID",
+            json!("Lines"),
+        ),
+        (
+            "/q?k={secret:Token}",
+            "PROXY_DNS_URL_SECRET_MISPLACED",
+            json!(null),
+        ),
+    ] {
+        let refused = refused(&save_resolvers(None, path)).await;
+        assert_eq!(extension(&refused, "code"), code, "{path}");
+        assert_eq!(extension(&refused, "params")["name"], name, "{path}");
+        assert_eq!(extension(&refused, "params")["index"], 0, "{path}");
+    }
+    for (address, reason, name) in [
+        (
+            "https://lists.test/{secret:Nobody}",
+            "SECRET_UNKNOWN",
+            json!("Nobody"),
+        ),
+        (
+            "https://lists.test/{secret:Lines}",
+            "SECRET_INVALID",
+            json!("Lines"),
+        ),
+        (
+            "https://u:{secret:Token}@lists.test/",
+            "SECRET_MISPLACED",
+            json!(null),
+        ),
+    ] {
+        let refused = refused(&save_ip_filter(address)).await;
+        assert_eq!(extension(&refused, "code"), "INVALID_INPUT", "{address}");
+        assert_eq!(extension(&refused, "reason"), reason, "{address}");
+        assert_eq!(extension(&refused, "name"), name, "{address}");
+    }
+    assert_eq!(h.config.read().await.torrent.blocklist, None);
+    for (name, reason) in [("Nobody", "SECRET_UNKNOWN"), ("Lines", "SECRET_INVALID")] {
+        let refused = refused(&format!(
+            r#"mutation {{ createScriptInstance(input: {{ script: "tidy.sh",
+               trigger: POST_PROCESSING, inputs: [{{ name: "Url", value: "{{secret:{name}}}" }}]
+               }}) {{ id }} }}"#
+        ))
+        .await;
+        assert_eq!(extension(&refused, "code"), "INVALID_INPUT");
+        assert_eq!(extension(&refused, "reason"), reason);
+        assert_eq!(extension(&refused, "name"), name);
+        assert_eq!(extension(&refused, "input"), "Url");
+    }
+}
+
+// Where a DNS server or the IP filter's address sends a secret, and what a
+// speed test is run on, needs what linking one to a webhook does.
+#[tokio::test]
+async fn where_resolvers_and_the_ip_filter_send_a_secret_needs_a_recent_password_check() {
+    let h = signed_in_an_hour_ago().await;
+    h.db.create_secret("Token", VALUE).unwrap();
+    let allowed = async |operation: &str, identity| {
+        let answered = run_as(&h, operation, identity).await;
+        assert_no_errors(&answered);
+        response_data(&answered)
+    };
+    let refused = async |operation: &str, identity, code: &str| {
+        let refused = run_as(&h, operation, identity).await;
+        assert_has_errors(&refused);
+        assert_eq!(extension(&refused, "code"), code, "{operation}");
+    };
+    let list = allowed(&save_resolvers(None, "/q"), browser()).await["saveDnsServerList"]["id"]
+        .as_u64()
+        .unwrap();
+    allowed(&save_ip_filter("https://lists.test/a"), browser()).await;
+    for [linked, same, elsewhere, none] in [
+        [
+            save_resolvers(Some(list), "/{secret:Token}"),
+            save_resolvers(Some(list), "/q/{secret:Token}"),
+            save_resolvers_at(Some(list), "192.0.2.54", "/{secret:Token}"),
+            save_resolvers_at(Some(list), "192.0.2.54", "/q"),
+        ],
+        [
+            save_ip_filter("https://lists.test/{secret:Token}"),
+            save_ip_filter("https://lists.test/b?k={secret:Token}"),
+            save_ip_filter("https://lists.test:8443/{secret:Token}"),
+            save_ip_filter("https://lists.test:8443/"),
+        ],
+    ] {
+        refused(&linked, browser(), "REAUTH_REQUIRED").await;
+        refused(&linked, CallerIdentity::OauthGrant(1), "FORBIDDEN").await;
+        allowed(&linked, api_key()).await;
+        allowed(&same, browser()).await;
+        refused(&elsewhere, browser(), "REAUTH_REQUIRED").await;
+        allowed(&elsewhere, api_key()).await;
+        allowed(&none, browser()).await;
+    }
+    let test = r#"mutation { testDnsServers(route: { legs: [{ egressId: 0, weight: 100, path: { direct: true } }] }, servers: [
+        { wire: HTTPS, address: "192.0.2.53", url: "https://192.0.2.53/{secret:Token}" }])
+        { index } }"#;
+    refused(test, browser(), "REAUTH_REQUIRED").await;
+    for source in [
+        r#"bandwidth: { customUrl: "https://speed.test/{secret:Token}" }"#,
+        r#"usenet: { nzbUrl: "https://speed.test/{secret:Token}" }"#,
+    ] {
+        let start = format!(
+            r#"mutation {{ startSpeedTest(input: {{ kind: SERVER, id: 1, {source} }}) {{ id }} }}"#
+        );
+        refused(&start, browser(), "REAUTH_REQUIRED").await;
+        refused(&start, CallerIdentity::OauthGrant(1), "FORBIDDEN").await;
     }
 }

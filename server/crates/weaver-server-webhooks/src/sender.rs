@@ -5,6 +5,7 @@
 // route. Nothing here logs or returns the address, a header or a secret, and
 // no word of a transport's error leaves: only its kind does.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -134,8 +135,10 @@ fn header_value(
     let Some(stored) = opened(&header.value)? else {
         return Ok(None);
     };
-    let value = placeholder::filled(stored, IN_HEADER, &|id| secrets.open(id))
-        .map_err(|_| DeliveryCause::SecretUnreadable)?;
+    let value = placeholder::filled(stored, IN_HEADER, &|id| {
+        let value = secrets.open(id).ok_or(DeliveryCause::SecretUnreadable)?;
+        Ok(Cow::Borrowed(value))
+    })?;
     // What was typed was checked as it was saved.
     if placeholder::ids(stored, IN_HEADER).next().is_some() {
         validate_header(&header.name, &value).map_err(|_| DeliveryCause::SecretUnusable)?;

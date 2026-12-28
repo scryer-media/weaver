@@ -3,7 +3,7 @@
 
 // Named secrets: a value the operator types once, stored encrypted, and
 // linked by reference from any number of instance inputs, webhooks, search
-// sources and RSS feeds.
+// sources, RSS feeds and DNS server lists, and from the IP filter's address.
 //
 // A secret's value never leaves this module except to a run that resolves a
 // linked input and to what fills a request with it. Listings carry names and
@@ -132,7 +132,7 @@ pub enum SecretError {
 
 fn in_use_names(uses: &[SecretUse]) -> String {
     if uses.is_empty() {
-        return "a script job, a webhook, a search source or an RSS feed".to_string();
+        return "a script job, a webhook, a search source, an RSS feed, a DNS server list or the IP filter".to_string();
     }
     uses.iter()
         .map(|usage| usage.name.as_str())
@@ -177,7 +177,9 @@ fn uses_sql(kind: SecretUseKind, one: bool) -> String {
     let links = match kind {
         SecretUseKind::ScriptJob => {
             "SELECT DISTINCT l.secret_id AS secret_id, o.id AS owner_id, o.name AS owner_name
-               FROM script_instance_inputs l
+               FROM (SELECT instance_id, secret_id FROM script_instance_inputs
+                     UNION
+                     SELECT instance_id, secret_id FROM script_instance_input_secrets) l
                JOIN script_instances o ON o.id = l.instance_id
               WHERE l.secret_id "
         }
@@ -200,6 +202,20 @@ fn uses_sql(kind: SecretUseKind, one: bool) -> String {
                     o.name AS owner_name
                FROM rss_feed_secrets l
                JOIN rss_feeds o ON o.id = l.feed_id
+              WHERE l.secret_id "
+        }
+        SecretUseKind::DnsServerList => {
+            "SELECT l.secret_id AS secret_id, CAST(o.id AS TEXT) AS owner_id,
+                    o.name AS owner_name
+               FROM dns_server_list_secrets l
+               JOIN dns_server_lists o ON o.id = l.server_list_id
+              WHERE l.secret_id "
+        }
+        // The one setting that links any.
+        SecretUseKind::IpFilter => {
+            "SELECT l.secret_id AS secret_id, l.setting_key AS owner_id,
+                    'IP filter' AS owner_name
+               FROM setting_secrets l
               WHERE l.secret_id "
         }
     };

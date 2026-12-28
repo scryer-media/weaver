@@ -90,16 +90,6 @@ pub(crate) fn destination(address: &str) -> Option<String> {
     origin(&format!("{scheme}://{authority}"))
 }
 
-// Whether what is sent to `saved` goes elsewhere than to `stored`: another
-// scheme, host or port. Both are destinations; one that is none is no place
-// that is known, so it is elsewhere.
-pub(crate) fn moved(stored: &str, saved: &str) -> bool {
-    match (url::Url::parse(stored), url::Url::parse(saved)) {
-        (Ok(stored), Ok(saved)) => stored.origin() != saved.origin(),
-        (Err(_), _) | (_, Err(_)) => true,
-    }
-}
-
 fn signing_key(secret: &str) -> Result<(), WebhookRefusal> {
     match SigningKey::of(secret) {
         Ok(_) => Ok(()),
@@ -241,6 +231,8 @@ pub(crate) struct CheckedEdit {
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_secrets::moved;
+
     use super::*;
 
     #[test]

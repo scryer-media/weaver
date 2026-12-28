@@ -8,10 +8,11 @@ use weaver_server_disk::store::{Disk, Location};
 use weaver_tunnel::bridge::Bridge;
 use weaver_tunnel::pipe::{DialError, Dialer};
 
+use super::AskedUrl;
 use super::failure::{Cause, SpeedTestFailure};
 pub use super::http_fault::{CappedFault, HttpFault, RootsFault, TestNzbFault, get_failed};
 use super::progress::{LegRecorder, StreamProvider};
-use crate::proxies::{AdmitError, Admitted, Held, admit, pinned, start_bridge, through_bridge};
+use crate::proxies::{AdmitError, Admitted, admit, pinned, start_bridge, through_bridge};
 
 // The test NZB may be no larger than this.
 pub const NZB_LIMIT: usize = 16 * 1024 * 1024;
@@ -52,10 +53,11 @@ impl RoutedResponse {
 // GET `url` once through one leg.
 pub async fn routed_get(
     leg: &HttpLeg,
-    url: &reqwest::Url,
+    url: impl Into<AskedUrl>,
     options: &HttpOptions,
 ) -> Result<RoutedResponse, SpeedTestFailure> {
-    let client = RoutedClient::connect(leg, url, options, None)
+    let url = url.into();
+    let client = RoutedClient::connect(leg, url.url(), options, None)
         .await
         .map_err(|(_, error)| error)?;
     match client.get(url).await {
@@ -196,22 +198,27 @@ impl RoutedClient {
     }
 
     // One GET, refused unless it answers with a success status.
-    pub async fn get(&self, url: &reqwest::Url) -> Result<reqwest::Response, SpeedTestFailure> {
-        let response = self.client.get(url.clone()).send().await.map_err(|error| {
-            if weaver_nntp::tls::is_tls_error(&error) {
-                SpeedTestFailure::TlsVerification {
-                    host: self.host.clone(),
+    pub async fn get(
+        &self,
+        url: impl Into<AskedUrl>,
+    ) -> Result<reqwest::Response, SpeedTestFailure> {
+        let url = url.into();
+        let response = self
+            .client
+            .get(url.url().clone())
+            .send()
+            .await
+            .map_err(|error| {
+                if weaver_nntp::tls::is_tls_error(&error) {
+                    SpeedTestFailure::TlsVerification {
+                        host: self.host.clone(),
+                    }
+                } else {
+                    HttpFault::get(&url, error).into()
                 }
-            } else {
-                HttpFault::Get {
-                    url: url.clone(),
-                    error,
-                }
-                .into()
-            }
-        })?;
+            })?;
         if !response.status().is_success() {
-            return Err(SpeedTestFailure::answered(url, response.status()));
+            return Err(SpeedTestFailure::answered(&url, response.status()));
         }
         Ok(response)
     }
@@ -219,12 +226,13 @@ impl RoutedClient {
     // One POST of `body`, refused unless it answers with a success status.
     pub async fn post(
         &self,
-        url: &reqwest::Url,
+        url: impl Into<AskedUrl>,
         body: bytes::Bytes,
     ) -> Result<reqwest::Response, SpeedTestFailure> {
+        let url = url.into();
         let response = self
             .client
-            .post(url.clone())
+            .post(url.url().clone())
             .body(body)
             .send()
             .await
@@ -234,15 +242,11 @@ impl RoutedClient {
                         host: self.host.clone(),
                     }
                 } else {
-                    HttpFault::Post {
-                        url: url.clone(),
-                        error,
-                    }
-                    .into()
+                    HttpFault::post(&url, error).into()
                 }
             })?;
         if !response.status().is_success() {
-            return Err(SpeedTestFailure::answered(url, response.status()));
+            return Err(SpeedTestFailure::answered(&url, response.status()));
         }
         Ok(response)
     }
@@ -310,7 +314,7 @@ pub async fn read_capped(mut routed: RoutedResponse, limit: usize) -> Result<Vec
             Ok(None) => break,
             Err(error) => {
                 routed.close().await;
-                return Err(CappedFault::Unread(Held::new(error)));
+                return Err(CappedFault::unread(error));
             }
         }
     }
@@ -329,7 +333,7 @@ pub struct TestArticle {
 // Fetch and parse the test NZB through one leg. Nothing is persisted.
 pub async fn fetch_test_nzb(
     leg: &HttpLeg,
-    url: &reqwest::Url,
+    url: impl Into<AskedUrl>,
     options: &HttpOptions,
 ) -> Result<Vec<TestArticle>, TestNzbFault> {
     let routed = routed_get(leg, url, options)

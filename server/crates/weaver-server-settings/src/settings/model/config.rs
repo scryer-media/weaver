@@ -1123,6 +1123,13 @@ connections_limit = 0
         #[cfg(windows)]
         let (file_url, file_path) = ("file:///C:/lists/level1.p2p", r"C:\lists\level1.p2p");
         assert_eq!(source(file_url), BlocklistSource::File(file_path.into()));
+        // Only an address over HTTP links a secret; a path's braces are its own.
+        let linking = "HTTPS://lists.example/{secret:a1}/level1.p2p?k={secret:b2}";
+        assert_eq!(source(linking), BlocklistSource::Linked(linking.into()));
+        assert_eq!(BlocklistSource::secrets(linking).len(), 2);
+        let braced = "/var/lib/{secret:a1}/level1.p2p";
+        assert_eq!(source(braced), BlocklistSource::File(braced.into()));
+        assert!(BlocklistSource::secrets(braced).is_empty());
         // Every other scheme is a path, a Windows drive letter among them.
         for path in [
             r"C:\lists\level1.p2p",

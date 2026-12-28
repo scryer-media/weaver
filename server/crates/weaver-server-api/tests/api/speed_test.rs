@@ -7,6 +7,7 @@ use crate::common::{TestHarness, assert_no_errors, response_data};
 use graphql_turbo::{Request, UploadValue, Variables};
 use std::sync::atomic::Ordering;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::proxies::ProxyRuntime;
 use weaver_server_core::speed_test::fixture::{
     FixtureArticle, HttpFixture, NntpFixture, librespeed_list, loopback_tls, nzb,
@@ -564,6 +565,61 @@ async fn a_bandwidth_run_starts_on_its_source_alone_and_reports_it() {
         "{done}"
     );
     assert_eq!(done["failure"]["params"], serde_json::json!({}), "{done}");
+}
+
+// A run whose URL names a secret asks for what it holds, and is told of by
+// the name wherever the URL is.
+#[tokio::test]
+async fn a_run_on_a_url_that_names_a_secret_is_told_of_by_the_name() {
+    let h = harness().await;
+    let (acceptor, cert_der, _) = loopback_tls();
+    let http = HttpFixture::start(String::new(), 0, Some(acceptor)).await;
+    let service = SpeedTestService::for_handle(&h.handle, h.config.clone(), h.db.clone(), true);
+    service.trust_roots_for_tests(vec![cert_der]);
+    h.db.create_secret("Page", "limited").unwrap();
+    h.db.create_secret("Token", "gone5ecret").unwrap();
+    h.db.create_secret("Lines", "two\nlines").unwrap();
+    let run_of = async |url: &str| {
+        let started = start(
+            &h,
+            &format!(r#"{{kind:RSS,id:1,route:{DIRECT},bandwidth:{{customUrl:"{url}"}}}}"#),
+        )
+        .await;
+        finished(&h, started["id"].as_u64().unwrap()).await
+    };
+
+    // Only the page the secret names answers so.
+    let url = format!("https://127.0.0.1:{}/{{secret:Page}}", http.addr.port());
+    let done = run_of(&url).await;
+    assert_eq!(done["failure"]["code"], "RATE_LIMITED", "{done}");
+    assert_eq!(done["failure"]["params"]["url"], url);
+    assert_eq!(done["request"]["bandwidth"]["customUrl"], url);
+    assert_eq!(done["result"]["bandwidth"]["url"], url);
+    assert!(!done.to_string().contains("limited"), "{done}");
+
+    // Nothing listens here.
+    let url = "https://127.0.0.1:1/{secret:Token}?k={secret:Token}";
+    let done = run_of(url).await;
+    assert_eq!(done["status"], "FAILED", "{done}");
+    assert_eq!(done["request"]["bandwidth"]["customUrl"], url);
+    assert!(!done.to_string().contains("gone5ecret"), "{done}");
+    let logged = format!("{:?}", service.run(done["id"].as_u64().unwrap() as u32));
+    assert!(!logged.contains("gone5ecret"), "{logged}");
+
+    for (url, reason) in [
+        ("https://speed.test/{secret:Nobody}", "SECRET_UNKNOWN"),
+        ("https://speed.test/{secret:Lines}", "SECRET_INVALID"),
+        ("https://{secret:Token}.test/", "SECRET_MISPLACED"),
+    ] {
+        let refused = h
+            .execute(&format!(
+                r#"mutation{{startSpeedTest(input:{{kind:RSS,id:1,route:{DIRECT},bandwidth:{{customUrl:"{url}"}}}}){{id}}}}"#
+            ))
+            .await;
+        assert_eq!(refusal(&refused).1, "INVALID_INPUT", "{url}");
+        let error = serde_json::to_value(&refused.errors[0]).unwrap();
+        assert_eq!(error["extensions"]["reason"], reason, "{url}");
+    }
 }
 
 // Give egress 0 a download quota of `limit` bytes.

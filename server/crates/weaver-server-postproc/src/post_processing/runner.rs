@@ -545,6 +545,20 @@ pub async fn execute_script_observed(
     execute_script_tapped(request, cancellation, events, None).await
 }
 
+// The secrets in an option's value, for the run's output to be cleared of.
+pub(super) fn option_secrets(value: &OptionValue) -> Vec<Vec<u8>> {
+    match value {
+        OptionValue::Secret(value) => value
+            .redacted()
+            .map(|part| part.as_bytes().to_vec())
+            .collect(),
+        OptionValue::String(_)
+        | OptionValue::Integer(_)
+        | OptionValue::Number(_)
+        | OptionValue::Boolean(_) => Vec::new(),
+    }
+}
+
 // [`execute_script_observed`], with each captured line also handed to `tap`
 // as it arrives.
 pub async fn execute_script_tapped(
@@ -556,12 +570,7 @@ pub async fn execute_script_tapped(
     let mut secrets = request
         .options
         .iter()
-        .filter_map(|option| match option.value() {
-            OptionValue::Secret(value) if !value.expose_for_execution().is_empty() => {
-                Some(value.expose_for_execution().as_bytes().to_vec())
-            }
-            _ => None,
-        })
+        .flat_map(|option| option_secrets(option.value()))
         .collect::<Vec<_>>();
     if let Some(password) = request
         .context
@@ -714,12 +723,7 @@ pub async fn execute_spec_tapped(
     let mut secrets = spec
         .options
         .iter()
-        .filter_map(|option| match option.value() {
-            OptionValue::Secret(value) if !value.expose_for_execution().is_empty() => {
-                Some(value.expose_for_execution().as_bytes().to_vec())
-            }
-            _ => None,
-        })
+        .flat_map(|option| option_secrets(option.value()))
         .collect::<Vec<_>>();
     if let Some(password) = spec
         .facts

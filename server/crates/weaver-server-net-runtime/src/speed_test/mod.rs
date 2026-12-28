@@ -5,6 +5,7 @@
 // they fetch over, the progress they record, and the test torrent's report.
 // The runs themselves live in weaver-server-speedtest.
 
+pub use weaver_server_speedtest::speed_test::asked::AskedUrl;
 pub use weaver_server_speedtest::speed_test::failure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture;

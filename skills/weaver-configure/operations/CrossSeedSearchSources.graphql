@@ -4,6 +4,7 @@
 # lastFault: the last time it gave no answer since its request or secret was
 # changed; a later answer leaves it. crossSeedSearchRoute: OPEN, NOT_SAVED
 # (nothing is asked before the operator saves the route) or DOWN.
+# crossSeedSearchTimings: how often one source is asked and searched; fixed.
 # crossSeedInBuild: false when this build has no cross-seeding at all. The
 # secret is never returned; hasSecret says whether one is stored. Its headers
 # and body: CrossSeedSearchSource. Scope: ADMIN.
@@ -34,6 +35,13 @@ query CrossSeedSearchSources {
       crossSeedUsenetJobs
       crossSeedSearch
       crossSeedSearchRoute
+      crossSeedSearchTimings {
+        spacingSeconds
+        sweepSearchCount
+        sweepPeriodSeconds
+        searchAgainAfterDays
+        searchedForDays
+      }
     }
   }
 }

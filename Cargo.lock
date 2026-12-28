@@ -7757,6 +7757,7 @@ dependencies = [
  "weaver-server-db",
  "weaver-server-disk",
  "weaver-server-jobs",
+ "weaver-server-secrets",
  "weaver-torrent",
  "weaver-tunnel",
 ]
@@ -8109,7 +8110,9 @@ dependencies = [
  "hex",
  "serde",
  "thiserror 2.0.21",
+ "url",
  "weaver-server-db",
+ "weaver-server-webhook-message",
 ]
 
 [[package]]
@@ -8137,6 +8140,7 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-jobs",
  "weaver-server-net",
+ "weaver-server-secrets",
  "weaver-torrent",
  "x509-parser",
  "zip",
@@ -8249,6 +8253,7 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-orchestration",
  "weaver-server-pipeline",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-speedtest",
  "weaver-server-torrent-store",

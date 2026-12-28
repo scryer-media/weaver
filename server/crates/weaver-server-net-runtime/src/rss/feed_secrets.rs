@@ -9,7 +9,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reqwest::Url;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::maybe_decrypt;
 use weaver_server_db::persistence::sql_runtime::{
@@ -17,18 +16,12 @@ use weaver_server_db::persistence::sql_runtime::{
 };
 use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_rss::rss::record::RssFeedRow;
-use weaver_server_secrets::placeholder::{self, Piece, UnknownSecret};
 use weaver_server_secrets::store::secrets_exist_tx;
 use weaver_server_secrets::{
-    BraceRule, NamedSecrets, SecretId, SecretRef, SecretValue, SecretValues,
+    LinkFault, SecretId, SecretRef, SecretValue, SecretValues, address, linked_value,
 };
-use weaver_server_webhook_message::Escape;
 
-use super::search_request::{LinkFault, linked_value};
 use crate::database::NetDatabase;
-
-// A brace of no placeholder is sent as it is.
-const BRACES: BraceRule = BraceRule::Plain;
 
 /// The part of a feed that links a named secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,64 +52,6 @@ impl FeedSecretSlot {
     }
 }
 
-/// Why a feed's URL cannot hold the placeholders it does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FeedUrlFault {
-    /// It is no URL, whatever they stand for.
-    Url,
-    /// One is outside the path and the query.
-    Misplaced,
-    /// It links a secret by this name, which none has.
-    Unknown(String),
-}
-
-/// The names of the secrets `url` links, as the operator wrote it.
-pub fn secret_names(url: &str) -> Vec<&str> {
-    placeholder::names(url, BRACES).collect()
-}
-
-/// `url`, as the operator wrote it and with each secret where one may be, as it
-/// is stored: each by its id, `named` being the secrets of its names.
-pub fn stored_url(
-    url: &str,
-    named: &NamedSecrets,
-) -> Result<(String, Vec<SecretId>), FeedUrlFault> {
-    placeholder::to_stored(url, BRACES, &|name| named.id(name))
-        .map_err(|UnknownSecret { name, .. }| FeedUrlFault::Unknown(name))
-}
-
-/// Whether each secret `url` links is in its path or its query: whom a feed is
-/// asked at is the same, whatever they hold.
-pub fn check_placement(url: &str) -> Result<(), FeedUrlFault> {
-    if secret_names(url).is_empty() {
-        return Ok(());
-    }
-    let with = |value: &str| {
-        let filled = placeholder::pieces(url, BRACES).map(|piece| match piece {
-            Piece::Text(text) => text,
-            Piece::Secret { .. } => value,
-        });
-        Url::parse(&filled.collect::<String>()).map_err(|_| FeedUrlFault::Url)
-    };
-    let (one, other) = (with("1")?, with("2")?);
-    let fixed = |url: &Url| {
-        let part = |part: Option<&str>| part.map(str::to_owned);
-        (
-            url.scheme().to_owned(),
-            url.username().to_owned(),
-            part(url.password()),
-            part(url.host_str()),
-            url.port(),
-            part(url.fragment()),
-        )
-    };
-    if fixed(&one) == fixed(&other) {
-        Ok(())
-    } else {
-        Err(FeedUrlFault::Misplaced)
-    }
-}
-
 /// What a feed is saved to link.
 pub type FeedLinkIds = BTreeSet<(FeedSecretSlot, SecretId)>;
 
@@ -125,9 +60,10 @@ pub type FeedLinkIds = BTreeSet<(FeedSecretSlot, SecretId)>;
 pub struct FeedLinks(Vec<(FeedSecretSlot, SecretRef)>);
 
 impl FeedLinks {
-    /// Whether any part of the feed links `id`.
-    pub fn holds(&self, id: &SecretId) -> bool {
-        self.0.iter().any(|(_, secret)| secret.id == id.as_str())
+    /// The secrets any part of the feed links.
+    pub fn ids(&self) -> BTreeSet<SecretId> {
+        let ids = self.0.iter().map(|(_, secret)| SecretId::new(&secret.id));
+        ids.collect()
     }
 
     /// The secret that is its password.
@@ -140,11 +76,9 @@ impl FeedLinks {
 
     /// `url`, as it is stored, as the operator edits it.
     pub fn shown_url(&self, url: &str) -> String {
-        placeholder::to_shown(url, BRACES, &|id| {
-            let mut secrets = self.0.iter().map(|(_, secret)| secret);
-            let secret = secrets.find(|secret| secret.id == id.as_str());
-            secret.map(|secret| secret.name.clone())
-        })
+        let names = self.0.iter();
+        let names = names.map(|(_, secret)| (SecretId::new(&secret.id), secret.name.clone()));
+        address::shown(url, &names.collect())
     }
 }
 
@@ -161,16 +95,7 @@ pub struct FeedCredentials {
 impl FeedCredentials {
     /// `feed` as it is asked for: with these, and every value in its place.
     pub fn fill(self, feed: RssFeedRow) -> Result<RssFeedRow, LinkFault> {
-        let mut url = String::with_capacity(self.url.len());
-        for piece in placeholder::pieces(&self.url, BRACES) {
-            match piece {
-                Piece::Text(text) => url.push_str(text),
-                Piece::Secret { named, .. } => {
-                    let value = linked_value(&self.values, &SecretId::new(named))?;
-                    url.push_str(&Escape::Url.text(value));
-                }
-            }
-        }
+        let url = address::filled(&self.url, &self.values)?;
         let password = match &self.password_secret {
             Some(id) => Some(linked_value(&self.values, id)?.to_owned()),
             None => self.password,
@@ -337,46 +262,6 @@ pub(super) async fn set_links_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn named() -> NamedSecrets {
-        [("Token", SecretId::new("a1"))].into_iter().collect()
-    }
-
-    fn saved(url: &str) -> Result<(String, Vec<SecretId>), FeedUrlFault> {
-        check_placement(url)?;
-        stored_url(url, &named())
-    }
-
-    #[test]
-    fn a_secret_stands_in_the_path_and_the_query_alone() {
-        for url in [
-            "https://h.test/{secret:Token}/feed",
-            "https://h.test/feed?a={x}&k={secret: token }",
-            "http://user:word@h.test:81?{secret:Token}#end",
-        ] {
-            let (stored, linked) = saved(url).unwrap();
-            assert!(stored.contains("{secret:a1}"), "{stored}");
-            assert_eq!(linked, [SecretId::new("a1")]);
-        }
-        use FeedUrlFault::{Misplaced, Unknown, Url};
-        for (url, fault) in [
-            ("https://{secret:Token}/feed", Misplaced),
-            ("https://{secret:Token}.h.test/feed", Misplaced),
-            ("https://h.test:{secret:Token}/feed", Misplaced),
-            ("https://h.test:8{secret:Token}/feed", Misplaced),
-            ("https://{secret:Token}@h.test/feed", Misplaced),
-            ("https://user:{secret:Token}@h.test/feed", Misplaced),
-            ("https://h.test/feed#{secret:Token}", Misplaced),
-            ("https:\\\\{secret:Token}/feed", Misplaced),
-            ("h{secret:Token}://h.test/feed", Misplaced),
-            ("{secret:Token}", Url),
-            ("https://h.test/{secret:Nobody}", Unknown("Nobody".into())),
-        ] {
-            assert_eq!(saved(url), Err(fault), "{url}");
-        }
-        let plain = "https://h.test/{a}{secret:}";
-        assert_eq!(saved(plain), Ok((plain.into(), vec![])));
-    }
 
     #[test]
     fn a_slot_is_one_word_each_way() {

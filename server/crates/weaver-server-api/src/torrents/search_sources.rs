@@ -13,13 +13,14 @@ use graphql_turbo::{
 };
 use weaver_server_core::Database;
 use weaver_server_core::proxies::{Consumer, LegPath, ProxiesPersistenceQueries};
-use weaver_server_core::rss::SearchSourceFault;
 use weaver_server_core::rss::search_request::{
     MAX_BODY_BYTES, MAX_HEADER_NAME_BYTES, MAX_HEADER_VALUE_BYTES, MAX_HEADERS, MAX_NAME_CHARS,
-    MAX_URL_BYTES, RequestTemplate, TemplateFault, is_secret, linked_secrets, moved, shown,
+    MAX_URL_BYTES, RequestTemplate, TemplateFault, linked_secrets, shown,
 };
+use weaver_server_core::rss::{SearchSourceFault, SearchTimings};
 use weaver_server_core::secrets::{
-    NamedSecrets, PostProcessingSecretsQueries, SecretId, SecretValue,
+    NamedSecrets, PostProcessingSecretsQueries, SecretId, SecretValue, directs_secret, is_secret,
+    moved,
 };
 use weaver_server_core::torrents::search_sources::{
     AddedSource, CrossSeedSearchSources, EditedSource, LastFault, MAX_SEARCH_SOURCES, SearchFault,
@@ -445,13 +446,11 @@ fn prepare(
             .map_err(state_error)?,
         Some(_) | None => None,
     };
-    let directs_secret = match before {
-        Some(before) => {
-            moved(&before.url, &edit.url)
-                || edit.linked.iter().any(|id| !before.secrets.contains(id))
-        }
-        None => !edit.linked.is_empty(),
-    };
+    let elsewhere = before
+        .as_ref()
+        .is_none_or(|before| moved(&before.url, &edit.url));
+    let held = before.iter().flat_map(|before| &before.secrets);
+    let directs_secret = directs_secret(held, &edit.linked, elsewhere);
     Ok((edit, directs_secret))
 }
 
@@ -578,6 +577,36 @@ impl CrossSeedSearchSourceStatusGql {
             SearchFault::Unknown => Self::Unknown,
         };
         (status, None)
+    }
+}
+
+/// How often each source is searched for cross-seeds, and for what. The same
+/// for every source; no setting changes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "CrossSeedSearchTimings")]
+pub struct CrossSeedSearchTimingsGql {
+    /// Between two requests to one source, whatever they are for.
+    pub spacing_seconds: u32,
+    /// The most one sweep of a source searches for, torrents and Usenet jobs
+    /// together.
+    pub sweep_search_count: u32,
+    /// Between the starts of two sweeps of a source.
+    pub sweep_period_seconds: u32,
+    /// How long what was searched for is not searched for again.
+    pub search_again_after_days: u32,
+    /// How long after its first search it is still searched for.
+    pub searched_for_days: u32,
+}
+
+impl From<SearchTimings> for CrossSeedSearchTimingsGql {
+    fn from(timings: SearchTimings) -> Self {
+        Self {
+            spacing_seconds: timings.spacing_secs,
+            sweep_search_count: timings.sweep_searchees,
+            sweep_period_seconds: timings.sweep_every_secs,
+            search_again_after_days: timings.search_again_days,
+            searched_for_days: timings.searched_for_days,
+        }
     }
 }
 

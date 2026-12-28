@@ -374,6 +374,14 @@ fn the_faults_of_scripts_and_webhooks_say_what_they_said() {
                 S::SecretGone("a".into()),
                 "the secret linked to input a is gone",
             ),
+            (
+                S::SecretSealed("a".into()),
+                "a secret in input a does not open with this instance's key",
+            ),
+            (
+                S::SecretUnusable("a".into()),
+                "a secret in input a is too long or holds a control character",
+            ),
             (S::NoKey, "encryption key is required to load secrets"),
             (
                 S::NoDirectory,

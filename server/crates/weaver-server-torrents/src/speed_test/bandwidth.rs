@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::watch;
 use weaver_nntp::transfer::{BodyTransferPermit, ServerTransferControl};
 
+use super::AskedUrl;
 use super::adaptive::{Controller, Decision, TICK, Tick};
 use super::failure::SpeedTestFailure;
 use super::http::CappedFault;
 use super::http::{HttpLeg, HttpOptions, RoutedClient};
 use super::progress::{LegRecorder, Progress};
 use super::runner::Stop;
-use crate::proxies::Held;
 
 // One leg that is up, as a bandwidth run opens connections on it.
 pub(crate) struct BandwidthLeg {
@@ -29,7 +29,7 @@ pub(crate) struct BandwidthPlan {
     pub legs: Vec<Option<Arc<BandwidthLeg>>>,
     pub weights: Vec<u8>,
     // Each new connection takes the next URL, in turn.
-    pub urls: Vec<reqwest::Url>,
+    pub urls: Vec<AskedUrl>,
     // What one GET of a URL moves; `None` when only the response says.
     pub size: Option<u64>,
     pub options: HttpOptions,
@@ -192,14 +192,15 @@ enum Ended {
 // until a GET fails.
 async fn connection(
     leg: Arc<BandwidthLeg>,
-    url: reqwest::Url,
+    url: AskedUrl,
     plan: Arc<BandwidthPlan>,
     progress: Arc<Progress>,
     mut stop: Stop,
     moved: Arc<AtomicBool>,
 ) -> Ended {
     let recorder = leg.recorder.clone();
-    let connect = RoutedClient::connect(&leg.http, &url, &plan.options, Some(recorder.clone()));
+    let connect =
+        RoutedClient::connect(&leg.http, url.url(), &plan.options, Some(recorder.clone()));
     let client = tokio::select! {
         biased;
         _ = stop.stopped() => return Ended::Stopped,
@@ -270,7 +271,7 @@ async fn connection(
                 }
                 Ok(None) => break,
                 Err(error) => {
-                    client.provider.fail(CappedFault::Unread(Held::new(error)));
+                    client.provider.fail(CappedFault::unread(error));
                     break 'gets Ended::Failed;
                 }
             }

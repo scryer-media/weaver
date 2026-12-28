@@ -99,7 +99,8 @@ impl PostProcessingQuery {
     }
 
     /// Every named secret, by name, with what links it: script jobs, webhooks,
-    /// search sources and RSS feeds. Values are never returned.
+    /// search sources, RSS feeds, DNS server lists and the IP filter. Values are
+    /// never returned.
     #[graphql(guard = "AdminGuard")]
     async fn secrets(&self, ctx: &Context<'_>) -> Result<Vec<SecretGql>> {
         let db = ctx.data::<Database>()?.clone();

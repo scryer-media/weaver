@@ -293,7 +293,8 @@ One anywhere else is asked for with none of them.
 A source is asked for one thing every 30 seconds, be it a search, a test or
 a .torrent from its own host, and for at most 400 searches a pass. A
 torrent is searched for again on one after 3 days, and no more 2 weeks after
-the first time. A source that answers with a rate limit is left alone for as
+the first time. These are fixed; `crossSeedSearchTimings` in
+`CrossSeedSearchSources` gives them. A source that answers with a rate limit is left alone for as
 long as it says, or 1 hour (`snoozedUntil`). So is one that found a .torrent
 whose host answers so, be that its own host or not: the torrent searched for
 is searched for again once that is over. For a feed's item or an announced

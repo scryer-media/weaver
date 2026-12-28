@@ -215,7 +215,12 @@ pub(crate) async fn save_general_settings(
                         .map_err(|refused| invalid_input(refused.to_string()))?;
                 }
             }
+            let saved = torrent.blocklist.clone();
             update.apply(&mut torrent);
+            if let MaybeUndefined::Value(asked) = &update.blocklist {
+                torrent.blocklist =
+                    Some(crate::secret_text::stored_blocklist(ctx, saved.as_deref(), asked).await?);
+            }
             let torrent = torrent
                 .checked()
                 .map_err(|faults| torrent_refused(&faults))?;

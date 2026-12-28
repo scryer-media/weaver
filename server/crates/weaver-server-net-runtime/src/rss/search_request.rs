@@ -15,7 +15,9 @@ use http::header::{
 };
 use reqwest::Url;
 use weaver_server_secrets::placeholder::{self, UnknownSecret};
-use weaver_server_secrets::{BraceRule, NamedSecrets, SecretId, SecretValue, SecretValues};
+use weaver_server_secrets::{
+    BraceRule, LinkFault, NamedSecrets, SecretId, SecretValues, linked_value,
+};
 use weaver_server_torrent_store::torrents::search_sources::{SearchHeader, SearchMethod};
 use weaver_server_webhook_message::Escape;
 
@@ -23,8 +25,6 @@ use crate::proxies::FirstRequest;
 
 /// The most characters of a search source's name.
 pub const MAX_NAME_CHARS: usize = 200;
-/// The most characters of its secret.
-pub const MAX_SECRET_CHARS: usize = 2_000;
 /// The most bytes of its URL.
 pub const MAX_URL_BYTES: usize = 2_000;
 /// The most headers it is asked with.
@@ -81,28 +81,6 @@ pub enum FillFault {
     Unusable,
 }
 
-/// Why a named secret that is linked cannot be put into a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkFault {
-    Gone,
-    /// It does not open with this instance's key.
-    Sealed,
-    /// It holds what no request can: see [`is_secret`].
-    Unusable,
-}
-
-impl std::fmt::Display for LinkFault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Gone => "a secret it links is gone",
-            Self::Sealed => "a secret it links does not open with this instance's key",
-            Self::Unusable => "a secret it links is too long or holds a control character",
-        })
-    }
-}
-
-impl std::error::Error for LinkFault {}
-
 impl From<LinkFault> for FillFault {
     fn from(fault: LinkFault) -> Self {
         match fault {
@@ -110,17 +88,6 @@ impl From<LinkFault> for FillFault {
             LinkFault::Sealed => Self::LinkedSealed,
             LinkFault::Unusable => Self::Unusable,
         }
-    }
-}
-
-/// The value of the named secret `id` among `values`, for a request. It may
-/// have been changed since it was linked.
-pub fn linked_value<'v>(values: &'v SecretValues, id: &SecretId) -> Result<&'v str, LinkFault> {
-    match values.get(id) {
-        Some(SecretValue::Open(value)) if is_secret(value) => Ok(value),
-        Some(SecretValue::Open(_)) => Err(LinkFault::Unusable),
-        Some(SecretValue::Sealed) => Err(LinkFault::Sealed),
-        None => Err(LinkFault::Gone),
     }
 }
 
@@ -147,16 +114,6 @@ pub struct LinkedParts {
 /// secret in it by its name.
 pub fn shown(text: &str, names: &BTreeMap<SecretId, String>) -> String {
     placeholder::to_shown(text, BRACES, &|id| names.get(id).cloned())
-}
-
-/// Whether a source or a feed asked at `saved` is asked elsewhere than at
-/// `stored`: at another scheme, host or port. One that is no URL is asked
-/// nowhere that is known, so it is elsewhere.
-pub fn moved(stored: &str, saved: &str) -> bool {
-    match (Url::parse(stored), Url::parse(saved)) {
-        (Ok(stored), Ok(saved)) => stored.origin() != saved.origin(),
-        (Err(_), _) | (_, Err(_)) => true,
-    }
 }
 
 /// The named secrets `text`, a stored part of a request, links.
@@ -560,18 +517,15 @@ fn filled_headers<'a>(
     Ok(filled)
 }
 
-/// Whether `secret` can stand in any part of a request: it holds no control
-/// character, and is not longer than one may be.
-pub fn is_secret(secret: &str) -> bool {
-    secret.chars().count() <= MAX_SECRET_CHARS && !secret.chars().any(char::is_control)
-}
-
 fn has_brace(template: &str) -> bool {
     pieces(template).any(|piece| matches!(piece, Piece::Brace(_)))
 }
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_secrets::SecretValue;
+    use weaver_server_secrets::linked::MAX_SECRET_CHARS;
+
     use super::*;
 
     const URL: &str = "https://h.test/api?t=search&q={query}";
@@ -627,21 +581,6 @@ mod tests {
         }
         for name in ["", " ", "...", "[]"] {
             assert_eq!(search_words(name), None, "{name:?}");
-        }
-    }
-
-    #[test]
-    fn a_source_moves_by_its_scheme_host_or_port_alone() {
-        for (saved, elsewhere) in [
-            (URL, false),
-            ("https://H.test:443/{secret:a1}/other?q={query}", false),
-            ("https://h.test:8443/api?t=search&q={query}", true),
-            ("http://h.test:443/api?t=search&q={query}", true),
-            ("https://h.test.example/api?t=search&q={query}", true),
-            ("h.test/{query}", true),
-        ] {
-            assert_eq!(moved(URL, saved), elsewhere, "{saved}");
-            assert_eq!(moved(saved, URL), elsewhere, "{saved}");
         }
     }
 

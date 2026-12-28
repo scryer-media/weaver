@@ -461,6 +461,10 @@ type BandwidthSplitState {
 input BandwidthTestInput {
 	providerId: String
 	server: String
+	"""
+	Pulled from, never posted to. May link named secrets in its path and
+	its query, as `{secret:NAME}`; that needs the recent password check.
+	"""
 	customUrl: String
 	uploadMib: Int
 }
@@ -1412,6 +1416,34 @@ type CrossSeedSearchSourceTest {
 }
 
 """
+How often each source is searched for cross-seeds, and for what. The same
+for every source; no setting changes them.
+"""
+type CrossSeedSearchTimings {
+	"""
+	Between two requests to one source, whatever they are for.
+	"""
+	spacingSeconds: Int!
+	"""
+	The most one sweep of a source searches for, torrents and Usenet jobs
+	together.
+	"""
+	sweepSearchCount: Int!
+	"""
+	Between the starts of two sweeps of a source.
+	"""
+	sweepPeriodSeconds: Int!
+	"""
+	How long what was searched for is not searched for again.
+	"""
+	searchAgainAfterDays: Int!
+	"""
+	How long after its first search it is still searched for.
+	"""
+	searchedForDays: Int!
+}
+
+"""
 One item a cross-seed was asked for.
 """
 type CrossSeedSnatch {
@@ -1954,7 +1986,8 @@ type DnsServer {
 	"""
 	tlsName: String
 	"""
-	HTTPS: the URL queries are posted to.
+	HTTPS: the URL queries are posted to. Each secret its path links is
+	shown as `{secret:NAME}`.
 	"""
 	url: String
 }
@@ -2015,7 +2048,8 @@ input DnsServerInput {
 	"""
 	HTTPS: the URL queries are posted to, `https://` and an IP or a host
 	name. A host name is the name the certificate is checked against and
-	the request's host; the server is dialled at `address`.
+	the request's host; the server is dialled at `address`. Its path links
+	a named secret anywhere it holds `{secret:NAME}`.
 	"""
 	url: String
 }
@@ -4538,7 +4572,8 @@ type MutationRoot {
 	"""
 	Save a server list: a new one without an id. Every route using it
 	takes the change; no connection is dropped and saved answers are
-	forgotten.
+	forgotten. A save that hands a secret to a server it was not handed to
+	before asks for a recent password check.
 	"""
 	saveDnsServerList(input: DnsServerListInput!): DnsServerList!
 	"""
@@ -4561,7 +4596,8 @@ type MutationRoot {
 	where its DNS profile would ask listed servers: the first path's
 	egress, or its proxies when the profile asks through the proxy. One
 	to ten servers, each well formed; nothing is saved. Every probe runs
-	in a runtime of the test's own, with nothing a route holds.
+	in a runtime of the test's own, with nothing a route holds. A test that
+	names a secret asks for a recent password check.
 	"""
 	testDnsServers(route: RouteInput!, servers: [DnsServerInput!]!): [DnsServerCapability!]!
 	"""
@@ -5229,19 +5265,20 @@ type MutationRoot {
 	createScriptInstance(input: ScriptInstanceInput!): ScriptInstance!
 	"""
 	Keep a value encrypted under a name, for script inputs, webhooks, search
-	sources and RSS feeds to link. The value can be replaced but never read
-	back. Adding one changes nothing already saved, so it asks for no recent
+	sources, RSS feeds, DNS server lists and the IP filter to link. The value
+	can be replaced but never read back. Adding one changes nothing already saved, so it asks for no recent
 	password check; changing or removing one does.
 	"""
 	createSecret(name: String!, value: String!): Secret!
 	"""
 	Rename a secret, replace its value, or both. Whatever links it follows
-	along: the next run, delivery, search or poll is handed the new value.
+	along: the next run, delivery, search, poll, lookup or download of the IP
+	filter is handed the new value.
 	"""
 	updateSecret(id: String!, name: String, value: String): Secret!
 	"""
-	Remove a secret. Refused while a script job, a webhook, a search source
-	or an RSS feed links it.
+	Remove a secret. Refused while a script job, a webhook, a search source,
+	an RSS feed, a DNS server list or the IP filter links it.
 	"""
 	deleteSecret(id: String!): Boolean!
 	"""
@@ -7402,7 +7439,8 @@ type QueryRoot {
 	scriptInstance(id: String!): ScriptInstance
 	"""
 	Every named secret, by name, with what links it: script jobs, webhooks,
-	search sources and RSS feeds. Values are never returned.
+	search sources, RSS feeds, DNS server lists and the IP filter. Values are
+	never returned.
 	"""
 	secrets: [Secret!]!
 	"""
@@ -9907,7 +9945,8 @@ script job's own. A secret's value is never read back out.
 type ScriptInstanceValue {
 	name: String!
 	"""
-	Empty when the input is a secret, linked or the script job's own.
+	Empty when the input is a secret, linked or the script job's own. A plain
+	value names each secret it links as `{secret:NAME}`.
 	"""
 	value: String!
 	"""
@@ -9924,7 +9963,8 @@ type ScriptInstanceValue {
 input ScriptInstanceValueInput {
 	name: String!
 	"""
-	A plain value, or with `secret` the value to keep as a secret of the
+	A plain value, which links a named secret anywhere it holds
+	`{secret:NAME}`, or with `secret` the value to keep as a secret of the
 	script job's own. Give this or `secretId`, not both.
 	"""
 	value: String
@@ -10527,7 +10567,8 @@ enum ScriptUnconfinedCause {
 
 """
 A value kept encrypted under its own name, for script inputs, webhooks,
-search sources and RSS feeds to link. The value is write-only.
+search sources, RSS feeds, DNS server lists and the IP filter to link. The
+value is write-only.
 """
 type Secret {
 	id: String!
@@ -10553,8 +10594,8 @@ type SecretRef {
 }
 
 """
-A script job, a webhook, a search source or an RSS feed that links a
-secret.
+A script job, a webhook, a search source, an RSS feed, a DNS server list or
+the IP filter that links a secret.
 """
 type SecretUse {
 	kind: SecretUseKind!
@@ -10573,6 +10614,8 @@ enum SecretUseKind {
 	WEBHOOK
 	SEARCH_SOURCE
 	RSS_FEED
+	DNS_SERVER_LIST
+	IP_FILTER
 }
 
 type SecurityUpgradeNotice {
@@ -13651,10 +13694,6 @@ type TorrentSettings {
 	"""
 	pex: Boolean!
 	blocklistEnabled: Boolean!
-	"""
-	An http, https or file URL, or a path.
-	"""
-	blocklist: String
 	stopTrackerTimeoutSecs: Int!
 	"""
 	Each one address or `first - last`.
@@ -13742,10 +13781,19 @@ type TorrentSettings {
 	"""
 	crossSeedInBuild: Boolean!
 	"""
+	An http, https or file URL, or a path. A named secret that an http or
+	https URL links is shown as `{secret:NAME}`, never as its value.
+	"""
+	blocklist: String
+	"""
 	Whether the search sources can be asked on the cross-seed search
 	route.
 	"""
 	crossSeedSearchRoute: CrossSeedSearchRoute!
+	"""
+	How often each search source is searched, and for what.
+	"""
+	crossSeedSearchTimings: CrossSeedSearchTimings!
 }
 
 input TorrentSettingsInput {
@@ -13792,7 +13840,11 @@ input TorrentSettingsInput {
 	pex: Boolean
 	blocklistEnabled: Boolean
 	"""
-	An http, https or file URL, or a path.
+	An http, https or file URL, or a path. An http or https URL may link
+	named secrets in its path and its query, as `{secret:NAME}`; that needs
+	the recent password check. One that cannot be linked is refused with
+	`INVALID_INPUT` and a `reason`: `URL_INVALID`, `SECRET_MISPLACED`,
+	`SECRET_UNKNOWN` or `SECRET_INVALID`.
 	"""
 	blocklist: String
 	stopTrackerTimeoutSecs: Int
@@ -15129,6 +15181,9 @@ type UsenetResult {
 
 input UsenetTestInput {
 	sabSize: SabTestSize
+	"""
+	May link named secrets as `customUrl` does.
+	"""
 	nzbUrl: String
 	nzbUpload: Upload
 	nzbRunId: Int

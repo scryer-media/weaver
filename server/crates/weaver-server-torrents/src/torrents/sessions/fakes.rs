@@ -94,6 +94,8 @@ pub struct FakeRoutes {
     // The blocklist a fetch hands back, and the fetches made.
     pub blocklist: Mutex<Option<String>>,
     pub fetched: tokio::sync::watch::Sender<usize>,
+    // Where the last was made.
+    pub fetched_from: Mutex<Option<reqwest::Url>>,
     pub blocklist_unanswered: tokio::sync::watch::Sender<bool>,
     // The network whose route gives each leg opened, when one is set: the
     // leg is its route's, and is revoked as the route changes.
@@ -534,7 +536,8 @@ impl Routes for FakeRoutes {
         Some(self.reloads.subscribe())
     }
 
-    async fn fetch_blocklist(&self, _: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault> {
+    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault> {
+        *self.fetched_from.lock().unwrap() = Some(url.clone());
         let mut unanswered = self.blocklist_unanswered.subscribe();
         self.fetched.send_modify(|fetched| *fetched += 1);
         let _ = unanswered.wait_for(|unanswered| !unanswered).await;

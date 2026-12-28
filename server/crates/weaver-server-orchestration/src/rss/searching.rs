@@ -47,16 +47,37 @@ use crate::{Database, StateError};
 use weaver_server_secrets::{PostProcessingSecretsQueries, SecretId, SecretValues};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
+
+/// How often one source is searched, and for what: the same for each, and no
+/// setting changes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchTimings {
+    pub spacing_secs: u32,
+    pub sweep_searchees: u32,
+    pub sweep_every_secs: u32,
+    pub search_again_days: u32,
+    pub searched_for_days: u32,
+}
+
+/// Those in force, each named where it is used below.
+pub const SEARCH_TIMINGS: SearchTimings = SearchTimings {
+    spacing_secs: 30,
+    sweep_searchees: 400,
+    sweep_every_secs: DAY_SECS as u32,
+    search_again_days: 3,
+    searched_for_days: 14,
+};
+
 /// Between two requests to one source, whatever they are for.
-pub(super) const SEARCH_SPACING_SECS: i64 = 30;
+pub(super) const SEARCH_SPACING_SECS: i64 = SEARCH_TIMINGS.spacing_secs as i64;
 /// The most one sweep searches for, torrents and Usenet jobs together.
-pub(super) const SWEEP_SEARCHEES: usize = 400;
+pub(super) const SWEEP_SEARCHEES: usize = SEARCH_TIMINGS.sweep_searchees as usize;
 /// Between the starts of two sweeps.
-pub(super) const SWEEP_EVERY_SECS: i64 = DAY_SECS;
+pub(super) const SWEEP_EVERY_SECS: i64 = SEARCH_TIMINGS.sweep_every_secs as i64;
 /// How long a torrent searched for is not searched for again.
-pub(super) const SEARCH_AGAIN_SECS: i64 = 3 * DAY_SECS;
+pub(super) const SEARCH_AGAIN_SECS: i64 = SEARCH_TIMINGS.search_again_days as i64 * DAY_SECS;
 /// How long after its first search a torrent is searched for.
-pub(super) const SEARCHED_FOR_SECS: i64 = 14 * DAY_SECS;
+pub(super) const SEARCHED_FOR_SECS: i64 = SEARCH_TIMINGS.searched_for_days as i64 * DAY_SECS;
 /// How long a source that says it was asked too much, and not for how long,
 /// is not asked anything.
 pub(super) const SNOOZE_SECS: i64 = 60 * 60;

@@ -1372,11 +1372,39 @@ impl<'de> Deserialize<'de> for TorrentLimit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlocklistSource {
     Http(url::Url),
+    // An http or https address that links named secrets, as it is stored: it
+    // is asked for with their values in their places.
+    Linked(String),
     File(PathBuf),
 }
 
 impl BlocklistSource {
+    // Whether `blocklist`, stored or as it was written, is an http or https
+    // address that links a secret, be it in a part that may or not. The braces
+    // of a path are its own.
+    pub fn links_secret(blocklist: &str) -> bool {
+        let over_http = blocklist
+            .trim_start()
+            .split_once(':')
+            .is_some_and(|(scheme, _)| {
+                scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+            });
+        over_http && !weaver_server_secrets::address::names(blocklist).is_empty()
+    }
+
+    // The secrets a stored blocklist links.
+    pub fn secrets(blocklist: &str) -> Vec<weaver_server_secrets::SecretId> {
+        if Self::links_secret(blocklist) {
+            weaver_server_secrets::address::ids(blocklist)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn of(blocklist: &str) -> Self {
+        if Self::links_secret(blocklist) {
+            return Self::Linked(blocklist.into());
+        }
         match url::Url::parse(blocklist) {
             Ok(url) if matches!(url.scheme(), "http" | "https") => Self::Http(url),
             Ok(url) if url.scheme() == "file" => {

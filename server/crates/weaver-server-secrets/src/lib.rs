@@ -5,10 +5,15 @@
 // placeholder a text names one with. A value leaves only to what fills a
 // request or runs a script with it.
 
+pub mod address;
+pub mod destination;
+pub mod linked;
 pub mod placeholder;
 pub mod reference;
 pub mod store;
 
+pub use destination::{directs_secret, moved};
+pub use linked::{KnownSecrets, LinkFault, TextFault, is_secret, linked_value};
 pub use placeholder::{BraceRule, UnknownSecret};
 pub use reference::{SecretEdit, SecretId, SecretRef, SecretUse, SecretUseKind};
 pub use store::{

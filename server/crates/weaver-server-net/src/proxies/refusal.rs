@@ -5,6 +5,7 @@ use super::{Consumer, EgressQuotaFault, TorrentScope};
 use weaver_server_db::persistence::error::Refusal;
 pub use weaver_server_db::persistence::refusal_code::NetworkRefusalCode;
 use weaver_server_db::persistence::refusal_code::RefusalCode;
+use weaver_server_secrets::address::AddressFault;
 
 // Why a networking edit was refused. Each variant is one sentence; `code`
 // names the condition and is part of the API, so a client words the refusal
@@ -96,6 +97,17 @@ pub enum NetworkRefusal {
     ProxyDnsTlsNameInvalid,
     ProxyDnsUrlInvalid,
     ProxyDnsUrlHostname,
+    // A secret its URL links is outside the path.
+    ProxyDnsUrlSecretMisplaced,
+    // Its URL links a secret that is not there: by this name, unless it went
+    // as the list was saved.
+    ProxyDnsUrlSecretUnknown {
+        name: Option<String>,
+    },
+    // The secret of this name does not open, or cannot stand in a path.
+    ProxyDnsUrlSecretInvalid {
+        name: String,
+    },
     ProxyDnsPlainAfterEncrypted,
     ProxyDnsServerDuplicate,
     ProxyCredentialTooLarge,
@@ -265,6 +277,18 @@ pub enum SpeedTestQuotaHolder {
     Egress,
 }
 
+// A DNS over HTTPS URL refused for the secrets it links.
+impl From<AddressFault> for NetworkRefusal {
+    fn from(fault: AddressFault) -> Self {
+        match fault {
+            AddressFault::Url => Self::ProxyDnsUrlInvalid,
+            AddressFault::Misplaced => Self::ProxyDnsUrlSecretMisplaced,
+            AddressFault::Unknown(name) => Self::ProxyDnsUrlSecretUnknown { name: Some(name) },
+            AddressFault::Unusable(name) => Self::ProxyDnsUrlSecretInvalid { name },
+        }
+    }
+}
+
 impl NetworkRefusal {
     pub fn code(&self) -> NetworkRefusalCode {
         match self {
@@ -349,6 +373,9 @@ impl NetworkRefusal {
             Self::ProxyDnsTlsNameInvalid => NetworkRefusalCode::ProxyDnsTlsNameInvalid,
             Self::ProxyDnsUrlInvalid => NetworkRefusalCode::ProxyDnsUrlInvalid,
             Self::ProxyDnsUrlHostname => NetworkRefusalCode::ProxyDnsUrlHostname,
+            Self::ProxyDnsUrlSecretMisplaced => NetworkRefusalCode::ProxyDnsUrlSecretMisplaced,
+            Self::ProxyDnsUrlSecretUnknown { .. } => NetworkRefusalCode::ProxyDnsUrlSecretUnknown,
+            Self::ProxyDnsUrlSecretInvalid { .. } => NetworkRefusalCode::ProxyDnsUrlSecretInvalid,
             Self::ProxyDnsPlainAfterEncrypted => NetworkRefusalCode::ProxyDnsPlainAfterEncrypted,
             Self::ProxyDnsServerDuplicate => NetworkRefusalCode::ProxyDnsServerDuplicate,
             Self::ProxyCredentialTooLarge => NetworkRefusalCode::ProxyCredentialTooLarge,
@@ -472,6 +499,8 @@ impl NetworkRefusal {
             }),
             Self::ProxyInPool { pool } => weaver_json::json!({ "poolId": pool }),
             Self::DnsListInUse { profiles } => weaver_json::json!({ "profiles": profiles }),
+            Self::ProxyDnsUrlSecretUnknown { name: Some(name) }
+            | Self::ProxyDnsUrlSecretInvalid { name } => weaver_json::json!({ "name": name }),
             Self::DnsProfileInUse { routes, proxies } => {
                 weaver_json::json!({ "routes": routes, "proxies": proxies })
             }
@@ -637,6 +666,15 @@ impl std::fmt::Display for NetworkRefusal {
             }
             Self::ProxyDnsUrlHostname => {
                 "a DNS over HTTPS server named by a host name also needs its IP address"
+            }
+            Self::ProxyDnsUrlSecretMisplaced => {
+                "a DNS over HTTPS URL can link a secret in its path, and nowhere else"
+            }
+            Self::ProxyDnsUrlSecretUnknown { .. } => {
+                "a DNS over HTTPS URL links a secret that does not exist"
+            }
+            Self::ProxyDnsUrlSecretInvalid { .. } => {
+                "a secret a DNS over HTTPS URL links does not open, or cannot be part of a path"
             }
             Self::ProxyDnsPlainAfterEncrypted => {
                 "a plain DNS server cannot follow an encrypted one"
