@@ -50,16 +50,21 @@ export interface FirstRunPlan extends Interests {
   trackers: GateChoice;
 }
 
-/** Whether the setup offers a route for `kind`: each usenet server's, and the torrents' default. */
+/**
+ * Whether the setup offers a route for `kind`: each usenet server's, the
+ * torrents' default, and what leaves whatever was chosen, feeds and the
+ * daemon's own requests.
+ */
 function routeOffered(kind: ConsumerKind, interests: Interests): boolean {
   switch (kind) {
     case "SERVER":
       return interests.usenet;
     case "TORRENT_DEFAULT":
       return interests.torrents;
-    case "SERVER_POSTING":
     case "RSS":
     case "OUTBOUND":
+      return true;
+    case "SERVER_POSTING":
     case "SIGN_IN":
     case "CROSS_SEED_SEARCH":
     case "SHARE":
