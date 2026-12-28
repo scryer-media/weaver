@@ -69,6 +69,32 @@ export function meanRows<K>(reached: Iterable<readonly [K, number]>) {
 }
 
 /**
+ * The legs in the order their lines cross the lane. A route's legs end at
+ * one endpoint and leave from their egresses, so within a route they follow
+ * the egresses top to bottom, and two of them never cross on the way in.
+ * Routes keep the order they are given in.
+ */
+export function laneOrder<
+  L extends { consumer: string; egressId: number | null },
+>(legs: readonly L[], egresses: readonly (number | null)[]): L[] {
+  const routes = new Map<string, number>();
+  for (const leg of legs) {
+    if (!routes.has(leg.consumer)) routes.set(leg.consumer, routes.size);
+  }
+  const rows = new Map(egresses.map((id, row) => [id, row]));
+  const row = (leg: L) => rows.get(leg.egressId) ?? egresses.length;
+  return legs
+    .map((leg, given) => ({ leg, given }))
+    .sort(
+      (a, b) =>
+        routes.get(a.leg.consumer)! - routes.get(b.leg.consumer)! ||
+        row(a.leg) - row(b.leg) ||
+        a.given - b.given,
+    )
+    .map(({ leg }) => leg);
+}
+
+/**
  * The proxy lane for `legs`, given in the order their rows are drawn. Each
  * thing a ladder names is one box with a slot for every leg and rung that
  * names it, in the legs' order, so lines into a box do not cross. The boxes

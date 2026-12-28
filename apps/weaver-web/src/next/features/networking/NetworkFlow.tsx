@@ -79,7 +79,13 @@ import {
   type FlowTarget,
   type PublicCheck,
 } from "./flow-facts";
-import { proxyLane, slotOrdinal, stackLane, type LaneBox } from "./proxy-lane";
+import {
+  laneOrder,
+  proxyLane,
+  slotOrdinal,
+  stackLane,
+  type LaneBox,
+} from "./proxy-lane";
 import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
 
 export type { FlowEndpoint, FlowTarget } from "./flow-facts";
@@ -1321,7 +1327,10 @@ export const NetworkFlow = memo(function NetworkFlow({
       offset += cardHeight + ROW_GAP;
     }
     const lane = proxyLane(
-      order.legs.map((leg) => ({ key: legKey(leg), path: leg.path })),
+      laneOrder(
+        order.legs,
+        order.egresses.map((egress) => egress.id),
+      ).map((leg) => ({ key: legKey(leg), path: leg.path })),
     );
     const legs = new Map(order.legs.map((leg) => [legKey(leg), leg]));
     const rowTops = new Map(rows.map((row) => [legKey(row.leg), row.y]));
@@ -1400,6 +1409,7 @@ export const NetworkFlow = memo(function NetworkFlow({
     };
   }, [
     order.legs,
+    order.egresses,
     flow.pools,
     pools,
     profiles,

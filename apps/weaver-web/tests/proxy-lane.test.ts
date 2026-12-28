@@ -7,6 +7,7 @@ import type { Leg, Rung } from "../src/lib/networking.ts";
 import {
   boxState,
   laneBoxes,
+  laneOrder,
   proxyLane,
   sharedFailure,
   slotOrdinal,
@@ -200,4 +201,19 @@ test("a failure is the box's own only when every leg met the same one there", ()
     null,
   );
   assert.equal(sharedFailure([refused, { ...refused }]), refused);
+});
+
+test("a route's legs cross the lane in the order of their egresses", () => {
+  const legs = [
+    { key: "a1", consumer: "a", egressId: 2 },
+    { key: "a2", consumer: "a", egressId: 3 },
+    { key: "a3", consumer: "a", egressId: 1 },
+    { key: "b1", consumer: "b", egressId: 1 },
+    { key: "a4", consumer: "a", egressId: null },
+  ];
+  // Egress 1 stands above 3, which stands above 2; routes keep their order.
+  assert.deepEqual(
+    laneOrder(legs, [1, 3, 2]).map((leg) => leg.key),
+    ["a3", "a2", "a1", "a4", "b1"],
+  );
 });
