@@ -37,7 +37,7 @@ TARGETS = [
     ]),
     ("weaver-server-disk", "lib", "weaver_server_disk", [
         "runtime::fs::tests::a_fallback_move_through_an_alias_never_unlinks_its_only_entry",
-        "runtime::fs::tests::a_mount_without_exclusive_rename_or_links_copies_without_overwriting",
+        "runtime::fs::tests::a_mount_without_exclusive_rename_or_links_moves_without_overwriting_or_copying",
         "runtime::fs::tests::a_mount_without_links_recognizes_an_alias_before_copying",
         "runtime::fs::tests::a_copy_that_cannot_open_its_source_never_cleans_an_existing_destination",
         "runtime::fs::tests::a_refused_exclusive_rename_never_replaces_an_existing_file",
