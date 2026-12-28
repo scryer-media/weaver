@@ -142,6 +142,12 @@ export const FIRST_RUN_ROUTES_QUERY = gql`
       kind
       i2pMode
       enabled
+      dnsServers
+    }
+    proxyPools {
+      id
+      kind
+      memberIds
     }
   }
 `;

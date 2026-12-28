@@ -328,8 +328,16 @@ export const firstRunIds = {
   connectionsRetry: "first-run-connections-retry",
   /** The connection chosen for a consumer, by the product's key for it. */
   route: (consumer: string) => `first-run-route-${consumer}`,
+  /** The DNS profile chosen for a consumer's route, and why the route cannot take it. */
+  routeDns: (consumer: string) => `first-run-route-dns-${consumer}`,
+  routeDnsProblem: (consumer: string) => `first-run-route-dns-problem-${consumer}`,
   routesBack: "first-run-routes-back",
   routesContinue: "first-run-routes-continue",
+  /** The drawing of the routes just chosen. */
+  overviewFlow: "first-run-overview-flow",
+  overviewBack: "first-run-overview-back",
+  overviewContinue: "first-run-overview-continue",
+  overviewRetry: "first-run-overview-retry",
   /** The connection a new provider leaves on. */
   providerConnection: "first-run-provider-connection",
   /** A saved tracker rule, by its id. */

@@ -59,6 +59,7 @@ test("the walk with everything set up now has every step, in order", () => {
     "network",
     "networkConnection",
     "networkRoutes",
+    "networkOverview",
     "provider",
     "folders",
     "trackers",
@@ -122,10 +123,11 @@ test("torrents alone have no provider step", () => {
 
 test("each gate opens its own steps only", () => {
   const networking = stepsFor({ ...PLAN, networking: "now" });
-  assert.deepEqual(networking.slice(2, 6), [
+  assert.deepEqual(networking.slice(2, 7), [
     "network",
     "networkConnection",
     "networkRoutes",
+    "networkOverview",
     "provider",
   ]);
   assert.equal(networking.includes("trackerSetup"), false);
@@ -185,9 +187,11 @@ test("with nothing to route the walk goes past the routes, both ways", () => {
 
     // The routes come before the provider, whose first connection leaves on one.
     const routed = stepsFor(plan);
-    assert.equal(routed.length, without.length + 1);
+    assert.equal(routed.length, without.length + 2);
     assert.equal(stepFrom(routed, before, 1), "networkRoutes");
-    assert.equal(stepFrom(routed, after, -1), "networkRoutes");
+    assert.equal(stepFrom(routed, "networkRoutes", 1), "networkOverview");
+    assert.equal(stepFrom(routed, "networkOverview", -1), "networkRoutes");
+    assert.equal(stepFrom(routed, after, -1), "networkOverview");
   }
 });
 
@@ -214,6 +218,26 @@ test("an enabled proxy does not open the routes past an untaken gate", () => {
       false,
     );
   }
+});
+
+test("the overview is walked exactly when the routes are", () => {
+  let shown = 0;
+  for (const networking of ["undecided", "now", "later"] as const)
+    for (const routing of [ROUTING, NO_ROUTING])
+      for (const usenet of [true, false])
+        for (const torrents of [true, false]) {
+          const steps = stepsFor({
+            ...PLAN,
+            networking,
+            routing,
+            usenet,
+            torrents,
+          });
+          const routes = steps.includes("networkRoutes");
+          assert.equal(steps.includes("networkOverview"), routes);
+          if (routes) shown += 1;
+        }
+  assert.equal(shown, 4);
 });
 
 test("the torrent steps come together after folders, and only with torrents on", () => {
@@ -310,4 +334,12 @@ test("every step but the last has a documentation page", async () => {
       assert.match(doc ?? "", /^https:\/\/www\.scryer\.media\/weaver\/docs\//);
     }
   }
+});
+
+test("the overview's documentation is the overview page's own", async () => {
+  const { firstRunDoc } = await import("../src/next/data/first-run-docs.ts");
+  assert.equal(
+    firstRunDoc("networkOverview"),
+    "https://www.scryer.media/weaver/docs/guides/advanced-networking/#the-overview-page",
+  );
 });
