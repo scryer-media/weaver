@@ -43,7 +43,7 @@ import PairPage from "@/next/pages/PairPage";
 import { MonitoringRoute } from "@/next/pages/monitoring/dashboards";
 import { SettingsPage } from "@/next/pages/settings/SettingsPage";
 import SetupPage from "@/next/pages/SetupPage";
-import { FirstRunGate } from "@/next/features/FirstRunSetup";
+import { FirstRunGate } from "@/next/features/FirstRunGate";
 import { LinkPage } from "@/next/pages/TvLinkPage";
 import { SystemInfoPage } from "@/next/pages/SystemInfoPage";
 import { applyTvViewport } from "@/next/shell/shell-layout";
