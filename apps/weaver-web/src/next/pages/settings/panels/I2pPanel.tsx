@@ -415,8 +415,8 @@ function RouterForm({
       draft.maxMemoryMib,
       "MiB",
     ),
-    ...resource("tcpMaxLinks", "TCP", 8, 2000),
-    ...resource("udpMaxLinks", "UDP", 8, 4000),
+    ...resource("tcpMaxLinks", t("next.i2p.tcpLinks"), 8, 2000),
+    ...resource("udpMaxLinks", t("next.i2p.udpLinks"), 8, 4000),
     ...resource("maxAddresses", t("next.i2p.addresses"), 1, 64),
     {
       id: "socketCeiling",
@@ -440,7 +440,7 @@ function RouterForm({
     // Empty is a port the router picks.
     {
       id: "listenPort",
-      label: t("next.proxies.port"),
+      label: t("next.i2p.transportPort"),
       control: {
         kind: "number",
         value: draft.listenPort,
@@ -489,7 +489,7 @@ function RouterForm({
       : []),
   ];
   const relay: FieldSpec[] = [
-    toggle("relay", t("next.i2p.relay"), !!r, (enabled) =>
+    toggle("relay", t("next.i2p.relayOthers"), !!r, (enabled) =>
       edit({
         relay: enabled
           ? (saved.relay ?? {
@@ -522,7 +522,7 @@ function RouterForm({
       },
       number(
         "sharePercent",
-        t("next.networking.speed.bandwidth"),
+        t("next.i2p.relayShare"),
         r.sharePercent,
         10,
         90,
@@ -531,7 +531,7 @@ function RouterForm({
       ),
       number(
         "maxTunnels",
-        t("next.proxies.i2pTunnels"),
+        t("next.i2p.relayTunnels"),
         r.maxTunnels,
         0,
         25000,
@@ -540,11 +540,11 @@ function RouterForm({
       number(
         "stopAfterMs",
         t("next.i2p.drain"),
-        r.stopAfterMs,
+        Math.round(r.stopAfterMs / 1000),
         0,
-        600000,
-        (stopAfterMs) => edit({ relay: { ...r, stopAfterMs } }),
-        "ms",
+        600,
+        (seconds) => edit({ relay: { ...r, stopAfterMs: seconds * 1000 } }),
+        t("next.general.seconds"),
       ),
     );
   const blocks = (
@@ -639,7 +639,7 @@ function RouterForm({
             kind: "custom",
             id: "i2p-list",
             title: t("next.i2p.list"),
-            searchText: `I2P ${t("next.i2p.list")} ${t("next.i2p.autoUpdate")} ${t("next.i2p.enableBuiltIn")} ${t("next.i2p.ownList")} HTTPS SU3`,
+            searchText: `I2P ${t("next.i2p.list")} ${t("next.i2p.autoUpdate")} ${t("next.i2p.enableBuiltIn")} ${t("next.i2p.ownList")} HTTPS SU3 reseed`,
             body: <I2pStarterList onChanged={track} />,
           },
           {

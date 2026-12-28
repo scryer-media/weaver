@@ -1024,7 +1024,8 @@ export function ProxyEditor({
     },
     {
       id: "port",
-      label: t("next.proxies.port"),
+      label:
+        isI2p && !builtIn ? t("next.proxies.samPort") : t("next.proxies.port"),
       control: {
         kind: "number",
         value: form.port,
