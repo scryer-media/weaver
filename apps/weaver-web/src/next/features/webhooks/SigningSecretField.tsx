@@ -6,7 +6,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { testIds } from "@/next/testids";
 import { SecondaryButton } from "../../components/controls";
 import { RevealField } from "../../components/RevealField";
-import type { SecretEdit } from "./form";
+import type { SecretEdit } from "../secrets/choice";
 
 /**
  * A webhook's signing secret: typed, or made by the server and shown, so that

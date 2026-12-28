@@ -1643,7 +1643,7 @@ export const nextZh: LocaleDictionary = {
   "next.rss.credentials": "凭据",
   "next.rss.username": "用户名",
   "next.rss.password": "密码",
-  "next.rss.forgetPassword": "忘记已保存的密码",
+  "next.rss.reason.SECRET_MISPLACED": "机密只能放在 URL 的路径或查询中",
   "next.rss.feedCategories": "订阅源分类",
   "next.rss.minSize": "最小大小",
   "next.rss.maxSize": "最大大小",

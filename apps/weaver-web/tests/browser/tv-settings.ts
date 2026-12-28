@@ -182,6 +182,7 @@ export function applyRss(
         scriptInstanceIds: [],
         username: null,
         hasPassword: false,
+        passwordSecret: null,
         defaultCategory: null,
         defaultMetadata: [],
         etag: null,

@@ -1843,7 +1843,8 @@ export const nextUk: LocaleDictionary = {
   "next.rss.credentials": "Облікові дані",
   "next.rss.username": "Ім'я користувача",
   "next.rss.password": "Пароль",
-  "next.rss.forgetPassword": "Забути збережений пароль",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Секрет може бути лише в шляху або запиті URL",
   "next.rss.feedCategories": "Категорії стрічки",
   "next.rss.minSize": "Мінімальний розмір",
   "next.rss.maxSize": "Максимальний розмір",

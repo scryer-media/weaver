@@ -1756,7 +1756,8 @@ export const nextSr: LocaleDictionary = {
   "next.rss.credentials": "Акредитиви",
   "next.rss.username": "Корисничко име",
   "next.rss.password": "Лозинка",
-  "next.rss.forgetPassword": "Заборави сачувану лозинку",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Тајна може бити само у путањи или упиту URL-а",
   "next.rss.feedCategories": "Категорије фида",
   "next.rss.minSize": "Најмања величина",
   "next.rss.maxSize": "Највећа величина",

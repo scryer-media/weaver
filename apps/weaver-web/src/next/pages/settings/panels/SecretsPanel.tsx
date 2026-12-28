@@ -21,8 +21,8 @@ import {
 import { SecretEditor, type SecretEditorTarget } from "./SecretEditor";
 
 /**
- * Secrets: values kept encrypted under a name, for script jobs,
- * webhooks and search sources to link. A value goes in and is never shown
+ * Secrets: values kept encrypted under a name, for script jobs, webhooks,
+ * search sources and RSS feeds to link. A value goes in and is never shown
  * again; what the table shows is all that links each one.
  */
 export function SecretsPanel() {

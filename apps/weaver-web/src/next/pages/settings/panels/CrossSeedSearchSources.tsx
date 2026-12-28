@@ -35,7 +35,6 @@ import { EM_DASH, formatDate } from "../../../data/format";
 import { WV } from "../../../data/palette";
 import type { SecretRef } from "../../../data/secrets";
 import {
-  needsPasswordCheck,
   usePasswordCheck,
   type CheckedOutcome,
 } from "../../../features/PasswordCheckDialog";
@@ -188,9 +187,6 @@ export function useCrossSeedSearchSources(t: Translate): {
     editingId === null,
   );
   const passwordCheck = usePasswordCheck();
-  // Asked once per press of Save: a save refused again after the password was
-  // checked says why instead of asking in a loop.
-  const asked = useRef(false);
 
   const sources = data?.crossSeedSearchSources ?? [];
   const editing = sources.find((source) => source.id === editingId);
@@ -279,8 +275,7 @@ export function useCrossSeedSearchSources(t: Translate): {
         ? await addSource({ input })
         : await updateSource({ id: editingId, input });
     setBusy(false);
-    if (!asked.current && needsPasswordCheck(result.error)) {
-      asked.current = true;
+    if (passwordCheck.needed(result.error)) {
       return "password";
     }
     if (result.error) {
@@ -492,10 +487,7 @@ export function useCrossSeedSearchSources(t: Translate): {
         saveDisabled={
           !whole || form.name.trim() === "" || form.url.trim() === ""
         }
-        onSave={() => {
-          asked.current = false;
-          void passwordCheck.run(save);
-        }}
+        onSave={() => void passwordCheck.run(save)}
         onDismiss={close}
         onDelete={editing ? () => setConfirming(editing) : undefined}
         deleteLabel={t("next.crossSeed.removeSearchSource")}
@@ -553,6 +545,7 @@ export function useCrossSeedSearchSources(t: Translate): {
                       label={t("next.rss.url")}
                       type="url"
                       value={form.url}
+                      placeholder="https://host/path?q={query}&apikey={key}"
                       secrets={secrets}
                       onChange={(url) => patch({ url })}
                       testId={testIds.field("url")}

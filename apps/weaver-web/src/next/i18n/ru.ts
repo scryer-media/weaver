@@ -1794,7 +1794,8 @@ export const nextRu: LocaleDictionary = {
   "next.rss.credentials": "Учётные данные",
   "next.rss.username": "Имя пользователя",
   "next.rss.password": "Пароль",
-  "next.rss.forgetPassword": "Забыть сохранённый пароль",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Секрет допустим только в пути или запросе URL",
   "next.rss.feedCategories": "Категории ленты",
   "next.rss.minSize": "Минимальный размер",
   "next.rss.maxSize": "Максимальный размер",

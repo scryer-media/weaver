@@ -1727,7 +1727,8 @@ export const nextNb: LocaleDictionary = {
   "next.rss.credentials": "Påloggingsopplysninger",
   "next.rss.username": "Brukernavn",
   "next.rss.password": "Passord",
-  "next.rss.forgetPassword": "Glem det lagrede passordet",
+  "next.rss.reason.SECRET_MISPLACED":
+    "En hemmelighet kan bare stå i banen eller spørringen i URL-en",
   "next.rss.feedCategories": "Feed-kategorier",
   "next.rss.minSize": "Minimumsstørrelse",
   "next.rss.maxSize": "Maksimumsstørrelse",

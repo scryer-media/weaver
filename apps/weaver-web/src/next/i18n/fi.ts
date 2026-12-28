@@ -1739,7 +1739,8 @@ export const nextFi: LocaleDictionary = {
   "next.rss.credentials": "Tunnistetiedot",
   "next.rss.username": "Käyttäjänimi",
   "next.rss.password": "Salasana",
-  "next.rss.forgetPassword": "Unohda tallennettu salasana",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Salaisuus saa olla vain URL-osoitteen polussa tai kyselyosassa",
   "next.rss.feedCategories": "Syötteen kategoriat",
   "next.rss.minSize": "Vähimmäiskoko",
   "next.rss.maxSize": "Enimmäiskoko",

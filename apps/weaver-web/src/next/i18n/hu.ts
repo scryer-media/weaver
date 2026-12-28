@@ -1745,7 +1745,8 @@ export const nextHu: LocaleDictionary = {
   "next.rss.credentials": "Hitelesítő adatok",
   "next.rss.username": "Felhasználónév",
   "next.rss.password": "Jelszó",
-  "next.rss.forgetPassword": "A tárolt jelszó elfelejtése",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Titok csak az URL útvonalában vagy lekérdezésében állhat",
   "next.rss.feedCategories": "Hírcsatorna-kategóriák",
   "next.rss.minSize": "Minimális méret",
   "next.rss.maxSize": "Maximális méret",

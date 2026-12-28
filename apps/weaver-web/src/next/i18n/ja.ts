@@ -1735,7 +1735,8 @@ export const nextJa: LocaleDictionary = {
   "next.rss.credentials": "認証情報",
   "next.rss.username": "ユーザー名",
   "next.rss.password": "パスワード",
-  "next.rss.forgetPassword": "保存済みのパスワードを削除",
+  "next.rss.reason.SECRET_MISPLACED":
+    "シークレットを使えるのは URL のパスとクエリだけです",
   "next.rss.feedCategories": "フィードのカテゴリ",
   "next.rss.minSize": "最小サイズ",
   "next.rss.maxSize": "最大サイズ",

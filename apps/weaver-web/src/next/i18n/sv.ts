@@ -1720,7 +1720,8 @@ export const nextSv: LocaleDictionary = {
   "next.rss.credentials": "Inloggningsuppgifter",
   "next.rss.username": "Användarnamn",
   "next.rss.password": "Lösenord",
-  "next.rss.forgetPassword": "Glöm det sparade lösenordet",
+  "next.rss.reason.SECRET_MISPLACED":
+    "En hemlighet får bara stå i URL:ens sökväg eller frågedel",
   "next.rss.feedCategories": "Flödeskategorier",
   "next.rss.minSize": "Minsta storlek",
   "next.rss.maxSize": "Största storlek",

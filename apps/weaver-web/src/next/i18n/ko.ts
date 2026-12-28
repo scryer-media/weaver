@@ -1701,7 +1701,8 @@ export const nextKo: LocaleDictionary = {
   "next.rss.credentials": "자격 증명",
   "next.rss.username": "사용자 이름",
   "next.rss.password": "비밀번호",
-  "next.rss.forgetPassword": "저장된 비밀번호 지우기",
+  "next.rss.reason.SECRET_MISPLACED":
+    "비밀 값은 URL의 경로나 쿼리에만 쓸 수 있음",
   "next.rss.feedCategories": "피드 카테고리",
   "next.rss.minSize": "최소 크기",
   "next.rss.maxSize": "최대 크기",

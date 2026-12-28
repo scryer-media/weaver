@@ -5,45 +5,37 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { refusalMessage, type FailedRequest } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
-import { SecondaryButton, TextField } from "../../components/controls";
+import { SecondaryButton } from "../../components/controls";
 import {
   RecordEditor,
   type EditorSection,
 } from "../../components/RecordEditor";
-import { StoredSecret } from "../../components/StoredSecret";
 import { isOneOf } from "../../data/named";
 import type { SecretRef } from "../../data/secrets";
 import { useTorrentsAvailable } from "../../data/use-torrents-shown";
 import { unknownLabel } from "../../i18n/labels";
 import type { FieldSpec } from "../../pages/settings/framework";
+import { usePasswordCheck, type CheckedOutcome } from "../PasswordCheckDialog";
 import {
-  needsPasswordCheck,
-  usePasswordCheck,
-  type CheckedOutcome,
-} from "../PasswordCheckDialog";
-import { SecretBox, SecretPicker } from "../secrets/SecretPicker";
-import {
-  useSecretChoices,
-  type SecretChoices,
-} from "../secrets/useSecretChoices";
+  choiceHeld,
+  typedChoice,
+  type SecretChoice,
+  type SecretEdit,
+} from "../secrets/choice";
+import { PasswordInput, SecretField } from "../secrets/SecretField";
+import { useSecretChoices } from "../secrets/useSecretChoices";
 import { useWebhookApi } from "./data";
 import { EventChecks } from "./EventChecks";
 import {
-  choiceHeld,
   filledHeaders,
   headerWithoutValue,
-  linkedChoice,
   listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
   routeKey,
-  switchedChoice,
-  typedChoice,
   webhookForm,
   webhookInput,
-  type SecretChoice,
-  type SecretEdit,
   type WebhookForm,
 } from "./form";
 import { HeaderRows, type HeaderRowProblem } from "./HeaderRows";
@@ -114,9 +106,6 @@ export function WebhookEditor({
   } | null>(null);
   const secrets = useSecretChoices();
   const passwordCheck = usePasswordCheck();
-  // Asked once per press of Save: a save refused again after the password was
-  // checked says why instead of asking in a loop.
-  const asked = useRef(false);
 
   // Filled once: a client that took over from a lost one says nothing over what is typed.
   const filled = useRef(false);
@@ -160,6 +149,11 @@ export function WebhookEditor({
   ) => setTemplateProblems((current) => ({ ...current, [field]: problem }));
   const secretProblemAt = (field: WebhookSecretField) =>
     secretProblem?.field === field ? secretProblem.code : null;
+  /** What a refusal said of a secret typed into or linked in `field`. */
+  const secretFieldProblem = (field: WebhookSecretField) => {
+    const code = secretProblemAt(field);
+    return code === null ? null : { code, text: secretProblemText(t, code) };
+  };
   const clearSecretProblem = (field: WebhookSecretField) =>
     setSecretProblem((current) => (current?.field === field ? null : current));
 
@@ -188,10 +182,7 @@ export function WebhookEditor({
       onSaved(result.data);
       return "done";
     }
-    if (!asked.current && needsPasswordCheck(result.error)) {
-      asked.current = true;
-      return "password";
-    }
+    if (passwordCheck.needed(result.error)) return "password";
     if (!showAtField(result.error)) setError(refusalMessage(t, result.error));
     return "done";
   };
@@ -241,7 +232,7 @@ export function WebhookEditor({
             choice={choice}
             saved={saved}
             choices={secrets}
-            problem={secretProblemAt(refusedAs)}
+            problem={secretFieldProblem(refusedAs)}
             onChange={change}
           >
             {choice.kind === "typed"
@@ -553,10 +544,7 @@ export function WebhookEditor({
           (templated && form.template.trim() === "") ||
           form.headers.some(lostStoredValue)
         }
-        onSave={() => {
-          asked.current = false;
-          void passwordCheck.run(save);
-        }}
+        onSave={() => void passwordCheck.run(save)}
         onDismiss={onDismiss}
         onDelete={detail === null ? undefined : () => onDelete(detail)}
         deleteLabel={t("next.common.remove")}
@@ -586,104 +574,6 @@ interface SecretFieldNames {
   id: string;
   label: string;
   refusedAs: WebhookSecretField;
-}
-
-/**
- * A password or signing secret: typed into `children`, or picked from the saved
- * secrets once the box is ticked, with what a refusal said of the picked one.
- */
-function SecretField({
-  id,
-  label,
-  choice,
-  saved,
-  choices,
-  problem,
-  onChange,
-  children,
-}: {
-  id: string;
-  label: string;
-  choice: SecretChoice;
-  /** The secret it is linked to as saved. */
-  saved: SecretRef | null;
-  choices: SecretChoices;
-  problem: WebhookSecretProblemCode | null;
-  onChange: (next: SecretChoice) => void;
-  children: ReactNode;
-}) {
-  const t = useTranslate();
-  const testId = testIds.field(id);
-  return (
-    <div className="flex min-w-0 flex-col items-start gap-[6px] sm:items-end wv-touch:w-full">
-      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:justify-end">
-        {choice.kind === "typed" ? (
-          children
-        ) : (
-          <SecretPicker
-            label={label}
-            chosen={choice.kind === "linked" ? choice.id : null}
-            saved={saved}
-            choices={choices}
-            onChoose={(chosen) => onChange(linkedChoice(chosen, saved))}
-            testId={testId}
-          />
-        )}
-        <SecretBox
-          name={label}
-          checked={choice.kind !== "typed"}
-          onChange={(linked) => onChange(switchedChoice(linked, saved))}
-          testId={testIds.option(testId, "secret")}
-        />
-      </div>
-      {problem === null ? null : (
-        <span
-          role="alert"
-          data-problem={problem}
-          className="text-[12px] leading-[1.45] text-wv-error-text"
-        >
-          {secretProblemText(t, problem)}
-        </span>
-      )}
-    </div>
-  );
-}
-
-/** The password as it is typed: over a stored one, which is kept while it is blank, or into an empty field. */
-function PasswordInput({
-  label,
-  stored,
-  edit,
-  onEdit,
-  testId,
-}: {
-  label: string;
-  stored: boolean;
-  edit: SecretEdit;
-  onEdit: (next: SecretEdit) => void;
-  testId: string;
-}) {
-  const type = (text: string) => onEdit(text === "" ? undefined : text);
-  return stored ? (
-    <StoredSecret
-      label={label}
-      edit={edit}
-      password
-      onText={type}
-      onCleared={(cleared) => onEdit(cleared ? null : undefined)}
-      testId={testId}
-    />
-  ) : (
-    <TextField
-      label={label}
-      type="password"
-      secret
-      value={edit ?? ""}
-      className="w-[268px] max-w-full"
-      onChange={type}
-      testId={testId}
-    />
-  );
 }
 
 /** What each kind of route is shown as, where it is no feed's: its translation key. */

@@ -1722,7 +1722,8 @@ export const nextTr: LocaleDictionary = {
   "next.rss.credentials": "Kimlik bilgileri",
   "next.rss.username": "Kullanıcı adı",
   "next.rss.password": "Parola",
-  "next.rss.forgetPassword": "Kayıtlı parolayı unut",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Gizli değer yalnızca URL'nin yolunda veya sorgusunda olabilir",
   "next.rss.feedCategories": "Akış kategorileri",
   "next.rss.minSize": "En küçük boyut",
   "next.rss.maxSize": "En büyük boyut",

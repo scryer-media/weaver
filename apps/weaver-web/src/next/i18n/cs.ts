@@ -1756,7 +1756,8 @@ export const nextCs: LocaleDictionary = {
   "next.rss.credentials": "Přihlašovací údaje",
   "next.rss.username": "Uživatelské jméno",
   "next.rss.password": "Heslo",
-  "next.rss.forgetPassword": "Zapomenout uložené heslo",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Tajný údaj smí být jen v cestě nebo dotazu URL",
   "next.rss.feedCategories": "Kategorie kanálu",
   "next.rss.minSize": "Minimální velikost",
   "next.rss.maxSize": "Maximální velikost",

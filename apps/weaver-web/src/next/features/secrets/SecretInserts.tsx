@@ -23,6 +23,7 @@ import {
 } from "../../data/secrets";
 import { Fold } from "../../pages/settings/framework";
 import { insertAt } from "../webhooks/template-text";
+import { FieldProblemText, type FieldProblem } from "./FieldProblem";
 
 type TextInput = HTMLInputElement | HTMLTextAreaElement;
 
@@ -159,6 +160,7 @@ export function SecretTextInput({
   placeholder,
   type,
   rows,
+  problem = null,
   testId,
 }: {
   label: string;
@@ -169,6 +171,8 @@ export function SecretTextInput({
   type?: "text" | "url";
   /** How many lines it is, for one that takes more than one. */
   rows?: number;
+  /** What a refused save said of it. */
+  problem?: FieldProblem | null;
   testId: string;
 }) {
   const t = useTranslate();
@@ -176,7 +180,14 @@ export function SecretTextInput({
   const [open, setOpen] = useState(false);
   const none = placeableSecrets(secrets).length === 0;
   const button = testIds.option(testId, "secrets");
-  const shared = { label, value, onChange, placeholder, testId };
+  const shared = {
+    label,
+    value,
+    onChange,
+    placeholder,
+    invalid: problem !== null,
+    testId,
+  };
   return (
     <div className="flex w-full min-w-0 flex-col">
       <div className="flex min-w-0 items-start gap-2">
@@ -212,6 +223,7 @@ export function SecretTextInput({
           <Icon name="secrets" size={13} />
         </SecondaryButton>
       </div>
+      <FieldProblemText problem={problem} />
       <Fold open={open && !none}>
         <SecretInserts secrets={secrets} onInsert={insert} testId={button} />
       </Fold>

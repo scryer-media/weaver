@@ -1759,7 +1759,8 @@ export const nextNl: LocaleDictionary = {
   "next.rss.credentials": "Inloggegevens",
   "next.rss.username": "Gebruikersnaam",
   "next.rss.password": "Wachtwoord",
-  "next.rss.forgetPassword": "Het opgeslagen wachtwoord vergeten",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Een geheim mag alleen in het pad of de query van de URL staan",
   "next.rss.feedCategories": "Feedcategorieën",
   "next.rss.minSize": "Minimale grootte",
   "next.rss.maxSize": "Maximale grootte",

@@ -1649,7 +1649,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.rss.credentials": "憑證",
   "next.rss.username": "用戶名稱",
   "next.rss.password": "密碼",
-  "next.rss.forgetPassword": "忘記已儲存的密碼",
+  "next.rss.reason.SECRET_MISPLACED": "機密只能放在 URL 的路徑或查詢中",
   "next.rss.feedCategories": "摘要分類",
   "next.rss.minSize": "最小大小",
   "next.rss.maxSize": "最大大小",

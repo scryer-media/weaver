@@ -51,19 +51,33 @@ async function verifyPassword(
  * checked within the last 15 minutes. Rather than asking for it up front, a
  * change runs through `run`: when the server refuses it for that reason, this
  * asks for the password, checks it, and runs the same change again.
+ *
+ * An attempt asks `needed` of what refused it. That is so once for each `run`:
+ * a change refused again after the password was checked says why, instead of
+ * asking in a loop.
  */
 export function usePasswordCheck(): {
   run: (attempt: () => Promise<CheckedOutcome>) => Promise<void>;
+  /** Whether to report "password" for a refusal, or to say it like any other. */
+  needed: (refusal: FailedRequest | undefined) => boolean;
   dialog: ReactNode;
 } {
   const t = useTranslate();
   const [open, setOpen] = useState(false);
+  const asked = useRef(false);
   const pending = useRef<(() => Promise<CheckedOutcome>) | null>(null);
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
 
+  const needed = (refusal: FailedRequest | undefined) => {
+    if (asked.current || !needsPasswordCheck(refusal)) return false;
+    asked.current = true;
+    return true;
+  };
+
   const run = async (attempt: () => Promise<CheckedOutcome>) => {
+    asked.current = false;
     if ((await attempt()) === "password") {
       pending.current = attempt;
       setError(null);
@@ -149,5 +163,5 @@ export function usePasswordCheck(): {
     </Dialog>
   );
 
-  return { run, dialog };
+  return { run, needed, dialog };
 }

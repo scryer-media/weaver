@@ -1785,7 +1785,8 @@ export const nextEl: LocaleDictionary = {
   "next.rss.credentials": "Διαπιστευτήρια",
   "next.rss.username": "Όνομα χρήστη",
   "next.rss.password": "Κωδικός πρόσβασης",
-  "next.rss.forgetPassword": "Διαγραφή του αποθηκευμένου κωδικού",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Ένα μυστικό επιτρέπεται μόνο στη διαδρομή ή στο ερώτημα του URL",
   "next.rss.feedCategories": "Κατηγορίες ροής",
   "next.rss.minSize": "Ελάχιστο μέγεθος",
   "next.rss.maxSize": "Μέγιστο μέγεθος",

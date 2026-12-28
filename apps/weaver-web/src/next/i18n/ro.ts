@@ -1812,7 +1812,8 @@ export const nextRo: LocaleDictionary = {
   "next.rss.credentials": "Date de autentificare",
   "next.rss.username": "Nume de utilizator",
   "next.rss.password": "Parolă",
-  "next.rss.forgetPassword": "Uită parola stocată",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Un secret poate sta doar în calea sau interogarea URL-ului",
   "next.rss.feedCategories": "Categoriile fluxului",
   "next.rss.minSize": "Dimensiune minimă",
   "next.rss.maxSize": "Dimensiune maximă",

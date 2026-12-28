@@ -1755,7 +1755,8 @@ export const nextPt: LocaleDictionary = {
   "next.rss.credentials": "Credenciais",
   "next.rss.username": "Usuário",
   "next.rss.password": "Senha",
-  "next.rss.forgetPassword": "Esquecer a senha salva",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Um segredo só pode estar no caminho ou na consulta da URL",
   "next.rss.feedCategories": "Categorias do feed",
   "next.rss.minSize": "Tamanho mínimo",
   "next.rss.maxSize": "Tamanho máximo",

@@ -8,8 +8,8 @@ import { isOneOf } from "./named.ts";
 
 /**
  * Named secrets: a value kept encrypted under a name, for script jobs,
- * webhooks and search sources to link. The daemon never sends a value back, so
- * nothing here holds one beyond what is being typed.
+ * webhooks, search sources and RSS feeds to link. The daemon never sends a
+ * value back, so nothing here holds one beyond what is being typed.
  */
 
 /** A secret as whatever links it shows it. */
@@ -22,6 +22,7 @@ export const SECRET_USE_KINDS = [
   "SCRIPT_JOB",
   "WEBHOOK",
   "SEARCH_SOURCE",
+  "RSS_FEED",
 ] as const;
 export type SecretUseKind = (typeof SECRET_USE_KINDS)[number];
 
@@ -88,6 +89,7 @@ const SECRET_USE_KIND_LABELS: Record<SecretUseKind, string> = {
   SCRIPT_JOB: "next.scriptRuns.instance",
   WEBHOOK: "next.webhooks.webhook",
   SEARCH_SOURCE: "next.crossSeed.searchSource",
+  RSS_FEED: "next.networking.routes.rssFeed",
 };
 
 /** All that links a secret, each kind ahead of its names, for a table cell. */

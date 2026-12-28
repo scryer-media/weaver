@@ -7,29 +7,31 @@ import type { GraphQLEnumType } from "graphql";
 import { cacheExchange, Client, fetchExchange } from "urql";
 import { webhookApi } from "../src/next/features/webhooks/data.ts";
 import {
-  choiceHeld,
   EVENT_GROUPS,
   filledHeaders,
   groupedEvents,
   HEADER_NAMES,
   headerWithoutValue,
   keepsStoredValue,
-  linkedChoice,
   listedEvents,
   lostStoredValue,
   NEW_WEBHOOK,
   offeredFacts,
   offeredHeaderNames,
-  switchedChoice,
   toggledEvents,
-  typedChoice,
   webhookForm,
   webhookInput,
   type HeaderRow,
-  type SecretChoice,
-  type SecretEdit,
   type WebhookForm,
 } from "../src/next/features/webhooks/form.ts";
+import {
+  choiceHeld,
+  linkedChoice,
+  switchedChoice,
+  typedChoice,
+  type SecretChoice,
+  type SecretEdit,
+} from "../src/next/features/secrets/choice.ts";
 import { refusalMessage } from "../src/lib/refusal.ts";
 import { webhookFieldRefusal } from "../src/next/features/webhooks/refusal.ts";
 import {

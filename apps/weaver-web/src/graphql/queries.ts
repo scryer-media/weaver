@@ -737,6 +737,10 @@ const RSS_FEED_FIELDS = `
     scriptInstanceIds
     username
     hasPassword
+    passwordSecret {
+      id
+      name
+    }
     defaultCategory
     defaultMetadata {
       key
