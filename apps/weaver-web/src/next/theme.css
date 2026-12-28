@@ -17,7 +17,8 @@
  * over the page: menus, and on a phone the add button and the notice above it.
  */
 
-@import "tailwindcss";
+/* Classes are read from the app's own source, not from its tests. */
+@import "tailwindcss" source("..");
 
 /*
  * The touch layout: cards, sheets' rows, buttons, chips, switches and fields
