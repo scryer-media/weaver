@@ -1862,6 +1862,9 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Прескочи подешавање",
   "next.firstRun.readMore": "Прочитајте више",
+  "next.firstRun.linkAccountSection":
+    "Повежите налог VPN провајдера (необавезно)",
+  "next.firstRun.proxiesSection": "Подесите проксије",
   "next.firstRun.skip": "Прескочи",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Настави",

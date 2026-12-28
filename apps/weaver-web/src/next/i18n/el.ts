@@ -1891,6 +1891,9 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.stepDone": "Τέλος",
   "next.firstRun.skipSetup": "Παράλειψη ρύθμισης",
   "next.firstRun.readMore": "Διαβάστε περισσότερα",
+  "next.firstRun.linkAccountSection":
+    "Σύνδεση λογαριασμού παρόχου VPN (προαιρετικό)",
+  "next.firstRun.proxiesSection": "Ρύθμιση διακομιστών μεσολάβησης",
   "next.firstRun.skip": "Παράλειψη",
   "next.firstRun.back": "Πίσω",
   "next.firstRun.continue": "Συνέχεια",

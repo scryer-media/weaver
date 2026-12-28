@@ -1748,6 +1748,8 @@ export const nextZhHk: LocaleDictionary = {
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "略過設定",
   "next.firstRun.readMore": "了解更多",
+  "next.firstRun.linkAccountSection": "連結 VPN 供應商帳戶（選用）",
+  "next.firstRun.proxiesSection": "設定代理伺服器",
   "next.firstRun.skip": "略過",
   "next.firstRun.back": "返回",
   "next.firstRun.continue": "繼續",

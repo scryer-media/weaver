@@ -1828,6 +1828,9 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.stepDone": "Bitti",
   "next.firstRun.skipSetup": "Kurulumu atla",
   "next.firstRun.readMore": "Devamını oku",
+  "next.firstRun.linkAccountSection":
+    "VPN sağlayıcı hesabı bağla (isteğe bağlı)",
+  "next.firstRun.proxiesSection": "Proxy'leri yapılandır",
   "next.firstRun.skip": "Atla",
   "next.firstRun.back": "Geri",
   "next.firstRun.continue": "Devam",

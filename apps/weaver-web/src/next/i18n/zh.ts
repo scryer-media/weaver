@@ -1742,6 +1742,8 @@ export const nextZh: LocaleDictionary = {
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "跳过设置",
   "next.firstRun.readMore": "了解更多",
+  "next.firstRun.linkAccountSection": "关联 VPN 提供商账户（可选）",
+  "next.firstRun.proxiesSection": "配置代理",
   "next.firstRun.skip": "跳过",
   "next.firstRun.back": "返回",
   "next.firstRun.continue": "继续",

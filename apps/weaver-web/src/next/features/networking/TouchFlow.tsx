@@ -209,6 +209,8 @@ type Shared = {
   endpoint?: FlowEndpoint;
   /** Each proxy's box is drawn once in a section of its own, so a route's steps through proxies only name them. */
   proxiesApart: boolean;
+  /** Every route is its one-card summary: its name, its state and each leg's way out in a line. */
+  summary: boolean;
 };
 
 /** The name of each box a way passes, from its egress to the route it ends at. */
@@ -274,7 +276,7 @@ const RouteCard = memo(function RouteCard({
     </span>
   );
 
-  if (state === "IDLE" && legs.length > 0) {
+  if ((shared.summary || state === "IDLE") && legs.length > 0) {
     // A line for each leg, its way out box by box.
     const paths = legs.map((leg, legIndex) => {
       const ways = waysOf[legIndex]!;
@@ -306,6 +308,11 @@ const RouteCard = memo(function RouteCard({
               {path}
             </span>
           ))}
+          {shared.summary ? (
+            <span className="font-wv-mono text-[13px] leading-[18px] [overflow-wrap:anywhere] text-wv-muted">
+              {routeFooter(t, waysOf, consumer.route, dnsProfiles)}
+            </span>
+          ) : null}
         </span>
         <span className="flex flex-none items-center gap-2">
           {head}
@@ -863,6 +870,7 @@ export const TouchFlow = memo(function TouchFlow({
   dnsProfiles,
   publicLookup = false,
   endpoint,
+  summary = false,
 }: {
   flow: Flow;
   egresses: Egress[];
@@ -873,6 +881,8 @@ export const TouchFlow = memo(function TouchFlow({
   dnsProfiles?: FlowDnsProfile[];
   publicLookup?: boolean;
   endpoint?: FlowEndpoint;
+  /** Each route as its one-card summary, with no boxes: for a screen that only shows what was chosen. */
+  summary?: boolean;
 }) {
   const t = useTranslate();
   const publicChecks = usePublicChecks(flow.legs);
@@ -884,7 +894,8 @@ export const TouchFlow = memo(function TouchFlow({
     flow,
     onEdit,
     endpoint,
-    proxiesApart: endpoint === undefined && consumers.length > 1,
+    proxiesApart: !summary && endpoint === undefined && consumers.length > 1,
+    summary,
   };
   if (consumers.length === 0 && egresses.length === 0) {
     return <EmptyState title={t("next.networking.flow.emptyTitle")} />;
@@ -898,7 +909,9 @@ export const TouchFlow = memo(function TouchFlow({
           .filter((leg) => leg.consumer === consumer.key)
           .sort((a, b) => a.position - b.position);
         const Drawn =
-          legs.length > 0 && width >= sidewaysWidth(legs, shared.proxiesApart)
+          !summary &&
+          legs.length > 0 &&
+          width >= sidewaysWidth(legs, shared.proxiesApart)
             ? SideRouteCard
             : RouteCard;
         return (

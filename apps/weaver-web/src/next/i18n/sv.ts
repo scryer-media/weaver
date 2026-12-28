@@ -1826,6 +1826,9 @@ export const nextSv: LocaleDictionary = {
   "next.firstRun.stepDone": "Klart",
   "next.firstRun.skipSetup": "Hoppa över konfigurationen",
   "next.firstRun.readMore": "Läs mer",
+  "next.firstRun.linkAccountSection":
+    "Länka ett konto hos en VPN-leverantör (valfritt)",
+  "next.firstRun.proxiesSection": "Konfigurera proxyservrar",
   "next.firstRun.skip": "Hoppa över",
   "next.firstRun.back": "Tillbaka",
   "next.firstRun.continue": "Fortsätt",

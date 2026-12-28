@@ -1857,6 +1857,9 @@ export const nextIt: LocaleDictionary = {
   "next.firstRun.stepDone": "Fine",
   "next.firstRun.skipSetup": "Salta configurazione",
   "next.firstRun.readMore": "Scopri di più",
+  "next.firstRun.linkAccountSection":
+    "Collega un account del provider VPN (facoltativo)",
+  "next.firstRun.proxiesSection": "Configura i proxy",
   "next.firstRun.skip": "Salta",
   "next.firstRun.back": "Indietro",
   "next.firstRun.continue": "Continua",

@@ -1834,6 +1834,9 @@ export const nextNb: LocaleDictionary = {
   "next.firstRun.stepDone": "Ferdig",
   "next.firstRun.skipSetup": "Hopp over oppsett",
   "next.firstRun.readMore": "Les mer",
+  "next.firstRun.linkAccountSection":
+    "Koble til en konto hos en VPN-leverandør (valgfritt)",
+  "next.firstRun.proxiesSection": "Konfigurer proxyer",
   "next.firstRun.skip": "Hopp over",
   "next.firstRun.back": "Tilbake",
   "next.firstRun.continue": "Fortsett",

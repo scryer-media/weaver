@@ -1861,6 +1861,9 @@ export const nextPt: LocaleDictionary = {
   "next.firstRun.stepDone": "Pronto",
   "next.firstRun.skipSetup": "Pular configuração",
   "next.firstRun.readMore": "Saiba mais",
+  "next.firstRun.linkAccountSection":
+    "Vincular uma conta de provedor de VPN (opcional)",
+  "next.firstRun.proxiesSection": "Configurar proxies",
   "next.firstRun.skip": "Pular",
   "next.firstRun.back": "Voltar",
   "next.firstRun.continue": "Continuar",

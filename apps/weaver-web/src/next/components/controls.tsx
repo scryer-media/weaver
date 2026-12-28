@@ -506,6 +506,10 @@ export function Select<T extends string>({
 }) {
   const { placement, setPlacement, triggerRef, open } = usePinnedMenu();
   const current = options.find((option) => option.value === value);
+  let longest = placeholder ?? "";
+  for (const option of options) {
+    if (option.label.length > longest.length) longest = option.label;
+  }
 
   return (
     <div className="relative min-w-0 max-w-full">
@@ -538,16 +542,25 @@ export function Select<T extends string>({
           />
         ) : null}
         {current?.icon}
-        <span
-          data-testid={
-            testId === undefined ? undefined : testIds.selected(testId, value)
-          }
-          className={cn(
-            "min-w-0 flex-1 truncate text-left",
-            !current && placeholder && "text-wv-muted",
-          )}
-        >
-          {current?.label ?? placeholder ?? value}
+        <span className="grid min-w-0 flex-1 text-left">
+          <span
+            data-testid={
+              testId === undefined ? undefined : testIds.selected(testId, value)
+            }
+            className={cn(
+              "col-start-1 row-start-1 truncate",
+              !current && placeholder && "text-wv-muted",
+            )}
+          >
+            {current?.label ?? placeholder ?? value}
+          </span>
+          {/* Holds the trigger, and so its menu, as wide as its longest entry whichever is chosen. */}
+          <span
+            aria-hidden
+            className="invisible col-start-1 row-start-1 h-0 truncate"
+          >
+            {longest}
+          </span>
         </span>
         <Icon name="dropdown" size={13} className="flex-none text-wv-muted" />
       </button>

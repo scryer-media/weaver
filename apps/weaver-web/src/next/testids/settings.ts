@@ -322,7 +322,6 @@ export const firstRunIds = {
   connectionProxies: "first-run-connection-proxies",
   connectionAddProxy: "first-run-connection-add-proxy",
   connectionLinkAccount: "first-run-connection-link-account",
-  connectionAddAnother: "first-run-connection-add-another",
   connectionsBack: "first-run-connections-back",
   connectionsContinue: "first-run-connections-continue",
   connectionsRetry: "first-run-connections-retry",

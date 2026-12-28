@@ -1920,6 +1920,9 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.stepDone": "Gata",
   "next.firstRun.skipSetup": "Omite configurarea",
   "next.firstRun.readMore": "Citește mai mult",
+  "next.firstRun.linkAccountSection":
+    "Asociază un cont de furnizor VPN (opțional)",
+  "next.firstRun.proxiesSection": "Configurează proxy-urile",
   "next.firstRun.skip": "Omite",
   "next.firstRun.back": "Înapoi",
   "next.firstRun.continue": "Continuă",
