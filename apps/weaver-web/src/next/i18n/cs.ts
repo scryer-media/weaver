@@ -753,6 +753,7 @@ export const nextCs: LocaleDictionary = {
   "next.secrets.valueSaved": "Uloženo · ponechte prázdné pro zachování",
   "next.secrets.valueRequired": "Zadejte hodnotu, která se má uložit.",
   "next.secrets.usedBy": "Používá",
+  "next.secrets.dnsServerList": "Seznam serverů DNS",
   "next.secrets.unused": "Nepoužito",
   "next.secrets.updated": "Aktualizováno",
   "next.secrets.empty": "Zatím žádné tajné údaje.",
@@ -2390,6 +2391,11 @@ export const nextCs: LocaleDictionary = {
     "Server DNS přes HTTPS potřebuje URL https s IP adresou a cestou.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Server DNS přes HTTPS zadaný názvem hostitele potřebuje také svou IP adresu.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Tajný údaj smí být jen v cestě URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "Tento tajný údaj už neexistuje.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Neplatný tajný údaj: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Nešifrovaný server DNS nemůže následovat za šifrovaným.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3057,6 +3063,11 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Zkušební běh: byl by cross-seedem #{{id}}",
   "next.crossSeed.nothingExcluded": "Žádné",
   "next.crossSeed.search": "Hledat cross-seedy",
+  "next.crossSeed.timing.spacing": "Čas mezi požadavky",
+  "next.crossSeed.timing.sweepCount": "Hledání na jeden průchod",
+  "next.crossSeed.timing.sweepPeriod": "Čas mezi průchody",
+  "next.crossSeed.timing.searchAgain": "Hledat znovu po",
+  "next.crossSeed.timing.searchedFor": "Přestat hledat po",
   "next.crossSeed.searchSources": "Zdroje hledání",
   "next.crossSeed.searchSource": "Zdroj hledání",
   "next.crossSeed.addSearchSource": "Přidat zdroj hledání",

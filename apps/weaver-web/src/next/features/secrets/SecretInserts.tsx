@@ -156,6 +156,7 @@ export function SecretTextInput({
   label,
   value,
   onChange,
+  onCommit,
   secrets,
   placeholder,
   type,
@@ -166,6 +167,8 @@ export function SecretTextInput({
   label: string;
   value: string;
   onChange: (next: string) => void;
+  /** The field and its secrets are left, or Enter is pressed in it. */
+  onCommit?: () => void;
   secrets: readonly SecretRef[];
   placeholder?: string;
   type?: "text" | "url";
@@ -189,13 +192,29 @@ export function SecretTextInput({
     testId,
   };
   return (
-    <div className="flex w-full min-w-0 flex-col">
+    <div
+      className="flex w-full min-w-0 flex-col"
+      onBlur={
+        onCommit
+          ? ({ currentTarget, relatedTarget }) => {
+              if (!currentTarget.contains(relatedTarget)) onCommit();
+            }
+          : undefined
+      }
+    >
       <div className="flex min-w-0 items-start gap-2">
         <div className="flex min-w-0 flex-1" onFocus={onFocus}>
           {rows === undefined ? (
             <TextField
               {...shared}
               type={type}
+              onKeyDown={
+                onCommit
+                  ? (event) => {
+                      if (event.key === "Enter") onCommit();
+                    }
+                  : undefined
+              }
               className="w-full min-w-0"
               ref={(node) => {
                 input.current = node;

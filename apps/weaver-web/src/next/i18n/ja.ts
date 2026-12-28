@@ -731,6 +731,7 @@ export const nextJa: LocaleDictionary = {
   "next.secrets.valueSaved": "保存済み · 空欄で維持",
   "next.secrets.valueRequired": "保存する値を入力してください。",
   "next.secrets.usedBy": "使用元",
+  "next.secrets.dnsServerList": "DNS サーバーリスト",
   "next.secrets.unused": "未使用",
   "next.secrets.updated": "更新日時",
   "next.secrets.empty": "シークレットはまだありません。",
@@ -2384,6 +2385,12 @@ export const nextJa: LocaleDictionary = {
     "DNS over HTTPS サーバーには、IP アドレスとパスを含む https URL が必要です。",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "ホスト名で指定した DNS over HTTPS サーバーには IP アドレスも必要です。",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "シークレットを使えるのは URL のパスだけです。",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "このシークレットはもう存在しません。",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID":
+    "シークレットが無効です: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "平文の DNS サーバーを暗号化されたサーバーの後に置くことはできません。",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3055,6 +3062,11 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "試行モード: #{{id}} のクロスシードになります",
   "next.crossSeed.nothingExcluded": "なし",
   "next.crossSeed.search": "クロスシードを検索",
+  "next.crossSeed.timing.spacing": "リクエストの間隔",
+  "next.crossSeed.timing.sweepCount": "1 回の巡回での検索数",
+  "next.crossSeed.timing.sweepPeriod": "巡回の間隔",
+  "next.crossSeed.timing.searchAgain": "再検索までの期間",
+  "next.crossSeed.timing.searchedFor": "検索を終了するまでの期間",
   "next.crossSeed.searchSources": "検索元",
   "next.crossSeed.searchSource": "検索元",
   "next.crossSeed.addSearchSource": "検索元を追加",

@@ -745,6 +745,7 @@ export const nextEl: LocaleDictionary = {
   "next.secrets.valueSaved": "Αποθηκεύτηκε · αφήστε κενό για διατήρηση",
   "next.secrets.valueRequired": "Πληκτρολογήστε την τιμή που θα φυλαχτεί.",
   "next.secrets.usedBy": "Χρησιμοποιείται από",
+  "next.secrets.dnsServerList": "Λίστα διακομιστών DNS",
   "next.secrets.unused": "Δεν χρησιμοποιείται",
   "next.secrets.updated": "Ενημερώθηκε",
   "next.secrets.empty": "Δεν υπάρχουν μυστικά ακόμα.",
@@ -2456,6 +2457,11 @@ export const nextEl: LocaleDictionary = {
     "Ένας διακομιστής DNS over HTTPS χρειάζεται URL https με διεύθυνση IP και διαδρομή.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Ένας διακομιστής DNS over HTTPS που ορίζεται με όνομα κεντρικού υπολογιστή χρειάζεται και τη διεύθυνση IP του.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Ένα μυστικό επιτρέπεται μόνο στη διαδρομή του URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "Αυτό το μυστικό δεν υπάρχει πλέον.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Μη έγκυρο μυστικό: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Ένας μη κρυπτογραφημένος διακομιστής DNS δεν μπορεί να ακολουθεί έναν κρυπτογραφημένο.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3146,6 +3152,11 @@ export const nextEl: LocaleDictionary = {
     "Δοκιμαστική εκτέλεση: θα ήταν cross-seed του #{{id}}",
   "next.crossSeed.nothingExcluded": "Καμία",
   "next.crossSeed.search": "Αναζήτηση για cross-seed",
+  "next.crossSeed.timing.spacing": "Χρόνος μεταξύ αιτημάτων",
+  "next.crossSeed.timing.sweepCount": "Αναζητήσεις ανά σάρωση",
+  "next.crossSeed.timing.sweepPeriod": "Χρόνος μεταξύ σαρώσεων",
+  "next.crossSeed.timing.searchAgain": "Νέα αναζήτηση μετά από",
+  "next.crossSeed.timing.searchedFor": "Τέλος αναζήτησης μετά από",
   "next.crossSeed.searchSources": "Πηγές αναζήτησης",
   "next.crossSeed.searchSource": "Πηγή αναζήτησης",
   "next.crossSeed.addSearchSource": "Προσθήκη πηγής αναζήτησης",

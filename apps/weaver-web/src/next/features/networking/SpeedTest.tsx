@@ -22,7 +22,11 @@ import {
   type SpeedTestRun,
   type SpeedTestUpload,
 } from "@/lib/networking";
-import { codedSentence, refusalMessage } from "@/lib/refusal";
+import {
+  codedSentence,
+  refusalMessage,
+  type FailedRequest,
+} from "@/lib/refusal";
 import { cn } from "@/lib/utils";
 import { networkIds } from "@/next/testids";
 import { Eyebrow, MetricCell, MetricStrip } from "../../components/chrome";
@@ -35,14 +39,25 @@ import {
   SecondaryButton,
   Segmented,
   Select,
-  TextField,
 } from "../../components/controls";
 import { EM_DASH, splitBytes, splitSpeed } from "../../data/format";
 import { knownLabel } from "../../i18n/labels";
 import { useNextDataSelector } from "../../data/next-data";
+import { usePasswordCheck } from "../PasswordCheckDialog";
+import { secretTextProblem } from "../secrets/refusal";
+import { SecretTextInput } from "../secrets/SecretInserts";
+import { useSecretChoices } from "../secrets/useSecretChoices";
 import type { Consumer } from "./data";
 import { LiveChart, type RatePoint } from "./LiveChart";
 import { ControlLabel } from "./presentation";
+import {
+  isSpeedUrl,
+  refusedInForm,
+  speedUrlField,
+  speedUrlRefusal,
+  type SpeedUrlField,
+  type SpeedUrlRefusal,
+} from "./speed-url";
 
 /** What the operator has chosen to run, before it is a request. */
 export type TestForm = {
@@ -183,14 +198,14 @@ export function formProblem(
   if (
     form.kind === "BANDWIDTH" &&
     !form.providerId &&
-    !/^https:\/\/\S+$/i.test(form.customUrl.trim())
+    !isSpeedUrl("customUrl", form.customUrl)
   ) {
     return t("next.networking.speed.customUrlInvalid");
   }
   if (
     form.kind === "USENET" &&
     form.nzb === "URL" &&
-    !/^https?:\/\/\S+$/i.test(form.nzbUrl.trim())
+    !isSpeedUrl("nzbUrl", form.nzbUrl)
   ) {
     return t("next.networking.speed.nzbUrlInvalid");
   }
@@ -273,6 +288,19 @@ export function useSpeedTestData() {
   };
 }
 
+/** Why a run was not started, or not stopped. */
+export interface SpeedRefusal {
+  sentence: string;
+  /** Set where it is of the secrets the run's URL names. */
+  url: SpeedUrlRefusal | null;
+}
+
+/** Why the daemon would not start a run; `error` is null where it was never asked. */
+interface NotStarted {
+  sentence: string;
+  error: FailedRequest | null;
+}
+
 /**
  * Asks the daemon to start a run and hands it to `started`; resolves to why it
  * would not, or null. Outside the hook, so the hook itself compiles.
@@ -282,22 +310,29 @@ async function startSpeedTest(
   t: Translate,
   input: SpeedTestInput,
   started: (run: SpeedTestRun) => void,
-): Promise<string | null> {
+): Promise<NotStarted | null> {
   try {
     const result = await client
       .mutation<{ startSpeedTest: SpeedTestRun }>(START_SPEED_TEST, { input })
       .toPromise();
     if (result.error || !result.data) {
-      return result.error
-        ? refusalMessage(t, result.error)
-        : t("next.networking.requestFailed");
+      return {
+        sentence: result.error
+          ? refusalMessage(t, result.error)
+          : t("next.networking.requestFailed"),
+        error: result.error ?? null,
+      };
     }
     started(result.data.startSpeedTest);
     return null;
   } catch (caught) {
-    return caught instanceof Error
-      ? caught.message
-      : t("next.networking.requestFailed");
+    return {
+      sentence:
+        caught instanceof Error
+          ? caught.message
+          : t("next.networking.requestFailed"),
+      error: null,
+    };
   }
 }
 
@@ -310,7 +345,8 @@ export function useSpeedTestRun(onFinished: () => void) {
   const client = useClient();
   const [run, setRun] = useState<SpeedTestRun | null>(null);
   const [busy, setBusy] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<SpeedRefusal | null>(null);
+  const passwordCheck = usePasswordCheck();
   /** A run waiting on the operator to agree to pause downloads. */
   const [pending, setPending] = useState<SpeedTestInput | null>(null);
   // Jobs, not the header gauge: a Usenet run's own bytes drive the gauge, and it can still read them after the run.
@@ -358,18 +394,31 @@ export function useSpeedTestRun(onFinished: () => void) {
     };
   }, [client, runningId]);
 
-  const begin = async (input: SpeedTestInput) => {
-    setBusy(true);
-    setRefusal(null);
-    const refused = await startSpeedTest(client, t, input, (started) => {
-      setRun(started);
-      finished.current();
+  // A run whose URL names a secret needs the password checked.
+  const begin = (input: SpeedTestInput) =>
+    passwordCheck.run(async () => {
+      setBusy(true);
+      setRefusal(null);
+      const refused = await startSpeedTest(client, t, input, (started) => {
+        setRun(started);
+        finished.current();
+      });
+      setBusy(false);
+      if (refused === null) {
+        return "done";
+      }
+      const { sentence, error } = refused;
+      if (error !== null && passwordCheck.needed(error)) {
+        return "password";
+      }
+      setRefusal({
+        sentence,
+        url: error === null ? null : speedUrlRefusal(input, error),
+      });
+      return "done";
     });
-    if (refused !== null) {
-      setRefusal(refused);
-    }
-    setBusy(false);
-  };
+  /** What was tested is being changed: a refusal of its URL is of the past. */
+  const edited = () => setRefusal((current) => (current?.url ? null : current));
 
   const cancel = async () => {
     if (!run) {
@@ -379,7 +428,7 @@ export function useSpeedTestRun(onFinished: () => void) {
       .mutation<{ cancelSpeedTest: boolean }>(CANCEL_SPEED_TEST, { id: run.id })
       .toPromise();
     if (result.error) {
-      setRefusal(refusalMessage(t, result.error));
+      setRefusal({ sentence: refusalMessage(t, result.error), url: null });
       return;
     }
     if (result.data?.cancelSpeedTest === false) {
@@ -407,25 +456,28 @@ export function useSpeedTestRun(onFinished: () => void) {
     void begin(input);
   };
   const dialog = (
-    <ConfirmDialog
-      open={pending !== null}
-      title={t("next.networking.speed.pauseTitle")}
-      body={t("next.networking.speed.pauseBody")}
-      confirmLabel={t("next.networking.speed.pauseConfirm")}
-      destructive={false}
-      busy={busy}
-      onConfirm={() => {
-        const input = pending;
-        setPending(null);
-        if (input) {
-          void begin(input);
-        }
-      }}
-      onDismiss={() => setPending(null)}
-    />
+    <>
+      <ConfirmDialog
+        open={pending !== null}
+        title={t("next.networking.speed.pauseTitle")}
+        body={t("next.networking.speed.pauseBody")}
+        confirmLabel={t("next.networking.speed.pauseConfirm")}
+        destructive={false}
+        busy={busy}
+        onConfirm={() => {
+          const input = pending;
+          setPending(null);
+          if (input) {
+            void begin(input);
+          }
+        }}
+        onDismiss={() => setPending(null)}
+      />
+      {passwordCheck.dialog}
+    </>
   );
 
-  return { run, setRun, start, cancel, busy, refusal, dialog };
+  return { run, setRun, start, cancel, busy, refusal, edited, dialog };
 }
 
 /** The controls for what to run: the kind of test, what it measures against, and how long a Usenet test may take. */
@@ -434,11 +486,14 @@ export function TestControls({
   onChange,
   consumer,
   providers,
+  refused,
 }: {
   form: TestForm;
   onChange: (form: TestForm) => void;
   consumer: Pick<Consumer, "kind" | "id" | "cap">;
   providers: BandwidthProvider[];
+  /** The URL the last run was refused for. */
+  refused: SpeedUrlRefusal | null;
 }) {
   const t = useTranslate();
   const set = (patch: Partial<TestForm>) => onChange({ ...form, ...patch });
@@ -447,6 +502,12 @@ export function TestControls({
   );
   const servers = useProviderServers(form, consumer, provider);
   const fileRef = useRef<HTMLInputElement>(null);
+  const urlField = speedUrlField(form);
+  const { secrets } = useSecretChoices(urlField === null);
+  const urlProblem = (field: SpeedUrlField) =>
+    refused?.field === field && refusedInForm(refused, form)
+      ? secretTextProblem(t, refused.refusal)
+      : null;
 
   return (
     <div className="flex min-w-0 flex-col gap-4 px-4 py-4 sm:px-6">
@@ -518,19 +579,20 @@ export function TestControls({
                 />
               </ControlLabel>
             ) : null}
-            {form.providerId ? null : (
+            {urlField !== "customUrl" ? null : (
               <ControlLabel
                 label={t("next.networking.speed.url")}
                 className="min-w-0 flex-[0_1_480px]"
               >
-                <TextField
+                <SecretTextInput
                   label={t("next.networking.speed.url")}
                   testId={networkIds.speedCustomUrl}
                   value={form.customUrl}
                   onChange={(customUrl) => set({ customUrl })}
+                  secrets={secrets}
+                  problem={urlProblem("customUrl")}
                   placeholder="https://"
                   type="url"
-                  className="w-full min-w-0"
                 />
               </ControlLabel>
             )}
@@ -613,19 +675,20 @@ export function TestControls({
                 </div>
               </ControlLabel>
             ) : null}
-            {form.nzb === "URL" ? (
+            {urlField === "nzbUrl" ? (
               <ControlLabel
                 label={t("next.networking.speed.nzbUrl")}
                 className="min-w-0 flex-[0_1_480px]"
               >
-                <TextField
+                <SecretTextInput
                   label={t("next.networking.speed.nzbUrl")}
                   testId={networkIds.speedNzbUrl}
                   value={form.nzbUrl}
                   onChange={(nzbUrl) => set({ nzbUrl })}
+                  secrets={secrets}
+                  problem={urlProblem("nzbUrl")}
                   placeholder="https://"
                   type="url"
-                  className="w-full min-w-0"
                 />
               </ControlLabel>
             ) : null}
@@ -1096,6 +1159,11 @@ export function SpeedTestRunner({
   );
   const problem = formProblem(t, form, consumer);
   const running = run?.status === "RUNNING";
+  // One the form shows at its URL is not said twice.
+  const said =
+    refusal?.url && refusedInForm(refusal.url, form)
+      ? problem
+      : (refusal?.sentence ?? problem);
   return (
     <div className="flex min-w-0 flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b border-wv-hairline px-4 py-3 sm:px-6">
@@ -1110,13 +1178,13 @@ export function SpeedTestRunner({
           {t("next.networking.speed.run")}
         </PrimaryButton>
         {extra}
-        {problem || refusal ? (
+        {said ? (
           <span
             role="alert"
             data-testid={networkIds.speedRefusal}
             className="min-w-0 text-[12.5px] text-wv-error-text"
           >
-            {refusal ?? problem}
+            {said}
           </span>
         ) : null}
       </div>

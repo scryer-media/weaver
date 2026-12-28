@@ -741,6 +741,7 @@ export const nextNl: LocaleDictionary = {
   "next.secrets.valueSaved": "Opgeslagen · laat leeg om te behouden",
   "next.secrets.valueRequired": "Typ de waarde die bewaard moet worden.",
   "next.secrets.usedBy": "Gebruikt door",
+  "next.secrets.dnsServerList": "DNS-serverlijst",
   "next.secrets.unused": "Niet gebruikt",
   "next.secrets.updated": "Bijgewerkt",
   "next.secrets.empty": "Nog geen geheimen.",
@@ -2416,6 +2417,10 @@ export const nextNl: LocaleDictionary = {
     "Een DNS-over-HTTPS-server heeft een https-URL met een IP-adres en een pad nodig.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Een DNS-over-HTTPS-server die met een hostnaam is opgegeven, heeft ook zijn IP-adres nodig.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Een geheim mag alleen in het pad van de URL staan.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Dit geheim bestaat niet meer.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Geheim niet geldig: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Een onversleutelde DNS-server kan niet na een versleutelde komen.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3083,6 +3088,11 @@ export const nextNl: LocaleDictionary = {
     "Proefdraaien: zou een cross-seed van #{{id}} zijn",
   "next.crossSeed.nothingExcluded": "Geen",
   "next.crossSeed.search": "Naar cross-seeds zoeken",
+  "next.crossSeed.timing.spacing": "Tijd tussen verzoeken",
+  "next.crossSeed.timing.sweepCount": "Zoekopdrachten per ronde",
+  "next.crossSeed.timing.sweepPeriod": "Tijd tussen rondes",
+  "next.crossSeed.timing.searchAgain": "Opnieuw zoeken na",
+  "next.crossSeed.timing.searchedFor": "Stoppen met zoeken na",
   "next.crossSeed.searchSources": "Zoekbronnen",
   "next.crossSeed.searchSource": "Zoekbron",
   "next.crossSeed.addSearchSource": "Zoekbron toevoegen",

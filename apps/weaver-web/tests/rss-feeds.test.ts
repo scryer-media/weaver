@@ -10,17 +10,12 @@ import {
   type EditedFeed,
   type FeedForm,
 } from "../src/next/features/rss/form.ts";
-import {
-  feedFieldRefusal,
-  feedRefusalText,
-  RSS_FEED_REASONS,
-} from "../src/next/features/rss/refusal.ts";
+import { feedFieldRefusal } from "../src/next/features/rss/refusal.ts";
 import {
   linkedChoice,
   switchedChoice,
   typedChoice,
 } from "../src/next/features/secrets/choice.ts";
-import { englishTranslate } from "./english-translate.ts";
 
 const link = { id: "secret-feed", name: "Feed password" };
 
@@ -101,38 +96,32 @@ const refused = (extensions: Record<string, unknown>) => ({
   graphQLErrors: [{ message: "said by the daemon", extensions }],
 });
 
-test("each reason is shown at its field, in words", () => {
+test("each reason is shown at its field", () => {
   const code = "INVALID_INPUT";
   const cases = [
-    ["URL_INVALID", null, "url", "URL not valid"],
-    [
-      "SECRET_MISPLACED",
-      null,
-      "url",
-      "A secret may stand only in the path or query of the URL",
-    ],
-    ["SECRET_UNKNOWN", "Nobody", "url", "Unknown secret: Nobody"],
-    ["SECRET_UNKNOWN", null, "password", "This secret no longer exists."],
-    ["SECRET_INVALID", null, "password", "Secret not valid"],
+    ["URL_INVALID", null, "url"],
+    ["SECRET_MISPLACED", null, "url"],
+    ["SECRET_UNKNOWN", "Nobody", "url"],
+    ["SECRET_UNKNOWN", null, "password"],
+    ["SECRET_INVALID", null, "password"],
   ] as const;
-  for (const [reason, name, field, said] of cases) {
-    const refusal = feedFieldRefusal(
-      refused({ code, reason, ...(name === null ? {} : { name }) }),
+  for (const [reason, name, field] of cases)
+    assert.deepEqual(
+      feedFieldRefusal(
+        refused({ code, reason, ...(name === null ? {} : { name }) }),
+      ),
+      { field, refusal: { reason, name, allowed: "PATH_AND_QUERY" } },
     );
-    assert.deepEqual(refusal, { field, reason, name });
-    assert.ok(refusal);
-    assert.equal(feedRefusalText(englishTranslate, refusal), said);
-  }
   // The part the daemon names wins over what the reason alone suggests.
-  assert.equal(
-    feedFieldRefusal(refused({ code, reason: "SECRET_INVALID", field: "URL" }))
-      ?.field,
-    "url",
-  );
-  assert.deepEqual(
-    new Set(cases.map(([reason]) => reason)),
-    new Set(RSS_FEED_REASONS),
-  );
+  for (const [reason, field, shown] of [
+    ["SECRET_INVALID", "URL", "url"],
+    ["URL_INVALID", "PASSWORD", "password"],
+    ["SECRET_INVALID", "NEW_PART", "password"],
+  ])
+    assert.equal(
+      feedFieldRefusal(refused({ code, reason, field }))?.field,
+      shown,
+    );
 });
 
 test("any other refusal, and a reason not known, is of no field", () => {

@@ -729,6 +729,7 @@ export const nextIt: LocaleDictionary = {
   "next.secrets.valueSaved": "Salvato · lascia vuoto per mantenerlo",
   "next.secrets.valueRequired": "Scrivi il valore da conservare.",
   "next.secrets.usedBy": "Usato da",
+  "next.secrets.dnsServerList": "Elenco di server DNS",
   "next.secrets.unused": "Non usato",
   "next.secrets.updated": "Aggiornato",
   "next.secrets.empty": "Ancora nessun segreto.",
@@ -2408,6 +2409,10 @@ export const nextIt: LocaleDictionary = {
     "Un server DNS su HTTPS richiede un URL https con un indirizzo IP e un percorso.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Un server DNS su HTTPS indicato con un nome host richiede anche il suo indirizzo IP.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Un segreto può stare solo nel percorso dell'URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Questo segreto non esiste più.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Segreto non valido: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Un server DNS in chiaro non può seguire uno cifrato.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3082,6 +3087,11 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Prova a vuoto: sarebbe un cross-seed di #{{id}}",
   "next.crossSeed.nothingExcluded": "Nessuna",
   "next.crossSeed.search": "Cerca cross-seed",
+  "next.crossSeed.timing.spacing": "Tempo tra le richieste",
+  "next.crossSeed.timing.sweepCount": "Ricerche per passaggio",
+  "next.crossSeed.timing.sweepPeriod": "Tempo tra i passaggi",
+  "next.crossSeed.timing.searchAgain": "Cerca di nuovo dopo",
+  "next.crossSeed.timing.searchedFor": "Smetti di cercare dopo",
   "next.crossSeed.searchSources": "Fonti di ricerca",
   "next.crossSeed.searchSource": "Fonte di ricerca",
   "next.crossSeed.addSearchSource": "Aggiungi fonte di ricerca",

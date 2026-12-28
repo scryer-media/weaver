@@ -769,6 +769,7 @@ export const nextRo: LocaleDictionary = {
   "next.secrets.valueSaved": "Salvat · lăsați gol pentru a păstra",
   "next.secrets.valueRequired": "Introduceți valoarea de păstrat.",
   "next.secrets.usedBy": "Folosit de",
+  "next.secrets.dnsServerList": "Listă de servere DNS",
   "next.secrets.unused": "Nefolosit",
   "next.secrets.updated": "Actualizat",
   "next.secrets.empty": "Niciun secret încă.",
@@ -2473,6 +2474,10 @@ export const nextRo: LocaleDictionary = {
     "Un server DNS over HTTPS are nevoie de un URL https cu o adresă IP și o cale.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Un server DNS over HTTPS numit printr-un nume de gazdă are nevoie și de adresa sa IP.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Un secret poate sta doar în calea URL-ului.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Acest secret nu mai există.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Secret nevalid: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Un server DNS necriptat nu poate urma după unul criptat.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3151,6 +3156,11 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Rulare de probă: ar fi un cross-seed al #{{id}}",
   "next.crossSeed.nothingExcluded": "Niciuna",
   "next.crossSeed.search": "Caută cross-seeduri",
+  "next.crossSeed.timing.spacing": "Timp între cereri",
+  "next.crossSeed.timing.sweepCount": "Căutări per trecere",
+  "next.crossSeed.timing.sweepPeriod": "Timp între treceri",
+  "next.crossSeed.timing.searchAgain": "Caută din nou după",
+  "next.crossSeed.timing.searchedFor": "Oprește căutarea după",
   "next.crossSeed.searchSources": "Surse de căutare",
   "next.crossSeed.searchSource": "Sursă de căutare",
   "next.crossSeed.addSearchSource": "Adaugă sursă de căutare",

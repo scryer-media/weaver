@@ -733,6 +733,7 @@ export const nextHu: LocaleDictionary = {
   "next.secrets.valueSaved": "Mentve · hagyja üresen a megtartáshoz",
   "next.secrets.valueRequired": "Írja be a tárolandó értéket.",
   "next.secrets.usedBy": "Használja",
+  "next.secrets.dnsServerList": "DNS-szerverlista",
   "next.secrets.unused": "Nincs használatban",
   "next.secrets.updated": "Frissítve",
   "next.secrets.empty": "Még nincs titok.",
@@ -2391,6 +2392,10 @@ export const nextHu: LocaleDictionary = {
     "A DNS over HTTPS szerverhez IP-címet és útvonalat tartalmazó https URL kell.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "A gazdagépnévvel megadott DNS over HTTPS szerverhez az IP-címe is kell.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Titok csak az URL útvonalában állhat.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Ez a titok már nem létezik.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Érvénytelen titok: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Titkosítatlan DNS-szerver nem követhet titkosítottat.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3061,6 +3066,11 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Próbafutás: a(z) #{{id}} cross-seedje lenne",
   "next.crossSeed.nothingExcluded": "Nincs",
   "next.crossSeed.search": "Cross-seedek keresése",
+  "next.crossSeed.timing.spacing": "Kérések közötti idő",
+  "next.crossSeed.timing.sweepCount": "Keresések átnézésenként",
+  "next.crossSeed.timing.sweepPeriod": "Átnézések közötti idő",
+  "next.crossSeed.timing.searchAgain": "Újbóli keresés ennyi idő után",
+  "next.crossSeed.timing.searchedFor": "Keresés leállítása ennyi idő után",
   "next.crossSeed.searchSources": "Keresési források",
   "next.crossSeed.searchSource": "Keresési forrás",
   "next.crossSeed.addSearchSource": "Keresési forrás hozzáadása",

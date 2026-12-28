@@ -93,8 +93,10 @@ test("all that links a secret is named under its kind, in the daemon's order", (
       { kind: "WEBHOOK", id: "1", name: "Chat" },
       { kind: "SEARCH_SOURCE", id: "1", name: "Linux images" },
       { kind: "RSS_FEED", id: "1", name: "Releases" },
+      { kind: "DNS_SERVER_LIST", id: "1", name: "Home" },
+      { kind: "IP_FILTER", id: "1", name: "IP filter" },
     ]),
-    "Script job: Mirror, Notify · Webhook: Chat · Search source: Linux images · RSS feed: Releases",
+    "Script job: Mirror, Notify · Webhook: Chat · Search source: Linux images · RSS feed: Releases · DNS server list: Home · IP filter",
   );
   for (const kind of SECRET_USE_KINDS)
     assert.doesNotMatch(text([{ kind, id: "1", name: "x" }]), /next\.|_/);

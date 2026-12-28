@@ -799,6 +799,7 @@ export const nextUk: LocaleDictionary = {
   "next.secrets.valueSaved": "Збережено · залиште порожнім, щоб не змінювати",
   "next.secrets.valueRequired": "Введіть значення, яке потрібно зберегти.",
   "next.secrets.usedBy": "Використовується в",
+  "next.secrets.dnsServerList": "Список DNS-серверів",
   "next.secrets.unused": "Не використовується",
   "next.secrets.updated": "Оновлено",
   "next.secrets.empty": "Секретів ще немає.",
@@ -2485,6 +2486,10 @@ export const nextUk: LocaleDictionary = {
     "Сервер DNS over HTTPS потребує URL https з IP-адресою та шляхом.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Сервер DNS over HTTPS, указаний іменем хоста, також потребує своєї IP-адреси.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Секрет може бути лише в шляху URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Цього секрету більше не існує.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Хибний секрет: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Незашифрований DNS-сервер не може йти після зашифрованого.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3162,6 +3167,11 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Пробний запуск: став би крос-сидом #{{id}}",
   "next.crossSeed.nothingExcluded": "Немає",
   "next.crossSeed.search": "Шукати крос-сиди",
+  "next.crossSeed.timing.spacing": "Час між запитами",
+  "next.crossSeed.timing.sweepCount": "Пошуків за прохід",
+  "next.crossSeed.timing.sweepPeriod": "Час між проходами",
+  "next.crossSeed.timing.searchAgain": "Шукати знову через",
+  "next.crossSeed.timing.searchedFor": "Припинити пошук через",
   "next.crossSeed.searchSources": "Джерела пошуку",
   "next.crossSeed.searchSource": "Джерело пошуку",
   "next.crossSeed.addSearchSource": "Додати джерело пошуку",

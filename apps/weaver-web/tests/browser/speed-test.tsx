@@ -490,6 +490,7 @@ function invalid(message: string) {
 }
 
 function graphql(name: string, variables: Record<string, unknown>) {
+  if (name === "SecretNames") return { data: { secrets: [] } };
   if (name !== "SpeedTest" && name !== "SpeedTestRun")
     requests.push({ name, variables: structuredClone(variables) });
   if (name === "StartSpeedTest") {

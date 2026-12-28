@@ -57,9 +57,9 @@ import {
 } from "../../../features/rss/form";
 import {
   feedFieldRefusal,
-  feedRefusalText,
   type FeedFieldRefusal,
 } from "../../../features/rss/refusal";
+import { secretTextProblem } from "../../../features/secrets/refusal";
 import {
   typedChoice,
   type SecretChoice,
@@ -410,7 +410,7 @@ export function RssPanel() {
     setFeedRefusal((current) => (current?.field === field ? null : current));
   const feedProblem = (field: FeedFieldRefusal["field"]) =>
     feedRefusal?.field === field
-      ? { code: feedRefusal.reason, text: feedRefusalText(t, feedRefusal) }
+      ? secretTextProblem(t, feedRefusal.refusal)
       : null;
   const patchRule = (next: Partial<RuleForm>) =>
     setRuleForm((current) => ({ ...current, ...next }));

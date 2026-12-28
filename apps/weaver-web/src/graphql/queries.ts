@@ -2550,6 +2550,13 @@ export const CROSS_SEED_SETTINGS_QUERY = gql`
         crossSeedUsenetJobs
         crossSeedSearch
         crossSeedSearchRoute
+        crossSeedSearchTimings {
+          spacingSeconds
+          sweepSearchCount
+          sweepPeriodSeconds
+          searchAgainAfterDays
+          searchedForDays
+        }
       }
     }
   }

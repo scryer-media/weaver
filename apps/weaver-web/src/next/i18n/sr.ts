@@ -748,6 +748,7 @@ export const nextSr: LocaleDictionary = {
   "next.secrets.valueSaved": "Сачувано · оставите празно да задржите",
   "next.secrets.valueRequired": "Унесите вредност коју треба сачувати.",
   "next.secrets.usedBy": "Користи",
+  "next.secrets.dnsServerList": "Листа DNS сервера",
   "next.secrets.unused": "Не користи се",
   "next.secrets.updated": "Ажурирано",
   "next.secrets.empty": "Још нема тајни.",
@@ -2399,6 +2400,10 @@ export const nextSr: LocaleDictionary = {
     "DNS over HTTPS серверу је потребан https URL са IP адресом и путањом.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "DNS over HTTPS серверу наведеном по имену хоста потребна је и IP адреса.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Тајна може бити само у путањи URL-а.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Ова тајна више не постоји.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Тајна није исправна: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Обичан DNS сервер не може да следи шифровани.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3064,6 +3069,11 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Пробно покретање: био би крос-сид од #{{id}}",
   "next.crossSeed.nothingExcluded": "Нема",
   "next.crossSeed.search": "Тражи крос-сидове",
+  "next.crossSeed.timing.spacing": "Време између захтева",
+  "next.crossSeed.timing.sweepCount": "Претрага по пролазу",
+  "next.crossSeed.timing.sweepPeriod": "Време између пролаза",
+  "next.crossSeed.timing.searchAgain": "Поново тражи после",
+  "next.crossSeed.timing.searchedFor": "Престани да тражиш после",
   "next.crossSeed.searchSources": "Извори претраге",
   "next.crossSeed.searchSource": "Извор претраге",
   "next.crossSeed.addSearchSource": "Додај извор претраге",

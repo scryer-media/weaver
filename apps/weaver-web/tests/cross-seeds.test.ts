@@ -12,6 +12,7 @@ import {
   crossSeedSearchNowKey,
   crossSeedSearchRouteKey,
   crossSeedStateKey,
+  crossSeedTimingRows,
   crossSeedWouldAddText,
   searchSourceFaultText,
   searchSourceRefusalText,
@@ -29,6 +30,7 @@ import {
 } from "../src/lib/cross-seeds.ts";
 import { formatSize } from "../src/next/data/format.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
+import { englishTranslate } from "./english-translate.ts";
 
 const schema = readFileSync(
   new URL("../../../api/graphql/schema.graphql", import.meta.url),
@@ -327,4 +329,25 @@ test("the queue and history are read in the category a job is stored in", () => 
     assert.equal(stored.length, rows, file);
     assert.ok(!read.some((row) => row.includes("category")), file);
   }
+});
+
+test("the search timings are shown in their largest whole unit", () => {
+  const shown = (spacingSeconds: number, sweepPeriodSeconds: number) =>
+    crossSeedTimingRows(englishTranslate, {
+      spacingSeconds,
+      sweepSearchCount: 400,
+      sweepPeriodSeconds,
+      searchAgainAfterDays: 3,
+      searchedForDays: 14,
+    }).map(({ label, value }) => [label, value]);
+  assert.deepEqual(shown(30, 86_400), [
+    ["Time between requests", "30 seconds"],
+    ["Searches per sweep", "400"],
+    ["Time between sweeps", "1 d"],
+    ["Search again after", "3 d"],
+    ["Stop searching after", "14 d"],
+  ]);
+  assert.equal(shown(30, 43_200)[2]?.[1], "12 h");
+  assert.equal(shown(0, 3_601)[0]?.[1], "0 seconds");
+  assert.equal(shown(0, 3_601)[2]?.[1], "3601 seconds");
 });

@@ -12,8 +12,10 @@ import { useTranslate } from "@/lib/context/translate-context";
 import {
   crossSeedMatchOptions,
   crossSeedSearchRouteKey,
+  crossSeedTimingRows,
   type CrossSeedMatch,
   type CrossSeedSearchRoute,
+  type CrossSeedSearchTimings,
 } from "@/lib/cross-seeds";
 import { RecordStatus } from "../../../components/cards";
 import { Toggle } from "../../../components/controls";
@@ -54,6 +56,7 @@ interface Answer {
   torrent:
     | (CrossSeedSettings & {
         crossSeedSearchRoute: CrossSeedSearchRoute;
+        crossSeedSearchTimings: CrossSeedSearchTimings;
       })
     | null;
 }
@@ -314,6 +317,14 @@ export function CrossSeedsPanel() {
                 ),
               },
             },
+            ...crossSeedTimingRows(t, values.crossSeedSearchTimings).map(
+              ({ id, label, value }) => ({
+                id,
+                label,
+                keywords: "cross seed search source sweep interval limit",
+                control: { kind: "static" as const, value },
+              }),
+            ),
           ],
         },
         sources.block,

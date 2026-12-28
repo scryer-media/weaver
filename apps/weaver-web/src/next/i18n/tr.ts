@@ -726,6 +726,7 @@ export const nextTr: LocaleDictionary = {
   "next.secrets.valueSaved": "Kaydedildi · tutmak için boş bırakın",
   "next.secrets.valueRequired": "Tutulacak değeri yazın.",
   "next.secrets.usedBy": "Kullanan",
+  "next.secrets.dnsServerList": "DNS sunucu listesi",
   "next.secrets.unused": "Kullanılmıyor",
   "next.secrets.updated": "Güncellendi",
   "next.secrets.empty": "Henüz gizli değer yok.",
@@ -2359,6 +2360,10 @@ export const nextTr: LocaleDictionary = {
     "HTTPS üzerinden DNS sunucusu, IP adresi ve yol içeren bir https URL'si gerektirir.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Ana makine adıyla belirtilen bir HTTPS üzerinden DNS sunucusu, IP adresini de gerektirir.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Gizli değer yalnızca URL'nin yolunda olabilir.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Bu gizli değer artık yok.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Gizli değer geçersiz: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Düz bir DNS sunucusu şifreli bir sunucudan sonra gelemez.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3017,6 +3022,11 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Deneme: #{{id}} için cross-seed olurdu",
   "next.crossSeed.nothingExcluded": "Yok",
   "next.crossSeed.search": "Cross-seed ara",
+  "next.crossSeed.timing.spacing": "İstekler arasındaki süre",
+  "next.crossSeed.timing.sweepCount": "Tarama başına arama",
+  "next.crossSeed.timing.sweepPeriod": "Taramalar arasındaki süre",
+  "next.crossSeed.timing.searchAgain": "Yeniden arama süresi",
+  "next.crossSeed.timing.searchedFor": "Aramayı bırakma süresi",
   "next.crossSeed.searchSources": "Arama kaynakları",
   "next.crossSeed.searchSource": "Arama kaynağı",
   "next.crossSeed.addSearchSource": "Arama kaynağı ekle",

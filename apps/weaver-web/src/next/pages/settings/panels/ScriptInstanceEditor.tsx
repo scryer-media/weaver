@@ -8,6 +8,7 @@ import {
   UPDATE_SCRIPT_INSTANCE_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
+import { refusalMessage } from "@/lib/refusal";
 import { testIds } from "@/next/testids";
 import {
   RecordEditor,
@@ -53,6 +54,17 @@ import { withoutTorrentOnly } from "../../../data/torrents-shown";
 import { useTorrentsAvailable } from "../../../data/use-torrents-shown";
 import type { SecretRef } from "../../../data/secrets";
 import {
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "../../../features/PasswordCheckDialog";
+import { FieldProblemText } from "../../../features/secrets/FieldProblem";
+import {
+  scriptInputRefusal,
+  secretTextProblem,
+  type ScriptInputRefusal,
+} from "../../../features/secrets/refusal";
+import { SecretTextInput } from "../../../features/secrets/SecretInserts";
+import {
   SecretBox,
   SecretPicker,
 } from "../../../features/secrets/SecretPicker";
@@ -67,8 +79,9 @@ import { FieldControlView, type FieldSpec } from "../framework";
  * script's header, and from then on the instance belongs to the operator;
  * nothing here reads the header back into a saved instance. A secret input
  * links a named secret, chosen from those there are or created here; its value
- * is never shown. An input added here may instead be a secret of the job's
- * own: typed once, stored encrypted, and never shown again.
+ * is never shown. A plain one can name secrets in its text. An input added
+ * here may instead be a secret of the job's own: typed once, stored encrypted,
+ * and never shown again.
  *
  * An instance on the schedule keeps when it runs: its times, its days and
  * whether it also runs at startup. A new one starts from the times the header
@@ -132,7 +145,10 @@ export function ScriptInstanceEditor({
       : newInstanceForm(undefined),
   );
   const [error, setError] = useState<string | null>(null);
+  // An input the last save was refused for.
+  const [refused, setRefused] = useState<ScriptInputRefusal | null>(null);
   const [busy, setBusy] = useState(false);
+  const passwordCheck = usePasswordCheck();
   // The input being added: a name and its value, kept as the job's own secret when the box is ticked.
   const [newName, setNewName] = useState("");
   const [newValue, setNewValue] = useState("");
@@ -166,7 +182,7 @@ export function ScriptInstanceEditor({
     }));
   };
 
-  const save = async () => {
+  const save = async (): Promise<CheckedOutcome> => {
     // What is wrong with the times is said before anything is saved. A job
     // that is turned off may wait without any.
     const times = scheduled ? jobSchedule(schedule) : null;
@@ -180,17 +196,27 @@ export function ScriptInstanceEditor({
           ? t("next.postProcessing.runTimeInvalid", { time: times.time })
           : t("next.postProcessing.runTimeNeeded"),
       );
-      return;
+      return "done";
     }
     setBusy(true);
+    setError(null);
+    setRefused(null);
     const input = inputFromForm(form);
     const result = editing
       ? await updateInstance({ id: editing.id, input })
       : await createInstance({ input });
     if (result.error) {
       setBusy(false);
-      setError(result.error.graphQLErrors[0]?.message ?? result.error.message);
-      return;
+      if (passwordCheck.needed(result.error)) {
+        return "password";
+      }
+      const refusal = scriptInputRefusal(result.error, input.inputs);
+      if (refusal === null) {
+        setError(refusalMessage(t, result.error));
+      } else {
+        setRefused(refusal);
+      }
+      return "done";
     }
     const name = input.name || input.script;
     const status = t(
@@ -201,6 +227,7 @@ export function ScriptInstanceEditor({
     );
     setBusy(false);
     onSaved(status);
+    return "done";
   };
 
   const setUp = async () => {
@@ -383,6 +410,8 @@ export function ScriptInstanceEditor({
     change: (input: InstanceInputForm) => InstanceInputForm,
   ) => {
     setError(null);
+    const changed = form.inputs[index]?.name;
+    setRefused((current) => (current?.input === changed ? null : current));
     setForm((current) => ({
       ...current,
       inputs: current.inputs.map((entry, at) =>
@@ -411,6 +440,15 @@ export function ScriptInstanceEditor({
     const onChange = (next: string) => setInput(index, next);
     // A choice takes a text field's width, so the inputs' boxes line up whichever kind each is.
     const width = "w-[268px] max-w-full";
+    const problem =
+      refused?.input === input.name
+        ? secretTextProblem(t, refused.refusal)
+        : null;
+    const plainText =
+      !input.own &&
+      !input.secret &&
+      !option?.select.length &&
+      option?.optionType !== "BOOLEAN";
     const field: FieldSpec = {
       id: `input:${input.name}`,
       label,
@@ -459,7 +497,21 @@ export function ScriptInstanceEditor({
                   onChange: (next: boolean) =>
                     onChange(booleanInputValue(next)),
                 }
-              : { kind: "text", value: input.value, onChange },
+              : {
+                  kind: "custom",
+                  control: (
+                    <div className={width}>
+                      <SecretTextInput
+                        label={label}
+                        value={input.value}
+                        secrets={choices.secrets}
+                        problem={problem}
+                        onChange={onChange}
+                        testId={testIds.field(`input:${input.name}`)}
+                      />
+                    </div>
+                  ),
+                },
     };
     // An input is a value or a secret, not a thing switched between the two:
     // the header says which for one it declares, and one added here is a value
@@ -474,8 +526,17 @@ export function ScriptInstanceEditor({
       control: {
         kind: "custom",
         control: (
-          <div className="flex min-w-0 items-center gap-2">
-            <FieldControlView spec={field} />
+          <div
+            className={`flex min-w-0 gap-2 ${plainText ? "items-start" : "items-center"}`}
+          >
+            {plainText ? (
+              <FieldControlView spec={field} />
+            ) : (
+              <div className="flex min-w-0 flex-col">
+                <FieldControlView spec={field} />
+                <FieldProblemText problem={problem} />
+              </div>
+            )}
             {/* Named on screen as the new input's box is, rather than by a tooltip alone. */}
             {secretChoice ? (
               <SecretBox
@@ -494,6 +555,9 @@ export function ScriptInstanceEditor({
                 })}
                 onClick={() => {
                   setError(null);
+                  setRefused((current) =>
+                    current?.input === input.name ? null : current,
+                  );
                   setForm((current) => ({
                     ...current,
                     inputs: current.inputs.filter((_, at) => at !== index),
@@ -780,7 +844,7 @@ export function ScriptInstanceEditor({
         error={error}
         busy={busy}
         saveDisabled={form.script === ""}
-        onSave={() => void save()}
+        onSave={() => void passwordCheck.run(save)}
         onDismiss={onDismiss}
         onDelete={editing ? () => onDelete(editing) : undefined}
         extraActions={
@@ -803,6 +867,7 @@ export function ScriptInstanceEditor({
         }
       />
       {choices.editor}
+      {passwordCheck.dialog}
     </>
   );
 }

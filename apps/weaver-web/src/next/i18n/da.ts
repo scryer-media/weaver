@@ -723,6 +723,7 @@ export const nextDa: LocaleDictionary = {
   "next.secrets.valueSaved": "Gemt · lad være tom for at beholde",
   "next.secrets.valueRequired": "Skriv den værdi, der skal gemmes.",
   "next.secrets.usedBy": "Bruges af",
+  "next.secrets.dnsServerList": "Liste over DNS-servere",
   "next.secrets.unused": "Ikke i brug",
   "next.secrets.updated": "Opdateret",
   "next.secrets.empty": "Ingen hemmeligheder endnu.",
@@ -2350,6 +2351,11 @@ export const nextDa: LocaleDictionary = {
     "En DNS over HTTPS-server kræver en https-URL med en IP-adresse og en sti.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "En DNS over HTTPS-server, der er angivet med værtsnavn, kræver også sin IP-adresse.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "En hemmelighed må kun stå i URL'ens sti.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "Denne hemmelighed findes ikke længere.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Ugyldig hemmelighed: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "En almindelig DNS-server kan ikke komme efter en krypteret.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3013,6 +3019,11 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Prøvekørsel: ville være et cross-seed af #{{id}}",
   "next.crossSeed.nothingExcluded": "Ingen",
   "next.crossSeed.search": "Søg efter cross-seeds",
+  "next.crossSeed.timing.spacing": "Tid mellem forespørgsler",
+  "next.crossSeed.timing.sweepCount": "Søgninger pr. gennemgang",
+  "next.crossSeed.timing.sweepPeriod": "Tid mellem gennemgange",
+  "next.crossSeed.timing.searchAgain": "Søg igen efter",
+  "next.crossSeed.timing.searchedFor": "Stop søgning efter",
   "next.crossSeed.searchSources": "Søgekilder",
   "next.crossSeed.searchSource": "Søgekilde",
   "next.crossSeed.addSearchSource": "Tilføj søgekilde",

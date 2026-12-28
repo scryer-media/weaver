@@ -770,6 +770,7 @@ export const nextRu: LocaleDictionary = {
   "next.secrets.valueSaved": "Сохранено · оставьте пустым, чтобы не менять",
   "next.secrets.valueRequired": "Введите значение для сохранения.",
   "next.secrets.usedBy": "Используется",
+  "next.secrets.dnsServerList": "Список DNS-серверов",
   "next.secrets.unused": "Не используется",
   "next.secrets.updated": "Обновлено",
   "next.secrets.empty": "Секретов пока нет.",
@@ -2444,6 +2445,10 @@ export const nextRu: LocaleDictionary = {
     "Для сервера DNS over HTTPS нужен URL https с IP-адресом и путём.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Серверу DNS over HTTPS, заданному именем хоста, нужен также его IP-адрес.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Секрет допустим только в пути URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Этого секрета больше нет.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Неверный секрет: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Нешифрованный DNS-сервер не может следовать за шифрованным.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3120,6 +3125,11 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Пробный запуск: стал бы кросс-сидом #{{id}}",
   "next.crossSeed.nothingExcluded": "Нет",
   "next.crossSeed.search": "Искать кросс-сиды",
+  "next.crossSeed.timing.spacing": "Время между запросами",
+  "next.crossSeed.timing.sweepCount": "Поисков за проход",
+  "next.crossSeed.timing.sweepPeriod": "Время между проходами",
+  "next.crossSeed.timing.searchAgain": "Искать снова через",
+  "next.crossSeed.timing.searchedFor": "Прекратить поиск через",
   "next.crossSeed.searchSources": "Источники поиска",
   "next.crossSeed.searchSource": "Источник поиска",
   "next.crossSeed.addSearchSource": "Добавить источник поиска",

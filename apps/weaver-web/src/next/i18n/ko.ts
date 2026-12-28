@@ -715,6 +715,7 @@ export const nextKo: LocaleDictionary = {
   "next.secrets.valueSaved": "저장됨 · 비워 두면 유지",
   "next.secrets.valueRequired": "저장할 값을 입력하세요.",
   "next.secrets.usedBy": "사용처",
+  "next.secrets.dnsServerList": "DNS 서버 목록",
   "next.secrets.unused": "사용 안 함",
   "next.secrets.updated": "수정됨",
   "next.secrets.empty": "아직 비밀 값이 없습니다.",
@@ -2326,6 +2327,11 @@ export const nextKo: LocaleDictionary = {
     "DNS over HTTPS 서버에는 IP 주소와 경로가 있는 https URL이 필요합니다.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "호스트 이름으로 지정한 DNS over HTTPS 서버에는 IP 주소도 필요합니다.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "비밀 값은 URL의 경로에만 쓸 수 있습니다.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "이 비밀 값은 더 이상 존재하지 않습니다.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "잘못된 비밀 값: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "평문 DNS 서버는 암호화된 서버 뒤에 올 수 없습니다.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -2974,6 +2980,11 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "시험 실행: #{{id}}의 크로스 시드가 됩니다",
   "next.crossSeed.nothingExcluded": "없음",
   "next.crossSeed.search": "크로스 시드 검색",
+  "next.crossSeed.timing.spacing": "요청 간격",
+  "next.crossSeed.timing.sweepCount": "순회당 검색 수",
+  "next.crossSeed.timing.sweepPeriod": "순회 간격",
+  "next.crossSeed.timing.searchAgain": "다시 검색하기까지의 기간",
+  "next.crossSeed.timing.searchedFor": "검색을 중단하기까지의 기간",
   "next.crossSeed.searchSources": "검색 소스",
   "next.crossSeed.searchSource": "검색 소스",
   "next.crossSeed.addSearchSource": "검색 소스 추가",

@@ -542,3 +542,64 @@ export interface CrossSeedAnswer {
   trackersLeftOut: { id: number; leftOut: number } | null;
   refusal: CrossSeedRefusal | null;
 }
+
+/** How often each search source is searched, and for what. No setting changes them. */
+export interface CrossSeedSearchTimings {
+  /** Between two requests to one source. */
+  spacingSeconds: number;
+  /** The most one sweep of a source searches for. */
+  sweepSearchCount: number;
+  /** Between the starts of two sweeps of a source. */
+  sweepPeriodSeconds: number;
+  /** How long what was searched for is not searched for again. */
+  searchAgainAfterDays: number;
+  /** How long after its first search it is still searched for. */
+  searchedForDays: number;
+}
+
+const DAY_SECONDS = 86_400;
+const HOUR_SECONDS = 3_600;
+
+/** Seconds in the largest of days, hours and seconds they divide into whole. */
+function secondsText(t: Translate, seconds: number): string {
+  if (seconds > 0 && seconds % DAY_SECONDS === 0)
+    return `${seconds / DAY_SECONDS} ${t("next.seeding.days")}`;
+  if (seconds > 0 && seconds % HOUR_SECONDS === 0)
+    return `${seconds / HOUR_SECONDS} ${t("next.seeding.hours")}`;
+  return `${seconds} ${t("next.general.seconds")}`;
+}
+
+/** The timings as the rows that show them. */
+export function crossSeedTimingRows(
+  t: Translate,
+  timings: CrossSeedSearchTimings,
+): { id: string; label: string; value: string }[] {
+  const days = (count: number) => `${count} ${t("next.seeding.days")}`;
+  return [
+    {
+      id: "crossSeedSearchSpacing",
+      label: t("next.crossSeed.timing.spacing"),
+      value: secondsText(t, timings.spacingSeconds),
+    },
+    {
+      id: "crossSeedSweepCount",
+      label: t("next.crossSeed.timing.sweepCount"),
+      value: String(timings.sweepSearchCount),
+    },
+    {
+      id: "crossSeedSweepPeriod",
+      label: t("next.crossSeed.timing.sweepPeriod"),
+      value: secondsText(t, timings.sweepPeriodSeconds),
+    },
+    {
+      id: "crossSeedSearchAgain",
+      label: t("next.crossSeed.timing.searchAgain"),
+      value: days(timings.searchAgainAfterDays),
+    },
+    {
+      id: "crossSeedSearchedFor",
+      label: t("next.crossSeed.timing.searchedFor"),
+      value: days(timings.searchedForDays),
+    },
+  ];
+}

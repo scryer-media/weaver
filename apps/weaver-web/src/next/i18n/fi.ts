@@ -730,6 +730,7 @@ export const nextFi: LocaleDictionary = {
   "next.secrets.valueSaved": "Tallennettu · jätä tyhjäksi säilyttääksesi",
   "next.secrets.valueRequired": "Kirjoita säilytettävä arvo.",
   "next.secrets.usedBy": "Käyttäjät",
+  "next.secrets.dnsServerList": "DNS-palvelinluettelo",
   "next.secrets.unused": "Ei käytössä",
   "next.secrets.updated": "Päivitetty",
   "next.secrets.empty": "Ei vielä salaisuuksia.",
@@ -2389,6 +2390,10 @@ export const nextFi: LocaleDictionary = {
     "DNS over HTTPS -palvelin tarvitsee https-URL-osoitteen, jossa on IP-osoite ja polku.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Isäntänimellä nimetty DNS over HTTPS -palvelin tarvitsee myös IP-osoitteensa.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Salaisuus saa olla vain URL-osoitteen polussa.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Tätä salaisuutta ei enää ole.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Salaisuus ei kelpaa: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Salaamaton DNS-palvelin ei voi seurata salattua.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3066,6 +3071,11 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Koeajo: olisi kohteen #{{id}} cross-seed",
   "next.crossSeed.nothingExcluded": "Ei mitään",
   "next.crossSeed.search": "Hae cross-seedejä",
+  "next.crossSeed.timing.spacing": "Pyyntöjen väli",
+  "next.crossSeed.timing.sweepCount": "Hakuja läpikäyntiä kohden",
+  "next.crossSeed.timing.sweepPeriod": "Läpikäyntien väli",
+  "next.crossSeed.timing.searchAgain": "Uusi haku, kun on kulunut",
+  "next.crossSeed.timing.searchedFor": "Haku lopetetaan, kun on kulunut",
   "next.crossSeed.searchSources": "Hakulähteet",
   "next.crossSeed.searchSource": "Hakulähde",
   "next.crossSeed.addSearchSource": "Lisää hakulähde",

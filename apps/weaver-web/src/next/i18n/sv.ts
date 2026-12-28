@@ -721,6 +721,7 @@ export const nextSv: LocaleDictionary = {
   "next.secrets.valueSaved": "Sparat · lämna tomt för att behålla",
   "next.secrets.valueRequired": "Skriv värdet som ska sparas.",
   "next.secrets.usedBy": "Används av",
+  "next.secrets.dnsServerList": "DNS-serverlista",
   "next.secrets.unused": "Används inte",
   "next.secrets.updated": "Uppdaterad",
   "next.secrets.empty": "Inga hemligheter än.",
@@ -2362,6 +2363,10 @@ export const nextSv: LocaleDictionary = {
     "En DNS över HTTPS-server behöver en https-URL med IP-adress och sökväg.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "En DNS över HTTPS-server som anges med värdnamn behöver även sin IP-adress.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "En hemlighet får bara stå i URL:ens sökväg.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Hemligheten finns inte längre.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Ogiltig hemlighet: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "En okrypterad DNS-server kan inte komma efter en krypterad.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3023,6 +3028,11 @@ export const nextSv: LocaleDictionary = {
     "Testkörning: skulle vara en cross-seed av #{{id}}",
   "next.crossSeed.nothingExcluded": "Inga",
   "next.crossSeed.search": "Sök efter cross-seeds",
+  "next.crossSeed.timing.spacing": "Tid mellan förfrågningar",
+  "next.crossSeed.timing.sweepCount": "Sökningar per genomgång",
+  "next.crossSeed.timing.sweepPeriod": "Tid mellan genomgångar",
+  "next.crossSeed.timing.searchAgain": "Sök igen efter",
+  "next.crossSeed.timing.searchedFor": "Sluta söka efter",
   "next.crossSeed.searchSources": "Sökkällor",
   "next.crossSeed.searchSource": "Sökkälla",
   "next.crossSeed.addSearchSource": "Lägg till sökkälla",
