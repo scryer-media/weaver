@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { defineConfig, type Plugin, type ResolvedConfig } from "vite";
+import {
+  defineConfig,
+  type Plugin,
+  type ResolvedConfig,
+  type Rolldown,
+} from "vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { compression } from "vite-plugin-compression2";
@@ -38,6 +43,57 @@ const PUBLIC_PWA_ASSETS = [
   "/app-icon-maskable-512.png",
 ];
 
+const ANIMATED_LOADER = /\/assets\/loaders\/(?!still-)[^/]+$/;
+const FALLBACK_LOCALE = /\/i18n\/locales\/en\.ts$/;
+
+/**
+ * What the worker fetches when it installs: the entry, every chunk the entry
+ * imports statically, their styles, fonts and images, and the language every
+ * other falls back to. A page, a settings panel, another language and the
+ * animated loading marks are kept the first time they are fetched instead.
+ */
+function shellFiles(bundle: Rolldown.OutputBundle): string[] {
+  const chunks = Object.values(bundle).filter(
+    (entry) => entry.type === "chunk",
+  );
+  const byFile = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+  const shell = new Set<string>();
+  const pending = chunks.filter(
+    (chunk) =>
+      chunk.isEntry ||
+      (chunk.facadeModuleId !== null &&
+        FALLBACK_LOCALE.test(chunk.facadeModuleId)),
+  );
+  for (let chunk = pending.pop(); chunk; chunk = pending.pop()) {
+    if (shell.has(chunk.fileName)) {
+      continue;
+    }
+    shell.add(chunk.fileName);
+    for (const imported of chunk.imports) {
+      const next = byFile.get(imported);
+      if (next) {
+        pending.push(next);
+      }
+    }
+    const meta = chunk.viteMetadata;
+    for (const file of [
+      ...(meta?.importedCss ?? []),
+      ...(meta?.importedAssets ?? []),
+    ]) {
+      const asset = bundle[file];
+      const animated =
+        asset?.type === "asset" &&
+        asset.originalFileNames.some((name) =>
+          ANIMATED_LOADER.test(`/${name}`),
+        );
+      if (!animated) {
+        shell.add(file);
+      }
+    }
+  }
+  return [...shell].sort();
+}
+
 function buildManualPwaPlugin(): Plugin {
   let resolvedConfig: ResolvedConfig | null = null;
 
@@ -57,16 +113,9 @@ function buildManualPwaPlugin(): Plugin {
         return `${trimmedBase}${value}`;
       };
 
-      const assetUrls = Object.values(bundle)
-        .map((entry) => {
-          if (entry.type !== "asset" && entry.type !== "chunk") {
-            return null;
-          }
-          return normalize(`/${entry.fileName}`);
-        })
-        .filter((entry): entry is string => entry !== null)
-        .filter((entry) => !entry.endsWith("/sw.js"))
-        .filter((entry) => !entry.endsWith(".gz"));
+      const assetUrls = shellFiles(bundle).map((fileName) =>
+        normalize(`/${fileName}`),
+      );
 
       const precacheUrls = Array.from(
         new Set([
@@ -90,6 +139,7 @@ const SHELL_APPEARANCE = /^(\\s*<!doctype html>\\s*<html\\b[^>]*? )data-palette=
 const SHELL_REQUEST_TIME = "x-weaver-shell-request-time";
 const STATIC_ASSET_RE = /\\.(?:js|css|woff2?|png|webp|svg|ico)$/i;
 const BYPASS_SUFFIXES = ["/graphql", "/metrics"];
+const LOADED_MAX = 256;
 
 const BASE_PATH = new URL(self.registration.scope).pathname;
 
@@ -203,9 +253,41 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(deleteOldCaches().then(() => self.clients.claim()));
 });
 
+// What a page fetched before this worker had it: kept, so the page that
+// installed the worker opens offline as one that came after would.
+async function keepLoaded(urls) {
+  if (!Array.isArray(urls)) {
+    return;
+  }
+  const kept = urls
+    .filter((url) => typeof url === "string")
+    .slice(0, LOADED_MAX)
+    .map((url) => new URL(url, self.registration.scope))
+    .filter((url) => inScope(url) && STATIC_ASSET_RE.test(url.pathname));
+  const cache = await caches.open(CACHE_NAME);
+  await Promise.all(
+    kept.map(async (url) => {
+      if (await cache.match(url)) {
+        return;
+      }
+      try {
+        const response = await fetch(url);
+        if (response.ok) {
+          await cache.put(url, response);
+        }
+      } catch {
+        // Fetched again, and kept then, the next time the page asks.
+      }
+    }),
+  );
+}
+
 self.addEventListener("message", (event) => {
   if (event.data?.type === "SKIP_WAITING") {
     self.skipWaiting();
+  }
+  if (event.data?.type === "KEEP_LOADED") {
+    event.waitUntil(keepLoaded(event.data.urls));
   }
 });
 
@@ -332,10 +414,6 @@ export default defineConfig(({ mode }) => ({
 
           if (id.includes("/lucide-react/")) {
             return "ui-vendor";
-          }
-
-          if (id.includes("/@fontsource/")) {
-            return "font-vendor";
           }
 
           return undefined;
