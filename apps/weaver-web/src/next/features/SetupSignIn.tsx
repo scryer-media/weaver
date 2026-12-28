@@ -20,7 +20,12 @@ import {
   type SetupSignInReturn,
 } from "@/lib/setup-sign-in";
 import { PrimaryButton, SecondaryButton } from "../components/controls";
-import { ErrorLine, SetupFrame, SetupHeading } from "../pages/SetupPage";
+import {
+  ErrorLine,
+  SetupFrame,
+  SetupHeading,
+  SINGLE_SIGN_ON_DOC,
+} from "../pages/SetupPage";
 import { FieldRows } from "../pages/settings/framework";
 import { settingsIds } from "../testids";
 import {
@@ -173,7 +178,10 @@ function SignInStep({ start, onDone }: { start: Start; onDone: () => void }) {
 
   return (
     <SetupFrame welcome={false}>
-      <SetupHeading title={t("next.oidc.title")} />
+      <SetupHeading
+        title={t("next.oidc.title")}
+        doc={{ href: SINGLE_SIGN_ON_DOC, label: t("next.firstRun.readMore") }}
+      />
       {view.kind === "offer" ? (
         <div className="flex flex-col gap-3">
           <PrimaryButton
