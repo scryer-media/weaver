@@ -8,6 +8,7 @@ export type FirstRunStep =
   | "import"
   | "network"
   | "networkConnection"
+  | "networkDns"
   | "networkRoutes"
   | "networkOverview"
   | "provider"
@@ -122,6 +123,7 @@ function shows(step: FirstRunStep, plan: FirstRunPlan): boolean {
     case "done":
       return true;
     case "networkConnection":
+    case "networkDns":
       return plan.networking === "now";
     case "networkRoutes":
     case "networkOverview":
@@ -143,6 +145,8 @@ const ORDER: readonly FirstRunStep[] = [
   "import",
   "network",
   "networkConnection",
+  // Before the routes, each of which follows a DNS profile.
+  "networkDns",
   // Before the provider, whose first connection leaves on a route.
   "networkRoutes",
   "networkOverview",

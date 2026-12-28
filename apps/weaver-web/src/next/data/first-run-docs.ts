@@ -11,6 +11,7 @@ const PAGES: Record<FirstRunStep, string | null> = {
   import: "guides/migration/",
   network: "guides/advanced-networking/",
   networkConnection: "guides/advanced-networking/#proxy-types",
+  networkDns: "guides/dns/",
   networkRoutes: "guides/advanced-networking/#how-a-route-works",
   networkOverview: "guides/advanced-networking/#the-overview-page",
   provider: "guides/servers/",
