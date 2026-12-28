@@ -35,10 +35,12 @@ const NOTHING = { directory: null, input: null };
 const SERVER = { kind: "SERVER" } as const;
 const TORRENTS = { kind: "TORRENT_DEFAULT" } as const;
 const RSS = { kind: "RSS" } as const;
+const OUTBOUND = { kind: "OUTBOUND" } as const;
+const SIGN_IN = { kind: "SIGN_IN" } as const;
 
 const ROUTING: Routing = {
   proxies: [{ enabled: true }],
-  consumers: [SERVER, RSS, TORRENTS],
+  consumers: [SERVER, RSS, OUTBOUND, SIGN_IN, TORRENTS],
 };
 
 const PLAN: FirstRunPlan = {
@@ -148,19 +150,23 @@ test("the routes are walked only when they would list something", () => {
   assert.equal(canRoute({ ...ROUTING, proxies }, both), true);
 
   // No usenet server is saved yet: the provider step picks its connection.
-  const noServer = { ...ROUTING, consumers: [TORRENTS, RSS] };
+  const noServer = { ...ROUTING, consumers: [TORRENTS, SIGN_IN] };
   assert.equal(canRoute(noServer, usenet), false);
   assert.equal(canRoute(noServer, torrents), true);
   assert.equal(canRoute({ ...ROUTING, consumers: [SERVER] }, torrents), false);
+  // Feeds and the daemon's own requests are routed whatever was chosen.
+  for (const consumer of [RSS, OUTBOUND]) {
+    assert.equal(canRoute({ ...ROUTING, consumers: [consumer] }, usenet), true);
+  }
 });
 
 test("the routes list the chosen interests' consumers, in order", () => {
   const rows = (usenet: boolean, torrents: boolean) =>
     routeRows(ROUTING, { usenet, torrents });
-  assert.deepEqual(rows(true, true), [SERVER, TORRENTS]);
-  assert.deepEqual(rows(true, false), [SERVER]);
-  assert.deepEqual(rows(false, true), [TORRENTS]);
-  assert.deepEqual(rows(false, false), []);
+  assert.deepEqual(rows(true, true), [SERVER, RSS, OUTBOUND, TORRENTS]);
+  assert.deepEqual(rows(true, false), [SERVER, RSS, OUTBOUND]);
+  assert.deepEqual(rows(false, true), [RSS, OUTBOUND, TORRENTS]);
+  assert.deepEqual(rows(false, false), [RSS, OUTBOUND]);
 });
 
 test("with nothing to route the walk goes past the routes, both ways", () => {
@@ -286,4 +292,17 @@ test("Skip saves nothing, whatever was typed", () => {
     scriptDirectory: "/srv/scripts",
   };
   assert.deepEqual(scriptStepSaves("skip", SAVED, form), NOTHING);
+});
+
+test("every step but the last has a documentation page", async () => {
+  const { firstRunDoc } = await import("../src/next/data/first-run-docs.ts");
+  const steps = stepsFor({ ...PLAN, networking: "now", trackers: "now" });
+  for (const step of steps) {
+    const doc = firstRunDoc(step);
+    if (step === "done") {
+      assert.equal(doc, null);
+    } else {
+      assert.match(doc ?? "", /^https:\/\/www\.scryer\.media\/weaver\/docs\//);
+    }
+  }
 });

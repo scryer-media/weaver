@@ -1821,6 +1821,7 @@ export const nextDa: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Ydeevne",
   "next.firstRun.stepDone": "Færdig",
   "next.firstRun.skipSetup": "Spring opsætning over",
+  "next.firstRun.readMore": "Læs mere",
   "next.firstRun.skip": "Spring over",
   "next.firstRun.back": "Tilbage",
   "next.firstRun.continue": "Fortsæt",

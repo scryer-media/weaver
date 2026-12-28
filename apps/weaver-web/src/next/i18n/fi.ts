@@ -1843,6 +1843,7 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Suorituskyky",
   "next.firstRun.stepDone": "Valmis",
   "next.firstRun.skipSetup": "Ohita määritys",
+  "next.firstRun.readMore": "Lue lisää",
   "next.firstRun.skip": "Ohita",
   "next.firstRun.back": "Takaisin",
   "next.firstRun.continue": "Jatka",

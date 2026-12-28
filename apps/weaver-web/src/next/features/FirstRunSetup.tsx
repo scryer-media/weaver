@@ -82,6 +82,7 @@ import {
   type Interests,
   type Routing,
 } from "../data/first-run-steps";
+import { firstRunDoc } from "../data/first-run-docs";
 import { formatHostnames, formatLatency } from "../data/format";
 import {
   initialProfile,
@@ -105,7 +106,12 @@ import {
   useClientImports,
   type HoldImport,
 } from "./FirstRunImport";
-import { ErrorLine, FormField, StepBody } from "./FirstRunStepParts";
+import {
+  ErrorLine,
+  FormField,
+  StepBody,
+  StepDocContext,
+} from "./FirstRunStepParts";
 import {
   needsPasswordCheck,
   usePasswordCheck,
@@ -433,54 +439,56 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
         <BrandLockup className="h-[26px] w-auto self-center text-wv-strong" />
 
         <main className="relative flex flex-col border border-wv-control bg-wv-chrome shadow-wv-menu wv-touch:overflow-hidden wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:shadow-none">
-          <div className="flex flex-col gap-4 border-b border-wv-hairline px-5 pt-5 pb-4 sm:px-7">
-            <div className="flex items-center gap-3">
-              <Eyebrow className="min-w-0 truncate">
-                {t("next.firstRun.title")}
-              </Eyebrow>
-              <span className="flex-none font-wv-mono text-[11px] whitespace-nowrap text-wv-note">
-                {t("next.firstRun.step", {
-                  step: index + 1,
-                  total: steps.length,
-                })}
-              </span>
-              {step === "done" ? null : (
-                <button
-                  type="button"
-                  onClick={() => void finish()}
-                  disabled={finishing || importing}
-                  className="ml-auto flex-none cursor-pointer text-[12px] whitespace-nowrap text-wv-muted hover:text-wv-fg disabled:cursor-default wv-touch:-my-3 wv-touch:min-h-11 wv-touch:text-[14px]"
-                >
-                  {t("next.firstRun.skipSetup")}
-                </button>
-              )}
+          <StepDocContext.Provider value={firstRunDoc(step)}>
+            <div className="flex flex-col gap-4 border-b border-wv-hairline px-5 pt-5 pb-4 sm:px-7">
+              <div className="flex items-center gap-3">
+                <Eyebrow className="min-w-0 truncate">
+                  {t("next.firstRun.title")}
+                </Eyebrow>
+                <span className="flex-none font-wv-mono text-[11px] whitespace-nowrap text-wv-note">
+                  {t("next.firstRun.step", {
+                    step: index + 1,
+                    total: steps.length,
+                  })}
+                </span>
+                {step === "done" ? null : (
+                  <button
+                    type="button"
+                    onClick={() => void finish()}
+                    disabled={finishing || importing}
+                    className="ml-auto flex-none cursor-pointer text-[12px] whitespace-nowrap text-wv-muted hover:text-wv-fg disabled:cursor-default wv-touch:-my-3 wv-touch:min-h-11 wv-touch:text-[14px]"
+                  >
+                    {t("next.firstRun.skipSetup")}
+                  </button>
+                )}
+              </div>
+              {/* One equal column to each step, however many there are. */}
+              <ol className="grid auto-cols-fr grid-flow-col gap-1.5">
+                {steps.map((entry, position) => (
+                  <li
+                    key={entry}
+                    aria-current={entry === step ? "step" : undefined}
+                    aria-label={labels[entry]}
+                    className={cn(
+                      "h-[3px]",
+                      position <= index ? "bg-wv-accent" : "bg-wv-control",
+                    )}
+                  />
+                ))}
+              </ol>
             </div>
-            {/* One equal column to each step, however many there are. */}
-            <ol className="grid auto-cols-fr grid-flow-col gap-1.5">
-              {steps.map((entry, position) => (
-                <li
-                  key={entry}
-                  aria-current={entry === step ? "step" : undefined}
-                  aria-label={labels[entry]}
-                  className={cn(
-                    "h-[3px]",
-                    position <= index ? "bg-wv-accent" : "bg-wv-control",
-                  )}
-                />
-              ))}
-            </ol>
-          </div>
 
-          {screen()}
+            {screen()}
 
-          {finishError ? (
-            <div
-              role="alert"
-              className="border-t border-wv-hairline px-5 py-3 text-[12.5px] text-wv-error-text sm:px-7"
-            >
-              {finishError}
-            </div>
-          ) : null}
+            {finishError ? (
+              <div
+                role="alert"
+                className="border-t border-wv-hairline px-5 py-3 text-[12.5px] text-wv-error-text sm:px-7"
+              >
+                {finishError}
+              </div>
+            ) : null}
+          </StepDocContext.Provider>
         </main>
       </div>
     </div>

@@ -1825,6 +1825,7 @@ export const nextSv: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Prestanda",
   "next.firstRun.stepDone": "Klart",
   "next.firstRun.skipSetup": "Hoppa över konfigurationen",
+  "next.firstRun.readMore": "Läs mer",
   "next.firstRun.skip": "Hoppa över",
   "next.firstRun.back": "Tillbaka",
   "next.firstRun.continue": "Fortsätt",

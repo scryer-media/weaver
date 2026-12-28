@@ -1865,6 +1865,7 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Prestaties",
   "next.firstRun.stepDone": "Klaar",
   "next.firstRun.skipSetup": "Installatie overslaan",
+  "next.firstRun.readMore": "Meer lezen",
   "next.firstRun.skip": "Overslaan",
   "next.firstRun.back": "Terug",
   "next.firstRun.continue": "Doorgaan",

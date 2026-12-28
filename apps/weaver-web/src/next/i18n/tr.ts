@@ -1827,6 +1827,7 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Performans",
   "next.firstRun.stepDone": "Bitti",
   "next.firstRun.skipSetup": "Kurulumu atla",
+  "next.firstRun.readMore": "Devamını oku",
   "next.firstRun.skip": "Atla",
   "next.firstRun.back": "Geri",
   "next.firstRun.continue": "Devam",

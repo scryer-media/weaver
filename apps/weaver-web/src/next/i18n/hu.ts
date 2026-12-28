@@ -1852,6 +1852,7 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Teljesítmény",
   "next.firstRun.stepDone": "Kész",
   "next.firstRun.skipSetup": "Beállítás kihagyása",
+  "next.firstRun.readMore": "További információ",
   "next.firstRun.skip": "Kihagyás",
   "next.firstRun.back": "Vissza",
   "next.firstRun.continue": "Tovább",

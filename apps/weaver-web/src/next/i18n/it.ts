@@ -1856,6 +1856,7 @@ export const nextIt: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Prestazioni",
   "next.firstRun.stepDone": "Fine",
   "next.firstRun.skipSetup": "Salta configurazione",
+  "next.firstRun.readMore": "Scopri di più",
   "next.firstRun.skip": "Salta",
   "next.firstRun.back": "Indietro",
   "next.firstRun.continue": "Continua",

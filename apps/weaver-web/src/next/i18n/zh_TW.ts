@@ -1750,6 +1750,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.firstRun.stepPerformance": "效能",
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "略過設定",
+  "next.firstRun.readMore": "瞭解更多",
   "next.firstRun.skip": "略過",
   "next.firstRun.back": "返回",
   "next.firstRun.continue": "繼續",

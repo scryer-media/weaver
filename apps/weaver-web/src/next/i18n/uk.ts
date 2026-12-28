@@ -1953,6 +1953,7 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.stepPerformance": "Продуктивність",
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустити налаштування",
+  "next.firstRun.readMore": "Докладніше",
   "next.firstRun.skip": "Пропустити",
   "next.firstRun.back": "Назад",
   "next.firstRun.continue": "Продовжити",

@@ -1741,6 +1741,7 @@ export const nextZh: LocaleDictionary = {
   "next.firstRun.stepPerformance": "性能",
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "跳过设置",
+  "next.firstRun.readMore": "了解更多",
   "next.firstRun.skip": "跳过",
   "next.firstRun.back": "返回",
   "next.firstRun.continue": "继续",

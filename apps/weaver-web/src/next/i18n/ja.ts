@@ -1838,6 +1838,7 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.stepPerformance": "パフォーマンス",
   "next.firstRun.stepDone": "完了",
   "next.firstRun.skipSetup": "セットアップをスキップ",
+  "next.firstRun.readMore": "詳しく読む",
   "next.firstRun.skip": "スキップ",
   "next.firstRun.back": "戻る",
   "next.firstRun.continue": "続行",

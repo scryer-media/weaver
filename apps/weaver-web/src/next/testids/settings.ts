@@ -306,6 +306,8 @@ export const settingsIds = {
 export const firstRunIds = {
   /** The key a control shared with the scripts settings page takes here, for that page's own builders. */
   key: (id: string) => `first-run-${id}`,
+  /** The step's documentation page. */
+  readMore: "first-run-read-more",
   /** What the operator means to download with. */
   interest: (interest: "usenet" | "torrents") => `first-run-interest-${interest}`,
   interestsContinue: "first-run-interests-continue",
