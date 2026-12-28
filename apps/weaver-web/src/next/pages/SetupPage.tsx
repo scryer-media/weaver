@@ -69,7 +69,10 @@ export default function SetupPage({
 
   return (
     <SetupFrame>
-      <SetupHeading title="Set up Weaver" />
+      <SetupHeading
+        title="Set up Weaver"
+        doc={{ href: SIGN_IN_DOC, label: "Read more" }}
+      />
 
       {!form.authenticatedAccess ? (
         <fieldset role="radiogroup" className="flex flex-col gap-2">
@@ -276,18 +279,40 @@ export function SetupFrame({
   );
 }
 
+/** The documentation pages of the two steps before the walk. */
+export const SIGN_IN_DOC =
+  "https://www.scryer.media/weaver/docs/guides/signing-in/";
+export const SINGLE_SIGN_ON_DOC =
+  "https://www.scryer.media/weaver/docs/guides/single-sign-on/";
+
 export function SetupHeading({
   title,
   body,
+  doc,
 }: {
   title: string;
   body?: string;
+  /** The documentation page the step is about, and what its link says. */
+  doc?: { href: string; label: string };
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <h1 className="font-wv-title text-[19px] font-semibold text-wv-strong">
-        {title}
-      </h1>
+      <div className="flex items-baseline gap-3">
+        <h1 className="min-w-0 flex-1 font-wv-title text-[19px] font-semibold text-wv-strong">
+          {title}
+        </h1>
+        {doc ? (
+          <a
+            href={doc.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="setup-read-more"
+            className="flex-none text-[12px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline wv-touch:text-[14px]"
+          >
+            {doc.label}
+          </a>
+        ) : null}
+      </div>
       {body ? (
         <p className="text-[13px] leading-[1.55] text-wv-muted">{body}</p>
       ) : null}
