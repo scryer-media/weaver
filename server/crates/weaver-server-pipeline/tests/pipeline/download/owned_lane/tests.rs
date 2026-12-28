@@ -262,13 +262,14 @@ async fn results_stream_one_article_at_a_time_and_only_the_last_waits() {
                 weaver_nntp::ServerSet::EMPTY,
                 "streamed".into(),
             );
-            send_owned_batch(&sender_tx, 0, vec![result], Vec::new(), stats, false)?;
+            send_owned_batch(&sender_tx, 0, vec![result], Vec::new(), (), stats, false)?;
         }
         send_owned_batch(
             &sender_tx,
             0,
             Vec::new(),
             vec![tail_work(9, 0)],
+            (),
             stats,
             true,
         )

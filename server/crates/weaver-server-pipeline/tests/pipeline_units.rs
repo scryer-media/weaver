@@ -210,6 +210,7 @@ mod pipeline {
             use support::*;
 
             mod fault_tests;
+            mod held_articles_tests;
             mod route_press_tests;
             mod routing_tests;
             mod tests;
