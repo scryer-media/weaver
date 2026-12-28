@@ -141,8 +141,9 @@ const ORDER: readonly FirstRunStep[] = [
   "import",
   "network",
   "networkConnection",
-  "networkRoutes",
+  // After the provider, so its servers' routes are set with the rest.
   "provider",
+  "networkRoutes",
   "trackers",
   "trackerSetup",
   "folders",

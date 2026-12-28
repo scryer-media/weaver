@@ -58,8 +58,8 @@ test("the walk with everything set up now has every step, in order", () => {
     "import",
     "network",
     "networkConnection",
-    "networkRoutes",
     "provider",
+    "networkRoutes",
     "trackers",
     "trackerSetup",
     "folders",
@@ -125,8 +125,8 @@ test("each gate opens its own steps only", () => {
   assert.deepEqual(networking.slice(2, 6), [
     "network",
     "networkConnection",
-    "networkRoutes",
     "provider",
+    "networkRoutes",
   ]);
   assert.equal(networking.includes("trackerSetup"), false);
   const trackers = stepsFor({ ...PLAN, trackers: "now" });
@@ -171,21 +171,22 @@ test("the routes list the chosen interests' consumers, in order", () => {
 
 test("with nothing to route the walk goes past the routes, both ways", () => {
   const cases = [
-    [{ usenet: true, torrents: true }, "provider"],
-    [{ usenet: false, torrents: true }, "trackers"],
-    [{ usenet: true, torrents: false }, "provider"],
+    [{ usenet: true, torrents: true }, "provider", "trackers"],
+    [{ usenet: false, torrents: true }, "networkConnection", "trackers"],
+    [{ usenet: true, torrents: false }, "provider", "folders"],
   ] as const;
-  for (const [interests, next] of cases) {
+  for (const [interests, before, after] of cases) {
     const plan: FirstRunPlan = { ...PLAN, ...interests, networking: "now" };
     const without = stepsFor({ ...plan, routing: NO_ROUTING });
     assert.equal(without.includes("networkRoutes"), false);
-    assert.equal(stepFrom(without, "networkConnection", 1), next);
-    assert.equal(stepFrom(without, next, -1), "networkConnection");
+    assert.equal(stepFrom(without, before, 1), after);
+    assert.equal(stepFrom(without, after, -1), before);
 
+    // The routes come after the provider, whose servers they list.
     const routed = stepsFor(plan);
     assert.equal(routed.length, without.length + 1);
-    assert.equal(stepFrom(routed, "networkConnection", 1), "networkRoutes");
-    assert.equal(stepFrom(routed, next, -1), "networkRoutes");
+    assert.equal(stepFrom(routed, before, 1), "networkRoutes");
+    assert.equal(stepFrom(routed, after, -1), "networkRoutes");
   }
 });
 
