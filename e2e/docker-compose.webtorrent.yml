@@ -8,22 +8,23 @@ networks:
       config:
         - subnet: 192.88.99.0/28
 
-# Supply cached images with E2E_WEBTORRENT_IMAGE and E2E_WEBTORRENT_QBT_IMAGE.
-# The Node 24 image has /test as its npm project. The fixture uses WebTorrent
-# 3.0.21, its node-datachannel N-API build and bittorrent-tracker 11.2.3.
-# The qBittorrent image provides qbittorrent-nox 5.3.1 on PATH, built with
-# WebTorrent-enabled libtorrent 2.1.3. Both need sh, mkfifo and sha256sum;
-# the qBittorrent image also needs grep.
+# The harness builds both images when the engine holds neither and names
+# them here (webtorrent_flow.go, services/webtorrent-node and
+# services/webtorrent-qbt). The Node image has /test as its npm project, with
+# WebTorrent, its node-datachannel N-API build and bittorrent-tracker. The
+# qBittorrent image has qbittorrent-nox on PATH, built against a libtorrent
+# with WebTorrent. Both need sh, mkfifo and sha256sum; the qBittorrent image
+# also needs grep.
 # No peer receives a host data directory or a published port.
 x-node: &node
-  image: ${E2E_WEBTORRENT_IMAGE:-localhost/wt191-webtorrent:3.0.21}
+  image: ${E2E_WEBTORRENT_IMAGE:-weaver-e2e-webtorrent-node:3.0.21-node24}
   pull_policy: never
   working_dir: /test
   volumes:
     - ./services/webtorrent:/test/rig:ro
 
 x-qbt: &qbt
-  image: ${E2E_WEBTORRENT_QBT_IMAGE:-localhost/plan191-qbt:5.3.1-lt213}
+  image: ${E2E_WEBTORRENT_QBT_IMAGE:-weaver-e2e-webtorrent-qbt:5.3.1-lt2.1.3}
   pull_policy: never
   volumes:
     - ./services/webtorrent:/test/rig:ro

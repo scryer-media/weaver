@@ -7,11 +7,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/scryer-media/weaver/e2e/internal/containerengine"
 	"github.com/scryer-media/weaver/e2e/internal/swarmrig"
 )
 
@@ -31,17 +33,80 @@ func webTorrentReleaseFlow() weaverReleaseFlowSpec {
 	}
 }
 
+// The lane's two images are built here, from base images pulled by digest
+// and sources cloned at a pinned commit. No published image holds either: the
+// Node one is a project with the rig's packages installed, and the published
+// qBittorrent links a libtorrent without WebTorrent. Each pin lives here or
+// in services/webtorrent-node/package-lock.json, and an image's tag names
+// what it was built from, so changing a pin builds a new image.
+const (
+	webTorrentNodeBase       = "node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202"
+	webTorrentNodeImage      = "weaver-e2e-webtorrent-node:3.0.21-node24"
+	webTorrentQbtBase        = "debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979"
+	webTorrentQbtImage       = "weaver-e2e-webtorrent-qbt:5.3.1-lt2.1.3"
+	webTorrentLibtorrentGit  = "https://github.com/arvidn/libtorrent.git"
+	webTorrentLibtorrentTag  = "v2.1.3"
+	webTorrentLibtorrentRev  = "87b77c039e98200e0e7625ddc5bdc55b44c7f2c1"
+	webTorrentQbittorrentGit = "https://github.com/qbittorrent/qBittorrent.git"
+	webTorrentQbittorrentTag = "release-5.3.1"
+	webTorrentQbittorrentRev = "f3cfbccd42dc07e7aa174b525f6d6dfd2d0595a0"
+)
+
+// webTorrentImage is one image the lane runs: the variable its compose file
+// reads, the tag it is built under, its build folder under services, and the
+// arguments its Dockerfile takes.
+type webTorrentImage struct {
+	env, image, folder string
+	args               []string
+}
+
+func webTorrentImages() []webTorrentImage {
+	return []webTorrentImage{
+		{"E2E_WEBTORRENT_IMAGE", webTorrentNodeImage, "webtorrent-node", []string{
+			"NODE_IMAGE=" + webTorrentNodeBase,
+		}},
+		{"E2E_WEBTORRENT_QBT_IMAGE", webTorrentQbtImage, "webtorrent-qbt", []string{
+			"DEBIAN_IMAGE=" + webTorrentQbtBase,
+			"LIBTORRENT_GIT=" + webTorrentLibtorrentGit,
+			"LIBTORRENT_TAG=" + webTorrentLibtorrentTag,
+			"LIBTORRENT_REV=" + webTorrentLibtorrentRev,
+			"QBITTORRENT_GIT=" + webTorrentQbittorrentGit,
+			"QBITTORRENT_TAG=" + webTorrentQbittorrentTag,
+			"QBITTORRENT_REV=" + webTorrentQbittorrentRev,
+		}},
+	}
+}
+
+// ensureWebTorrentImage makes sure the engine holds the image, building it
+// when it does not. An image the operator names in the variable is used when
+// the engine holds it.
+func ensureWebTorrentImage(item webTorrentImage) error {
+	if named := strings.TrimSpace(os.Getenv(item.env)); named != "" && dockerImageExists(named) {
+		return nil
+	}
+	setEnv(item.env, item.image)
+	if dockerImageExists(item.image) {
+		log.Printf("reusing webtorrent image %s", item.image)
+		return nil
+	}
+	args := []string{"buildx", "build", "--load", "--provenance=false"}
+	for _, arg := range item.args {
+		args = append(args, "--build-arg", arg)
+	}
+	args = append(args, "-t", item.image, filepath.Join(e2eDir(), "services", item.folder))
+	cmd := containerengine.Command(args...)
+	cmd.Dir = e2eDir()
+	if err := runExternalCommand(cmd, "build webtorrent image "+item.image); err != nil {
+		return err
+	}
+	log.Printf("built webtorrent image %s", item.image)
+	return nil
+}
+
 func prepareWebTorrentFlow(phase *weaverReleasePhase) error {
-	for _, item := range []struct{ key, image, needs string }{
-		{"E2E_WEBTORRENT_IMAGE", "localhost/wt191-webtorrent:3.0.21", "Node with WebTorrent, WebRTC support and bittorrent-tracker under /test/node_modules"},
-		{"E2E_WEBTORRENT_QBT_IMAGE", "localhost/plan191-qbt:5.3.1-lt213", "qbittorrent-nox linked to WebRTC-enabled libtorrent 2.1"},
-	} {
-		image := strings.TrimSpace(os.Getenv(item.key))
-		if image == "" {
-			image = item.image
-		}
-		if !dockerImageExists(image) {
-			return fmt.Errorf("webtorrent needs local image %s (%s, set %s)", image, item.needs, item.key)
+	for _, item := range webTorrentImages() {
+		if err := ensureWebTorrentImage(item); err != nil {
+			return err
 		}
 	}
 	return writeWebTorrentFlowOverride(phase)
