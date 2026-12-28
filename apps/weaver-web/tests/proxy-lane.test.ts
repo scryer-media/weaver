@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Leg, Rung } from "../src/lib/networking.ts";
+import {
+  boxState,
+  proxyLane,
+  stackLane,
+  type LaneItem,
+} from "../src/next/features/networking/proxy-lane.ts";
+
+const proxy = (id: number): Rung => ({
+  kind: "PROXY",
+  proxyId: id,
+  poolId: null,
+  chainIds: [],
+});
+const pool = (id: number): Rung => ({
+  kind: "POOL",
+  proxyId: null,
+  poolId: id,
+  chainIds: [],
+});
+const chain = (...ids: number[]): Rung => ({
+  kind: "CHAIN",
+  proxyId: null,
+  poolId: null,
+  chainIds: ids,
+});
+const ladder = (rungs: Rung[], directFallback = false): Leg["path"] => ({
+  kind: "LADDER",
+  rungs,
+  directFallback,
+});
+const direct: Leg["path"] = {
+  kind: "DIRECT",
+  rungs: [],
+  directFallback: false,
+};
+const names = (items: LaneItem[]) =>
+  items.map((item) =>
+    item.kind === "box" ? item.box.key : `direct ${item.leg}`,
+  );
+const slotsOf = (items: LaneItem[], key: string) =>
+  items.flatMap((item) =>
+    item.kind === "box" && item.box.key === key ? item.box.slots : [],
+  );
+
+test("two legs sharing a proxy pass through one box, each at its own slot", () => {
+  const { items, lines } = proxyLane([
+    { key: "a", path: ladder([proxy(1)]) },
+    { key: "b", path: ladder([proxy(1)]) },
+  ]);
+  assert.deepEqual(names(items), ["PROXY:1"]);
+  assert.deepEqual(slotsOf(items, "PROXY:1"), [
+    { leg: "a", rung: 0 },
+    { leg: "b", rung: 0 },
+  ]);
+  assert.deepEqual(lines.get("a"), [{ kind: "box", box: "PROXY:1", slot: 0 }]);
+  assert.deepEqual(lines.get("b"), [{ kind: "box", box: "PROXY:1", slot: 1 }]);
+});
+
+test("a leg's lines run to its rungs' boxes in ladder order, then direct", () => {
+  const { items, lines } = proxyLane([
+    { key: "a", path: ladder([proxy(2), proxy(1)], true) },
+  ]);
+  assert.deepEqual(names(items), ["PROXY:2", "PROXY:1", "direct a"]);
+  assert.deepEqual(lines.get("a"), [
+    { kind: "box", box: "PROXY:2", slot: 0 },
+    { kind: "box", box: "PROXY:1", slot: 0 },
+    { kind: "direct" },
+  ]);
+  assert.deepEqual(slotsOf(items, "PROXY:1"), [{ leg: "a", rung: 1 }]);
+  assert.deepEqual(items.at(-1), { kind: "direct", leg: "a", beneath: 2 });
+});
+
+test("a box stands at the mean row of its legs, with a slot that keeps each leg's own rung", () => {
+  const { items, lines } = proxyLane([
+    { key: "a", path: ladder([proxy(1), proxy(2)]) },
+    { key: "b", path: ladder([proxy(3)]) },
+    { key: "c", path: ladder([proxy(4), proxy(1)]) },
+    { key: "d", path: ladder([proxy(1)]) },
+  ]);
+  // Proxy 2 is reached from row 0, 3 from row 1, 1 from rows 0, 2 and 3, 4 from row 2.
+  assert.deepEqual(names(items), ["PROXY:2", "PROXY:3", "PROXY:1", "PROXY:4"]);
+  assert.deepEqual(slotsOf(items, "PROXY:1"), [
+    { leg: "a", rung: 0 },
+    { leg: "c", rung: 1 },
+    { leg: "d", rung: 0 },
+  ]);
+  assert.deepEqual(lines.get("c"), [
+    { kind: "box", box: "PROXY:4", slot: 0 },
+    { kind: "box", box: "PROXY:1", slot: 1 },
+  ]);
+});
+
+test("kill-switched legs stop at one kill switch and a direct leg has a line and no box", () => {
+  const { items, lines } = proxyLane([
+    { key: "held", path: ladder([]) },
+    { key: "open", path: direct },
+    { key: "shut", path: ladder([]) },
+    { key: "bare", path: ladder([], true) },
+  ]);
+  assert.deepEqual(names(items), ["KILL_SWITCH", "direct open", "direct bare"]);
+  assert.deepEqual(slotsOf(items, "KILL_SWITCH"), [
+    { leg: "held", rung: 0 },
+    { leg: "shut", rung: 0 },
+  ]);
+  assert.deepEqual(lines.get("open"), [{ kind: "direct" }]);
+  assert.deepEqual(lines.get("shut"), [
+    { kind: "box", box: "KILL_SWITCH", slot: 1 },
+  ]);
+});
+
+test("a pool and a chain shared by two legs are one box each, apart from the proxies in them", () => {
+  const { items } = proxyLane([
+    { key: "a", path: ladder([pool(1), chain(1, 2)]) },
+    { key: "b", path: ladder([pool(1), chain(1, 2)]) },
+    { key: "c", path: ladder([proxy(1), chain(2, 1)]) },
+  ]);
+  assert.deepEqual(names(items), [
+    "POOL:1",
+    "CHAIN:1>2",
+    "PROXY:1",
+    "CHAIN:2>1",
+  ]);
+  for (const [key, rung] of [
+    ["POOL:1", 0],
+    ["CHAIN:1>2", 1],
+  ] as const) {
+    assert.deepEqual(slotsOf(items, key), [
+      { leg: "a", rung },
+      { leg: "b", rung },
+    ]);
+  }
+});
+
+test("a lane stacks its items, holding one for its own level only while that is free", () => {
+  assert.deepEqual(
+    stackLane(
+      [
+        { height: 40, level: null },
+        { height: 20, level: 150 },
+        { height: 20, level: 160 },
+        { height: 40, level: null },
+      ],
+      50,
+      10,
+    ),
+    [50, 150, 180, 210],
+  );
+});
+
+test("a box wears what holds of it for every leg and claims no one leg's state", () => {
+  assert.equal(boxState([]), "IDLE");
+  assert.equal(boxState(["IDLE", "ACTIVE", "FAILING"]), "UP");
+  assert.equal(boxState(["FAILING", "FAILING"]), "FAILING");
+  assert.equal(boxState(["COOLDOWN"]), "COOLDOWN");
+  assert.equal(boxState(["COOLDOWN", "FAILING"]), "FAILING");
+  assert.equal(boxState(["IDLE", "FAILING"]), "IDLE");
+  assert.equal(boxState(["UNREACHED", "FAILING"]), "IDLE");
+});

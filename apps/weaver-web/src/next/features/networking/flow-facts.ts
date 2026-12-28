@@ -26,6 +26,7 @@ import {
   type LegPublicAddress,
   type NetworkFlow,
   type NetworkRoute,
+  type PoolFlow,
   type PoolMemberFlow,
   type ProxyPool,
   type Rung,
@@ -34,6 +35,7 @@ import { proxyFaultSentence } from "@/lib/proxy-fault";
 import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { formatRate, stateColor, stateLabel } from "./presentation";
+import { meanRows, type RungReport } from "./proxy-lane";
 import { networkIds } from "@/next/testids";
 import type { IconName } from "../../components/icons";
 import { countLabel } from "../../i18n/labels";
@@ -130,27 +132,25 @@ export function routeOrder(
       (rank.get(a.consumer) ?? 0) - (rank.get(b.consumer) ?? 0) ||
       a.position - b.position,
   );
-  const reached = new Map<number, { sum: number; count: number }>();
-  for (const [index, leg] of rows.entries()) {
-    const at = reached.get(leg.egressId) ?? { sum: 0, count: 0 };
-    reached.set(leg.egressId, { sum: at.sum + index, count: at.count + 1 });
-  }
-  const middle = (egress: Egress) => {
-    const at = reached.get(egress.id);
-    return at ? at.sum / at.count : rows.length;
-  };
+  const middles = meanRows(
+    rows.map((leg, index) => [leg.egressId, index] as const),
+  );
+  const middle = (egress: Egress) => middles.get(egress.id) ?? rows.length;
   return {
     legs: rows,
     egresses: [...egresses].sort((a, b) => middle(a) - middle(b)),
   };
 }
 
+export type RungStatus =
+  "ACTIVE" | "PROBING" | "DOWN" | "COOLDOWN" | "FAILING" | "STANDBY";
+
 /** What a rung is doing for its leg. `direct` is the rung with no tunnel. */
 export function rungStatus(
   leg: LegFlow,
   rungIndex: number,
   direct: boolean,
-): string {
+): RungStatus {
   if (
     leg.open > 0 &&
     (direct ? leg.selectedRung == null : leg.selectedRung === rungIndex)
@@ -171,6 +171,36 @@ export function rungStatus(
 }
 
 /**
+ * What a leg says of the rung itself: that it carries the leg, or how it
+ * failed it. A leg down for a reason of its own says nothing of its proxies.
+ */
+export function rungReport(
+  leg: LegFlow,
+  rungIndex: number,
+  failing: boolean,
+): RungReport {
+  if (rungStatus(leg, rungIndex, false) === "ACTIVE") {
+    return "ACTIVE";
+  }
+  const state = leg.rungStates?.[rungIndex];
+  if (state === "DOWN" || state === "COOLDOWN") {
+    return state;
+  }
+  return failing || state === "FAILING" ? "FAILING" : "IDLE";
+}
+
+export type MemberState =
+  | "DISABLED"
+  | "BLOCKED"
+  | "ACTIVE"
+  | "PINNED"
+  | "PROBING"
+  | "SUSPECT"
+  | "CHALLENGER"
+  | "FAILING"
+  | "STANDBY";
+
+/**
  * What a pool member is doing, in the one word the diagram shows for it. A
  * member holding connections is active; one held in reserve is on standby,
  * as an idle rung is, whether or not the pool has measured it yet.
@@ -179,7 +209,7 @@ export function memberState(
   member: PoolMemberFlow | undefined,
   pinned: boolean,
   enabled: boolean,
-): string {
+): MemberState {
   if (!enabled || member?.state === "DISABLED") {
     return "DISABLED";
   }
@@ -208,17 +238,77 @@ export function memberState(
   return "STANDBY";
 }
 
+const TROUBLED: ReadonlySet<MemberState> = new Set([
+  "BLOCKED",
+  "SUSPECT",
+  "FAILING",
+]);
+
+/**
+ * One pool member across every egress its pool leaves by: the connections it
+ * holds and what they carry are added up, its timings are the best taken, and
+ * it is blocked only when each egress finds it so. Where the egresses differ,
+ * it is active if it holds a connection by any of them, failing if none of
+ * them can use it well, and otherwise on standby.
+ */
+export function sharedMember(
+  flows: PoolFlow[],
+  id: number,
+  enabled: boolean,
+): { member: PoolMemberFlow | undefined; state: MemberState } {
+  const seen = flows.map((flow) => ({
+    member: flow.members.find((candidate) => candidate.id === id),
+    pinned: flow.pinnedMember === id,
+  }));
+  const states = new Set(
+    seen.map(({ member, pinned }) => memberState(member, pinned, enabled)),
+  );
+  const [only = memberState(undefined, false, enabled)] = states;
+  const state =
+    states.size <= 1
+      ? only
+      : states.has("ACTIVE")
+        ? "ACTIVE"
+        : [...states].every((candidate) => TROUBLED.has(candidate))
+          ? "FAILING"
+          : "STANDBY";
+  const members = seen.flatMap(({ member }) => (member ? [member] : []));
+  const [first] = members;
+  if (!first || members.length === 1) return { member: first, state };
+  const sum = (of: (member: PoolMemberFlow) => number) =>
+    members.reduce((total, member) => total + of(member), 0);
+  const taken = (of: (member: PoolMemberFlow) => number | null) =>
+    members.flatMap((member) => of(member) ?? []);
+  const connects = taken((member) => member.connectMs);
+  const speeds = taken((member) => member.bytesPerSecond);
+  return {
+    member: {
+      ...first,
+      open: sum((member) => member.open),
+      opening: sum((member) => member.opening),
+      warmed: members.some((member) => member.warmed),
+      blocked: members.every((member) => member.blocked) ? first.blocked : null,
+      connectMs: connects.length ? Math.min(...connects) : null,
+      bytesPerSecond: speeds.length ? Math.max(...speeds) : null,
+      liveBytesPerSecond: sum((member) => member.liveBytesPerSecond),
+      samples: sum((member) => member.samples),
+      failures: sum((member) => member.failures),
+    },
+    state,
+  };
+}
+
 /**
  * A chain hop's state. Only the first failing hop can be known: the hops
  * before it carried the attempt that far, and the hops after it were never
  * reached.
  */
-export function hopState(
+export function hopState<Status extends string>(
   position: number,
   failingAt: number,
-  status: string,
+  status: Status,
   enabled: boolean,
-): string {
+): Status | "DISABLED" | "FAILING" | "UP" | "UNREACHED" {
   if (!enabled) {
     return "DISABLED";
   }
