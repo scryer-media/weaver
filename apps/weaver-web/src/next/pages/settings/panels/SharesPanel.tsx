@@ -316,14 +316,14 @@ function ShareEditor({
                 control: {
                   kind: "custom",
                   control: (
-                    <div className="flex w-full min-w-0 flex-wrap gap-2">
+                    <div className="flex w-full min-w-0 gap-2 wv-touch:flex-wrap">
                       <TextField
                         testId={testIds.field("shareHost")}
                         label={t("next.providers.host")}
                         value={form.address}
                         invalid={addressProblem !== null}
                         onChange={(address) => patch({ address })}
-                        className="min-w-0 flex-[1_1_180px]"
+                        className="min-w-0 flex-1 wv-touch:flex-[1_1_180px]"
                       />
                       <SecondaryButton
                         icon="search"
@@ -372,13 +372,13 @@ function ShareEditor({
                 control: {
                   kind: "custom",
                   control: (
-                    <div className="flex w-full min-w-0 flex-wrap gap-2">
+                    <div className="flex w-full min-w-0 gap-2 wv-touch:flex-wrap">
                       <TextField
                         testId={testIds.field("shareShare")}
                         label={t("next.shares.share")}
                         value={form.share}
                         onChange={(share) => patch({ share })}
-                        className="min-w-0 flex-[1_1_180px]"
+                        className="min-w-0 flex-1 wv-touch:flex-[1_1_180px]"
                       />
                       <SecondaryButton
                         icon="browse"

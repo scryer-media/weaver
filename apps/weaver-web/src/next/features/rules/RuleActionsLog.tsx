@@ -27,11 +27,11 @@ const ID = "rule-actions";
 /** A phone leads with the download and its result; the rest goes under them. */
 const COLUMNS = {
   base: "minmax(0, 1fr) auto",
-  sm: "140px minmax(0, 1fr) minmax(0, 1fr) 130px",
+  sm: "152px minmax(0, 1fr) minmax(0, 1fr) 130px",
 };
 const COLUMNS_WITH_RULE = {
   base: "minmax(0, 1fr) auto",
-  sm: "140px minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr) 130px",
+  sm: "152px minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr) 130px",
 };
 
 function resultTone(result: ActionResult): string {
@@ -106,7 +106,7 @@ export function RuleActionsLog({
     <div className="flex min-w-0 flex-col" aria-busy={loading}>
       <GridHeader
         columns={columns}
-        className="max-sm:hidden"
+        className="max-sm:hidden sm:px-6"
         cells={[
           t("next.rules.column.time"),
           ...(showRule ? [t("next.rules.column.rule")] : []),
@@ -123,7 +123,7 @@ export function RuleActionsLog({
             key={action.id}
             columns={columns}
             testId={testIds.row(ID, action.id)}
-            className="min-h-10 border-b border-wv-hairline px-4 py-[10px] max-sm:!gap-y-1 sm:px-[22px]"
+            className="min-h-10 border-b border-wv-hairline px-4 py-[10px] max-sm:!gap-y-1 sm:px-6"
           >
             <Cell
               mono

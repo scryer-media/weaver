@@ -176,7 +176,7 @@ export function TorrentImportBody({
       id: TABLE_ID,
       title: t("next.settings.panel.torrents"),
       columns:
-        "24px minmax(170px, 1.4fr) 76px minmax(170px, 1.4fr) 84px minmax(90px, 0.6fr) minmax(100px, 0.8fr)",
+        "24px minmax(128px, 1.4fr) 76px minmax(128px, 1.4fr) 64px minmax(116px, 0.6fr) minmax(100px, 0.8fr)",
       columnsSm:
         "24px minmax(0, 1.4fr) 72px minmax(0, 1.4fr) 64px minmax(0, 0.7fr) minmax(0, 0.8fr)",
       headers: [

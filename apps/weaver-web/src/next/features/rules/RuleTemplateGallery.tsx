@@ -3,7 +3,6 @@
 
 import { useRef, type Ref } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
-import { Card } from "@/next/components/cards";
 import { useReturnToRow, useTvPageFocus } from "@/next/components/tv-page";
 import { testIds } from "@/next/testids";
 import type { RuleTemplateId, UnknownName } from "./builder-model";
@@ -28,17 +27,15 @@ function Choice({
   ref?: Ref<HTMLButtonElement>;
 }) {
   return (
-    <Card className="mx-0 wv-touch:first:mt-0">
-      <button
-        ref={ref}
-        type="button"
-        onClick={onClick}
-        data-testid={testId}
-        className="flex min-h-[60px] w-full cursor-pointer items-center px-4 py-3 text-left text-[13.5px] font-medium [overflow-wrap:anywhere] text-wv-fg hover:bg-wv-row-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-wv-control-focus"
-      >
-        {label}
-      </button>
-    </Card>
+    <button
+      ref={ref}
+      type="button"
+      onClick={onClick}
+      data-testid={testId}
+      className="flex min-h-[60px] w-full cursor-pointer items-center border border-wv-control bg-wv-input px-4 py-3 text-left text-[13.5px] font-medium [overflow-wrap:anywhere] text-wv-fg hover:border-wv-control-focus focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-wv-control-focus wv-touch:rounded-wv-card wv-touch:border-wv-card-edge wv-touch:bg-wv-card wv-touch:hover:bg-wv-row-hover [[data-weaver-android=tv]_&]:rounded-wv-card [[data-weaver-android=tv]_&]:border-wv-card-edge [[data-weaver-android=tv]_&]:bg-wv-card"
+    >
+      {label}
+    </button>
   );
 }
 
