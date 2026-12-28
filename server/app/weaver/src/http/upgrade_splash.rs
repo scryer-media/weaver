@@ -175,14 +175,19 @@ struct SplashState {
     ui_font: Option<Cow<'static, [u8]>>,
 }
 
+// The loading marks, by the names the web app imports them under: the build
+// carries only what the app imports, so these are two it shows itself.
+const MARK: &str = "shuttle-160";
+const MARK_STILL: &str = "still-160";
+
 impl SplashState {
     fn new(progress: watch::Receiver<SchemaUpgrade>, base_url: String) -> Self {
         Self {
             progress,
             page: render_page(&base_url).into(),
             base_url: base_url.into(),
-            mark: super::assets::built_asset("weaver-loading", "webp"),
-            mark_still: super::assets::built_asset("weaver-loading-still", "webp"),
+            mark: super::assets::built_asset(MARK, "webp"),
+            mark_still: super::assets::built_asset(MARK_STILL, "webp"),
             title_font: super::assets::built_asset("sora-latin-wght-normal", "woff2"),
             ui_font: super::assets::built_asset("fira-code-latin-wght-normal", "woff2"),
         }
@@ -341,7 +346,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
 <main id="page">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="{{root}}/mark-still.webp">
-    <img src="{{root}}/mark.webp" width="304" height="209" alt="" aria-hidden="true" draggable="false">
+    <img src="{{root}}/mark.webp" width="160" height="130" alt="" aria-hidden="true" draggable="false">
   </picture>
   <h1>Upgrading the database</h1>
   <p id="progress" role="status" aria-live="polite">Applying changes</p>
@@ -478,6 +483,19 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
+
+    // The build names only what the web app imports, so a mark the app
+    // stopped importing would be gone from this page with no other sign.
+    #[test]
+    fn both_marks_are_ones_the_web_app_imports() {
+        let app = include_str!("../../../../../apps/weaver-web/src/lib/loading-mark.tsx");
+        for mark in [MARK, MARK_STILL] {
+            assert!(
+                app.contains(&format!("\"@/assets/loaders/{mark}.webp\"")),
+                "{mark} is not imported by the web app"
+            );
+        }
+    }
 
     fn state(upgrade: SchemaUpgrade, base_url: &str) -> (watch::Sender<SchemaUpgrade>, Router) {
         let (sender, receiver) = watch::channel(upgrade);
