@@ -41,6 +41,8 @@ pub mod support;
 pub use weaver_server_torrent_create as torrent_create;
 pub use weaver_server_torrents::{speed_test, torrents};
 pub use weaver_server_webhooks as webhooks;
+#[cfg(test)]
+mod webhook_engine_tests;
 pub use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
 pub mod script_runtime_source;
 pub mod update_check;

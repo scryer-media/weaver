@@ -6,6 +6,7 @@ import path from "node:path";
 import type { APIRequestContext } from "@playwright/test";
 import { expect, graphql, weaverRoute } from "../helpers";
 import { type Row, literal, query, waitRows } from "./datastore";
+import { SCRIPT_IO_DIR } from "./script-fixtures";
 
 /**
  * Script settings, instances and results through the public API, for the
@@ -39,6 +40,8 @@ export type ScriptSettings = {
   powershellInterpreter: string | null;
   batchInterpreter: string | null;
   goInterpreter: string | null;
+  /** Folders every script may write, beside the ones its run brings. */
+  confinementPaths: string[];
 };
 export type ListEntry = { script: string; enabled?: boolean; timeoutSeconds?: number | null };
 export type ScriptLists = { global: ListEntry[]; categories: Array<{ category: string; entries: ListEntry[] }> };
@@ -69,7 +72,7 @@ export type ScriptInstanceInput = {
 const SETTINGS_FIELDS = `eventScriptTimeoutSeconds fileDownloadedEventInterval
   scriptOutputRunsPerJob scriptOutputFailedRunsPerJob
   scriptDirectory executionEnabled concurrency terminationGraceSeconds strictSecurityRefusesExecution globalScriptsRun
-  pythonInterpreter powershellInterpreter batchInterpreter goInterpreter`;
+  pythonInterpreter powershellInterpreter batchInterpreter goInterpreter confinementPaths`;
 const INSTANCE_FIELDS = `id name script trigger queueEvent inputs { name value secret { id name } sealed } categories enabled blocking
   timeoutSeconds runOrder schedule { days times runAtStartup } scriptProblem headerDrift`;
 
@@ -222,7 +225,10 @@ export async function useScripts(
     await graphql(request, "mutation($directory: String!) { setPostProcessingScriptDirectory(directory: $directory) { scriptDirectory } }",
       { directory: WEAVER_SCRIPTS_DIR });
   }
-  await setScriptSettings(request, { executionEnabled: true, ...patch });
+  // The fixtures record to a folder outside Weaver's data folder, which a
+  // sandboxed script may write only once it is opened to scripts.
+  const confinementPaths = [...new Set([...before.confinementPaths, SCRIPT_IO_DIR])];
+  await setScriptSettings(request, { executionEnabled: true, confinementPaths, ...patch });
   await setScriptLists(request, lists);
   return async () => {
     await setScriptLists(request, before.lists);
