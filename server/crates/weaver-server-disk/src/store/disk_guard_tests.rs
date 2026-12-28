@@ -35,7 +35,7 @@ const CRATES: &[(&str, usize)] = &[
     ("engines/weaver-webrtc", 0),
     ("engines/weaver-yenc", 1),
     ("server/app/weaver", 11),
-    ("server/crates/weaver-server-api", 1),
+    ("server/crates/weaver-server-api", 0),
     ("server/crates/weaver-server-auth", 0),
     ("server/crates/weaver-server-base", 54),
     ("server/crates/weaver-server-composition", 0),

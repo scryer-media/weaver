@@ -101,7 +101,7 @@ impl PostingQuery {
             .map(|item| item.id)
             .collect();
         let torrent = UploadJobField::Torrent.within(&asked);
-        if torrent.exists() && !torrent_ids.is_empty() {
+        if UploadJobField::Torrent.asked(&asked) && !torrent_ids.is_empty() {
             // The page's rows by key, and their text only when a field that
             // shows it is selected: one batched read each.
             let texts = super::types::texts_selected(&torrent);
