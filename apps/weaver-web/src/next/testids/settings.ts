@@ -316,6 +316,8 @@ export const firstRunIds = {
   /** A saved proxy by its id, and a linked VPN account by its own. */
   connection: (id: number) => `first-run-connection-${id}`,
   connectionAccount: (id: number) => `first-run-connection-account-${id}`,
+  connectionAccounts: "first-run-connection-accounts",
+  connectionProxies: "first-run-connection-proxies",
   connectionAddProxy: "first-run-connection-add-proxy",
   connectionLinkAccount: "first-run-connection-link-account",
   connectionAddAnother: "first-run-connection-add-another",

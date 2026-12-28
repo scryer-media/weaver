@@ -13,6 +13,7 @@ import type { ConsumerKind } from "@/lib/networking";
 import { proxyLabel } from "@/lib/proxies";
 import type { VpnAccount, VpnProvider } from "@/lib/vpn-accounts";
 import { firstRunIds } from "@/next/testids";
+import { Eyebrow } from "../../components/chrome";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import type { ConnectionChoice } from "../../data/first-run-routes";
 import { readsAnswered, type Routing } from "../../data/first-run-steps";
@@ -111,29 +112,45 @@ export function NetworkConnectionStep({
         </>
       }
     >
-      {held ? (
-        <SavedList>
-          {proxies.map((proxy) => (
-            <SavedRow
-              key={`proxy-${proxy.id}`}
-              name={proxy.name}
-              detail={proxyLabel(t, proxy)}
-              testId={firstRunIds.connection(proxy.id)}
-            />
-          ))}
-          {accounts.map((account) => (
-            <SavedRow
-              key={`account-${account.id}`}
-              name={account.label}
-              detail={
-                providerData?.vpnProviders.find(
-                  ({ id }) => id === account.provider,
-                )?.name ?? ""
-              }
-              testId={firstRunIds.connectionAccount(account.id)}
-            />
-          ))}
-        </SavedList>
+      {proxies.length > 0 ? (
+        <section
+          className="flex flex-col gap-2"
+          data-testid={firstRunIds.connectionProxies}
+        >
+          <Eyebrow tone="rail">{t("next.settings.panel.proxies")}</Eyebrow>
+          <SavedList>
+            {proxies.map((proxy) => (
+              <SavedRow
+                key={`proxy-${proxy.id}`}
+                name={proxy.name}
+                detail={proxyLabel(t, proxy)}
+                testId={firstRunIds.connection(proxy.id)}
+              />
+            ))}
+          </SavedList>
+        </section>
+      ) : null}
+      {accounts.length > 0 ? (
+        <section
+          className="flex flex-col gap-2"
+          data-testid={firstRunIds.connectionAccounts}
+        >
+          <Eyebrow tone="rail">{t("next.vpn.accounts")}</Eyebrow>
+          <SavedList>
+            {accounts.map((account) => (
+              <SavedRow
+                key={`account-${account.id}`}
+                name={account.label}
+                detail={
+                  providerData?.vpnProviders.find(
+                    ({ id }) => id === account.provider,
+                  )?.name ?? ""
+                }
+                testId={firstRunIds.connectionAccount(account.id)}
+              />
+            ))}
+          </SavedList>
+        </section>
       ) : null}
       {loaded && (!held || addingAnother) ? (
         <div className="flex flex-wrap gap-3">
