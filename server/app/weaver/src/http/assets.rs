@@ -191,12 +191,18 @@ async fn asset_response(path: &str, headers: &HeaderMap) -> Option<Response> {
         AssetEncoding::Gzip => gzip_copy(path, brotli.data)
             .await
             .map(|gzip| (Some("gzip"), gzip.into())),
-        AssetEncoding::Identity => plain_copy(brotli.data).await.map(|plain| (None, plain.into())),
+        AssetEncoding::Identity => plain_copy(brotli.data)
+            .await
+            .map(|plain| (None, plain.into())),
     };
     let mut response = match copy {
         Ok((encoding, body)) => respond(encoding, body),
         Err(cause) => {
-            tracing::warn!(?cause, path, "a web asset could not be sent in the form asked for");
+            tracing::warn!(
+                ?cause,
+                path,
+                "a web asset could not be sent in the form asked for"
+            );
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     };
@@ -1189,7 +1195,10 @@ mod tests {
         ] {
             assert_eq!(preferred_encoding(&accepting(accept)), encoding, "{accept}");
         }
-        assert_eq!(preferred_encoding(&HeaderMap::new()), AssetEncoding::Identity);
+        assert_eq!(
+            preferred_encoding(&HeaderMap::new()),
+            AssetEncoding::Identity
+        );
     }
 
     #[test]
@@ -1231,7 +1240,9 @@ mod tests {
     // Reads the web build beside this crate, as the binary embeds it.
     #[tokio::test]
     async fn a_text_asset_is_embedded_as_brotli_alone_and_sent_in_the_form_asked_for() {
-        let embedded: Vec<String> = FrontendAssets::iter().map(|path| path.into_owned()).collect();
+        let embedded: Vec<String> = FrontendAssets::iter()
+            .map(|path| path.into_owned())
+            .collect();
         for path in &embedded {
             assert!(
                 !path.ends_with(".gz")
@@ -1273,6 +1284,10 @@ mod tests {
         assert_eq!(encoding, None);
         assert_eq!(body, plain);
 
-        assert!(asset_response("assets/absent.js", &HeaderMap::new()).await.is_none());
+        assert!(
+            asset_response("assets/absent.js", &HeaderMap::new())
+                .await
+                .is_none()
+        );
     }
 }

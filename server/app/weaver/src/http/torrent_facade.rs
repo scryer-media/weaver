@@ -4869,17 +4869,16 @@ fn share_preferences(
 }
 
 // The IP filter's address or path as a caller of `scope` reads it. A blocklist
-// URL can carry a token: a caller that cannot control reads only its scheme,
-// host and port, and of one that links a named secret, so does every caller
-// but an admin, who reads the secret's name.
+// URL can carry a token, or link a named secret: every caller but an admin
+// reads only its scheme, host and port. An admin reads it whole, with the name
+// of each secret it links.
 async fn shown_blocklist(
     ctx: &TorrentFacadeContext,
     stored: &str,
     scope: CallerScope,
 ) -> Result<String, Response> {
     let whole = match BlocklistSource::of(stored) {
-        BlocklistSource::Http(_) => scope.can_control(),
-        BlocklistSource::Linked(_) => scope.is_admin(),
+        BlocklistSource::Http(_) | BlocklistSource::Linked(_) => scope.is_admin(),
         BlocklistSource::File(_) => true,
     };
     if !whole {
@@ -4897,28 +4896,29 @@ async fn shown_blocklist(
     }
 }
 
-// The IP filter's address or path `asked` for, as it is stored. One that links
-// a named secret is an admin's to save: this API takes API keys alone, and an
-// admin's passes the check the web asks a recent password for. What a lesser
-// key read of one that links a secret, written back, changes nothing.
+// The IP filter's address or path `asked` for, as it is stored. It is an
+// admin's to change, as the setting is everywhere else: this API takes API
+// keys alone, and an admin's passes the check the web asks a recent password
+// for. What a lesser key read of it, written back, changes nothing, so a
+// client that sends every preference back is not refused.
 async fn stored_blocklist(
     ctx: &TorrentFacadeContext,
     saved: Option<&str>,
     asked: String,
     scope: CallerScope,
 ) -> Result<String, Response> {
-    if let Some(saved) = saved
-        && BlocklistSource::links_secret(saved)
-        && !scope.is_admin()
-        && asked == redacted_tracker_url(saved)
-    {
-        return Ok(saved.to_owned());
+    if !scope.is_admin() {
+        let read = saved.map(|saved| match BlocklistSource::of(saved) {
+            BlocklistSource::Http(_) | BlocklistSource::Linked(_) => redacted_tracker_url(saved),
+            BlocklistSource::File(_) => saved.to_owned(),
+        });
+        return match saved {
+            Some(saved) if read.as_deref() == Some(asked.as_str()) => Ok(saved.to_owned()),
+            Some(_) | None => Err(forbidden()),
+        };
     }
     if !BlocklistSource::links_secret(&asked) {
         return Ok(asked);
-    }
-    if !scope.is_admin() {
-        return Err(forbidden());
     }
     let db = ctx.inner.db.clone();
     let read =

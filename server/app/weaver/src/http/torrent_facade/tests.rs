@@ -6761,6 +6761,64 @@ async fn a_blocklist_secret_is_an_admin_keys() {
     assert!(rig.db.delete_secret(&token).is_err());
 }
 
+// The blocklist's address or path is an Admin's to change and, where it is a
+// URL, to read whole. A lesser key that writes back what it read changes
+// nothing and is not refused.
+#[tokio::test]
+async fn the_blocklist_address_is_an_admin_keys() {
+    const PREFERENCES: &str = "/api/v2/app/preferences";
+    const LIST: &str = "https://lists.invalid:8443/level1.gz?token=list5ecret";
+    const OTHER: &str = "https://other.invalid/level1.gz";
+    const PATH: &str = "/var/lib/weaver/level1.p2p";
+    let rig = rig().await;
+    with_control_key(&rig);
+    let set = async |path: &str, key: &str| {
+        let json = url_encode(&json!({ "ip_filter_path": path }).to_string());
+        rig.post_as("/api/v2/app/setPreferences", &format!("json={json}"), key)
+            .await
+            .status
+    };
+    let path = async |key: &str| {
+        let read = rig
+            .send(
+                Request::get(PREFERENCES)
+                    .header("x-api-key", key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        read.json()["ip_filter_path"].clone()
+    };
+    let saved = async || rig.config.read().await.torrent.blocklist.clone();
+
+    // None is saved yet: a lesser key sets none.
+    assert_eq!(set(LIST, CONTROLLER).await, StatusCode::FORBIDDEN);
+    assert_eq!(set(PATH, CONTROLLER).await, StatusCode::FORBIDDEN);
+    assert_eq!(saved().await, None);
+
+    assert_eq!(set(LIST, ADMIN).await, StatusCode::OK);
+    assert_eq!(path(ADMIN).await, LIST);
+    let redacted = path(CONTROLLER).await;
+    assert_eq!(redacted, "https://lists.invalid:8443/…");
+    assert_eq!(path(READER).await, redacted);
+    assert_eq!(
+        set(redacted.as_str().unwrap(), CONTROLLER).await,
+        StatusCode::OK
+    );
+    assert_eq!(saved().await.as_deref(), Some(LIST));
+    for other in [OTHER, PATH] {
+        assert_eq!(set(other, CONTROLLER).await, StatusCode::FORBIDDEN);
+        assert_eq!(saved().await.as_deref(), Some(LIST));
+    }
+
+    // A path reads as it is, and is no more a lesser key's to change.
+    assert_eq!(set(PATH, ADMIN).await, StatusCode::OK);
+    assert_eq!(path(CONTROLLER).await, PATH);
+    assert_eq!(set(PATH, CONTROLLER).await, StatusCode::OK);
+    assert_eq!(set(OTHER, CONTROLLER).await, StatusCode::FORBIDDEN);
+    assert_eq!(saved().await.as_deref(), Some(PATH));
+}
+
 // A feed added without a path is named by its url's scheme, host and port,
 // a second of that host by its id too, and no refusal repeats a url's key.
 #[tokio::test]
