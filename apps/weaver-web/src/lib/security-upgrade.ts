@@ -7,7 +7,11 @@ import {
   SET_ACCESS_POLICY_MUTATION,
   SET_HTTP_BIND_ADDRESS_MUTATION,
 } from "@/graphql/queries";
-import { isContainerDeployment, type AccessMode } from "@/lib/setup-flow";
+import {
+  isContainerDeployment,
+  type AccessMode,
+  type Deployment,
+} from "@/lib/setup-flow";
 
 /**
  * The security choices put once more to an install that predates them, shared
@@ -26,7 +30,7 @@ export interface SecurityUpgradeState {
   /** The server's refusal when it cannot, for the manual instruction. */
   restartUnsupportedReason: string | null;
   /** `native`, `docker`, or `container` — who decides network exposure. */
-  deployment: string;
+  deployment: Deployment | null;
 }
 
 /// Loopback judged on the spelling the server reports, including the

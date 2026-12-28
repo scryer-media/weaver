@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { isContainerDeployment, type Deployment } from "./deployment.ts";
+
+export {
+  deploymentFrom,
+  isContainerDeployment,
+  operatingSystemFrom,
+  type Deployment,
+  type OperatingSystem,
+} from "./deployment.ts";
 import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
 import { leaveLayers } from "@/lib/android-back";
@@ -31,17 +40,10 @@ interface SetupResponse {
 /// Absent on a server that predates it, which reads as "ask normally".
 export interface SetupEnvironment {
   bindEditable: boolean;
-  deployment: string;
+  deployment: Deployment | null;
   /** New installs use durable browser sessions and require a one-time code. */
   authenticatedAccess?: boolean;
   codeRequired?: boolean;
-}
-
-/// True for a deployment whose network exposure its runtime decides, not
-/// Weaver: the bind address is namespace-local and published ports are what
-/// the operator actually controls.
-export function isContainerDeployment(deployment: string | undefined): boolean {
-  return deployment === "docker" || deployment === "container";
 }
 
 export const CONTAINER_BIND_NOTE =
