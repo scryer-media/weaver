@@ -539,6 +539,8 @@ var testRustSteps = map[string][]string{
 		// rule had an upload limit, so only the download limit matches.
 		`UPDATE settings SET value = replace(value, '"bytes_per_sec":0', '"bytes_per_sec":null') WHERE key = 'schedules'`,
 	},
+	// These tests hold no failed job, API key, tracker rule or switch.
+	"one_form_per_stored_value_v200": nil,
 	// These tests hold no torrents and no proxies.
 	"fill_tracker_hosts_v105":            nil,
 	"dns_profiles_from_proxies_v125":     nil,
@@ -645,7 +647,7 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 		`INSERT INTO rss_feeds (id, default_metadata) VALUES (1, '` + feedListBefore158 + `'), (2, NULL)`,
 		`INSERT INTO rss_rules (id, metadata) VALUES (1, '` + ruleListBefore158 + `')`,
 		`INSERT INTO semantic_duplicate_candidates (job_id, source_metadata_json) VALUES (9, '` + candidateListBefore160 + `')`,
-		`CREATE TABLE job_history (job_id INTEGER PRIMARY KEY, name TEXT, status TEXT, category TEXT, total_bytes INTEGER, health INTEGER, completed_at INTEGER, output_dir TEXT, metadata TEXT, nzb_zstd BLOB)`,
+		`CREATE TABLE job_history (job_id INTEGER PRIMARY KEY, name TEXT, status TEXT, category TEXT, total_bytes INTEGER, health INTEGER, completed_at INTEGER, output_dir TEXT, metadata TEXT, nzb_zstd BLOB, failure_kind TEXT)`,
 		`CREATE TABLE async_operation_targets (operation_id INTEGER, job_id INTEGER)`,
 		`CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)`,
 		`CREATE TABLE servers (id INTEGER PRIMARY KEY NOT NULL)`,
@@ -671,7 +673,31 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 		// Migration 52's queue of script events, which migration 133 gives
 		// an occurrence, and migration 49's browser sessions, which
 		// migration 135 ends.
-		`CREATE TABLE script_event_queue (id INTEGER PRIMARY KEY NOT NULL)`,
+		`CREATE TABLE script_event_queue (run_id TEXT PRIMARY KEY, job_id BIGINT, event TEXT NOT NULL, priority INTEGER NOT NULL, seq BIGINT NOT NULL UNIQUE, state TEXT NOT NULL, payload TEXT NOT NULL, created_at BIGINT NOT NULL)`,
+		`CREATE INDEX script_event_queue_pending ON script_event_queue(state, priority, seq)`,
+		`INSERT INTO script_event_queue (run_id, event, priority, seq, state, payload, created_at) VALUES ('run-1', 'queue', 0, 1, 'queued', '{}', 0)`,
+		// Migrations 52, 55 and 59's script tables, which migration 189
+		// builds again, with an instance, its input and a stored run.
+		`CREATE TABLE script_instances (id TEXT PRIMARY KEY, name TEXT NOT NULL, script TEXT NOT NULL, trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('post_processing', 'queue', 'scan', 'schedule', 'feed')), trigger_detail TEXT NOT NULL DEFAULT '', enabled BOOLEAN NOT NULL, blocking BOOLEAN NOT NULL, timeout_seconds BIGINT, schedule_days TEXT NOT NULL DEFAULT '', schedule_times TEXT NOT NULL DEFAULT '', run_at_startup BOOLEAN NOT NULL DEFAULT FALSE, run_order BIGINT NOT NULL, created_at_ms BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL)`,
+		`CREATE INDEX script_instances_trigger ON script_instances(trigger_kind, trigger_detail, run_order)`,
+		`CREATE TABLE script_instance_inputs (instance_id TEXT NOT NULL REFERENCES script_instances(id) ON DELETE CASCADE, name TEXT NOT NULL, value TEXT NOT NULL, secret_id TEXT, sealed_value TEXT, position BIGINT NOT NULL, PRIMARY KEY (instance_id, name))`,
+		`CREATE INDEX script_instance_inputs_secret ON script_instance_inputs(secret_id)`,
+		`CREATE TABLE script_instance_categories (instance_id TEXT NOT NULL REFERENCES script_instances(id) ON DELETE CASCADE, category TEXT NOT NULL, PRIMARY KEY (instance_id, category))`,
+		`CREATE TABLE feed_scripts (feed_id BIGINT NOT NULL, instance_id TEXT NOT NULL REFERENCES script_instances(id) ON DELETE CASCADE, run_order BIGINT NOT NULL, PRIMARY KEY (feed_id, instance_id))`,
+		`CREATE INDEX feed_scripts_instance ON feed_scripts(instance_id)`,
+		`CREATE TABLE script_outputs (id TEXT PRIMARY KEY, job_id BIGINT, event TEXT NOT NULL, script TEXT NOT NULL, seq BIGINT NOT NULL UNIQUE, raw_bytes BIGINT NOT NULL, truncated BOOLEAN NOT NULL, output BLOB NOT NULL, stored_bytes BIGINT NOT NULL, result_json TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, instance_id TEXT REFERENCES script_instances(id) ON DELETE SET NULL)`,
+		`CREATE INDEX script_outputs_job_seq ON script_outputs(job_id, seq)`,
+		`CREATE INDEX script_outputs_event_seq ON script_outputs(event, seq) WHERE job_id IS NULL`,
+		`CREATE INDEX script_outputs_status_seq ON script_outputs(status, seq)`,
+		`CREATE INDEX script_outputs_instance ON script_outputs(instance_id)`,
+		`INSERT INTO script_instances (id, name, script, trigger_kind, enabled, blocking, run_order, created_at_ms, updated_at_ms) VALUES ('inst-1', 'Notify', 'notify.sh', 'queue', TRUE, FALSE, 0, 0, 0)`,
+		`INSERT INTO script_instance_inputs (instance_id, name, value, position) VALUES ('inst-1', 'url', 'x', 0)`,
+		`INSERT INTO script_outputs (id, event, script, seq, raw_bytes, truncated, output, stored_bytes, result_json, status, created_at, instance_id) VALUES ('out-1', 'queue', 'notify.sh', 1, 0, FALSE, x'', 0, '{}', 'ok', 0, 'inst-1')`,
+		// Migration 21's API keys, which migration 200 builds again; the
+		// second key was deleted, and its id stays taken.
+		`CREATE TABLE api_keys (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, key_hash BLOB NOT NULL UNIQUE, scope TEXT NOT NULL DEFAULT 'integration', created_at INTEGER NOT NULL, last_used_at INTEGER)`,
+		`INSERT INTO api_keys (name, key_hash, scope, created_at) VALUES ('first', x'01', 'admin', 0), ('second', x'02', 'read', 0)`,
+		`DELETE FROM api_keys WHERE name = 'second'`,
 		`CREATE TABLE browser_sessions (id TEXT PRIMARY KEY NOT NULL)`,
 		`CREATE TABLE browser_session_verifications (session_id TEXT NOT NULL)`,
 		`INSERT INTO active_jobs (job_id, nzb_zstd, metadata) VALUES (7, x'0107', '` + queuedListBefore157 + `'), (8, NULL, NULL)`,
@@ -689,8 +715,13 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 	if got := savedSchedulesIn(t, dbPath); got != schedulesSince94 {
 		t.Fatalf("schedules after the upgrade = %s, want %s", got, schedulesSince94)
 	}
-	// An egress made since migration 94, with no limit and no quota amount.
-	if err := execAll(dbPath, []string{`INSERT INTO egress_interfaces (id, name, binding_kind, enabled, created_at, updated_at) VALUES (1, 'Second', 'interface', TRUE, 0, 0)`}); err != nil {
+	// An egress made since migration 94, with no limit and no quota amount,
+	// and a delivery queued and a run stored for a handler migration 191 let in.
+	if err := execAll(dbPath, []string{
+		`INSERT INTO egress_interfaces (id, name, binding_kind, enabled, created_at, updated_at) VALUES (1, 'Second', 'interface', TRUE, 0, 0)`,
+		`INSERT INTO script_event_queue (run_id, event, priority, seq, state, payload, created_at, handler, handler_id) VALUES ('run-2', 'queue', 0, 2, 'queued', '{}', 0, 'webhook', 4)`,
+		`INSERT INTO script_outputs (id, event, script, seq, raw_bytes, truncated, output, stored_bytes, result_json, status, created_at, handler, handler_id) VALUES ('out-2', 'queue', '', 2, 0, FALSE, x'', 0, '{}', 'ok', 0, 'webhook', 4)`,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	later, err := readLaterMigrations(testMigrationsDir, graphEngineMigration)
@@ -776,6 +807,30 @@ func TestEngineStampedRewindAllowsLaterGraphMigrationsToReplay(t *testing.T) {
 		for _, table := range []string{"job_attributes", "job_full_file_names", "rss_feed_attributes", "rss_rule_attributes", "semantic_duplicate_candidate_attributes", "job_history_attributes_next"} {
 			if tables[table] {
 				t.Fatalf("rewound database keeps %s", table)
+			}
+		}
+		// Migrations 189 to 200 changed tables an older build made. Each is
+		// still there with its rows, and holds nothing an older build could
+		// not: the queue's index as migration 52 made it, only what scripts
+		// are owed, the failure column under migration 61's name, and the id
+		// of the deleted API key still taken.
+		for query, want := range map[string]string{
+			`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'script_event_queue_pending'`:                                                                                 "CREATE INDEX script_event_queue_pending ON script_event_queue(state, priority, seq)",
+			`SELECT group_concat(name, ' ') FROM (SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'script_instances' AND sql IS NOT NULL ORDER BY name)`:              "script_instances_trigger",
+			`SELECT group_concat(run_id, ' ') FROM script_event_queue`:                                                                                                                   "run-1",
+			`SELECT group_concat(id || ':' || instance_id, ' ') FROM script_outputs`:                                                                                                     "out-1:inst-1",
+			`SELECT group_concat(i.id || ':' || n.name, ' ') FROM script_instances i JOIN script_instance_inputs n ON n.instance_id = i.id`:                                              "inst-1:url",
+			`SELECT COUNT(*) FROM pragma_table_info('script_event_queue') WHERE name IN ('handler', 'handler_id', 'attempts', 'due_at', 'cause', 'status_code', 'facts', 'delivery_id')`: "0",
+			`SELECT group_concat(name, ' ') FROM (SELECT name FROM pragma_table_info('job_history') WHERE name LIKE 'failure_%' ORDER BY name)`:                                          "failure_kind",
+			`SELECT group_concat(id || ':' || name || ':' || scope, ' ') FROM api_keys`:                                                                                                  "1:first:admin",
+			`SELECT seq FROM sqlite_sequence WHERE name = 'api_keys'`:                                                                                                                    "2",
+		} {
+			var got string
+			if err := db.QueryRow(query).Scan(&got); err != nil {
+				return fmt.Errorf("%s: %w", query, err)
+			}
+			if got != want {
+				t.Fatalf("%s = %s, want %s", query, got, want)
 			}
 		}
 		return nil
