@@ -619,7 +619,9 @@ func postingHooks(weaverURL string) postingrig.Hooks {
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
-			return stdout.String(), fmt.Errorf("compose %s: %w: %s", strings.Join(firstArgs(args, 4), " "), err, strings.TrimSpace(clipText(stderr.String(), 400)))
+			err = fmt.Errorf("compose %s: %w: %s", strings.Join(firstArgs(args, 4), " "), err, strings.TrimSpace(clipText(stderr.String(), 400)))
+			// The error text is clipped; the cause is read from all of it.
+			return stdout.String(), containerengine.ClassifyFailure(ctx, err, stderr.String())
 		}
 		return stdout.String(), nil
 	}

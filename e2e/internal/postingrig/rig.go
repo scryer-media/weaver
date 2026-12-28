@@ -21,13 +21,16 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/scryer-media/weaver/e2e/internal/containerengine"
 )
 
 // ErrNoPostingServer is returned when the stack's NNTP server does not
 // answer the posting controls.
 var ErrNoPostingServer = errors.New("the e2e-nntp image does not answer the posting controls (METRICS POSTING): build a posting-capable e2e-nntp and point E2E_NNTP_SOURCE_DIR at its checkout")
 
-// Hooks are what the harness gives the rig to reach the group's stack.
+// Hooks are what the harness gives the rig to reach the group's stack. An
+// engine command's error carries its containerengine.FailureCause.
 type Hooks struct {
 	// Compose runs `compose <args>` against the group's project.
 	Compose func(ctx context.Context, args ...string) (string, error)
@@ -498,7 +501,14 @@ func (r *caseRun) waitIdle(ctx context.Context, s nntpServer) error {
 func (g *group) recreateServers(ctx context.Context) error {
 	sharers := append([]string{"nntp-b"}, groupNamespaceServices[g.cfg.Group]...)
 	for _, step := range recreateSteps(sharers) {
-		if _, err := g.cfg.Hooks.Compose(ctx, step...); err != nil {
+		// Idempotent: a repeated removal finds nothing left to remove, and
+		// a repeated forced recreate ends in the same fresh containers. The
+		// case has used neither server yet.
+		err := containerengine.RetryIdempotent("compose "+step[0]+" of the servers", func() error {
+			_, err := g.cfg.Hooks.Compose(ctx, step...)
+			return err
+		})
+		if err != nil {
 			return fmt.Errorf("recreate servers: %w", err)
 		}
 	}
@@ -578,11 +588,20 @@ func (r *caseRun) placeInputs(ctx context.Context, set inputSet) (map[string]any
 	if err != nil {
 		return nil, err
 	}
-	if _, err := r.cfg.Hooks.Exec(ctx, "weaver", tarball, "sh", "-c", `mkdir -p /data/complete/pgate-in && tar -x -f - -C /data/complete/pgate-in`); err != nil {
+	// Idempotent: the folder is made only when absent, and unpacking the same
+	// tarball again writes the same files under the same names. No job reads
+	// them until this returns.
+	place := func(service, dir string) error {
+		return containerengine.RetryIdempotent("placing inputs in "+service, func() error {
+			_, err := r.cfg.Hooks.Exec(ctx, service, tarball, "sh", "-c", "mkdir -p "+dir+" && tar -x -f - -C "+dir)
+			return err
+		})
+	}
+	if err := place("weaver", "/data/complete/pgate-in"); err != nil {
 		return nil, fmt.Errorf("place inputs in Weaver: %w", err)
 	}
 	if r.cfg.Group == "oracle" {
-		if _, err := r.cfg.Hooks.Exec(ctx, "nyuu", tarball, "sh", "-c", `mkdir -p /tmp/pgate-in && tar -x -f - -C /tmp/pgate-in`); err != nil {
+		if err := place("nyuu", "/tmp/pgate-in"); err != nil {
 			return nil, fmt.Errorf("place inputs for Nyuu: %w", err)
 		}
 	}
