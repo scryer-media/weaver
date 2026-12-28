@@ -1255,7 +1255,6 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Nicio înregistrare de router nouă",
   "next.i2p.dnsHelp":
     "Proxy-ul și routerul trebuie să folosească același profil DNS.",
-  "next.i2p.names": "Nume I2P locale",
   "next.i2p.nameAdd": "Adăugat",
   "next.i2p.invalid": "Alege o listă JSON UTF-8 validă de cel mult 1 MiB.",
   "next.i2p.routers": "Routere cunoscute",

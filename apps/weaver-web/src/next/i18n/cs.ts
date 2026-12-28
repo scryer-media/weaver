@@ -1214,7 +1214,6 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.issue.empty": "Žádné použitelné záznamy routerů",
   "next.i2p.issue.duplicate": "Žádné nové záznamy routerů",
   "next.i2p.dnsHelp": "Proxy i směrovač musí používat stejný profil DNS.",
-  "next.i2p.names": "Místní názvy I2P",
   "next.i2p.nameAdd": "Přidáno",
   "next.i2p.invalid": "Vyberte platný seznam JSON v UTF-8 do 1 MiB.",
   "next.i2p.routers": "Známé směrovače",

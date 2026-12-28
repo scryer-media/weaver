@@ -1216,7 +1216,6 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.issue.empty": "Нема употребљивих записа рутера",
   "next.i2p.issue.duplicate": "Нема нових записа рутера",
   "next.i2p.dnsHelp": "Прокси и рутер морају да користе исти DNS профил.",
-  "next.i2p.names": "Локална I2P имена",
   "next.i2p.nameAdd": "Додато",
   "next.i2p.invalid": "Изаберите исправан JSON списак у UTF-8 до 1 MiB.",
   "next.i2p.routers": "Познати рутери",

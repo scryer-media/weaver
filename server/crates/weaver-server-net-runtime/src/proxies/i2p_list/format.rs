@@ -29,7 +29,8 @@ pub enum ListFault {
     /// their bounds.
     Malformed,
     Version,
-    /// Neither HTTPS sources nor an SU3 file, or both, or no signer.
+    /// Neither HTTPS sources nor an SU3 file, or both, or no signer. Names
+    /// alone need none of them.
     Incomplete,
     /// A signer that is not a name and an RSA-4096 public key, or is there
     /// twice.
@@ -218,7 +219,13 @@ impl List {
         if doc.version != 1 {
             return Err(ListFault::Version);
         }
-        if doc.sources.0.is_empty() != doc.su3_base64.is_some() || doc.signers.0.is_empty() {
+        let names_alone = doc.sources.0.is_empty()
+            && doc.su3_base64.is_none()
+            && doc.signers.0.is_empty()
+            && !doc.names.0.is_empty();
+        if !names_alone
+            && (doc.sources.0.is_empty() != doc.su3_base64.is_some() || doc.signers.0.is_empty())
+        {
             return Err(ListFault::Incomplete);
         }
         let mut seen = HashSet::new();

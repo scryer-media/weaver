@@ -5,11 +5,8 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, type OperationResult } from "urql";
 import {
   I2P_LIST_SETTINGS_MUTATION,
-  I2P_NAMES_QUERY,
   I2P_OWN_LIST_MUTATION,
-  I2P_REMOVE_NAME_MUTATION,
   I2P_REMOVE_OWN_LIST_MUTATION,
-  I2P_SAVE_NAME_MUTATION,
   I2P_STARTER_LIST_QUERY,
 } from "@/graphql/i2p";
 import {
@@ -18,7 +15,6 @@ import {
   i2pUpdateFailureKey,
   readI2pList,
   type I2pChangeOutcome,
-  type I2pName,
   type I2pStarterListState,
 } from "@/lib/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -27,8 +23,6 @@ import { onTv } from "@/next/components/tv-frame";
 import {
   DangerButton,
   SecondaryButton,
-  TextArea,
-  TextField,
   Toggle,
 } from "@/next/components/controls";
 import { testIds } from "@/next/testids";
@@ -236,136 +230,6 @@ export function I2pStarterList({
         busy={changing}
         onConfirm={() => void change(() => removeOwnList({}))}
         onDismiss={() => setConfirm(false)}
-      />
-    </div>
-  );
-}
-
-export function I2pNames({
-  onChanged,
-}: {
-  onChanged: () => Promise<I2pChangeOutcome>;
-}) {
-  const t = useTranslate();
-  const [cursors, setCursors] = useState<string[]>([]);
-  const after = cursors.at(-1) ?? null;
-  const [read, refresh] = useQuery<{
-    i2pNames: { items: I2pName[]; more: boolean };
-  }>({
-    query: I2P_NAMES_QUERY,
-    variables: { after },
-    requestPolicy: "network-only",
-  });
-  const [draft, setDraft] = useState<I2pName>({ name: "", addressBase64: "" });
-  const [remove, setRemove] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [{ fetching: saving }, saveName] = useMutation(I2P_SAVE_NAME_MUTATION);
-  const [{ fetching: removing }, removeName] = useMutation(
-    I2P_REMOVE_NAME_MUTATION,
-  );
-  const busy = saving || removing || read.fetching;
-  const page = read.data?.i2pNames;
-  const next = page?.more ? page.items.at(-1)?.name : undefined;
-  const commit = async (name: string | null) => {
-    const result = name
-      ? await removeName({ name })
-      : await saveName({ input: draft });
-    setRemove(null);
-    if (result.error || !result.data) {
-      setError(
-        i2pChangeFailure(t, result.error, t("next.settings.saveFailed")),
-      );
-      return;
-    }
-    setError(null);
-    setDraft({ name: "", addressBase64: "" });
-    if (after === null) refresh({ requestPolicy: "network-only" });
-    else setCursors([]);
-    void onChanged();
-  };
-  return (
-    <div className="flex flex-col gap-2 px-4 py-3 text-[13px] sm:px-6">
-      <TextField
-        label={t("next.files.name")}
-        value={draft.name}
-        placeholder="….i2p"
-        onChange={(name) => setDraft({ ...draft, name })}
-      />
-      <TextArea
-        label={t("next.dns.address")}
-        value={draft.addressBase64}
-        placeholder="I2P Base64"
-        onChange={(addressBase64) => setDraft({ ...draft, addressBase64 })}
-      />
-      <SecondaryButton
-        className="self-end"
-        disabled={
-          busy ||
-          !draft.name ||
-          !draft.addressBase64 ||
-          draft.addressBase64.length > 524
-        }
-        onClick={() => void commit(null)}
-      >
-        {t("action.save")}
-      </SecondaryButton>
-      {error && (
-        <p role="alert" className="text-wv-error-text">
-          {error}
-        </p>
-      )}
-      {read.error ? (
-        <SecondaryButton
-          onClick={() => refresh({ requestPolicy: "network-only" })}
-        >
-          {t("next.networking.retry")}
-        </SecondaryButton>
-      ) : (
-        page?.items.map(({ name, addressBase64 }) => (
-          <div
-            key={name}
-            className="flex items-center justify-between gap-2 border-t border-wv-hairline py-1"
-          >
-            <button
-              type="button"
-              className="min-w-0 cursor-pointer text-left break-all text-wv-accent"
-              onClick={() => setDraft({ name, addressBase64 })}
-            >
-              {name}
-            </button>
-            <DangerButton disabled={busy} onClick={() => setRemove(name)}>
-              {t("next.common.remove")}
-            </DangerButton>
-          </div>
-        ))
-      )}
-      <div className="flex justify-end gap-2">
-        {after && (
-          <SecondaryButton
-            disabled={busy}
-            onClick={() => setCursors(cursors.slice(0, -1))}
-          >
-            {t("next.vpn.previousPage")}
-          </SecondaryButton>
-        )}
-        {next && !read.error && (
-          <SecondaryButton
-            disabled={busy}
-            onClick={() => setCursors([...cursors, next])}
-          >
-            {t("next.vpn.nextPage")}
-          </SecondaryButton>
-        )}
-      </div>
-      <ConfirmDialog
-        open={remove !== null}
-        title={t("next.common.remove")}
-        body={remove}
-        busy={removing}
-        onConfirm={() => {
-          if (remove) void commit(remove);
-        }}
-        onDismiss={() => setRemove(null)}
       />
     </div>
   );

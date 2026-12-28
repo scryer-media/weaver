@@ -1180,7 +1180,6 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.issue.empty": "No usable router records",
   "next.i2p.issue.duplicate": "No new router records",
   "next.i2p.dnsHelp": "The proxy and the router must use the same DNS profile.",
-  "next.i2p.names": "Local I2P names",
   "next.i2p.nameAdd": "Added",
   "next.i2p.invalid": "Choose a valid UTF-8 JSON list up to 1 MiB.",
   "next.i2p.routers": "Known routers",

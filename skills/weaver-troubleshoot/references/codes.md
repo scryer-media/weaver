@@ -236,7 +236,7 @@ quote `message`).
 | `TRACKER_UNREACHED` | The tracker was not found on I2P or did not answer | Wait; it is retried. Lasting: the tracker is offline |
 | `TRACKER_INCOMPATIBLE` | The tracker's lease set cannot be used | Report the tracker |
 | `NO_TUNNELS` | The router has no tunnels yet | Router state: `i2p-router.json` in the diagnostics bundle (`bundle.md`) |
-| `NAME_UNKNOWN` | The router knows no destination by the tracker's name | The operator adds the name to the router's names (Settings → Torrents → I2P), or uses the `.b32.i2p` URL |
+| `NAME_UNKNOWN` | The router knows no destination by the tracker's name | The operator adds the name to a starter list file of their own (Settings → Torrents → I2P → Own list), or uses the `.b32.i2p` URL |
 | `NAME_INVALID` | The tracker's host is not an I2P name | The tracker URL is wrong |
 | `SESSION_STARTING` | The route's I2P session is still opening | Wait |
 | `NO_SESSION` | No I2P session is up on the route | Check the route and its I2P proxy |

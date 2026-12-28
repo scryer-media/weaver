@@ -1191,7 +1191,6 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Yeni yönlendirici kaydı yok",
   "next.i2p.dnsHelp":
     "Vekil sunucu ve yönlendirici aynı DNS profilini kullanmalıdır.",
-  "next.i2p.names": "Yerel I2P adları",
   "next.i2p.nameAdd": "Eklendi",
   "next.i2p.invalid":
     "En fazla 1 MiB boyutunda geçerli bir UTF-8 JSON listesi seçin.",

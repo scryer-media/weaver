@@ -1252,7 +1252,6 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Нет новых записей маршрутизаторов",
   "next.i2p.dnsHelp":
     "Прокси и маршрутизатор должны использовать один и тот же профиль DNS.",
-  "next.i2p.names": "Локальные имена I2P",
   "next.i2p.nameAdd": "Добавлено",
   "next.i2p.invalid":
     "Выберите корректный список JSON в UTF-8 размером до 1 МиБ.",

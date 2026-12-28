@@ -1168,7 +1168,6 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.issue.empty": "사용할 수 있는 라우터 레코드 없음",
   "next.i2p.issue.duplicate": "새 라우터 레코드 없음",
   "next.i2p.dnsHelp": "프록시와 라우터는 같은 DNS 프로필을 사용해야 합니다.",
-  "next.i2p.names": "로컬 I2P 이름",
   "next.i2p.nameAdd": "추가됨",
   "next.i2p.invalid": "1 MiB 이하의 올바른 UTF-8 JSON 목록을 선택하세요.",
   "next.i2p.routers": "알려진 라우터",

@@ -48,7 +48,7 @@ import {
   type SettingsCustomModel,
   usePanelStatus,
 } from "../framework";
-import { I2pNames, I2pStarterList } from "./I2pStarterList";
+import { I2pStarterList } from "./I2pStarterList";
 
 function RouterStatus({ status }: { status: I2pStatus }) {
   const t = useTranslate();
@@ -137,8 +137,8 @@ export function useChangeFollower(
 
 /**
  * The built-in I2P router's own page: its status, its settings, its starter
- * list, its local names and its maintenance actions. A router this build
- * cannot run shows its status and the names alone.
+ * list and its maintenance actions. A router this build cannot run shows its
+ * status alone.
  */
 export function I2pPanel() {
   const t = useTranslate();
@@ -190,20 +190,7 @@ export function I2pPanel() {
     ),
   };
   if (supported === false) {
-    return (
-      <SettingsBlocks
-        blocks={[
-          statusBlock,
-          {
-            kind: "custom",
-            id: "i2p-names",
-            title: t("next.i2p.names"),
-            searchText: `I2P ${t("next.i2p.names")}`,
-            body: <I2pNames onChanged={track} />,
-          },
-        ]}
-      />
-    );
+    return <SettingsBlocks blocks={[statusBlock]} />;
   }
   if (initial) {
     return (
@@ -251,8 +238,6 @@ function RouterForm({
   const [rebind, setRebind] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
-  const [showNames, setShowNames] = useState(false);
-  const [revision, setRevision] = useState(0);
   const client = useClient();
   const [fetching, setFetching] = useState(false);
   const [pendingRead, setPendingRead] = useState<I2pSettings | null>(null);
@@ -668,36 +653,7 @@ function RouterForm({
             id: "i2p-list",
             title: t("next.i2p.list"),
             searchText: `I2P ${t("next.i2p.list")} ${t("next.i2p.autoUpdate")} ${t("next.i2p.enableBuiltIn")} ${t("next.i2p.ownList")} HTTPS SU3`,
-            body: (
-              <I2pStarterList
-                onChanged={() => {
-                  setRevision((n) => n + 1);
-                  return track();
-                }}
-              />
-            ),
-          },
-          {
-            kind: "custom",
-            id: "i2p-names",
-            title: t("next.i2p.names"),
-            searchText: `I2P ${t("next.i2p.names")}`,
-            body: (
-              <>
-                <div className="px-4 py-3 sm:px-6">
-                  <SecondaryButton
-                    testId={testIds.tableAction("i2p-names")}
-                    expanded={showNames}
-                    onClick={() => setShowNames(!showNames)}
-                  >
-                    {showNames
-                      ? t("next.networking.close")
-                      : t("next.common.edit")}
-                  </SecondaryButton>
-                </div>
-                {showNames && <I2pNames key={revision} onChanged={track} />}
-              </>
-            ),
+            body: <I2pStarterList onChanged={track} />,
           },
           {
             kind: "custom",

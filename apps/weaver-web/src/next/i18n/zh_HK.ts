@@ -1144,7 +1144,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.i2p.issue.empty": "沒有可用的路由器記錄",
   "next.i2p.issue.duplicate": "沒有新的路由器記錄",
   "next.i2p.dnsHelp": "代理和路由器必須使用相同的 DNS 設定檔。",
-  "next.i2p.names": "本機 I2P 名稱",
   "next.i2p.nameAdd": "已新增",
   "next.i2p.invalid": "請選擇不超過 1 MiB 的有效 UTF-8 JSON 清單。",
   "next.i2p.routers": "已知路由器",

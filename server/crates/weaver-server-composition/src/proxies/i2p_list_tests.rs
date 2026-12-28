@@ -6,7 +6,7 @@
 use crate::Database;
 use crate::proxies::i2p_list::{
     BUILT_IN, BUILT_IN_BUNDLE, BUILT_IN_RELEASE, EffectiveList, Failure, I2pLists, Kept, List,
-    ListOrigin, Release,
+    ListFault, ListOrigin, Release,
 };
 use crate::proxies::network_runtime::i2p_fixture::UnixSeconds;
 use std::num::NonZeroU32;
@@ -180,6 +180,35 @@ async fn the_operators_list_adds_to_the_built_in_one_or_stands_alone() {
     assert!(!list.own && list.release.is_none());
     assert!(list.sources.is_empty() && list.signers.is_empty());
     assert!(names(&lists, &store).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_file_of_names_alone_is_an_own_list() {
+    let store = store();
+    let lists = earlier_build();
+    let mut file: serde_json::Value = serde_json::from_str(&own_list()).unwrap();
+    file["sources"] = serde_json::json!([]);
+    file["signers"] = serde_json::json!([]);
+    set_own(&store, &file.to_string()).await;
+    let list = lists.effective(&store).await.unwrap();
+    assert!(list.own);
+    assert!(list.sources.iter().all(|s| s.origin == ListOrigin::BuiltIn));
+    assert_eq!(signers(&list), ["signed"]);
+    assert_eq!(names(&lists, &store).await, ["a.i2p", "b.i2p", "c.i2p"]);
+
+    let removed = store
+        .replace_own_list(&Bootstrap::default(), Vec::new(), None)
+        .await;
+    removed.unwrap();
+    assert!(!lists.effective(&store).await.unwrap().own);
+    assert_eq!(names(&lists, &store).await, ["a.i2p", "c.i2p"]);
+
+    file["names"] = serde_json::json!([]);
+    assert_eq!(
+        List::parse(file.to_string().as_bytes(), UnixSeconds(5)).err(),
+        Some(ListFault::Incomplete),
+        "a file of nothing is no list"
+    );
 }
 
 #[tokio::test]

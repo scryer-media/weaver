@@ -454,11 +454,6 @@ export function i2pUpdatedRelease(
   return list.release === list.builtInRelease ? null : list.release;
 }
 
-export interface I2pName {
-  name: string;
-  addressBase64: string;
-}
-
 const scalarFields = [
   "inheritInbound",
   "inheritOutbound",

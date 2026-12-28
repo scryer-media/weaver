@@ -1281,7 +1281,6 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Немає нових записів маршрутизаторів",
   "next.i2p.dnsHelp":
     "Проксі й маршрутизатор мають використовувати той самий профіль DNS.",
-  "next.i2p.names": "Локальні імена I2P",
   "next.i2p.nameAdd": "Додано",
   "next.i2p.invalid": "Виберіть коректний список JSON у UTF-8 до 1 МіБ.",
   "next.i2p.routers": "Відомі маршрутизатори",
