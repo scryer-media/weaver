@@ -1,0 +1,9 @@
+{
+  "name": "weaver-e2e-webtorrent-node",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "bittorrent-tracker": "11.2.3",
+    "webtorrent": "3.0.21"
+  }
+}
