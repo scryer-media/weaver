@@ -197,7 +197,7 @@ pub(crate) fn summaries<D: PostprocDatabase>(
                 Ok(WebhookSummary {
                     id: WebhookId(id),
                     name: row.text("name")?,
-                    enabled: row.bool("enabled")?,
+                    enabled: row.i64("enabled")? != 0,
                     destination: row.text("destination")?,
                     events: events.remove(&id).unwrap_or_default(),
                 })
@@ -289,7 +289,7 @@ pub(crate) fn webhook<D: PostprocDatabase>(
         Ok(Some(Webhook {
             id,
             name: row.text("name")?,
-            enabled: row.bool("enabled")?,
+            enabled: row.i64("enabled")? != 0,
             events: events.remove(&id.0).unwrap_or_default(),
             method: Method::from_persisted(&row.text("method")?).ok_or_else(|| corrupt(WebhookColumn::Method))?,
             address: open(key, Some(row.text("address")?)),
