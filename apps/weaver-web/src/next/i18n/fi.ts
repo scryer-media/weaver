@@ -1202,7 +1202,6 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Ei uusia reititintietueita",
   "next.i2p.dnsHelp":
     "Välityspalvelimen ja reitittimen on käytettävä samaa DNS-profiilia.",
-  "next.i2p.names": "Paikalliset I2P-nimet",
   "next.i2p.nameAdd": "Lisätty",
   "next.i2p.invalid":
     "Valitse kelvollinen UTF-8 JSON -luettelo, enintään 1 MiB.",

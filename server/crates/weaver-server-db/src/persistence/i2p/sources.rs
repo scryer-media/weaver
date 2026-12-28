@@ -712,6 +712,19 @@ impl SqlRouterStore {
             .map(Option::unwrap_or_default)
     }
 
+    /// Whether the operator's own list gives a name. Such a list may hold
+    /// nothing else.
+    pub async fn lists_names(&self) -> I2pResult<bool> {
+        Sql::fetch_optional(
+            self.db.read_exec(),
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM i2p_name WHERE origin = 0)",
+            &[],
+        )
+        .await
+        .map_err(storage)
+        .map(|row| row.is_some())
+    }
+
     /// Avoid decoding destinations for name-only pages.
     pub async fn name_keys(&self, after: Option<&str>, limit: usize) -> I2pResult<Page<String>> {
         let limit = page_size(limit)?;

@@ -1211,7 +1211,6 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Geen nieuwe routerrecords",
   "next.i2p.dnsHelp":
     "De proxy en de router moeten hetzelfde DNS-profiel gebruiken.",
-  "next.i2p.names": "Lokale I2P-namen",
   "next.i2p.nameAdd": "Toegevoegd",
   "next.i2p.invalid": "Kies een geldige UTF-8 JSON-lijst van maximaal 1 MiB.",
   "next.i2p.routers": "Bekende routers",

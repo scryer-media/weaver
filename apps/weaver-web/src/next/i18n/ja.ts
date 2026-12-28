@@ -1189,7 +1189,6 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
   "next.i2p.dnsHelp":
     "プロキシとルーターは同じ DNS プロファイルを使用する必要があります。",
-  "next.i2p.names": "ローカル I2P 名",
   "next.i2p.nameAdd": "追加",
   "next.i2p.invalid":
     "1 MiB 以下の有効な UTF-8 JSON リストを選択してください。",

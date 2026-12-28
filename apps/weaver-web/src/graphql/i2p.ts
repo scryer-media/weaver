@@ -124,27 +124,3 @@ export const I2P_RESET_MUTATION = gql`
     resetI2pIdentity
   }
 `;
-
-export const I2P_NAMES_QUERY = gql`
-  query I2pNames($after: String) {
-    i2pNames(after: $after, limit: 32) {
-      items {
-        name
-        addressBase64
-      }
-      more
-    }
-  }
-`;
-
-export const I2P_SAVE_NAME_MUTATION = gql`
-  mutation SaveI2pName($input: I2pNameInput!) {
-    setI2pName(input: $input)
-  }
-`;
-
-export const I2P_REMOVE_NAME_MUTATION = gql`
-  mutation RemoveI2pName($name: String!) {
-    removeI2pName(name: $name)
-  }
-`;

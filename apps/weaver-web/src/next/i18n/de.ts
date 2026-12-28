@@ -1220,7 +1220,6 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.issue.empty": "Keine verwendbaren Router-Einträge",
   "next.i2p.issue.duplicate": "Keine neuen Router-Einträge",
   "next.i2p.dnsHelp": "Proxy und Router müssen dasselbe DNS-Profil verwenden.",
-  "next.i2p.names": "Lokale I2P-Namen",
   "next.i2p.nameAdd": "Hinzugefügt",
   "next.i2p.invalid": "Wähle eine gültige UTF-8-JSON-Liste bis 1 MiB.",
   "next.i2p.routers": "Bekannte Router",

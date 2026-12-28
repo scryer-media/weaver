@@ -45,7 +45,7 @@ impl SignedList {
             mut names,
             upload,
         } = List::parse(json, UnixSeconds(0)).map_err(|_| Failure::Malformed)?;
-        if upload.is_some() {
+        if upload.is_some() || bootstrap.sources.is_empty() {
             return Err(Failure::Malformed);
         }
         names.sort_unstable_by(|a, b| a.name().cmp(b.name()));
@@ -239,7 +239,7 @@ impl I2pLists {
         let settings = store.list_settings().await?;
         let signed = self.in_use(store, settings).await?;
         let own = store.own_list().await?;
-        let has_own = !own.signers.is_empty();
+        let has_own = !own.signers.is_empty() || store.lists_names().await?;
         let (sources, signers) = merge::bootstrap(signed.as_ref().map(|list| &list.bootstrap), own);
         Ok(EffectiveList {
             settings,

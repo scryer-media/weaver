@@ -1183,7 +1183,6 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.issue.empty": "Inga användbara routerposter",
   "next.i2p.issue.duplicate": "Inga nya routerposter",
   "next.i2p.dnsHelp": "Proxyn och routern måste använda samma DNS-profil.",
-  "next.i2p.names": "Lokala I2P-namn",
   "next.i2p.nameAdd": "Tillagd",
   "next.i2p.invalid": "Välj en giltig JSON-lista i UTF-8 på högst 1 MiB.",
   "next.i2p.routers": "Kända routrar",

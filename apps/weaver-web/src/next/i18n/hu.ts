@@ -1202,7 +1202,6 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Nincs új routerrekord",
   "next.i2p.dnsHelp":
     "A proxynak és az útválasztónak ugyanazt a DNS-profilt kell használnia.",
-  "next.i2p.names": "Helyi I2P-nevek",
   "next.i2p.nameAdd": "Hozzáadva",
   "next.i2p.invalid":
     "Válasszon érvényes UTF-8 JSON-listát legfeljebb 1 MiB méretben.",

@@ -1184,7 +1184,6 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.issue.empty": "Ingen brugbare routerposter",
   "next.i2p.issue.duplicate": "Ingen nye routerposter",
   "next.i2p.dnsHelp": "Proxyen og routeren skal bruge samme DNS-profil.",
-  "next.i2p.names": "Lokale I2P-navne",
   "next.i2p.nameAdd": "Tilføjet",
   "next.i2p.invalid": "Vælg en gyldig UTF-8 JSON-liste på højst 1 MiB.",
   "next.i2p.routers": "Kendte routere",

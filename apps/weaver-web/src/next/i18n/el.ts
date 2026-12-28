@@ -1224,7 +1224,6 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.issue.duplicate": "Καμία νέα εγγραφή δρομολογητή",
   "next.i2p.dnsHelp":
     "Ο μεσολαβητής και ο δρομολογητής πρέπει να χρησιμοποιούν το ίδιο προφίλ DNS.",
-  "next.i2p.names": "Τοπικά ονόματα I2P",
   "next.i2p.nameAdd": "Προστέθηκε",
   "next.i2p.invalid": "Επιλέξτε έγκυρη λίστα JSON UTF-8 έως 1 MiB.",
   "next.i2p.routers": "Γνωστοί δρομολογητές",
