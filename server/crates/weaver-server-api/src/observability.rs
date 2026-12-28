@@ -266,7 +266,7 @@ where
     run_blocking(operation, task)
         .await?
         .map_err(|error| match error.refusal() {
-            Some(refusal) => refusal_error(refusal.clone()),
+            Some(refusal) => reasoned_refusal_error(refusal.clone()),
             None => graphql_error(error.code(), format!("db error: {error}")),
         })
 }

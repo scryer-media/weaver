@@ -4,6 +4,7 @@
 use super::*;
 use crate::observability::{spawn_blocking_with, state_error};
 use weaver_server_core::rss::RssQueries;
+use weaver_server_core::rss::feed_secrets::RssFeedSecretsQueries;
 
 #[derive(Default)]
 pub(crate) struct RssQuery;
@@ -17,6 +18,7 @@ impl RssQuery {
         spawn_blocking_with(
             move || {
                 let feeds = db.list_rss_feeds()?;
+                let mut links = db.all_rss_feed_links()?;
                 let mut out = Vec::with_capacity(feeds.len());
                 for feed in feeds {
                     let rules = db
@@ -24,7 +26,8 @@ impl RssQuery {
                         .iter()
                         .map(crate::rss::types::RssRule::from_row)
                         .collect();
-                    out.push(RssFeed::from_row(&feed, rules));
+                    let links = links.remove(&feed.id).unwrap_or_default();
+                    out.push(RssFeed::from_row(&feed, &links, rules));
                 }
                 Ok::<_, weaver_server_core::StateError>(out)
             },
@@ -46,7 +49,10 @@ impl RssQuery {
                     .iter()
                     .map(crate::rss::types::RssRule::from_row)
                     .collect();
-                Ok::<_, weaver_server_core::StateError>(Some(RssFeed::from_row(&feed, rules)))
+                let links = db.rss_feed_links(feed.id)?;
+                Ok::<_, weaver_server_core::StateError>(Some(RssFeed::from_row(
+                    &feed, &links, rules,
+                )))
             },
             state_error,
         )

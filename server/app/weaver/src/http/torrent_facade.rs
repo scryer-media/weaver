@@ -48,6 +48,8 @@ use weaver_server_core::operations::{OnDemandSpace, Reach, StorageCapacity};
 use weaver_server_core::proxies::{Bandwidth, ResolvedBy, TorrentScope};
 use weaver_server_core::proxies::{DiscoveredInterface, InterfaceSource, SystemInterfaceSource};
 use weaver_server_core::rss::RssService;
+use weaver_server_core::secrets::PostProcessingSecretsQueries;
+use weaver_server_core::secrets::address::{self, LinkedAddress, Parts};
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::faults::TorrentSettingsFault;
 use weaver_server_core::settings::folders::{FolderRefused, take_folder_here, take_job_folder};
@@ -1471,13 +1473,12 @@ async fn app(
                 }
             }
             let mut preferences = preferences(&config, dht);
-            // A blocklist URL can carry a token; a caller that cannot
-            // control reads only its scheme, host and port.
-            if !scope.can_control()
-                && let Some(Value::String(path)) = preferences.get_mut("ip_filter_path")
-                && matches!(BlocklistSource::of(path), BlocklistSource::Http(_))
-            {
-                *path = redacted_tracker_url(path);
+            drop(config);
+            if let Some(Value::String(path)) = preferences.get_mut("ip_filter_path") {
+                *path = match shown_blocklist(ctx, path, scope).await {
+                    Ok(shown) => shown,
+                    Err(response) => return response,
+                };
             }
             JsonResponse(preferences).into_response()
         }
@@ -4867,6 +4868,69 @@ fn share_preferences(
     Ok(Some(policy))
 }
 
+// The IP filter's address or path as a caller of `scope` reads it. A blocklist
+// URL can carry a token: a caller that cannot control reads only its scheme,
+// host and port, and of one that links a named secret, so does every caller
+// but an admin, who reads the secret's name.
+async fn shown_blocklist(
+    ctx: &TorrentFacadeContext,
+    stored: &str,
+    scope: CallerScope,
+) -> Result<String, Response> {
+    let whole = match BlocklistSource::of(stored) {
+        BlocklistSource::Http(_) => scope.can_control(),
+        BlocklistSource::Linked(_) => scope.is_admin(),
+        BlocklistSource::File(_) => true,
+    };
+    if !whole {
+        return Ok(redacted_tracker_url(stored));
+    }
+    let secrets = BlocklistSource::secrets(stored);
+    if secrets.is_empty() {
+        return Ok(stored.to_owned());
+    }
+    let db = ctx.inner.db.clone();
+    match tokio::task::spawn_blocking(move || db.secret_names(&secrets)).await {
+        Ok(Ok(names)) => Ok(address::shown(stored, &names)),
+        Ok(Err(error)) => Err(internal(error)),
+        Err(error) => Err(internal(error)),
+    }
+}
+
+// The IP filter's address or path `asked` for, as it is stored. One that links
+// a named secret is an admin's to save: this API takes API keys alone, and an
+// admin's passes the check the web asks a recent password for. What a lesser
+// key read of one that links a secret, written back, changes nothing.
+async fn stored_blocklist(
+    ctx: &TorrentFacadeContext,
+    saved: Option<&str>,
+    asked: String,
+    scope: CallerScope,
+) -> Result<String, Response> {
+    if let Some(saved) = saved
+        && BlocklistSource::links_secret(saved)
+        && !scope.is_admin()
+        && asked == redacted_tracker_url(saved)
+    {
+        return Ok(saved.to_owned());
+    }
+    if !BlocklistSource::links_secret(&asked) {
+        return Ok(asked);
+    }
+    if !scope.is_admin() {
+        return Err(forbidden());
+    }
+    let db = ctx.inner.db.clone();
+    let read =
+        tokio::task::spawn_blocking(move || LinkedAddress::read(&db, &asked, Parts::PathAndQuery));
+    match read.await {
+        Ok(Ok(Ok(linked))) => Ok(linked.stored),
+        Ok(Ok(Err(fault))) => Err(text(StatusCode::BAD_REQUEST, fault.to_string())),
+        Ok(Err(error)) => Err(internal(error)),
+        Err(error) => Err(internal(error)),
+    }
+}
+
 async fn set_preferences(
     ctx: &TorrentFacadeContext,
     params: &Params,
@@ -4893,18 +4957,36 @@ async fn set_preferences(
     };
     let inner = &ctx.inner;
     let _guard = SETTINGS_MUTATION_GUARD.lock().await;
+    let asked = changes
+        .get("ip_filter_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|asked| !asked.is_empty());
+    let blocklist = match asked {
+        Some(asked) => {
+            let saved = inner.config.read().await.torrent.blocklist.clone();
+            match stored_blocklist(ctx, saved.as_deref(), asked.to_owned(), scope).await {
+                Ok(stored) => Some(stored),
+                Err(response) => return response,
+            }
+        }
+        None => None,
+    };
     let config = inner.config.read().await;
     let bandwidth = match requested_bandwidth(config.bandwidth, rate("dl_limit"), rate("up_limit"))
     {
         Ok(limits) => limits,
         Err(refused) => return text(StatusCode::BAD_REQUEST, refused.to_string()),
     };
-    let (torrent, seeding) = match torrent_preferences(&config.torrent, &changes)
+    let (mut torrent, seeding) = match torrent_preferences(&config.torrent, &changes)
         .and_then(|torrent| Ok((torrent, share_preferences(config.seeding, &changes)?)))
     {
         Ok(changed) => changed,
         Err(refused) => return text(StatusCode::BAD_REQUEST, refused.to_string()),
     };
+    if let Some(stored) = blocklist {
+        torrent.blocklist = Some(stored);
+    }
     // The folder torrents download in is an admin's, as a category's
     // folder is: a lesser key may write back only what it read.
     if torrent.incomplete_dir != config.torrent.incomplete_dir && !scope.is_admin() {

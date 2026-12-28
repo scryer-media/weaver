@@ -561,6 +561,7 @@ if (TV_SETTINGS) {
   answers.WebhookRoutes = {
     webhookRoutes: [{ kind: "DEFAULT", feedId: null, feedName: null }],
   };
+  answers.SecretNames = { secrets: [] };
   answers.Networking = tvNetworking;
   answers.NetworkFlow = { networkFlow: tvNetworkFlow };
   answers.SpeedTest = {

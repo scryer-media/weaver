@@ -293,7 +293,8 @@ One anywhere else is asked for with none of them.
 A source is asked for one thing every 30 seconds, be it a search, a test or
 a .torrent from its own host, and for at most 400 searches a pass. A
 torrent is searched for again on one after 3 days, and no more 2 weeks after
-the first time. A source that answers with a rate limit is left alone for as
+the first time. These are fixed; `crossSeedSearchTimings` in
+`CrossSeedSearchSources` gives them. A source that answers with a rate limit is left alone for as
 long as it says, or 1 hour (`snoozedUntil`). So is one that found a .torrent
 whose host answers so, be that its own host or not: the torrent searched for
 is searched for again once that is over. For a feed's item or an announced
@@ -308,8 +309,9 @@ release a rate limit is a failed request like any other.
    what request the source takes: `method`, `url`, `headers` and `body` are
    sent as written, and Weaver adds nothing to them but a user agent when no
    header names one. `{query}` stands for the words searched for and `{key}`
-   for the secret, escaped for where each stands; no other word stands in
-   braces but in a body. The secret goes in with
+   for the secret, escaped for where each stands. `{secret:NAME}` stands for
+   the named secret `NAME` (`ListSecrets` of `weaver-migrate`) wherever `{key}`
+   may; no other word stands in braces but in a body. The secret goes in with
    `sh "$S"/scripts/add-secret.sh vars.json secret vars.json --file <path>`,
    never in the URL, a header or the body: write `{key}` there.
    `show-change.sh` shows the rest. The source answers with a feed: items with
@@ -383,7 +385,13 @@ The operator sets the other program up; this skill does not post to it.
 
 ## Match the items of a feed
 
-RSS rules are set in the web UI. A rule's action is `ACCEPT` (download the
+RSS feeds and their rules are set in the web UI. A feed's URL may hold
+`{secret:NAME}` in its path and query, which stands for the named secret of
+that name (`ListSecrets` in `weaver-migrate`), and its password may be a named
+secret. A poll that finds one gone or not opening fails, and the feed's last
+error says so.
+
+A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; nothing is downloaded, but for what a

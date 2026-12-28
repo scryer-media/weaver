@@ -55,8 +55,10 @@ const mode = (page, name) => page.getByRole("radio", { name, exact: true });
 test("a rule made from a template is saved in dry run, tried, and enabled once its matches are confirmed", async () => {
   const page = await open();
   try {
-    await action(page, "Add rule").click();
-    await action(page, "Tag private torrents").click();
+    await action(page, "Templates").click();
+    await page
+      .getByRole("menuitem", { name: "Tag private torrents", exact: true })
+      .click();
     const name = page.getByRole("textbox", { name: "Name", exact: true });
     assert.equal(await name.inputValue(), "Tag private torrents");
     const limit = page.getByRole("spinbutton", {

@@ -11,6 +11,7 @@ use weaver_server_webhook_message::signature::{MAX_SECRET_BYTES, MIN_SECRET_BYTE
 use weaver_server_webhook_message::{HeaderError, HeadersError, TemplateError};
 
 use crate::bounds::{MAX_NAME_CHARS, MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES, MAX_WEBHOOKS};
+use crate::model::SecretSlot;
 
 // Why a webhook was refused. `code` names the condition and is part of the
 // API. None carries an address, a header's value or a secret.
@@ -34,6 +35,21 @@ pub enum WebhookRefusal {
     SecretNotBase64,
     // Secrets are not stored under an instance key that no store keeps.
     KeyNotKept,
+    // No secret has the id linked there.
+    SecretUnknown(SecretSlot),
+    // The instance key does not open the secret linked there.
+    SecretUnusable(SecretSlot),
+}
+
+// A part that links a secret, as a refusal names it.
+fn slot_word(slot: SecretSlot) -> &'static str {
+    match slot {
+        SecretSlot::Address => "ADDRESS",
+        SecretSlot::Header => "HEADER",
+        SecretSlot::Body => "BODY",
+        SecretSlot::Password => "PASSWORD",
+        SecretSlot::Signing => "SIGNING_SECRET",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +125,9 @@ codes! {
         PaddingOnList => "PADDING_ON_LIST",
         ListFilterOnText => "LIST_FILTER_ON_TEXT",
         JsonListOutsideJson => "JSON_LIST_OUTSIDE_JSON",
+        // `name` is what no secret is called.
+        SecretUnknown => "SECRET_UNKNOWN",
+        SecretFilter => "SECRET_FILTER",
     }
 }
 
@@ -193,6 +212,7 @@ impl TemplateProblem {
             TemplateError::JsonListOutsideJson { offset } => {
                 problem(Code::JsonListOutsideJson, offset)
             }
+            TemplateError::SecretFilter { offset } => problem(Code::SecretFilter, offset),
         }
     }
 }
@@ -210,15 +230,18 @@ codes! {
         Duplicate => "DUPLICATE",
         TooMany => "TOO_MANY",
         ValueMissing => "VALUE_MISSING",
+        SecretUnknown => "SECRET_UNKNOWN",
     }
 }
 
 // The first header that was refused, by its place in the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderProblem {
     pub index: usize,
     pub reason: HeaderReason,
     pub limit: Option<usize>,
+    // What no secret is called.
+    pub name: Option<String>,
 }
 
 impl HeaderProblem {
@@ -227,6 +250,7 @@ impl HeaderProblem {
             index,
             reason,
             limit: None,
+            name: None,
         }
     }
 }
@@ -249,6 +273,7 @@ impl From<HeadersError> for HeaderProblem {
             index,
             reason,
             limit,
+            name: None,
         }
     }
 }
@@ -271,6 +296,8 @@ impl WebhookRefusal {
             Self::SecretLength => WebhookRefusalCode::SecretLength,
             Self::SecretNotBase64 => WebhookRefusalCode::SecretNotBase64,
             Self::KeyNotKept => WebhookRefusalCode::KeyNotKept,
+            Self::SecretUnknown(_) => WebhookRefusalCode::SecretUnknown,
+            Self::SecretUnusable(_) => WebhookRefusalCode::SecretUnusable,
         }
     }
 
@@ -299,7 +326,11 @@ impl WebhookRefusal {
                 "index": problem.index,
                 "reason": problem.reason.as_str(),
                 "limit": problem.limit,
+                "name": problem.name,
             }),
+            Self::SecretUnknown(slot) | Self::SecretUnusable(slot) => {
+                json!({ "field": slot_word(*slot) })
+            }
             Self::BasicLength(field) => {
                 json!({ "field": field.as_str(), "limit": field.limit() })
             }
@@ -354,6 +385,8 @@ impl std::fmt::Display for WebhookRefusal {
             Self::KeyNotKept => {
                 "Webhooks are not stored while the encryption key is held in memory only. Configure a key store or set WEAVER_ENCRYPTION_KEY."
             }
+            Self::SecretUnknown(_) => "This secret no longer exists.",
+            Self::SecretUnusable(_) => "This secret cannot be read. Give it its value again.",
         };
         f.write_str(sentence)
     }

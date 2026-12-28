@@ -1,29 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
-import { settingsIds } from "@/next/testids";
+import { settingsIds, testIds } from "@/next/testids";
 import {
   SecondaryButton,
   Select,
   TextArea,
   TextField,
 } from "../../components/controls";
+import { placeableSecrets, type SecretRef } from "../../data/secrets";
 import { Fold } from "../../pages/settings/framework";
+import {
+  InsertChip,
+  InsertGroup,
+  SecretInserts,
+  useInsertAtCaret,
+} from "../secrets/SecretInserts";
 import { useWebhookApi } from "./data";
 import type { OfferedFact } from "./form";
-import { indexAtByte, insertAt } from "./template-text";
+import { indexAtByte } from "./template-text";
 import type {
   Named,
   WebhookContentType,
   WebhookEvent,
+  WebhookSecretProblemCode,
   WebhookTemplateField,
   WebhookTemplateProblem,
 } from "./types";
-import { eventLabel, templateProblemText } from "./words";
+import { eventLabel, secretProblemText, templateProblemText } from "./words";
 
 /** A preview, and what it was made from: it shows only while that has not changed. */
 interface Preview {
@@ -35,8 +43,8 @@ interface Preview {
 }
 
 /**
- * A template typed in place: the facts it may name, each inserted at the
- * caret, what the server finds wrong with it, and the text a sample event
+ * A template typed in place: the facts and the saved secrets it may name, each
+ * inserted at the caret, what the server finds wrong with it, and the text a sample event
  * gives. The server alone reads a template, so a mistake shows once it is
  * asked, by a preview or a save, with the caret put where it said.
  */
@@ -47,10 +55,12 @@ export function TemplateField({
   onChange,
   multiline = false,
   facts,
+  secrets,
   events,
   contentType,
   problem,
   onProblem,
+  secretProblem,
 }: {
   field: WebhookTemplateField;
   label: string;
@@ -58,19 +68,19 @@ export function TemplateField({
   onChange: (next: string) => void;
   multiline?: boolean;
   facts: readonly OfferedFact[];
+  secrets: readonly SecretRef[];
   /** The events chosen for the webhook. */
   events: readonly WebhookEvent[];
   contentType: Named<WebhookContentType>;
   /** What the server last found wrong with the template as it stands. */
   problem: WebhookTemplateProblem | null;
   onProblem: (problem: WebhookTemplateProblem | null) => void;
+  /** Why a secret the template links kept it from being saved. */
+  secretProblem: WebhookSecretProblemCode | null;
 }) {
   const t = useTranslate();
   const api = useWebhookApi();
-  const input = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
-  // A field never entered has no caret to insert at.
-  const entered = useRef(false);
-  const caret = useRef<number | null>(null);
+  const { input, onFocus, insert } = useInsertAtCaret(value, onChange);
   const request = useRef(0);
   const [factsOpen, setFactsOpen] = useState(false);
   const [chosen, setChosen] = useState<WebhookEvent | null>(null);
@@ -84,32 +94,24 @@ export function TemplateField({
       ? made
       : null;
 
-  // After an insertion, the caret goes behind the fact once the text holds it.
-  useLayoutEffect(() => {
-    const at = caret.current;
-    if (at === null) return;
-    caret.current = null;
-    input.current?.focus();
-    input.current?.setSelectionRange(at, at);
-  }, [value]);
-
   useEffect(() => {
     const node = input.current;
     if (problem === null || problem.offset === null || node === null) return;
     const at = indexAtByte(node.value, problem.offset);
     node.focus();
     node.setSelectionRange(at, at);
-  }, [problem]);
+  }, [input, problem]);
+  useEffect(() => {
+    if (secretProblem !== null) input.current?.focus();
+  }, [input, secretProblem]);
 
-  const insert = (name: string) => {
-    const node = input.current;
-    const end = value.length;
-    const from = entered.current ? (node?.selectionStart ?? end) : end;
-    const to = entered.current ? (node?.selectionEnd ?? end) : end;
-    const next = insertAt(value, `{${name}}`, from, to);
-    caret.current = next.caret;
-    onChange(next.text);
-  };
+  const insertable = facts.length > 0 || placeableSecrets(secrets).length > 0;
+  const refused =
+    problem !== null
+      ? { code: problem.code, text: templateProblemText(t, problem) }
+      : secretProblem !== null
+        ? { code: secretProblem, text: secretProblemText(t, secretProblem) }
+        : null;
 
   const showPreview = async (event: WebhookEvent) => {
     const asked = ++request.current;
@@ -139,7 +141,7 @@ export function TemplateField({
     label,
     value,
     onChange,
-    invalid: problem !== null,
+    invalid: refused !== null,
     testId: settingsIds.webhookTemplate(field),
   };
   return (
@@ -150,7 +152,7 @@ export function TemplateField({
       >
         {label}
       </span>
-      <div className="flex min-w-0" onFocus={() => (entered.current = true)}>
+      <div className="flex min-w-0" onFocus={onFocus}>
         {multiline ? (
           <TextArea
             {...shared}
@@ -171,21 +173,21 @@ export function TemplateField({
           />
         )}
       </div>
-      {problem === null ? null : (
+      {refused === null ? null : (
         <span
           role="alert"
           data-testid={settingsIds.webhookTemplateProblem(field)}
-          data-problem={problem.code}
+          data-problem={refused.code}
           className="text-[12px] leading-[1.45] text-wv-error-text"
         >
-          {templateProblemText(t, problem)}
+          {refused.text}
         </span>
       )}
       <div className="flex flex-col">
         <div className="flex flex-wrap items-center gap-2">
           <SecondaryButton
             size="compact"
-            disabled={facts.length === 0}
+            disabled={!insertable}
             expanded={factsOpen}
             onClick={() => setFactsOpen(!factsOpen)}
             testId={settingsIds.webhookTemplateFacts(field)}
@@ -201,30 +203,35 @@ export function TemplateField({
             {t("next.posting.preview")}
           </SecondaryButton>
         </div>
-        <Fold open={factsOpen && facts.length > 0}>
-          <div
-            role="group"
-            aria-label={t("next.webhooks.facts")}
-            className="flex flex-wrap gap-2 pt-[10px]"
-          >
-            {facts.map((fact) => (
-              <button
-                key={fact.name}
-                type="button"
-                data-testid={settingsIds.webhookTemplateFact(field, fact.name)}
-                onClick={() => insert(fact.name)}
-                className="flex min-h-8 max-w-full cursor-pointer items-center gap-2 border border-wv-control bg-wv-input px-[11px] font-wv-mono text-[11.5px] text-wv-fg hover:border-wv-control-hover wv-touch:min-h-11 wv-touch:rounded-wv-control wv-touch:text-[14px]"
-              >
-                <span className="min-w-0 truncate">{fact.name}</span>
-                {fact.kind === "LIST" ? (
-                  <FactMark>{t("next.webhooks.factList")}</FactMark>
-                ) : null}
-                {fact.everyEvent ? null : (
-                  <FactMark>{t("next.webhooks.factSomeEvents")}</FactMark>
-                )}
-              </button>
-            ))}
-          </div>
+        <Fold open={factsOpen && insertable}>
+          {facts.length === 0 ? null : (
+            <InsertGroup label={t("next.webhooks.facts")}>
+              {facts.map((fact) => (
+                <InsertChip
+                  key={fact.name}
+                  testId={settingsIds.webhookTemplateFact(field, fact.name)}
+                  onClick={() => insert(`{${fact.name}}`)}
+                >
+                  <span className="min-w-0 truncate">{fact.name}</span>
+                  {fact.kind === "LIST" ? (
+                    <FactMark>{t("next.webhooks.factList")}</FactMark>
+                  ) : null}
+                  {fact.everyEvent ? null : (
+                    <FactMark>{t("next.webhooks.factSomeEvents")}</FactMark>
+                  )}
+                </InsertChip>
+              ))}
+            </InsertGroup>
+          )}
+          <SecretInserts
+            secrets={secrets}
+            heading
+            onInsert={insert}
+            testId={testIds.option(
+              settingsIds.webhookTemplate(field),
+              "secrets",
+            )}
+          />
         </Fold>
       </div>
       {preview === null || sample === null ? null : (

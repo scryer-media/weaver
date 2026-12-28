@@ -21,11 +21,13 @@ import {
   type WebhookOutcome,
   type WebhookRouteChoice,
   type WebhookRow,
+  type WebhookSecretField,
   type WebhookTemplateField,
   type WebhookTemplateProblem,
   type WebhookTemplateProblemCode,
   type WebhookTestResult,
 } from "../src/next/features/webhooks/types.ts";
+import type { SecretRef } from "../src/next/data/secrets.ts";
 
 /**
  * A server of webhooks for the tests: it answers the screens' own requests
@@ -127,6 +129,14 @@ const ROUTES: readonly WebhookRouteChoice[] = [
   },
 ];
 
+/** The saved secrets; the last does not open, and the one before it is no placeholder's. */
+export const SECRETS: readonly SecretRef[] = [
+  { id: "secret-chat", name: "Chat token" },
+  { id: "secret-signing", name: "Signing key" },
+  { id: "secret-brace", name: "Odd {name}" },
+  { id: "secret-sealed", name: "Sealed" },
+];
+
 /** A template the server refuses for each reason it has, and what it says of it. */
 export const TEMPLATE_FAULTS: Record<
   WebhookTemplateProblemCode,
@@ -188,12 +198,20 @@ export const TEMPLATE_FAULTS: Record<
     template: "tags={tags|json_list}",
     problem: { offset: 11 },
   },
+  SECRET_UNKNOWN: {
+    template: "Key {secret:Gone}",
+    problem: { offset: 4, name: "Gone" },
+  },
+  SECRET_FILTER: {
+    template: "{secret:Chat token|limit:1}",
+    problem: { offset: 18 },
+  },
 };
 
 /** A header the server refuses for each reason it has; one without a value has none stored. */
 export const HEADER_FAULTS: Record<
   WebhookHeaderProblemCode,
-  { name: string; value?: string; limit: number | null }
+  { name: string; value?: string; limit: number | null; secret?: string }
 > = {
   EMPTY_NAME: { name: "", value: "value", limit: null },
   NAME_TOO_LONG: { name: "X-Name-Too-Long", value: "value", limit: 128 },
@@ -206,6 +224,12 @@ export const HEADER_FAULTS: Record<
   DUPLICATE: { name: "X-Twice", value: "value", limit: null },
   TOO_MANY: { name: "X-Too-Many", value: "value", limit: 32 },
   VALUE_MISSING: { name: "X-Not-Stored", limit: null },
+  SECRET_UNKNOWN: {
+    name: "X-Secret",
+    value: "{secret:Gone}",
+    limit: null,
+    secret: "Gone",
+  },
 };
 
 const templateProblem = (template: string): WebhookTemplateProblem | null => {
@@ -294,7 +318,7 @@ interface Stored extends WebhookDetail {
   destination: string;
 }
 
-/** The stored webhooks: of a secret, only that there is one. */
+/** The stored webhooks: of a typed secret, only that there is one. */
 const storedWebhooks = (): Stored[] => [
   {
     id: 1,
@@ -313,7 +337,9 @@ const storedWebhooks = (): Stored[] => [
     ],
     username: "weaver",
     hasPassword: true,
+    passwordSecret: null,
     hasSigningSecret: true,
+    signingSecret: null,
   },
   {
     id: 2,
@@ -329,7 +355,9 @@ const storedWebhooks = (): Stored[] => [
     headers: [],
     username: null,
     hasPassword: false,
+    passwordSecret: null,
     hasSigningSecret: false,
+    signingSecret: null,
   },
   {
     // Stored under another key: its address no longer opens.
@@ -346,7 +374,9 @@ const storedWebhooks = (): Stored[] => [
     headers: [],
     username: null,
     hasPassword: false,
+    passwordSecret: null,
     hasSigningSecret: false,
+    signingSecret: null,
   },
   {
     id: 4,
@@ -364,7 +394,9 @@ const storedWebhooks = (): Stored[] => [
     headers: [],
     username: null,
     hasPassword: false,
+    passwordSecret: null,
     hasSigningSecret: true,
+    signingSecret: { id: "secret-signing", name: "Signing key" },
   },
 ];
 
@@ -409,6 +441,19 @@ function signingKey(secret: string): Buffer {
   return key;
 }
 
+/** The saved secret `id` links, or null where none is named; throws where it cannot be linked. */
+function secretLinked(
+  field: WebhookSecretField,
+  id: string | null | undefined,
+): SecretRef | null {
+  if (id === null || id === undefined) return null;
+  const secret = SECRETS.find((entry) => entry.id === id);
+  if (secret === undefined) throw refused("WEBHOOK_SECRET_UNKNOWN", { field });
+  if (secret.id === "secret-sealed")
+    throw refused("WEBHOOK_SECRET_UNUSABLE", { field });
+  return secret;
+}
+
 /** Throws the refusal a save meets, if any. */
 function check(input: WebhookInput, held: Stored | undefined) {
   if (input.name === "") throw refused("WEBHOOK_NAME_REQUIRED");
@@ -436,6 +481,7 @@ function check(input: WebhookInput, held: Stored | undefined) {
         index,
         reason,
         limit: fault.limit,
+        name: fault.secret ?? null,
       });
     }
     const stored = held?.headers.some(
@@ -448,6 +494,7 @@ function check(input: WebhookInput, held: Stored | undefined) {
         index,
         reason: "VALUE_MISSING",
         limit: null,
+        name: null,
       });
   }
   if (typeof input.signingSecret === "string") {
@@ -503,6 +550,15 @@ export function webhookServer() {
     check(input, held);
     const has = (edit: string | null | undefined, before = false) =>
       edit === undefined ? before : edit !== null && edit !== "";
+    // A link wins over what is typed, and stays while neither is given.
+    const passwordSecret =
+      secretLinked("PASSWORD", input.passwordSecretId) ??
+      (input.password === undefined ? (held?.passwordSecret ?? null) : null);
+    const signingSecret =
+      secretLinked("SIGNING_SECRET", input.signingSecretId) ??
+      (input.signingSecret === undefined
+        ? (held?.signingSecret ?? null)
+        : null);
     const webhook: Stored = {
       id,
       name: input.name,
@@ -516,8 +572,13 @@ export function webhookServer() {
       bodyTemplate: input.bodyTemplate,
       headers: input.headers.map(({ name }) => ({ name, hasValue: true })),
       username: input.username,
-      hasPassword: has(input.password, held?.hasPassword),
-      hasSigningSecret: has(input.signingSecret, held?.hasSigningSecret),
+      hasPassword:
+        passwordSecret !== null || has(input.password, held?.hasPassword),
+      passwordSecret,
+      hasSigningSecret:
+        signingSecret !== null ||
+        has(input.signingSecret, held?.hasSigningSecret),
+      signingSecret,
     };
     stored = held
       ? stored.map((entry) => (entry.id === id ? webhook : entry))
@@ -557,6 +618,7 @@ export function webhookServer() {
     },
     webhookEventFacts: () => EVENT_FACTS,
     webhookRoutes: () => ROUTES,
+    secrets: () => SECRETS,
     previewWebhookTemplate: ({
       template,
       sample,

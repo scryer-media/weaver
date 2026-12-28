@@ -460,7 +460,10 @@ pub(super) fn store_refusal(error: StoreInstanceError) -> Result<ImportRefusalCo
     match error {
         StoreInstanceError::Script(error) => Ok(listing_refusal(&error)),
         StoreInstanceError::Instance(
-            ScriptInstanceError::Invalid(_) | ScriptInstanceError::NoOwnSecret(_),
+            ScriptInstanceError::Invalid(_)
+            | ScriptInstanceError::NoOwnSecret(_)
+            | ScriptInstanceError::SecretUnknown { .. }
+            | ScriptInstanceError::SecretInvalid { .. },
         ) => Ok(ImportRefusalCode::ScriptNotValid),
         error @ StoreInstanceError::Instance(
             ScriptInstanceError::NotFound | ScriptInstanceError::Storage(_),

@@ -13,7 +13,7 @@ chosen for happens. The events are those scripts can run on.
 | `route` | Which saved route it leaves on: `OUTBOUND`, `CROSS_SEED_SEARCH`, or `RSS_FEED` with a `feedId`. While that one is down it waits; it takes no other |
 | `contentType` | What the body template writes: `JSON`, `FORM` or `TEXT` |
 | `bodyTemplate` | The body; null sends every fact of the event as JSON |
-| `headers` | Added to each request, as plain text. None may be empty |
+| `headers` | Added to each request, as written but for `{secret:NAME}`. None may be empty |
 | `username`, `password` | HTTP Basic |
 | `signingSecret` | Signs each message. A key of 16 to 512 bytes in base64, standard alphabet, padded or not, with or without `whsec_` ahead of it |
 
@@ -44,6 +44,23 @@ A fact the event does not have is empty. Check every template with
 `source_kind` (`torrent`, `usenet`), `origin` (`operator`, `feed`, `search`,
 `announce`) and `outcome` (`added`, `added_partly`, `added_waiting`, or why it
 failed, such as `not_proven`).
+
+## Named secrets
+
+`{secret:NAME}` in the address past its host, in the body or in a header's
+value stands for the value of the named secret `NAME`, letter case ignored. It
+is escaped as a fact is, as it stands in a header, and takes no filter.
+`passwordSecretId` and `signingSecretId` link one whole, by its id, as the
+password or the signing secret; left out, `password` and `signingSecret` say
+what becomes of what is stored. What is read back holds names, never values,
+and so does a preview. A webhook follows a secret that is renamed or given
+another value, and a secret it links cannot be deleted.
+
+Names and ids are in `ListSecrets`, and `CreateSecret` keeps a new one (both
+`weaver-migrate`). In a browser, linking a secret the webhook does not link yet,
+or changing the scheme, host or port of a webhook that links any, needs a
+recent password check (`REAUTH_REQUIRED`). An app linked with OAuth may do
+neither (`FORBIDDEN`). Search sources and RSS feeds go by the same rule.
 
 ## Add, edit, test
 

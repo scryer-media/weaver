@@ -4,6 +4,8 @@
 import type { Translate } from "@/lib/context/translate-context";
 import type { LegFlow, NetworkRoute, ProxyPool, Rung } from "./networking.ts";
 import type { ProxyKind } from "./proxies.ts";
+import type { FailedRequest } from "./refusal.ts";
+import { fillSecrets } from "./secret-text.ts";
 
 /** Who answers the names a route dials: the host's resolver, the leg's proxy, or Weaver asking listed servers. */
 export type DnsWho = "SYSTEM" | "PROXY" | "WEAVER";
@@ -245,8 +247,17 @@ export function isBareIp(value: string): boolean {
   return bracketed ? isIpv6(bracketed[1]!) : isIpv4(value) || isIpv6(value);
 }
 
-/** What a DNS over HTTPS URL lacks: a valid URL (`url`), or, for one that names a host, the IP beside it (`hostname`). */
-export type DohProblem = "url" | "hostname";
+/**
+ * What a DNS over HTTPS URL lacks: a valid URL (`url`), a secret in its path
+ * and nowhere else (`secret`), or, for one that names a host, the IP beside it
+ * (`hostname`).
+ */
+export type DohProblem = "url" | "secret" | "hostname";
+
+/** Stands for a secret while the place of each is read; no URL is written with it. */
+const SECRET_HERE = "\uE000";
+/** A secret in the host, or past the path. */
+const SECRET_MISPLACED = /^https:\/\/[^/?#]*\uE000|[?#].*\uE000/i;
 
 /**
  * What is wrong with a DNS over HTTPS address: an https URL whose host is an
@@ -254,9 +265,12 @@ export type DohProblem = "url" | "hostname";
  * the characters a URI path and query may carry unescaped (letters, digits
  * and `-._~!$&'()*+,;=:@/%?`), at most 2048 of them. A URL that names a host
  * is otherwise valid, and answers `hostname`: it is reached at an IP given
- * beside it, as the host name is never looked up.
+ * beside it, as the host name is never looked up. A secret the path names is
+ * read as a character it may carry: what it holds is the daemon's to check.
  */
-export function dohProblem(value: string): DohProblem | null {
+export function dohProblem(text: string): DohProblem | null {
+  if (SECRET_MISPLACED.test(fillSecrets(text, SECRET_HERE))) return "secret";
+  const value = fillSecrets(text, "s");
   const match =
     /^https:\/\/(\[[^\]\s]*\]|[^/:?#\s[\]@]+)(?::([^/]*))?(\/[^\s#]*)?$/i.exec(
       value,
@@ -391,6 +405,8 @@ export function serversProblem(
       const problem = dohProblem(value);
       if (problem === "url")
         return { key: "next.dns.badUrl", values: { number } };
+      if (problem === "secret")
+        return { key: "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED" };
       if (problem === "hostname" && !isBareIp(row.dohAddress.trim()))
         return { key: "next.dns.dohNeedsAddress", values: { number } };
       continue;
@@ -718,7 +734,7 @@ export function probeRequest(rows: readonly DnsServerRow[]): {
   };
 }
 
-/** The rows a test was run on, as one string: any edit, reorder, addition or removal changes it. */
+/** The rows a request was made of, as one string: any edit, reorder, addition or removal changes it. */
 export const serverRowsKey = (rows: readonly DnsServerRow[]) =>
   JSON.stringify(rows);
 
@@ -733,19 +749,27 @@ export type DnsTestRun = {
   results: DnsServerCapability[] | null;
 };
 
+/** The place among those sent of the server a refusal is of, or undefined where it names none. */
+export function refusedServer(error: FailedRequest): number | undefined {
+  const params = error.graphQLErrors[0]?.extensions?.params;
+  if (typeof params !== "object" || params === null) return undefined;
+  const { index } = params as { index?: unknown };
+  return typeof index === "number" ? index : undefined;
+}
+
 /**
- * Where a refused test's sentence goes: under the form row of the server the
- * refusal names by its place among those sent, or under no row. Rows edited,
- * reordered, added or removed since the test was sent are not the rows it
- * names, so a refusal of one server is dropped (null). A refusal that names
+ * Where a refused test's or save's sentence goes: under the form row of the
+ * server the refusal names by its place among those sent, or under no row.
+ * Rows edited, reordered, added or removed since are not the rows it names,
+ * so a refusal of one server is of none of them (null). A refusal that names
  * no server, such as one of the route, still stands under no row.
  */
-export function testRefusalRow(
+export function refusedRow(
   sent: { key: string; rows: readonly number[] },
-  index: unknown,
+  index: number | undefined,
   rowsNow: readonly DnsServerRow[],
 ): { row: number | null } | null {
-  if (typeof index !== "number") return { row: null };
+  if (index === undefined) return { row: null };
   if (serverRowsKey(rowsNow) !== sent.key) return null;
   return { row: sent.rows[index] ?? null };
 }

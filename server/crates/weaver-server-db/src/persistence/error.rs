@@ -25,6 +25,8 @@ pub enum RefusalReason {
     AttributeCount,
     AttributeKeyBytes,
     AttributeBytes,
+    // A named secret the input links is not there.
+    SecretUnknown,
 }
 
 impl RefusalReason {
@@ -33,6 +35,7 @@ impl RefusalReason {
             Self::AttributeCount => "ATTRIBUTE_COUNT",
             Self::AttributeKeyBytes => "ATTRIBUTE_KEY_BYTES",
             Self::AttributeBytes => "ATTRIBUTE_BYTES",
+            Self::SecretUnknown => "SECRET_UNKNOWN",
         }
     }
 }
@@ -168,6 +171,10 @@ pub enum ScriptStoreFault {
     AttachedTwice(String),
     #[error("the secret linked to input {0} is gone")]
     SecretGone(String),
+    #[error("a secret in input {0} does not open with this instance's key")]
+    SecretSealed(String),
+    #[error("a secret in input {0} is too long or holds a control character")]
+    SecretUnusable(String),
     #[error("encryption key is required to load secrets")]
     NoKey,
     #[error("post-processing scripts directory is not initialized")]

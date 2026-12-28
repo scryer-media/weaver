@@ -16,6 +16,8 @@ use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine, max_rows_for_tx,
 };
 use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_secrets::SecretId;
+use weaver_server_secrets::store::secrets_exist_tx;
 
 use super::exclusions::{torrent_not_excluded, usenet_not_excluded};
 use super::model::{CrossSeedOrigin, CrossSeedSourceKind};
@@ -198,6 +200,8 @@ pub struct SearchSourceEdit {
     pub secret: SecretEdit,
     /// Whether the request holds the secret: it is not saved without one.
     pub needs_secret: bool,
+    /// The named secrets its URL, headers and body link, each once.
+    pub linked: Vec<SecretId>,
 }
 
 /// What came of adding a search source.
@@ -209,6 +213,8 @@ pub enum AddedSource {
     Full,
     /// Its request holds a secret, and none is given.
     NoSecret,
+    /// It links a named secret that is gone.
+    LinkedGone,
 }
 
 /// What came of an edit of a search source.
@@ -219,6 +225,8 @@ pub enum EditedSource {
     Gone,
     /// Its request holds a secret, and none is given or stored.
     NoSecret,
+    /// It links a named secret that is gone.
+    LinkedGone,
 }
 
 /// Why a search source gave no answer, as it is kept.
@@ -535,6 +543,12 @@ const SOURCES_SQL: &str = "SELECT id, generation, name, method, url, secret, ena
 const STATE_SQL: &str = "SELECT search_source_id, snoozed_until, swept_at, fault, \
             fault_status, fault_at \
       FROM cross_seed_search_source_state";
+const LINKED_SQL: &str = "SELECT secret_id FROM search_source_secrets WHERE search_source_id = {}";
+// A source that links none is one row, with no secret in it.
+const ASKED_WITH_SQL: &str = "SELECT s.url, l.secret_id \
+      FROM cross_seed_search_sources s \
+      LEFT JOIN search_source_secrets l ON l.search_source_id = s.id \
+      WHERE s.id = {}";
 // The position a source's body is read at, before its headers.
 const BODY_POSITION: i64 = -1;
 
@@ -656,6 +670,59 @@ async fn headers_tx(tx: &mut SqlTx<'_>, id: u32) -> Result<Vec<SearchHeader>, St
     .collect()
 }
 
+async fn linked_tx(tx: &mut SqlTx<'_>, id: u32) -> Result<BTreeSet<SecretId>, StateError> {
+    tx.fetch_all(LINKED_SQL, &[SqlArg::I64(i64::from(id))])
+        .await?
+        .iter()
+        .map(|row| Ok(SecretId::new(row.text("secret_id")?)))
+        .collect()
+}
+
+async fn write_linked_tx(
+    tx: &mut SqlTx<'_>,
+    id: u32,
+    linked: &BTreeSet<SecretId>,
+) -> Result<(), StateError> {
+    let linked: Vec<_> = linked.iter().collect();
+    for chunk in linked.chunks(max_rows_for_tx(tx, 2)) {
+        let values = vec!["({}, {})"; chunk.len()].join(", ");
+        let args: Vec<_> = chunk
+            .iter()
+            .flat_map(|secret| {
+                [
+                    SqlArg::I64(i64::from(id)),
+                    SqlArg::Text(secret.as_str().to_owned()),
+                ]
+            })
+            .collect();
+        tx.execute(
+            &format!(
+                "INSERT INTO search_source_secrets (search_source_id, secret_id) VALUES {values}"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// Whether every one of `linked` is there.
+async fn are_there_tx<'a>(
+    tx: &mut SqlTx<'_>,
+    linked: impl Iterator<Item = &'a SecretId>,
+) -> Result<bool, StateError> {
+    let ids: Vec<_> = linked.map(|id| id.as_str().to_owned()).collect();
+    secrets_exist_tx(tx, &ids).await
+}
+
+/// Where a search source is asked, and the named secrets it is asked with.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LinkedSource {
+    /// As it is stored. A secret may have been written in it.
+    pub url: String,
+    pub secrets: BTreeSet<SecretId>,
+}
+
 pub trait CrossSeedSearchSources {
     /// Every search source, by id: at most [`MAX_SEARCH_SOURCES`].
     fn cross_seed_search_sources(&self) -> Result<Vec<SearchSource>, StateError>;
@@ -666,6 +733,9 @@ pub trait CrossSeedSearchSources {
         &self,
         ids: &[u32],
     ) -> Result<BTreeMap<u32, SearchParts>, StateError>;
+    /// Where the search source `id` is asked and the named secrets it links,
+    /// in one read; none for one that is gone.
+    fn cross_seed_search_source_linked(&self, id: u32) -> Result<Option<LinkedSource>, StateError>;
     fn add_cross_seed_search_source(
         &self,
         new: SearchSourceEdit,
@@ -951,6 +1021,23 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
         })
     }
 
+    fn cross_seed_search_source_linked(&self, id: u32) -> Result<Option<LinkedSource>, StateError> {
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking_read(async move {
+            let args = [SqlArg::I64(i64::from(id))];
+            let rows = SqlRuntime::fetch_all(datastore.read_exec(), ASKED_WITH_SQL, &args).await?;
+            let Some(first) = rows.first() else {
+                return Ok(None);
+            };
+            let url = first.text("url")?;
+            let mut secrets = BTreeSet::new();
+            for row in &rows {
+                secrets.extend(row.opt_text("secret_id")?.map(SecretId::new));
+            }
+            Ok(Some(LinkedSource { url, secrets }))
+        })
+    }
+
     fn add_cross_seed_search_source(
         &self,
         new: SearchSourceEdit,
@@ -982,6 +1069,10 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
                     };
                     if kept >= MAX_SEARCH_SOURCES as i64 {
                         return Ok(AddedSource::Full);
+                    }
+                    let linked: BTreeSet<_> = new.linked.into_iter().collect();
+                    if !are_there_tx(tx, linked.iter()).await? {
+                        return Ok(AddedSource::LinkedGone);
                     }
                     let given = tx
                         .fetch_optional(
@@ -1025,6 +1116,7 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
                     )
                     .await?;
                     write_headers_tx(tx, id, new.headers).await?;
+                    write_linked_tx(tx, id, &linked).await?;
                     Ok(AddedSource::Added(id))
                 })
             })
@@ -1070,6 +1162,11 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
                     if edit.needs_secret && secret.is_none() {
                         return Ok(EditedSource::NoSecret);
                     }
+                    let linked: BTreeSet<_> = edit.linked.into_iter().collect();
+                    let linked_before = linked_tx(tx, id).await?;
+                    if !are_there_tx(tx, linked.difference(&linked_before)).await? {
+                        return Ok(EditedSource::LinkedGone);
+                    }
                     let reheaded = headers_tx(tx, id).await? != edit.headers;
                     let otherwise = rekeyed
                         || reheaded
@@ -1101,6 +1198,14 @@ impl<T: TorrentDatabase> CrossSeedSearchSources for T {
                         )
                         .await?;
                         write_headers_tx(tx, id, edit.headers).await?;
+                    }
+                    if linked != linked_before {
+                        tx.execute(
+                            "DELETE FROM search_source_secrets WHERE search_source_id = {}",
+                            &[id_arg()],
+                        )
+                        .await?;
+                        write_linked_tx(tx, id, &linked).await?;
                     }
                     if otherwise {
                         tx.execute(

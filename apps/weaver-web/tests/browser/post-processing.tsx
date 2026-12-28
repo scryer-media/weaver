@@ -461,15 +461,19 @@ function storedInputs(
 
 /** A secret as the daemon answers with it: never its value. */
 function secretView(entry: StoredSecret) {
-  const usedBy = state.instances
+  const uses = state.instances
     .filter((own) => own.inputs.some((input) => input.secretId === entry.id))
-    .map((own) => ({ id: own.id, name: own.name }));
+    .map((own) => ({
+      kind: "SCRIPT_JOB",
+      id: own.id,
+      name: own.name,
+    }));
   return {
     id: entry.id,
     name: entry.name,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
-    usedBy,
+    uses,
   };
 }
 
@@ -509,7 +513,7 @@ function updateSecret(variables: Record<string, any>) {
 function deleteSecret(id: string) {
   const at = state.secrets.findIndex((entry) => entry.id === id);
   if (at < 0) return refused("secret does not exist");
-  const users = secretView(state.secrets[at]).usedBy;
+  const users = secretView(state.secrets[at]).uses;
   if (users.length > 0) {
     return refused(
       `secret '${state.secrets[at].name}' is used by ${users.map((user) => user.name).join(", ")}`,

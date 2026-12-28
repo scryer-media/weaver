@@ -8,6 +8,7 @@
 use weaver_server_speedtest::speed_test::adaptive;
 mod bandwidth;
 mod cause;
+pub use weaver_server_composition::speed_test::AskedUrl;
 pub use weaver_server_composition::speed_test::failure;
 #[cfg(any(test, feature = "test-support"))]
 pub use weaver_server_composition::speed_test::fixture;

@@ -748,6 +748,7 @@ export const nextSr: LocaleDictionary = {
   "next.secrets.valueSaved": "Сачувано · оставите празно да задржите",
   "next.secrets.valueRequired": "Унесите вредност коју треба сачувати.",
   "next.secrets.usedBy": "Користи",
+  "next.secrets.dnsServerList": "Листа DNS сервера",
   "next.secrets.unused": "Не користи се",
   "next.secrets.updated": "Ажурирано",
   "next.secrets.empty": "Још нема тајни.",
@@ -756,7 +757,7 @@ export const nextSr: LocaleDictionary = {
   "next.secrets.saved": "Тајна {{name}} је сачувана",
   "next.secrets.delete": "Обриши тајну",
   "next.secrets.deleteBody":
-    "Обрисати {{name}}? Посао који је и даље повезује спречава брисање.",
+    "Обрисати {{name}}? Не може да се обрише док је нешто још користи.",
   "next.secrets.deleted": "Тајна {{name}} је обрисана",
   "next.settings.panel.scriptRuns": "Покретања",
   "next.settings.panel.watchFolder": "Надгледана фасцикла",
@@ -1227,7 +1228,14 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.endpoint": "Јавна IP адреса и порт",
   "next.i2p.rebind": "Поново вежи за тренутну руту",
   "next.i2p.relay": "Прослеђивање",
-  "next.i2p.drain": "Време за гашење",
+  "next.i2p.tcpLinks": "TCP везе",
+  "next.i2p.udpLinks": "UDP везе",
+  "next.i2p.transportPort": "Транспортни порт",
+  "next.i2p.relayOthers": "Прослеђуј туђи саобраћај",
+  "next.i2p.relayShare": "Удео прослеђивања",
+  "next.i2p.relayTunnels": "Прослеђени тунели",
+  "next.proxies.samPort": "SAM порт",
+  "next.i2p.drain": "I2P чекање при гашењу",
   "next.i2p.clearRouters": "Обриши познате рутере",
   "next.i2p.clearHistory": "Обриши историју рутера",
   "next.i2p.resetIdentity": "Ресетуј идентитет и порт",
@@ -1235,7 +1243,7 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.resources": "Ограничења и ресурси",
   "next.i2p.network": "Адресе и доступност",
   "next.i2p.maintenance": "Одржавање",
-  "next.proxies.i2pTunnels": "I2P тунели",
+  "next.proxies.i2pTunnels": "Сопствени тунели",
   "next.proxies.i2pInboundQuantity": "Долазни тунели",
   "next.proxies.i2pOutboundQuantity": "Одлазни тунели",
   "next.proxies.i2pInboundLength": "Долазни скокови",
@@ -1749,7 +1757,8 @@ export const nextSr: LocaleDictionary = {
   "next.rss.credentials": "Акредитиви",
   "next.rss.username": "Корисничко име",
   "next.rss.password": "Лозинка",
-  "next.rss.forgetPassword": "Заборави сачувану лозинку",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Тајна може бити само у путањи или упиту URL-а",
   "next.rss.feedCategories": "Категорије фида",
   "next.rss.minSize": "Најмања величина",
   "next.rss.maxSize": "Највећа величина",
@@ -2392,6 +2401,10 @@ export const nextSr: LocaleDictionary = {
     "DNS over HTTPS серверу је потребан https URL са IP адресом и путањом.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "DNS over HTTPS серверу наведеном по имену хоста потребна је и IP адреса.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Тајна може бити само у путањи URL-а.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Ова тајна више не постоји.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Тајна није исправна: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Обичан DNS сервер не може да следи шифровани.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3044,8 +3057,8 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.dryRun": "Пробно покретање",
   "next.crossSeed.excludedCategories": "Изостављене категорије",
   "next.crossSeed.excludedTags": "Изостављене ознаке",
-  "next.crossSeed.partialPercent": "Највише садржаја који недостаје",
-  "next.crossSeed.partialBytes": "Преузми што недостаје до",
+  "next.crossSeed.partialPercent": "Дозвољена разлика величине",
+  "next.crossSeed.partialBytes": "Покрени само ако недостаје највише",
   "next.crossSeed.searchNow": "Тражи сада",
   "next.crossSeed.now.STARTED": "Претрага је покренута",
   "next.crossSeed.now.SEARCH_OFF": "Претрага крос-сидова је искључена",
@@ -3056,6 +3069,11 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Пробно покретање: био би крос-сид од #{{id}}",
   "next.crossSeed.nothingExcluded": "Нема",
   "next.crossSeed.search": "Тражи крос-сидове",
+  "next.crossSeed.timing.spacing": "Време између захтева",
+  "next.crossSeed.timing.sweepCount": "Претрага по пролазу",
+  "next.crossSeed.timing.sweepPeriod": "Време између пролаза",
+  "next.crossSeed.timing.searchAgain": "Поново тражи после",
+  "next.crossSeed.timing.searchedFor": "Престани да тражиш после",
   "next.crossSeed.searchSources": "Извори претраге",
   "next.crossSeed.searchSource": "Извор претраге",
   "next.crossSeed.addSearchSource": "Додај извор претраге",
@@ -3075,7 +3093,7 @@ export const nextSr: LocaleDictionary = {
     "URL садржи корисничко име или лозинку",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL садржи фрагмент (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "У витичастим заградама могу бити само {{query}} и {{key}}",
+    "У витичастим заградама могу бити само {{query}}, {{secret}} и {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "Захтев не садржи {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
     "Назив заглавља није исправан",
@@ -4142,6 +4160,7 @@ export const nextSr: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Враћено",
   "next.rules.dryRunReason.MASS_MATCH": "Превише поклапања",
   "next.rules.list.add": "Додај правило",
+  "next.rules.list.templates": "Шаблони",
   "next.rules.list.matches": "Поклапања",
   "next.rules.list.lastAction": "Последња радња",
   "next.rules.list.held": "Задржано",
@@ -4309,6 +4328,8 @@ export const nextSr: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Адреса није исправна",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Порука је предугачка",
   "next.webhooks.failure.SECRET_SEALED": "Сачувана тајна не може да се прочита",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Повезана тајна не може да се користи",
   "next.webhooks.failure.QUEUE_FULL": "Превише испорука чека",
   "next.webhooks.failure.EXPIRED": "Није испоручено на време",
   "next.webhooks.failure.INTERNAL": "Порука није могла да се састави",
@@ -4343,6 +4364,8 @@ export const nextSr: LocaleDictionary = {
     "{{filter}} ради само са листама.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list ради само у JSON-у.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Непозната тајна: {{name}}",
+  "next.webhooks.template.SECRET_FILTER": "Тајна не прима филтере ни допуну.",
   "next.webhooks.header.EMPTY_NAME": "Унесите назив заглавља.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Назив заглавља је дужи од {{limit}} бајтова.",
@@ -4383,6 +4406,9 @@ export const nextSr: LocaleDictionary = {
     "Тајна за потписивање мора да има од {{minimum}} до {{maximum}} бајтова када се декодира из base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Упишите тајну за потписивање у base64 облику, са whsec_ испред или без тога.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Ова тајна више не постоји.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Ова тајна не може да се прочита. Поново унесите њену вредност.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Вебхукови се не чувају док је кључ за шифровање само у меморији. Подесите складиште кључева или поставите WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Пријава није успела.",

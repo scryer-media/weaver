@@ -97,10 +97,13 @@ fn add_source(db: &Database) -> u32 {
         body: None,
         secret: SecretEdit::Clear,
         needs_secret: false,
+        linked: Vec::new(),
     };
     match db.add_cross_seed_search_source(source).unwrap() {
         AddedSource::Added(id) => id,
-        AddedSource::Full | AddedSource::NoSecret => panic!("it is added"),
+        AddedSource::Full | AddedSource::NoSecret | AddedSource::LinkedGone => {
+            panic!("it is added")
+        }
     }
 }
 

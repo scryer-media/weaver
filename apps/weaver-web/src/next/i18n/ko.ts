@@ -715,6 +715,7 @@ export const nextKo: LocaleDictionary = {
   "next.secrets.valueSaved": "저장됨 · 비워 두면 유지",
   "next.secrets.valueRequired": "저장할 값을 입력하세요.",
   "next.secrets.usedBy": "사용처",
+  "next.secrets.dnsServerList": "DNS 서버 목록",
   "next.secrets.unused": "사용 안 함",
   "next.secrets.updated": "수정됨",
   "next.secrets.empty": "아직 비밀 값이 없습니다.",
@@ -723,7 +724,7 @@ export const nextKo: LocaleDictionary = {
   "next.secrets.saved": "비밀 값 {{name}}을(를) 저장했습니다",
   "next.secrets.delete": "비밀 값 삭제",
   "next.secrets.deleteBody":
-    "{{name}}을(를) 삭제할까요? 연결한 작업이 있으면 삭제할 수 없습니다.",
+    "{{name}}을(를) 삭제할까요? 사용 중인 동안에는 삭제할 수 없습니다.",
   "next.secrets.deleted": "비밀 값 {{name}}을(를) 삭제했습니다",
   "next.settings.panel.scriptRuns": "실행 기록",
   "next.settings.panel.watchFolder": "감시 폴더",
@@ -1179,7 +1180,14 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.endpoint": "공인 IP와 포트",
   "next.i2p.rebind": "현재 경로에 다시 연결",
   "next.i2p.relay": "중계",
-  "next.i2p.drain": "종료 유예 시간",
+  "next.i2p.tcpLinks": "TCP 링크 수",
+  "next.i2p.udpLinks": "UDP 링크 수",
+  "next.i2p.transportPort": "전송 포트",
+  "next.i2p.relayOthers": "다른 사용자의 트래픽 중계",
+  "next.i2p.relayShare": "중계 비율",
+  "next.i2p.relayTunnels": "중계 터널 수",
+  "next.proxies.samPort": "SAM 포트",
+  "next.i2p.drain": "I2P 종료 대기 시간",
   "next.i2p.clearRouters": "알려진 라우터 지우기",
   "next.i2p.clearHistory": "라우터 기록 지우기",
   "next.i2p.resetIdentity": "식별 정보와 포트 초기화",
@@ -1187,7 +1195,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.resources": "제한 및 리소스",
   "next.i2p.network": "주소 및 도달 가능성",
   "next.i2p.maintenance": "유지 관리",
-  "next.proxies.i2pTunnels": "I2P 터널",
+  "next.proxies.i2pTunnels": "내 터널",
   "next.proxies.i2pInboundQuantity": "수신 터널 수",
   "next.proxies.i2pOutboundQuantity": "송신 터널 수",
   "next.proxies.i2pInboundLength": "수신 홉 수",
@@ -1694,7 +1702,8 @@ export const nextKo: LocaleDictionary = {
   "next.rss.credentials": "자격 증명",
   "next.rss.username": "사용자 이름",
   "next.rss.password": "비밀번호",
-  "next.rss.forgetPassword": "저장된 비밀번호 지우기",
+  "next.rss.reason.SECRET_MISPLACED":
+    "비밀 값은 URL의 경로나 쿼리에만 쓸 수 있음",
   "next.rss.feedCategories": "피드 카테고리",
   "next.rss.minSize": "최소 크기",
   "next.rss.maxSize": "최대 크기",
@@ -2319,6 +2328,11 @@ export const nextKo: LocaleDictionary = {
     "DNS over HTTPS 서버에는 IP 주소와 경로가 있는 https URL이 필요합니다.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "호스트 이름으로 지정한 DNS over HTTPS 서버에는 IP 주소도 필요합니다.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "비밀 값은 URL의 경로에만 쓸 수 있습니다.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "이 비밀 값은 더 이상 존재하지 않습니다.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "잘못된 비밀 값: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "평문 DNS 서버는 암호화된 서버 뒤에 올 수 없습니다.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -2954,8 +2968,8 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.dryRun": "시험 실행",
   "next.crossSeed.excludedCategories": "제외할 카테고리",
   "next.crossSeed.excludedTags": "제외할 태그",
-  "next.crossSeed.partialPercent": "최대 누락 비율",
-  "next.crossSeed.partialBytes": "누락분 다운로드 한도",
+  "next.crossSeed.partialPercent": "허용 크기 차이",
+  "next.crossSeed.partialBytes": "누락이 이 이하이면 자동 시작",
   "next.crossSeed.searchNow": "지금 검색",
   "next.crossSeed.now.STARTED": "검색을 시작했습니다",
   "next.crossSeed.now.SEARCH_OFF": "크로스 시드 검색이 꺼져 있습니다",
@@ -2966,6 +2980,11 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "시험 실행: #{{id}}의 크로스 시드가 됩니다",
   "next.crossSeed.nothingExcluded": "없음",
   "next.crossSeed.search": "크로스 시드 검색",
+  "next.crossSeed.timing.spacing": "요청 간격",
+  "next.crossSeed.timing.sweepCount": "순회당 검색 수",
+  "next.crossSeed.timing.sweepPeriod": "순회 간격",
+  "next.crossSeed.timing.searchAgain": "다시 검색하기까지의 기간",
+  "next.crossSeed.timing.searchedFor": "검색을 중단하기까지의 기간",
   "next.crossSeed.searchSources": "검색 소스",
   "next.crossSeed.searchSource": "검색 소스",
   "next.crossSeed.addSearchSource": "검색 소스 추가",
@@ -2985,7 +3004,7 @@ export const nextKo: LocaleDictionary = {
     "URL에 사용자 이름이나 비밀번호가 있음",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL에 프래그먼트(#)가 있음",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "중괄호에는 {{query}}와 {{key}}만 쓸 수 있음",
+    "중괄호에는 {{query}}, {{secret}}와 {{key}}만 쓸 수 있음",
   "next.crossSeed.sourceReason.QUERY_MISSING": "요청에 {{query}}가 없음",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "잘못된 헤더 이름",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID": "잘못된 헤더 값",
@@ -4026,6 +4045,7 @@ export const nextKo: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "복원됨",
   "next.rules.dryRunReason.MASS_MATCH": "일치 항목이 너무 많음",
   "next.rules.list.add": "규칙 추가",
+  "next.rules.list.templates": "템플릿",
   "next.rules.list.matches": "일치",
   "next.rules.list.lastAction": "마지막 동작",
   "next.rules.list.held": "보류됨",
@@ -4191,6 +4211,7 @@ export const nextKo: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "잘못된 주소",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "메시지가 너무 김",
   "next.webhooks.failure.SECRET_SEALED": "저장된 비밀 값을 읽을 수 없음",
+  "next.webhooks.failure.SECRET_UNUSABLE": "연결된 비밀 값을 사용할 수 없음",
   "next.webhooks.failure.QUEUE_FULL": "대기 중인 전달이 너무 많음",
   "next.webhooks.failure.EXPIRED": "제때 전달되지 않음",
   "next.webhooks.failure.INTERNAL": "메시지를 작성할 수 없음",
@@ -4224,6 +4245,9 @@ export const nextKo: LocaleDictionary = {
     "{{filter}}은(는) 목록에만 쓸 수 있습니다.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list는 JSON에서만 쓸 수 있습니다.",
+  "next.webhooks.template.SECRET_UNKNOWN": "알 수 없는 비밀 값: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "비밀 값에는 필터나 채우기를 쓸 수 없습니다.",
   "next.webhooks.header.EMPTY_NAME": "헤더 이름을 입력하세요.",
   "next.webhooks.header.NAME_TOO_LONG":
     "헤더 이름이 {{limit}}바이트를 넘습니다.",
@@ -4262,6 +4286,10 @@ export const nextKo: LocaleDictionary = {
     "서명 비밀 값은 base64로 디코딩했을 때 {{minimum}}~{{maximum}}바이트여야 합니다.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "서명 비밀 값을 base64로 입력하세요. 앞에 whsec_가 있어도 되고 없어도 됩니다.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN":
+    "이 비밀 값은 더 이상 존재하지 않습니다.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "이 비밀 값을 읽을 수 없습니다. 값을 다시 입력하세요.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "암호화 키가 메모리에만 있는 동안에는 웹훅이 저장되지 않습니다. 키 저장소를 설정하거나 WEAVER_ENCRYPTION_KEY를 설정하세요.",
   "next.oidc.reason.unknown": "로그인하지 못했습니다.",

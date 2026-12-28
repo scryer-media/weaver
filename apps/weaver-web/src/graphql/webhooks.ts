@@ -15,7 +15,7 @@ export const WEBHOOKS_QUERY = gql`
     }
   }
 `;
-/** One webhook for its editor: of a stored secret, only that there is one. */
+/** One webhook for its editor: of a stored secret, only that there is one, and of a linked one its name. */
 export const WEBHOOK_QUERY = gql`
   query Webhook($id: Int!) {
     webhook(id: $id) {
@@ -37,7 +37,15 @@ export const WEBHOOK_QUERY = gql`
       }
       username
       hasPassword
+      passwordSecret {
+        id
+        name
+      }
       hasSigningSecret
+      signingSecret {
+        id
+        name
+      }
     }
   }
 `;

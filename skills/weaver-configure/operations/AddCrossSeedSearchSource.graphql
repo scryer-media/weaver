@@ -1,6 +1,7 @@
 # Write. Adds a source to search for cross-seeds. Asks it nothing itself.
 # url, a header's value and body are sent as written, but {query}, the words
-# searched for, and {key}, the secret. {query} is in one of them at least.
+# searched for, {key}, the secret, and {secret:NAME}, the named secret NAME.
+# {query} is in one of them at least.
 # method: GET or POST; only POST has a body, and a body needs a Content-Type
 # header. secret only through scripts/add-secret.sh. Enabled while searching is
 # on, it is searched at once. Needs the operator's yes naming the host.

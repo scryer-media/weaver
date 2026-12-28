@@ -1983,6 +1983,63 @@ async fn a_blocklist_that_does_not_load_holds_the_open_sessions_closed() {
     sessions.stop_all().await;
 }
 
+// A blocklist whose address links a secret is fetched with what it holds; one
+// that does not open is not fetched, and holds the route closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocklist_is_fetched_with_the_secrets_its_address_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = Arc::new(FakeRoutes::default());
+    let db = Database::open_in_memory().unwrap();
+    let token = db.create_secret("Token", "l1st5ecret").unwrap().id;
+    let sessions = Sessions::new(routes.clone(), env(dir.path()), db.clone());
+    let named = |file: &str| TorrentConfig {
+        blocklist_enabled: true,
+        blocklist: Some(format!(
+            "https://lists.example/{file}?key={{secret:{token}}}"
+        )),
+        ..TorrentConfig::default()
+    };
+    sessions.set_config(named("one"));
+    let plan = routes.plan(TorrentScope::Default);
+    // The fetch fails: what is said of it holds neither the value nor the id.
+    assert!(sessions.session(&plan, &IDENTITY.identity()).await.is_err());
+    let held = sessions.view(&plan.key).await.unwrap().held.unwrap();
+    assert_eq!(held.reason, TorrentRouteReason::BlocklistFailed);
+    assert!(!format!("{held:?} {}", held.message()).contains("l1st5ecret"));
+    assert_eq!(
+        routes
+            .fetched_from
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "https://lists.example/one?key=l1st5ecret"
+    );
+
+    *routes.blocklist.lock().unwrap() = Some("test:192.0.2.1-192.0.2.1\n".to_owned());
+    let session = sessions.session(&plan, &IDENTITY.identity()).await.unwrap();
+    assert!(
+        session
+            .ip_filter()
+            .blocked
+            .has("192.0.2.1".parse().unwrap())
+    );
+
+    let fetched = *routes.fetched.borrow();
+    db.delete_secret(&token).unwrap();
+    sessions.set_config(named("two"));
+    sessions.settled().await;
+    let held = sessions.view(&plan.key).await.unwrap().held.unwrap();
+    assert_eq!(held.reason, TorrentRouteReason::BlocklistFailed);
+    assert!(
+        held.message().contains("a secret it links is gone"),
+        "{held:?}"
+    );
+    assert_eq!(*routes.fetched.borrow(), fetched);
+    sessions.stop_all().await;
+}
+
 // The blocklist is loaded once for the settings that name it, and every
 // route's session shares it; settings naming another load that one.
 #[tokio::test(flavor = "multi_thread")]

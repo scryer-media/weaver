@@ -36,6 +36,7 @@ import {
   unpackOf,
   type TorrentExposure,
 } from "@/lib/torrents";
+import { refusalMessage } from "@/lib/refusal";
 import type { ResolvedBy } from "@/lib/test-via";
 import { patternsOf } from "@/lib/tracker-hosts";
 import { cn, toBase64 } from "@/lib/utils";
@@ -68,6 +69,17 @@ import {
   routeName,
   type TorrentRouteScope,
 } from "../../../features/torrents/route-name";
+import {
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "../../../features/PasswordCheckDialog";
+import {
+  secretTextProblem,
+  secretTextRefusal,
+  type SecretTextRefusal,
+} from "../../../features/secrets/refusal";
+import { SecretTextInput } from "../../../features/secrets/SecretInserts";
+import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
 import { WV } from "../../../data/palette";
 import {
   SettingsBlocks,
@@ -1931,6 +1943,11 @@ export function TorrentsPanel() {
   // Neither finished: every torrent stops now, after a second ask.
   const [forcing, setForcing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The IP filter's address, refused for the secrets it names.
+  const [filterRefusal, setFilterRefusal] = useState<SecretTextRefusal | null>(
+    null,
+  );
+  const passwordCheck = usePasswordCheck();
   const savedConnection = useMemo<TorrentConnection>(
     () => connectionOf(data?.settings?.torrent),
     [data?.settings?.torrent],
@@ -1965,6 +1982,7 @@ export function TorrentsPanel() {
 
   const draft = useDraft<TorrentForm>(source, () => setError(null));
   const values = draft.value;
+  const { secrets } = useSecretChoices(values?.torrent.enabled !== true);
   // Each change saves as it is made; a typed field when it is left or Enter
   // is pressed. Saves run one at a time, each sending what differs from the
   // last one stored, so a quick run of changes lands in order.
@@ -1972,6 +1990,14 @@ export function TorrentsPanel() {
   const stored = useRef<TorrentForm | null>(null);
   const latest = useRef<TorrentForm | null>(null);
   const [saving, setSaving] = useState(0);
+
+  const enqueue = <T,>(work: () => Promise<T>): Promise<T> => {
+    setSaving((count) => count + 1);
+    const turn = queue.current.then(work);
+    const over = () => setSaving((count) => count - 1);
+    queue.current = turn.then(over, over);
+    return turn;
+  };
 
   const save = (form: TorrentForm) => {
     if (
@@ -1983,12 +2009,10 @@ export function TorrentsPanel() {
       return;
     }
     latest.current = form;
-    setSaving((count) => count + 1);
-    queue.current = queue.current.then(async () => {
+    const send = async (): Promise<CheckedOutcome> => {
       const base = stored.current ?? source;
       if (!base) {
-        setSaving((count) => count - 1);
-        return;
+        return "done";
       }
       const seeding = seedingInput(form.seeding);
       const seedingChanged =
@@ -2003,13 +2027,24 @@ export function TorrentsPanel() {
       };
       const result =
         Object.keys(input).length > 0 ? await updateSettings({ input }) : null;
-      setSaving((count) => count - 1);
-      if (result && (result.error || !result.data?.updateSettings)) {
-        setError(result.error?.message ?? t("next.torrents.saveFailed"));
-        return;
+      if (result?.error) {
+        // Said behind the password dialog too: put away, nothing was saved.
+        const refusal = secretTextRefusal(result.error);
+        setFilterRefusal(refusal);
+        setError(
+          refusal === null
+            ? refusalMessage(t, result.error)
+            : t("next.torrents.saveFailed"),
+        );
+        return passwordCheck.needed(result.error) ? "password" : "done";
+      }
+      if (result && !result.data?.updateSettings) {
+        setError(t("next.torrents.saveFailed"));
+        return "done";
       }
       stored.current = form;
       setError(null);
+      setFilterRefusal(null);
       // Nothing newer waits: the form shows the daemon's copy again.
       if (latest.current === form) {
         draft.markSaved();
@@ -2018,7 +2053,16 @@ export function TorrentsPanel() {
           void reexecute({ requestPolicy: "network-only" });
         }
       }
-    });
+      return "done";
+    };
+    // Sent again once the password is checked, it takes its turn again.
+    let sent = false;
+    const attempt = () => {
+      if (sent) return enqueue(send);
+      sent = true;
+      return send();
+    };
+    void enqueue(() => passwordCheck.run(attempt));
   };
 
   usePanelStatus(
@@ -2066,7 +2110,11 @@ export function TorrentsPanel() {
       setAsking(false);
       setForcing(false);
       if (result.error || !result.data?.updateSettings) {
-        setError(result.error?.message ?? t("next.torrents.saveFailed"));
+        setError(
+          result.error
+            ? refusalMessage(t, result.error)
+            : t("next.torrents.saveFailed"),
+        );
         return;
       }
       if (values) {
@@ -2101,7 +2149,11 @@ export function TorrentsPanel() {
     setError(null);
     void updateSettings({ input: stopNowInput() }).then((result) => {
       if (result.error || !result.data?.updateSettings) {
-        setError(result.error?.message ?? t("next.torrents.saveFailed"));
+        setError(
+          result.error
+            ? refusalMessage(t, result.error)
+            : t("next.torrents.saveFailed"),
+        );
         return;
       }
       void reexecute({ requestPolicy: "network-only" });
@@ -2416,14 +2468,29 @@ export function TorrentsPanel() {
                   label: t("next.torrents.blocklist"),
                   keywords: "ip filter blocklist path url",
                   control: {
-                    kind: "text",
-                    mono: true,
-                    value: values.torrent.blocklist ?? "",
-                    onChange: (next) =>
-                      typeTorrent({
-                        blocklist: next.trim() === "" ? null : next,
-                      }),
-                    onCommit: commitTyped,
+                    kind: "custom",
+                    control: (
+                      <div className="w-[268px] max-w-full">
+                        <SecretTextInput
+                          label={t("next.torrents.blocklist")}
+                          value={values.torrent.blocklist ?? ""}
+                          secrets={secrets}
+                          problem={
+                            filterRefusal === null
+                              ? null
+                              : secretTextProblem(t, filterRefusal)
+                          }
+                          onChange={(next) => {
+                            setFilterRefusal(null);
+                            typeTorrent({
+                              blocklist: next.trim() === "" ? null : next,
+                            });
+                          }}
+                          onCommit={commitTyped}
+                          testId={testIds.field("blocklist")}
+                        />
+                      </div>
+                    ),
                   },
                 },
                 {
@@ -2730,6 +2797,7 @@ export function TorrentsPanel() {
         onDismiss={() => setForcing(false)}
         testId={testIds.dialog("torrents-off-force")}
       />
+      {passwordCheck.dialog}
     </>
   );
 }

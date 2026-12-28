@@ -907,3 +907,58 @@ async fn a_first_enable_routes_the_i2p_rule_there_is() {
     let route = db.proxy_routing_policy(consumer).unwrap();
     assert_eq!(route.legs, confirmed.route(router.id).legs);
 }
+
+// A list stores the id of a secret it links and is asked with its value; one
+// whose secret does not open is asked for nothing, and says why.
+#[test]
+fn a_list_is_loaded_with_the_secrets_it_links() {
+    use crate::post_processing::secrets::{PostProcessingSecretsQueries, SecretError};
+
+    let db = Database::open_in_memory().unwrap();
+    let token = db.create_secret("Token", "k3y").unwrap().id;
+    let mut list = plain_list(&db, "Resolvers", &["192.0.2.53:443"]);
+    let to = |path: String| ListedWire::Https { path, name: None };
+    let linked = format!("/{{secret:{token}}}/dns-query");
+    list.servers[0].wire = to(linked.clone());
+    db.save_dns_server_list(list.clone(), false).unwrap();
+    assert_eq!(
+        db.dns_server_list(list.id).unwrap().unwrap().servers[0].wire,
+        to(linked)
+    );
+    let stored = db.load_dns().unwrap();
+    assert_eq!(
+        stored.lists[&list.id].servers[0].wire,
+        to("/k3y/dns-query".into())
+    );
+    assert!(!format!("{stored:?}").contains("k3y"));
+    assert!(matches!(
+        db.delete_secret(&token),
+        Err(SecretError::InUse(by)) if by.len() == 1 && by[0].name == "Resolvers"
+    ));
+
+    let mut gone = list.clone();
+    gone.servers[0].wire = to("/{secret:0123456789abcdef0123456789abcdef}".into());
+    assert_eq!(
+        refused(db.save_dns_server_list(gone, false)),
+        "PROXY_DNS_URL_SECRET_UNKNOWN"
+    );
+
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
+            Box::pin(async move {
+                tx.execute("UPDATE secrets SET value = 'enc:v1:AAAA'", &[])
+                    .await?;
+                Ok(())
+            })
+        })
+        .await
+    })
+    .unwrap();
+    let stored = db.load_dns().unwrap();
+    assert!(stored.lists[&list.id].servers.is_empty());
+    assert!(matches!(
+        stored.unreadable[&list.id],
+        crate::proxies::StoredServersFault::Secret(_)
+    ));
+}

@@ -377,7 +377,7 @@ test("a group's pages are tabs over its panel, and one Back still leaves Setting
     await page
       .locator('[data-testid^="tv-settings-pages-tab-"]')
       .evaluateAll((all) => all.map((one) => one.dataset.testid)),
-    ["configuration", "secrets", "list", "runs"].map(tab),
+    ["configuration", "list", "runs"].map(tab),
   );
   const pressed = (slug) =>
     page.getByTestId(tab(slug)).getAttribute("aria-pressed");
@@ -385,11 +385,12 @@ test("a group's pages are tabs over its panel, and one Back still leaves Setting
   await page.keyboard.press("ArrowRight");
   await press(page, "ArrowUp", tab(""), true);
   await press(page, "ArrowLeft", tab("configuration"));
-  await press(page, "ArrowRight", tab("secrets"));
+  await press(page, "ArrowRight", tab("list"));
   await page.keyboard.press("Enter");
-  await at(page, "/settings/scripts/secrets");
-  await page.getByTestId("add-secrets").waitFor();
-  assert.equal(await pressed("secrets"), "true");
+  await at(page, "/settings/scripts/list");
+  await page
+    .locator(`[data-testid="${tab("list")}"][aria-pressed="true"]`)
+    .waitFor();
   assert.equal(await pressed("configuration"), "false");
   assert.equal(
     await page
@@ -1234,7 +1235,7 @@ test("a rule as it was offered is left without a question, and an edited one ask
   };
   await settings(page);
   await panel(page, "rules");
-  await enter("add-rules");
+  await enter("field-rule-templates");
   await focusOn(page, "field-rule-blank");
   await enter("rule-template-option-TAG_PRIVATE");
   await focusOn(page, "field-rule-name");
@@ -1243,9 +1244,10 @@ test("a rule as it was offered is left without a question, and an edited one ask
   // It can be saved as it stands, and nothing typed is lost by leaving it.
   assert.equal(await page.getByTestId("settings-save").isEnabled(), true);
   await page.goBack();
-  await page.getByTestId("rule-template-option-TAG_PRIVATE").waitFor();
+  await page.getByTestId("rules-tab-actions").waitFor();
   assert.equal(await question(page).count(), 0);
 
+  await enter("field-rule-templates");
   await enter("rule-template-option-TAG_PRIVATE");
   await page.getByTestId("field-rule-name").focus();
   await type(page, " too");
@@ -1257,12 +1259,10 @@ test("a rule as it was offered is left without a question, and an edited one ask
   await page.goBack();
   await asked(page);
   await discard(page);
-  await page.getByTestId("rule-template-option-TAG_PRIVATE").waitFor();
-  await page.goBack();
   await page.getByTestId("rules-tab-actions").waitFor();
 
   // Saved, the new rule opens as a rule: that is no way out.
-  await enter("add-rules");
+  await enter("field-rule-templates");
   await enter("rule-template-option-TAG_PRIVATE");
   await page.getByTestId("field-rule-name").focus();
   await type(page, " kept");
@@ -1582,7 +1582,10 @@ test("a webhook's events and a rule's facts and outputs are told in words", asyn
   await page.goBack();
 
   await page.evaluate(() => window.androidFixture.navigate("/settings/rules"));
-  for (const testId of ["add-rules", "rule-template-option-TAG_PRIVATE"]) {
+  for (const testId of [
+    "field-rule-templates",
+    "rule-template-option-TAG_PRIVATE",
+  ]) {
     await page.getByTestId(testId).focus();
     await page.keyboard.press("Enter");
   }
@@ -1717,7 +1720,7 @@ test("the arrows go past a rule's code until OK opens it, and out of it again", 
   };
   await settings(page);
   await panel(page, "rules");
-  await enter("add-rules");
+  await enter("field-rule-templates");
   await enter("rule-template-option-TAG_PRIVATE");
   await enter("rule-editor-tab-REGO");
   const code = page.getByRole("textbox", { name: "Rego", exact: true });
@@ -1770,23 +1773,6 @@ test("the arrows go past a rule's code until OK opens it, and out of it again", 
   await press(page, "ArrowUp", "rule-editor-tab-REGO");
   await press(page, "ArrowDown", "field-rule-source");
   assert.equal(await code.getAttribute("contenteditable"), "false");
-  await close();
-});
-
-test("the ring on a card turns the card's corners", async () => {
-  const { page, close } = await open();
-  await settings(page);
-  await panel(page, "rules");
-  await page.getByTestId("add-rules").focus();
-  await page.keyboard.press("Enter");
-  const card = page.getByTestId("field-rule-blank");
-  await card.waitFor();
-  const radii = await card.evaluate((button) => [
-    getComputedStyle(button).borderRadius,
-    getComputedStyle(button.parentElement).borderRadius,
-  ]);
-  assert.notEqual(radii[1], "0px");
-  assert.equal(radii[0], radii[1]);
   await close();
 });
 

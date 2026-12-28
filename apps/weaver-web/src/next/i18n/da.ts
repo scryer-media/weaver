@@ -723,6 +723,7 @@ export const nextDa: LocaleDictionary = {
   "next.secrets.valueSaved": "Gemt · lad være tom for at beholde",
   "next.secrets.valueRequired": "Skriv den værdi, der skal gemmes.",
   "next.secrets.usedBy": "Bruges af",
+  "next.secrets.dnsServerList": "Liste over DNS-servere",
   "next.secrets.unused": "Ikke i brug",
   "next.secrets.updated": "Opdateret",
   "next.secrets.empty": "Ingen hemmeligheder endnu.",
@@ -731,7 +732,7 @@ export const nextDa: LocaleDictionary = {
   "next.secrets.saved": "Hemmeligheden {{name}} er gemt",
   "next.secrets.delete": "Slet hemmelighed",
   "next.secrets.deleteBody":
-    "Slet {{name}}? Et job, der stadig henviser til den, forhindrer sletningen.",
+    "Slet {{name}}? Den kan ikke slettes, så længe noget stadig bruger den.",
   "next.secrets.deleted": "Hemmeligheden {{name}} er slettet",
   "next.settings.panel.scriptRuns": "Kørsler",
   "next.settings.panel.watchFolder": "Overvåget mappe",
@@ -1195,7 +1196,14 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.endpoint": "Offentlig IP og port",
   "next.i2p.rebind": "Bind til den aktuelle rute igen",
   "next.i2p.relay": "Videresendelse",
-  "next.i2p.drain": "Frist ved nedlukning",
+  "next.i2p.tcpLinks": "TCP-forbindelser",
+  "next.i2p.udpLinks": "UDP-forbindelser",
+  "next.i2p.transportPort": "Transportport",
+  "next.i2p.relayOthers": "Videresend andres trafik",
+  "next.i2p.relayShare": "Andel til videresendelse",
+  "next.i2p.relayTunnels": "Videresendte tunneler",
+  "next.proxies.samPort": "SAM-port",
+  "next.i2p.drain": "I2P-ventetid ved nedlukning",
   "next.i2p.clearRouters": "Ryd kendte routere",
   "next.i2p.clearHistory": "Ryd routerhistorik",
   "next.i2p.resetIdentity": "Nulstil identitet og port",
@@ -1203,7 +1211,7 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.resources": "Grænser og ressourcer",
   "next.i2p.network": "Adresser og tilgængelighed",
   "next.i2p.maintenance": "Vedligeholdelse",
-  "next.proxies.i2pTunnels": "I2P-tunneler",
+  "next.proxies.i2pTunnels": "Egne tunneler",
   "next.proxies.i2pInboundQuantity": "Indgående tunneler",
   "next.proxies.i2pOutboundQuantity": "Udgående tunneler",
   "next.proxies.i2pInboundLength": "Indgående hop",
@@ -1710,7 +1718,8 @@ export const nextDa: LocaleDictionary = {
   "next.rss.credentials": "Loginoplysninger",
   "next.rss.username": "Brugernavn",
   "next.rss.password": "Adgangskode",
-  "next.rss.forgetPassword": "Glem den gemte adgangskode",
+  "next.rss.reason.SECRET_MISPLACED":
+    "En hemmelighed må kun stå i URL'ens sti eller forespørgsel",
   "next.rss.feedCategories": "Feed-kategorier",
   "next.rss.minSize": "Minimumsstørrelse",
   "next.rss.maxSize": "Maksimumsstørrelse",
@@ -2343,6 +2352,11 @@ export const nextDa: LocaleDictionary = {
     "En DNS over HTTPS-server kræver en https-URL med en IP-adresse og en sti.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "En DNS over HTTPS-server, der er angivet med værtsnavn, kræver også sin IP-adresse.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "En hemmelighed må kun stå i URL'ens sti.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "Denne hemmelighed findes ikke længere.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Ugyldig hemmelighed: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "En almindelig DNS-server kan ikke komme efter en krypteret.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -2993,8 +3007,8 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.dryRun": "Prøvekørsel",
   "next.crossSeed.excludedCategories": "Udeladte kategorier",
   "next.crossSeed.excludedTags": "Udeladte mærker",
-  "next.crossSeed.partialPercent": "Mest manglende indhold",
-  "next.crossSeed.partialBytes": "Hent det manglende op til",
+  "next.crossSeed.partialPercent": "Tilladt størrelsesforskel",
+  "next.crossSeed.partialBytes": "Start selv, når der højst mangler",
   "next.crossSeed.searchNow": "Søg nu",
   "next.crossSeed.now.STARTED": "Søgning startet",
   "next.crossSeed.now.SEARCH_OFF": "Cross-seed-søgning er slået fra",
@@ -3005,6 +3019,11 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Prøvekørsel: ville være et cross-seed af #{{id}}",
   "next.crossSeed.nothingExcluded": "Ingen",
   "next.crossSeed.search": "Søg efter cross-seeds",
+  "next.crossSeed.timing.spacing": "Tid mellem forespørgsler",
+  "next.crossSeed.timing.sweepCount": "Søgninger pr. gennemgang",
+  "next.crossSeed.timing.sweepPeriod": "Tid mellem gennemgange",
+  "next.crossSeed.timing.searchAgain": "Søg igen efter",
+  "next.crossSeed.timing.searchedFor": "Stop søgning efter",
   "next.crossSeed.searchSources": "Søgekilder",
   "next.crossSeed.searchSource": "Søgekilde",
   "next.crossSeed.addSearchSource": "Tilføj søgekilde",
@@ -3025,7 +3044,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL'en indeholder et fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Kun {{query}} og {{key}} må stå i krøllede parenteser",
+    "Kun {{query}}, {{secret}} og {{key}} må stå i krøllede parenteser",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Anmodningen indeholder ikke {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Ugyldigt headernavn",
@@ -4080,6 +4099,7 @@ export const nextDa: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Gendannet",
   "next.rules.dryRunReason.MASS_MATCH": "For mange match",
   "next.rules.list.add": "Tilføj regel",
+  "next.rules.list.templates": "Skabeloner",
   "next.rules.list.matches": "Match",
   "next.rules.list.lastAction": "Seneste handling",
   "next.rules.list.held": "Holdt tilbage",
@@ -4247,6 +4267,8 @@ export const nextDa: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Ugyldig adresse",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Beskeden er for lang",
   "next.webhooks.failure.SECRET_SEALED": "Den gemte hemmelighed kan ikke læses",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Den tilknyttede hemmelighed kan ikke bruges",
   "next.webhooks.failure.QUEUE_FULL": "For mange leveringer venter",
   "next.webhooks.failure.EXPIRED": "Ikke leveret i tide",
   "next.webhooks.failure.INTERNAL": "Beskeden kunne ikke skrives",
@@ -4282,6 +4304,9 @@ export const nextDa: LocaleDictionary = {
     "{{filter}} virker kun på lister.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list virker kun i JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Ukendt hemmelighed: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "En hemmelighed tager hverken filtre eller udfyldning.",
   "next.webhooks.header.EMPTY_NAME": "Indtast et headernavn.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Headernavnet er længere end {{limit}} bytes.",
@@ -4320,6 +4345,10 @@ export const nextDa: LocaleDictionary = {
     "Signeringshemmeligheden skal være på {{minimum}} til {{maximum}} bytes efter afkodning fra base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Skriv signeringshemmeligheden i base64, med eller uden whsec_ foran.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN":
+    "Denne hemmelighed findes ikke længere.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Denne hemmelighed kan ikke læses. Angiv dens værdi igen.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks gemmes ikke, mens krypteringsnøglen kun findes i hukommelsen. Konfigurer et nøglelager, eller angiv WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Login mislykkedes.",

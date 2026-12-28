@@ -21,7 +21,10 @@ import { networkIds, testIds } from "@/next/testids";
 import { Eyebrow } from "../../components/chrome";
 import { SecondaryButton, Select, TextField } from "../../components/controls";
 import { Icon } from "../../components/icons";
+import type { SecretRef } from "../../data/secrets";
 import { IconButton } from "../../features/networking/presentation";
+import type { FieldProblem } from "../../features/secrets/FieldProblem";
+import { SecretTextInput } from "../../features/secrets/SecretInserts";
 import type { FieldSpec } from "./framework";
 
 /** A row moved one place up (`-1`) or down (`1`); the order is the order the servers are asked in. */
@@ -244,6 +247,14 @@ export function DnsCapabilityResults({
   );
 }
 
+/** A refusal that names one row, drawn under that row. */
+export interface RefusedServer {
+  row: number;
+  sentence: string;
+  /** Set where it is of the secrets the row's URL names: it is then shown at the URL. */
+  url: FieldProblem | null;
+}
+
 /**
  * A server list's servers, as settings fields: one row per server, in the
  * order they are asked, and the button that adds one.
@@ -252,8 +263,9 @@ export function dnsServerFields(
   t: Translate,
   servers: readonly DnsServerRow[],
   setServers: (change: (current: DnsServerRow[]) => DnsServerRow[]) => void,
-  /** A refusal that names one row, drawn under that row. */
-  refused?: { row: number; sentence: string },
+  /** The secrets a DNS over HTTPS URL can name. */
+  secrets: readonly SecretRef[],
+  refused: RefusedServer | null,
 ): FieldSpec[] {
   const patchServer = (index: number, next: Partial<DnsServerRow>) =>
     setServers((current) =>
@@ -263,6 +275,8 @@ export function dnsServerFields(
     value: wire,
     label: t(dnsWireKey(wire)),
   }));
+  const urlProblem = (index: number) =>
+    refused?.row === index ? refused.url : null;
   const rows: FieldSpec[] = servers.map((row, index) => ({
     id: `dnsServer-${index}`,
     label: t("next.dns.server", { number: index + 1 }),
@@ -303,17 +317,26 @@ export function dnsServerFields(
               }
             />
           </div>
-          <TextField
-            label={t("next.dns.address")}
-            value={row.address}
-            type={row.wire === "HTTPS" ? "url" : "text"}
-            placeholder={
-              row.wire === "HTTPS" ? "https://1.1.1.1/dns-query" : undefined
-            }
-            className="w-full"
-            testId={testIds.field(`dnsServer-${index}-address`)}
-            onChange={(address) => patchServer(index, { address })}
-          />
+          {row.wire === "HTTPS" ? (
+            <SecretTextInput
+              label={t("next.dns.address")}
+              value={row.address}
+              type="url"
+              placeholder="https://1.1.1.1/dns-query"
+              secrets={secrets}
+              problem={urlProblem(index)}
+              testId={testIds.field(`dnsServer-${index}-address`)}
+              onChange={(address) => patchServer(index, { address })}
+            />
+          ) : (
+            <TextField
+              label={t("next.dns.address")}
+              value={row.address}
+              className="w-full"
+              testId={testIds.field(`dnsServer-${index}-address`)}
+              onChange={(address) => patchServer(index, { address })}
+            />
+          )}
           {row.wire === "HTTPS" ? (
             <TextField
               label={t("next.dns.serverIp")}
@@ -334,7 +357,7 @@ export function dnsServerFields(
               onChange={(tlsName) => patchServer(index, { tlsName })}
             />
           ) : null}
-          {refused?.row === index ? (
+          {refused?.row === index && refused.url === null ? (
             <p
               role="alert"
               data-testid={testIds.fieldHelp(`dnsServer-${index}`)}

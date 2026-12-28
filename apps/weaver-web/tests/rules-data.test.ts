@@ -606,7 +606,6 @@ test("every place has an address that leads back to it", () => {
   const places: RulesPlace[] = [
     { kind: "list" },
     { kind: "actions" },
-    { kind: "start" },
     { kind: "new", template: null },
     { kind: "new", template: "TAG_PRIVATE" },
     { kind: "rule", id: 7, tab: "rule" },
@@ -617,6 +616,10 @@ test("every place has an address that leads back to it", () => {
   for (const place of places) {
     assert.deepEqual(rulesPlace(new URLSearchParams(rulesQuery(place))), place);
   }
+  assert.deepEqual(rulesPlace(new URLSearchParams("rule=new")), {
+    kind: "new",
+    template: null,
+  });
   assert.deepEqual(rulesPlace(new URLSearchParams("rule=new&template=other")), {
     kind: "new",
     template: "other",

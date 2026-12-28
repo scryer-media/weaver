@@ -16,8 +16,8 @@ use weaver_server_core::post_processing::model::{
 };
 use weaver_server_core::post_processing::output::ScriptRun;
 use weaver_server_core::post_processing::preset::ScriptPreset;
-use weaver_server_core::post_processing::secrets::{Secret, SecretRef};
 use weaver_server_core::post_processing::test_run::ScriptTestSnapshot;
+use weaver_server_core::secrets::{Secret, SecretRef, SecretUse, SecretUseKind};
 
 // Placeholder shown instead of a stored secret. Secrets leave the process only
 // as environment values for the script that declared them.
@@ -393,7 +393,8 @@ pub struct ScriptListingGql {
 #[graphql(name = "ScriptInstanceValue")]
 pub struct ScriptInstanceValueGql {
     pub name: String,
-    /// Empty when the input is a secret, linked or the script job's own.
+    /// Empty when the input is a secret, linked or the script job's own. A plain
+    /// value names each secret it links as `{secret:NAME}`.
     pub value: String,
     /// The named secret the input is linked to, or null.
     pub secret: Option<SecretRefGql>,
@@ -402,7 +403,7 @@ pub struct ScriptInstanceValueGql {
     pub sealed: bool,
 }
 
-/// A named secret an input is linked to.
+/// A named secret something is linked to.
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(name = "SecretRef")]
 pub struct SecretRefGql {
@@ -427,8 +428,55 @@ pub struct ScriptInstanceRefGql {
     pub name: String,
 }
 
-/// A value kept encrypted under its own name, for script inputs to link.
-/// The value is write-only.
+/// What links a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "SecretUseKind")]
+pub enum SecretUseKindGql {
+    ScriptJob,
+    Webhook,
+    SearchSource,
+    RssFeed,
+    DnsServerList,
+    IpFilter,
+}
+
+impl From<SecretUseKind> for SecretUseKindGql {
+    fn from(kind: SecretUseKind) -> Self {
+        match kind {
+            SecretUseKind::ScriptJob => Self::ScriptJob,
+            SecretUseKind::Webhook => Self::Webhook,
+            SecretUseKind::SearchSource => Self::SearchSource,
+            SecretUseKind::RssFeed => Self::RssFeed,
+            SecretUseKind::DnsServerList => Self::DnsServerList,
+            SecretUseKind::IpFilter => Self::IpFilter,
+        }
+    }
+}
+
+/// A script job, a webhook, a search source, an RSS feed, a DNS server list or
+/// the IP filter that links a secret.
+#[derive(Debug, Clone, SimpleObject)]
+#[graphql(name = "SecretUse")]
+pub struct SecretUseGql {
+    pub kind: SecretUseKindGql,
+    /// The id of what links it, among those of its kind.
+    pub id: String,
+    pub name: String,
+}
+
+impl From<SecretUse> for SecretUseGql {
+    fn from(value: SecretUse) -> Self {
+        Self {
+            kind: value.kind.into(),
+            id: value.id,
+            name: value.name,
+        }
+    }
+}
+
+/// A value kept encrypted under its own name, for script inputs, webhooks,
+/// search sources, RSS feeds, DNS server lists and the IP filter to link. The
+/// value is write-only.
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(name = "Secret")]
 pub struct SecretGql {
@@ -438,6 +486,8 @@ pub struct SecretGql {
     pub updated_at: DateTime<Utc>,
     /// The script jobs that link it, by name.
     pub used_by: Vec<ScriptInstanceRefGql>,
+    /// Everything that links it, by kind, then by name.
+    pub uses: Vec<SecretUseGql>,
 }
 
 fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
@@ -459,6 +509,7 @@ impl From<Secret> for SecretGql {
                     name: usage.instance_name,
                 })
                 .collect(),
+            uses: value.uses.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -701,7 +752,8 @@ impl ScriptDirectoryView {
 #[graphql(name = "ScriptInstanceValueInput")]
 pub struct ScriptInstanceValueInput {
     pub name: String,
-    /// A plain value, or with `secret` the value to keep as a secret of the
+    /// A plain value, which links a named secret anywhere it holds
+    /// `{secret:NAME}`, or with `secret` the value to keep as a secret of the
     /// script job's own. Give this or `secretId`, not both.
     pub value: Option<String>,
     /// The named secret to link. Give this or `value`, not both, and never

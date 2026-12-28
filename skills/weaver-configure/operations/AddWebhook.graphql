@@ -1,6 +1,8 @@
 # Write. Adds a webhook. On, it is sent each chosen event from now on.
 # address, password, signingSecret and header values only through
-# scripts/add-secret.sh. bodyTemplate null sends the default message. Needs
+# scripts/add-secret.sh. {secret:NAME} in address, bodyTemplate or a header's
+# value, and passwordSecretId and signingSecretId, link a named secret
+# (references/webhooks.md). bodyTemplate null sends the default message. Needs
 # the operator's yes naming the host and the events. Scope: ADMIN.
 # Variables: {"input": {"name": "Chat", "enabled": true, "method": "POST",
 #   "events": ["JOB_FINISHED"], "address": "https://chat.example.com/hook",

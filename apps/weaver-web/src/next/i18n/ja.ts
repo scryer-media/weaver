@@ -731,6 +731,7 @@ export const nextJa: LocaleDictionary = {
   "next.secrets.valueSaved": "保存済み · 空欄で維持",
   "next.secrets.valueRequired": "保存する値を入力してください。",
   "next.secrets.usedBy": "使用元",
+  "next.secrets.dnsServerList": "DNS サーバーリスト",
   "next.secrets.unused": "未使用",
   "next.secrets.updated": "更新日時",
   "next.secrets.empty": "シークレットはまだありません。",
@@ -739,7 +740,7 @@ export const nextJa: LocaleDictionary = {
   "next.secrets.saved": "シークレット {{name}} を保存しました",
   "next.secrets.delete": "シークレットを削除",
   "next.secrets.deleteBody":
-    "{{name}} を削除しますか？参照しているジョブがある間は削除できません。",
+    "{{name}} を削除しますか？使用中は削除できません。",
   "next.secrets.deleted": "シークレット {{name}} を削除しました",
   "next.settings.panel.scriptRuns": "実行履歴",
   "next.settings.panel.watchFolder": "監視フォルダー",
@@ -1201,7 +1202,14 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.endpoint": "公開 IP とポート",
   "next.i2p.rebind": "現在の経路に再度関連付ける",
   "next.i2p.relay": "中継",
-  "next.i2p.drain": "停止時の猶予時間",
+  "next.i2p.tcpLinks": "TCP リンク数",
+  "next.i2p.udpLinks": "UDP リンク数",
+  "next.i2p.transportPort": "トランスポートポート",
+  "next.i2p.relayOthers": "他者の通信を中継",
+  "next.i2p.relayShare": "中継の割合",
+  "next.i2p.relayTunnels": "中継トンネル数",
+  "next.proxies.samPort": "SAM ポート",
+  "next.i2p.drain": "I2P 停止時の待ち時間",
   "next.i2p.clearRouters": "既知のルーターを消去",
   "next.i2p.clearHistory": "ルーター履歴を消去",
   "next.i2p.resetIdentity": "識別情報とポートをリセット",
@@ -1209,7 +1217,7 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.resources": "制限とリソース",
   "next.i2p.network": "アドレスと到達性",
   "next.i2p.maintenance": "メンテナンス",
-  "next.proxies.i2pTunnels": "I2P トンネル",
+  "next.proxies.i2pTunnels": "自分のトンネル",
   "next.proxies.i2pInboundQuantity": "受信トンネル数",
   "next.proxies.i2pOutboundQuantity": "送信トンネル数",
   "next.proxies.i2pInboundLength": "受信ホップ数",
@@ -1728,7 +1736,8 @@ export const nextJa: LocaleDictionary = {
   "next.rss.credentials": "認証情報",
   "next.rss.username": "ユーザー名",
   "next.rss.password": "パスワード",
-  "next.rss.forgetPassword": "保存済みのパスワードを削除",
+  "next.rss.reason.SECRET_MISPLACED":
+    "シークレットを使えるのは URL のパスとクエリだけです",
   "next.rss.feedCategories": "フィードのカテゴリ",
   "next.rss.minSize": "最小サイズ",
   "next.rss.maxSize": "最大サイズ",
@@ -2377,6 +2386,12 @@ export const nextJa: LocaleDictionary = {
     "DNS over HTTPS サーバーには、IP アドレスとパスを含む https URL が必要です。",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "ホスト名で指定した DNS over HTTPS サーバーには IP アドレスも必要です。",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "シークレットを使えるのは URL のパスだけです。",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "このシークレットはもう存在しません。",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID":
+    "シークレットが無効です: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "平文の DNS サーバーを暗号化されたサーバーの後に置くことはできません。",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3035,8 +3050,8 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.dryRun": "試行モード",
   "next.crossSeed.excludedCategories": "除外するカテゴリ",
   "next.crossSeed.excludedTags": "除外するタグ",
-  "next.crossSeed.partialPercent": "不足を許す最大割合",
-  "next.crossSeed.partialBytes": "不足分をダウンロードする上限",
+  "next.crossSeed.partialPercent": "許容するサイズ差",
+  "next.crossSeed.partialBytes": "不足がこの量以下なら自動で開始",
   "next.crossSeed.searchNow": "今すぐ検索",
   "next.crossSeed.now.STARTED": "検索を開始しました",
   "next.crossSeed.now.SEARCH_OFF": "クロスシード検索はオフです",
@@ -3047,6 +3062,11 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "試行モード: #{{id}} のクロスシードになります",
   "next.crossSeed.nothingExcluded": "なし",
   "next.crossSeed.search": "クロスシードを検索",
+  "next.crossSeed.timing.spacing": "リクエストの間隔",
+  "next.crossSeed.timing.sweepCount": "1 回の巡回での検索数",
+  "next.crossSeed.timing.sweepPeriod": "巡回の間隔",
+  "next.crossSeed.timing.searchAgain": "再検索までの期間",
+  "next.crossSeed.timing.searchedFor": "検索を終了するまでの期間",
   "next.crossSeed.searchSources": "検索元",
   "next.crossSeed.searchSource": "検索元",
   "next.crossSeed.addSearchSource": "検索元を追加",
@@ -3068,7 +3088,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL にフラグメント (#) が含まれています",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "波かっこで使えるのは {{query}} と {{key}} だけです",
+    "波かっこで使えるのは {{query}}、{{secret}} と {{key}} だけです",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "リクエストに {{query}} がありません",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "ヘッダー名が無効です",
@@ -4139,6 +4159,7 @@ export const nextJa: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "復元済み",
   "next.rules.dryRunReason.MASS_MATCH": "一致が多すぎます",
   "next.rules.list.add": "ルールを追加",
+  "next.rules.list.templates": "テンプレート",
   "next.rules.list.matches": "一致",
   "next.rules.list.lastAction": "最後の動作",
   "next.rules.list.held": "保留",
@@ -4309,6 +4330,8 @@ export const nextJa: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "メッセージが長すぎます",
   "next.webhooks.failure.SECRET_SEALED":
     "保存済みのシークレットを読み取れません",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "リンクされたシークレットは使用できません",
   "next.webhooks.failure.QUEUE_FULL": "待機中の配信が多すぎます",
   "next.webhooks.failure.EXPIRED": "時間内に配信されませんでした",
   "next.webhooks.failure.INTERNAL": "メッセージを作成できませんでした",
@@ -4344,6 +4367,9 @@ export const nextJa: LocaleDictionary = {
     "{{filter}} はリストにのみ使えます。",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list は JSON でのみ使えます。",
+  "next.webhooks.template.SECRET_UNKNOWN": "不明なシークレット: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "シークレットにフィルターやパディングは使えません。",
   "next.webhooks.header.EMPTY_NAME": "ヘッダー名を入力してください。",
   "next.webhooks.header.NAME_TOO_LONG":
     "ヘッダー名が {{limit}} バイトを超えています。",
@@ -4382,6 +4408,9 @@ export const nextJa: LocaleDictionary = {
     "署名シークレットは base64 をデコードした状態で {{minimum}}〜{{maximum}} バイトにしてください。",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "署名シークレットは base64 で入力してください。先頭の whsec_ はあってもなくてもかまいません。",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "このシークレットはもう存在しません。",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "このシークレットは読み取れません。値をもう一度設定してください。",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "暗号化キーがメモリ内にしかない間、Webhook は保存されません。鍵ストアを設定するか、WEAVER_ENCRYPTION_KEY を設定してください。",
   "next.oidc.reason.unknown": "サインインに失敗しました。",

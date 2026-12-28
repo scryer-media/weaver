@@ -244,6 +244,7 @@ const held = () =>
 const REFUSED_SERVER = "192.0.2.99";
 
 async function graphql(name: string, variables: Record<string, unknown>) {
+  if (name === "SecretNames") return { data: { secrets: [] } };
   requests.push({ name, variables: structuredClone(variables) });
   const input = variables.input as Record<string, unknown> | undefined;
   switch (name) {

@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::BTreeSet;
+
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::servers::queries::ServersQueries;
 use crate::servers::service_queries::ServersServiceInternalQueries;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
-use weaver_server_db::persistence::{SettingStoreFault, StateError};
+use weaver_server_db::persistence::error::Refusal;
+use weaver_server_db::persistence::refusal_code::RefusalCode;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_tx};
+use weaver_server_db::persistence::{RefusalReason, SettingStoreFault, StateError};
 use weaver_server_ingest::watch_folder::{WatchFolderConfig, WatchFolderMode};
 use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
+use weaver_server_secrets::SecretId;
+use weaver_server_secrets::store::secrets_exist_tx;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, ContentLayout, CrossSeedMatch, CrossSeeding, DeliveryNamingOverrides,
+    BlocklistSource, Config, ContentLayout, CrossSeedMatch, CrossSeeding, DeliveryNamingOverrides,
     DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport, PeerTransports, PerJobSeries,
     PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
     TorrentConfig, TorrentEncryption,
@@ -26,6 +32,10 @@ use weaver_server_settings::settings::record::SettingRecord;
 /// Serialize settings edits from their initial snapshot through publication.
 /// Readers keep using the last committed configuration during database I/O.
 pub static SETTINGS_MUTATION_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// The key the IP filter's address or path is stored under. An address may link
+// named secrets, each with a row of its own beside it.
+pub const BLOCKLIST_KEY: &str = "torrent.blocklist";
 
 // The key the chosen hardware profile is stored under. Absent until an
 // operator picks one.
@@ -306,7 +316,7 @@ impl SettingsEdit {
                 "torrent.ssl_port",
                 torrent.ssl_port.map(|port| port.to_string()),
             ),
-            ("torrent.blocklist", torrent.blocklist.clone()),
+            (BLOCKLIST_KEY, torrent.blocklist.clone()),
             (
                 "torrent.banned_ips",
                 (!torrent.banned_ips.is_empty()).then(|| torrent.banned_ips.join("\n")),
@@ -342,7 +352,13 @@ impl SettingsEdit {
         }
         let mut values = Vec::new();
         let mut remove = Vec::new();
+        // The secrets the IP filter's address links, when this saves one. Its
+        // rows go with a setting that is removed.
+        let mut linked = None;
         for (key, value) in self.settings {
+            if key == BLOCKLIST_KEY {
+                linked = value.as_deref().map(BlocklistSource::secrets);
+            }
             let key = SqlArg::Text(key.to_owned());
             match value {
                 Some(value) => values.extend([key, SqlArg::Text(value)]),
@@ -354,6 +370,7 @@ impl SettingsEdit {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveSettingsEdit, |tx| {
                 let values = values.clone();
                 let remove = remove.clone();
+                let linked = linked.clone();
                 Box::pin(async move {
                     if let Some(limits) = bandwidth {
                         crate::proxies::network_persistence::write_bandwidth(tx, limits).await?;
@@ -365,6 +382,9 @@ impl SettingsEdit {
                             &values,
                         ).await?;
                     }
+                    if let Some(linked) = &linked {
+                        set_links_tx(tx, BLOCKLIST_KEY, linked).await?;
+                    }
                     if !remove.is_empty() {
                         let keys = vec!["{}"; remove.len()].join(", ");
                         tx.execute(&format!("DELETE FROM settings WHERE key IN ({keys})"), &remove).await?;
@@ -374,6 +394,49 @@ impl SettingsEdit {
             }).await
         })
     }
+}
+
+// Has `key`, a setting saved in `tx`, link `secrets` and no other.
+async fn set_links_tx(
+    tx: &mut SqlTx<'_>,
+    key: &'static str,
+    secrets: &[SecretId],
+) -> Result<(), StateError> {
+    let secrets: Vec<String> = secrets
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(SecretId::into_string)
+        .collect();
+    // One deleted since its name was read.
+    if !secrets_exist_tx(tx, &secrets).await? {
+        return Err(StateError::Refused(Refusal {
+            code: RefusalCode::InvalidInput,
+            reason: Some(RefusalReason::SecretUnknown),
+            message: "there is no such secret to link".into(),
+            params: Default::default(),
+        }));
+    }
+    let key = SqlArg::Text(key.to_owned());
+    tx.execute(
+        "DELETE FROM setting_secrets WHERE setting_key = {}",
+        std::slice::from_ref(&key),
+    )
+    .await?;
+    for chunk in secrets.chunks(max_rows_for_tx(tx, 2)) {
+        let rows = vec!["({}, {})"; chunk.len()].join(", ");
+        let args: Vec<_> = chunk
+            .iter()
+            .flat_map(|secret| [key.clone(), SqlArg::Text(secret.clone())])
+            .collect();
+        tx.execute(
+            &format!("INSERT INTO setting_secrets (setting_key, secret_id) VALUES {rows}"),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 pub trait SettingsServiceQueries {
@@ -910,7 +973,7 @@ fn torrent_config_from_settings(
         pex: parsed_setting(settings, "torrent.pex").unwrap_or(defaults.pex),
         blocklist_enabled: parsed_setting(settings, "torrent.blocklist_enabled")
             .unwrap_or(defaults.blocklist_enabled),
-        blocklist: settings.get("torrent.blocklist").cloned(),
+        blocklist: settings.get(BLOCKLIST_KEY).cloned(),
         stop_tracker_timeout_secs: parsed_setting(settings, "torrent.stop_tracker_timeout_secs")
             .unwrap_or(defaults.stop_tracker_timeout_secs),
         banned_ips: settings

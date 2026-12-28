@@ -23,6 +23,7 @@ use weaver_server_core::post_processing::handlers::{
     HandlerFuture, QueueClock, RaisedEvent, hold_queue_for_test, set_queue_clock_for_test,
 };
 use weaver_server_core::post_processing::model::ScriptEventLabel;
+use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::proxies::route_health::RouteKind;
 use weaver_server_core::proxies::{
     Consumer, ProxiesPersistenceQueries, ProxyKind, ProxyRuntime, RoutingPolicy, save_only_through,
@@ -30,8 +31,9 @@ use weaver_server_core::proxies::{
 use weaver_server_core::rss::RssFeedRow;
 use weaver_server_core::rss::RssQueries;
 use weaver_server_core::rss::persistence::RssPersistenceQueries;
+use weaver_server_core::secrets::SecretId;
 use weaver_server_core::webhooks::{
-    BasicField, ContentType, DeliveryCause, DeliveryOutcome, DeliveryState, HeaderEdit,
+    BasicField, ContentType, Credential, DeliveryCause, DeliveryOutcome, DeliveryState, HeaderEdit,
     HeaderReason, Method, Preview, QueueEvent, SecretEdit, StoredSecret, TemplateField,
     TemplateProblemCode, WebhookEdit, WebhookId, WebhookRefusal, WebhookRoute, WebhookService,
     bounds, webhook_identities,
@@ -1006,6 +1008,104 @@ async fn a_secret_is_in_no_log_and_stored_only_sealed() {
     assert!(!format!("{:?}", rig.service.list(None, 10).unwrap()).contains(SECRET));
 }
 
+// A linked secret's value goes where its link stands, escaped as that place
+// is and never read as a template, and is told nowhere else.
+#[tokio::test]
+async fn a_linked_secret_is_sent_and_told_nowhere() {
+    const VALUE: &str = r#"tok/{event} "l1nkedvalue"&"#;
+    const IN_URL: &str = "tok%2F%7Bevent%7D%20%22l1nkedvalue%22%26";
+    const KEY: &[u8] = b"l1nkedvalue of a signature";
+    let lines = logged();
+    let rig = Rig::new().await;
+    let token = rig.db.create_secret("Chat token", VALUE).unwrap().id;
+    let signing = rig.db.create_secret("Signing", &base64(KEY)).unwrap().id;
+    let mut edit = rig.edit(
+        "/hook/{secret:chat TOKEN}?k={secret:Chat token}",
+        &[QueueEvent::RouteDown],
+    );
+    edit.body_template = Some(r#"{{"k":"{secret:Chat token}","r":"{route_name}"}}"#.into());
+    edit.headers = vec![HeaderEdit {
+        name: "X-Key".into(),
+        value: Some("Bearer {secret:Chat token}".into()),
+    }];
+    edit.username = Some("operator".into());
+    edit.password = SecretEdit::Link(SecretId::new(&token));
+    edit.signing_secret = SecretEdit::Link(SecretId::new(&signing));
+    let id = rig.service.add(edit).unwrap();
+    let path = format!("/hook/{IN_URL}");
+    let sent = |count: usize| {
+        let got = rig.receiver.got(&path);
+        assert_eq!(got.len(), count);
+        let got = &got[count - 1];
+        assert_eq!(got.target, format!("{path}?k={IN_URL}"));
+        assert_eq!(got.json(), json!({ "k": VALUE, "r": "Away" }));
+        assert_eq!(got.header("x-key"), Some(&*format!("Bearer {VALUE}")));
+        let basic = base64(format!("operator:{VALUE}").as_bytes());
+        assert_eq!(
+            got.header("authorization"),
+            Some(&*format!("Basic {basic}"))
+        );
+        assert_eq!(got.header("webhook-signature"), Some(&*signature(KEY, got)));
+    };
+    rig.raise(QueueEvent::RouteDown);
+    rig.drain().await;
+    sent(1);
+
+    // It goes by the secret and not by its name.
+    let renamed = rig.db.update_secret(&token, Some("Renamed"), None);
+    assert_eq!(renamed.unwrap().name, "Renamed");
+    rig.receiver.answers(&path, &[400]);
+    rig.raise(QueueEvent::RouteDown);
+    rig.drain().await;
+    sent(2);
+    let tried = rig.service.test(id, QueueEvent::RouteDown).await.unwrap();
+    assert_eq!(tried.cause, None);
+    assert_eq!(rig.receiver.got(&path).len(), 3);
+    assert_eq!(rig.log(id)[0].1, FAILED);
+    assert_eq!(rig.log(id)[1].1, DELIVERED);
+
+    // One given a value its place does not take is not sent.
+    for (secret, value, cause) in [
+        (&signing, "c2hvcnQ", DeliveryCause::SecretUnusable),
+        (&token, "l1nkedvalue\nX-B: b", DeliveryCause::SecretUnusable),
+    ] {
+        let kept = rig.db.secret_values(&[SecretId::new(secret)]).unwrap();
+        rig.db.update_secret(secret, None, Some(value)).unwrap();
+        rig.raise(QueueEvent::RouteDown);
+        rig.drain().await;
+        let last = rig.log(id)[0];
+        assert_eq!((last.1, last.2), (FAILED, Some(cause)));
+        let kept = kept.open(&SecretId::new(secret)).unwrap();
+        rig.db.update_secret(secret, None, Some(kept)).unwrap();
+    }
+    // Nor one that does not open.
+    rig.sql("UPDATE secrets SET value = 'enc:v1:AAAA'");
+    rig.raise(QueueEvent::RouteDown);
+    rig.drain().await;
+    let last = rig.log(id)[0];
+    assert_eq!(
+        (last.1, last.2),
+        (FAILED, Some(DeliveryCause::SecretUnreadable))
+    );
+    assert_eq!(rig.receiver.got(&path).len(), 3);
+
+    let lines = lines.lock().unwrap().clone();
+    assert!(lines.contains(&rig.base));
+    let told = format!(
+        "{lines} {:?} {:?} {:?}",
+        rig.service.webhook(id).unwrap(),
+        rig.service.deliveries(id, None, 100).unwrap(),
+        webhook_identities(&rig.db).unwrap()
+    );
+    assert!(!told.contains("l1nkedvalue") && !told.contains(&base64(KEY)));
+    for sql in [
+        "SELECT COUNT(*) AS n FROM webhooks WHERE instr(address || destination || COALESCE(body_template, ''), 'l1nkedvalue') > 0",
+        "SELECT COUNT(*) AS n FROM script_outputs WHERE instr(id || script || cause || result_json, 'l1nkedvalue') > 0",
+    ] {
+        assert_eq!(rig.count(sql), 0, "{sql}");
+    }
+}
+
 #[tokio::test]
 async fn an_edit_keeps_replaces_and_clears_what_is_not_shown() {
     let rig = Rig::new().await;
@@ -1040,8 +1140,9 @@ async fn an_edit_keeps_replaces_and_clears_what_is_not_shown() {
             ("X-C", StoredSecret::Open("c".into())),
         ]
     );
-    assert_eq!(stored.password, StoredSecret::Open("word".into()));
-    assert_eq!(stored.signing_secret, StoredSecret::None);
+    let typed = Credential::Typed;
+    assert_eq!(stored.password, typed(StoredSecret::Open("word".into())));
+    assert_eq!(stored.signing_secret, typed(StoredSecret::None));
 
     for missing in [
         header("X-A", None),

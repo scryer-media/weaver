@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use graphql_turbo::{Context, Enum, InputObject, MaybeUndefined, Object, Result, SimpleObject};
+use weaver_server_core::secrets::SecretId;
 use weaver_server_core::webhooks::{
     ContentType, DeliveryCause, DeliveryOutcome, DeliveryState, FactKind, HeaderEdit,
     LoggedDelivery, Method, Preview, QueueEvent, SecretEdit, StoredSecret, TemplateField,
@@ -16,9 +17,9 @@ use weaver_server_core::webhooks::{
 };
 use weaver_server_core::{Database, StateError};
 
-use crate::auth::AdminGuard;
+use crate::auth::{AdminGuard, require_fresh_admin};
 use crate::observability::{spawn_blocking_with, state_error};
-use crate::post_processing::types::QueueEventGql;
+use crate::post_processing::types::{QueueEventGql, SecretRefGql};
 
 pub type WebhookService = weaver_server_core::webhooks::WebhookService<Database>;
 
@@ -193,6 +194,9 @@ pub enum WebhookFailureGql {
     MessageTooLong,
     /// A stored secret does not open with this instance's key.
     SecretSealed,
+    /// A linked secret holds what cannot stand where it is linked: a header's
+    /// value, or the signing secret.
+    SecretUnusable,
     /// Too much was owed to the webhook already.
     QueueFull,
     /// It was owed for longer than a delivery is kept trying.
@@ -213,6 +217,7 @@ mirrored!(WebhookFailureGql, DeliveryCause {
     BadAddress => BadAddress,
     MessageTooLong => MessageTooLong,
     SecretSealed => SecretUnreadable,
+    SecretUnusable => SecretUnusable,
     QueueFull => QueueFull,
     Expired => Expired,
     Internal => Internal,
@@ -323,20 +328,27 @@ pub struct WebhookGql {
     pub enabled: bool,
     pub events: Vec<QueueEventGql>,
     pub method: WebhookMethodGql,
-    /// Where it is sent: a template. Null when what is stored does not open
+    /// Where it is sent: a template, with each secret it links as
+    /// `{secret:NAME}`. Null when what is stored does not open
     /// with this instance's key.
     pub address: Option<String>,
     pub route: WebhookRouteGql,
     /// What the body template writes. The default message is JSON.
     pub content_type: WebhookContentTypeGql,
-    /// Null sends the default message.
+    /// Each secret it links stands as `{secret:NAME}`. Null sends the default
+    /// message.
     pub body_template: Option<String>,
     pub headers: Vec<WebhookHeaderGql>,
     /// The HTTP Basic user name.
     pub username: Option<String>,
+    /// Whether it has a password, typed or linked.
     pub has_password: bool,
+    /// The named secret that is its password; null for a typed one.
+    pub password_secret: Option<SecretRefGql>,
     /// Whether each message is signed.
     pub has_signing_secret: bool,
+    /// The named secret each message is signed with; null for a typed one.
+    pub signing_secret: Option<SecretRefGql>,
 }
 
 impl From<Webhook> for WebhookGql {
@@ -364,7 +376,9 @@ impl From<Webhook> for WebhookGql {
                 .collect(),
             username: webhook.username,
             has_password: webhook.password.is_stored(),
+            password_secret: webhook.password.linked().cloned().map(Into::into),
             has_signing_secret: webhook.signing_secret.is_stored(),
+            signing_secret: webhook.signing_secret.linked().cloned().map(Into::into),
         }
     }
 }
@@ -475,6 +489,10 @@ pub enum WebhookTemplateProblemCodeGql {
     PaddingOnList,
     ListFilterOnText,
     JsonListOutsideJson,
+    /// No secret is called `name`.
+    SecretUnknown,
+    /// A secret takes no filter.
+    SecretFilter,
 }
 
 mirrored!(WebhookTemplateProblemCodeGql, TemplateProblemCode {
@@ -497,6 +515,8 @@ mirrored!(WebhookTemplateProblemCodeGql, TemplateProblemCode {
     PaddingOnList => PaddingOnList,
     ListFilterOnText => ListFilterOnText,
     JsonListOutsideJson => JsonListOutsideJson,
+    SecretUnknown => SecretUnknown,
+    SecretFilter => SecretFilter,
 });
 
 /// What is wrong with a template.
@@ -569,7 +589,8 @@ impl From<TestResult> for WebhookTestResultGql {
 #[graphql(name = "WebhookHeaderInput")]
 pub struct WebhookHeaderInputGql {
     pub name: String,
-    /// Plain text, not blank. Left out, the value stored under that name is kept.
+    /// Not blank. `{secret:NAME}` stands for the value of that secret, and
+    /// all else is sent as it is. Left out, the value stored under that name is kept.
     pub value: Option<String>,
 }
 
@@ -581,11 +602,13 @@ pub struct WebhookInputGql {
     pub enabled: bool,
     pub events: Vec<QueueEventGql>,
     pub method: WebhookMethodGql,
-    /// An http or https address: a template past its host and port.
+    /// An http or https address: a template past its host and port, where
+    /// `{secret:NAME}` stands for the value of that secret.
     pub address: String,
     pub route: WebhookRouteInputGql,
     /// What the body template writes. The default message is JSON.
     pub content_type: WebhookContentTypeGql,
+    /// A template, where `{secret:NAME}` stands for the value of that secret.
     /// Null sends the default message.
     pub body_template: Option<String>,
     /// All of them: a stored one that is not here is removed.
@@ -596,14 +619,23 @@ pub struct WebhookInputGql {
     /// The HTTP Basic password. Left out, the stored one is kept; null
     /// removes it.
     pub password: MaybeUndefined<String>,
+    /// The id of the named secret that is the password, in place of a typed
+    /// one. Left out or null, `password` says what becomes of it.
+    pub password_secret_id: Option<String>,
     /// What each message is signed with, by the Standard Webhooks
     /// convention: a key of 16 to 512 bytes in base64, padded or not, with
     /// or without `whsec_` ahead of it. Left out, the stored one is kept;
     /// null removes it.
     pub signing_secret: MaybeUndefined<String>,
+    /// The id of the named secret each message is signed with, in place of a
+    /// typed one. Left out or null, `signingSecret` says what becomes of it.
+    pub signing_secret_id: Option<String>,
 }
 
-fn secret(input: MaybeUndefined<String>) -> SecretEdit {
+fn secret(input: MaybeUndefined<String>, link: Option<String>) -> SecretEdit {
+    if let Some(id) = link {
+        return SecretEdit::Link(SecretId::new(id));
+    }
     match input {
         MaybeUndefined::Undefined => SecretEdit::Keep,
         MaybeUndefined::Null => SecretEdit::Clear,
@@ -631,8 +663,8 @@ impl WebhookInputGql {
                 })
                 .collect(),
             username: self.username,
-            password: secret(self.password),
-            signing_secret: secret(self.signing_secret),
+            password: secret(self.password, self.password_secret_id),
+            signing_secret: secret(self.signing_secret, self.signing_secret_id),
         })
     }
 }
@@ -763,7 +795,8 @@ impl WebhooksQuery {
     }
 
     /// Fill a template from an event's sample, the one a test sends. A fact
-    /// none of `events` has is unknown.
+    /// none of `events` has is unknown. A secret stands as `{secret:NAME}`,
+    /// never as its value.
     #[graphql(guard = "AdminGuard")]
     async fn preview_webhook_template(
         &self,
@@ -802,27 +835,45 @@ impl WebhooksQuery {
     }
 }
 
+// Save `input` as a new webhook, or over the one of `id`. Where a linked
+// secret is sent is changed only by who may change secrets.
+async fn save(
+    ctx: &Context<'_>,
+    id: Option<WebhookId>,
+    input: WebhookInputGql,
+    asked: bool,
+) -> Result<WebhookRowGql> {
+    let prepared = blocking(ctx, move |service| service.prepare(id, input.edit()?)).await?;
+    if prepared.needs_fresh_admin() {
+        require_fresh_admin(ctx).await?;
+    }
+    blocking(ctx, move |service| {
+        let id = service.save(prepared)?;
+        row(service, id, asked)
+    })
+    .await
+}
+
 #[derive(Default)]
 pub struct WebhooksMutation;
 
 #[Object]
 impl WebhooksMutation {
-    /// Add a webhook: at most 100 are kept.
+    /// Add a webhook: at most 100 are kept. One that links a secret needs a
+    /// recent password check.
     #[graphql(guard = "AdminGuard")]
     async fn add_webhook(
         &self,
         ctx: &Context<'_>,
         input: WebhookInputGql,
     ) -> Result<WebhookRowGql> {
-        blocking(ctx, move |service| {
-            let id = service.add(input.edit()?)?;
-            row(service, id, false)
-        })
-        .await
+        save(ctx, None, input, false).await
     }
 
     /// Save a webhook. What it is still owed is sent as it now is, and
-    /// dropped when it is turned off.
+    /// dropped when it is turned off. Linking a secret it does not link yet,
+    /// or changing the scheme, host or port of one that links any, needs a
+    /// recent password check.
     #[graphql(guard = "AdminGuard")]
     async fn update_webhook(
         &self,
@@ -831,11 +882,7 @@ impl WebhooksMutation {
         input: WebhookInputGql,
     ) -> Result<WebhookRowGql> {
         let asked = WebhookRowField::LastDelivery.asked(&ctx.look_ahead());
-        blocking(ctx, move |service| {
-            service.update(WebhookId(id), input.edit()?)?;
-            row(service, WebhookId(id), asked)
-        })
-        .await
+        save(ctx, Some(WebhookId(id)), input, asked).await
     }
 
     /// Turn a webhook on or off. One that is turned off is no longer owed

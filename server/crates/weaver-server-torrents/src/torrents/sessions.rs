@@ -35,6 +35,7 @@ use weaver_tunnel::send_buffer::{PeerSends, set_torrent_send_bytes};
 use crate::torrents::i2p_dht_nodes::{self, SqlI2pDhtNodes};
 use crate::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use crate::torrents::service::fault::StateFault;
+use weaver_server_secrets::{LinkFault, PostProcessingSecretsQueries};
 use weaver_torrent::I2pDhtNodeStore;
 
 use crate::StateError;
@@ -1335,6 +1336,7 @@ impl Sessions {
             Arc::clone(&self.loading),
             Arc::clone(&self.applied),
             self.closing.clone(),
+            self.db.clone(),
             given,
         ));
     }
@@ -1363,7 +1365,7 @@ impl Sessions {
         torrent: &TorrentConfig,
     ) -> Result<IpFilter, BlocklistFault> {
         let _loading = self.loading.lock().await;
-        load_blocklist(&*self.routes, &self.config, torrent).await?;
+        load_blocklist(&*self.routes, &self.db, &self.config, torrent).await?;
         lock(&self.config)
             .filter_of(torrent)
             .ok_or(BlocklistFault::NotLoaded)
@@ -2382,6 +2384,12 @@ pub enum BlocklistFault {
     /// Its file does not read.
     #[error("the blocklist did not load: {0:#}")]
     File(super::service::fault::Shared<anyhow::Error>),
+    /// A named secret its URL links cannot be put there.
+    #[error("the blocklist did not load: {0}")]
+    Secret(LinkFault),
+    /// The secrets its URL links were not read.
+    #[error("the blocklist did not load: {0}")]
+    State(StateFault),
     /// The settings name another than the one loaded.
     #[error("the blocklist did not load")]
     NotLoaded,
@@ -2390,10 +2398,25 @@ pub enum BlocklistFault {
     NoClient,
 }
 
+// The URL a stored address that links secrets stands for, with what they hold
+// now. It holds them: it is only asked, and is not kept, shown or logged.
+async fn linked_url(db: &Database, address: &str) -> Result<reqwest::Url, BlocklistFault> {
+    let ids = weaver_server_secrets::address::ids(address);
+    let db = db.clone();
+    let values = tokio::task::spawn_blocking(move || db.secret_values(&ids))
+        .await
+        .map_err(|error| BlocklistFault::State(error.into()))?
+        .map_err(|error| BlocklistFault::State(error.into()))?;
+    let filled =
+        weaver_server_secrets::address::filled(address, &values).map_err(BlocklistFault::Secret)?;
+    reqwest::Url::parse(&filled).map_err(|_| BlocklistFault::Secret(LinkFault::Unusable))
+}
+
 // Load the blocklist `torrent` names into `config`, unless it is the one
 // loaded. Called under the loading lock.
 async fn load_blocklist(
     routes: &dyn Routes,
+    db: &Database,
     config: &Mutex<Configured>,
     torrent: &TorrentConfig,
 ) -> Result<(), BlocklistFault> {
@@ -2412,6 +2435,10 @@ async fn load_blocklist(
             .fetch_blocklist(url)
             .await
             .map_err(BlocklistFault::Fetch),
+        BlocklistSource::Linked(address) => routes
+            .fetch_blocklist(&linked_url(db, address).await?)
+            .await
+            .map_err(BlocklistFault::Fetch),
         BlocklistSource::File(path) => IpRanges::load_from_file(path)
             .await
             .map_err(|error| BlocklistFault::File(error.into())),
@@ -2424,6 +2451,7 @@ async fn load_blocklist(
 // of the settings as they stand over the open sessions. A list that does not
 // load holds them closed, as it would fail them opening, unless newer
 // settings have been given since.
+#[allow(clippy::too_many_arguments)]
 async fn refilter(
     routes: Arc<dyn Routes>,
     config: Arc<Mutex<Configured>>,
@@ -2431,12 +2459,13 @@ async fn refilter(
     loading: Arc<tokio::sync::Mutex<()>>,
     applied: Arc<tokio::sync::watch::Sender<u64>>,
     closing: Closing,
+    db: Database,
     given: u64,
 ) {
     let loaded = {
         let _loading = loading.lock().await;
         let torrent = lock(&config).torrent.clone();
-        load_blocklist(&*routes, &config, &torrent).await
+        load_blocklist(&*routes, &db, &config, &torrent).await
     };
     match loaded {
         Ok(()) => {

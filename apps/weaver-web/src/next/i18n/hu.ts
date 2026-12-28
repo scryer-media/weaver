@@ -733,6 +733,7 @@ export const nextHu: LocaleDictionary = {
   "next.secrets.valueSaved": "Mentve · hagyja üresen a megtartáshoz",
   "next.secrets.valueRequired": "Írja be a tárolandó értéket.",
   "next.secrets.usedBy": "Használja",
+  "next.secrets.dnsServerList": "DNS-szerverlista",
   "next.secrets.unused": "Nincs használatban",
   "next.secrets.updated": "Frissítve",
   "next.secrets.empty": "Még nincs titok.",
@@ -741,7 +742,7 @@ export const nextHu: LocaleDictionary = {
   "next.secrets.saved": "Titok mentve: {{name}}",
   "next.secrets.delete": "Titok törlése",
   "next.secrets.deleteBody":
-    "Törli ezt: {{name}}? Ha egy feladat még hivatkozik rá, nem törölhető.",
+    "Törli ezt: {{name}}? Amíg valami még használja, nem törölhető.",
   "next.secrets.deleted": "Titok törölve: {{name}}",
   "next.settings.panel.scriptRuns": "Futtatások",
   "next.settings.panel.watchFolder": "Figyelt mappa",
@@ -1214,7 +1215,14 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.endpoint": "Nyilvános IP és port",
   "next.i2p.rebind": "Újbóli kötés az aktuális útvonalhoz",
   "next.i2p.relay": "Továbbítás",
-  "next.i2p.drain": "Leállítási türelmi idő",
+  "next.i2p.tcpLinks": "TCP-kapcsolatok",
+  "next.i2p.udpLinks": "UDP-kapcsolatok",
+  "next.i2p.transportPort": "Átviteli port",
+  "next.i2p.relayOthers": "Mások forgalmának továbbítása",
+  "next.i2p.relayShare": "Továbbítás részaránya",
+  "next.i2p.relayTunnels": "Továbbított alagutak",
+  "next.proxies.samPort": "SAM-port",
+  "next.i2p.drain": "I2P leállítási várakozás",
   "next.i2p.clearRouters": "Ismert útválasztók törlése",
   "next.i2p.clearHistory": "Útválasztó előzményeinek törlése",
   "next.i2p.resetIdentity": "Azonosító és port alaphelyzetbe állítása",
@@ -1222,7 +1230,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.resources": "Korlátok és erőforrások",
   "next.i2p.network": "Címek és elérhetőség",
   "next.i2p.maintenance": "Karbantartás",
-  "next.proxies.i2pTunnels": "I2P-alagutak",
+  "next.proxies.i2pTunnels": "Saját alagutak",
   "next.proxies.i2pInboundQuantity": "Bejövő alagutak",
   "next.proxies.i2pOutboundQuantity": "Kimenő alagutak",
   "next.proxies.i2pInboundLength": "Bejövő ugrások",
@@ -1738,7 +1746,8 @@ export const nextHu: LocaleDictionary = {
   "next.rss.credentials": "Hitelesítő adatok",
   "next.rss.username": "Felhasználónév",
   "next.rss.password": "Jelszó",
-  "next.rss.forgetPassword": "A tárolt jelszó elfelejtése",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Titok csak az URL útvonalában vagy lekérdezésében állhat",
   "next.rss.feedCategories": "Hírcsatorna-kategóriák",
   "next.rss.minSize": "Minimális méret",
   "next.rss.maxSize": "Maximális méret",
@@ -2384,6 +2393,10 @@ export const nextHu: LocaleDictionary = {
     "A DNS over HTTPS szerverhez IP-címet és útvonalat tartalmazó https URL kell.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "A gazdagépnévvel megadott DNS over HTTPS szerverhez az IP-címe is kell.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Titok csak az URL útvonalában állhat.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Ez a titok már nem létezik.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Érvénytelen titok: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Titkosítatlan DNS-szerver nem követhet titkosítottat.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3041,8 +3054,8 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.dryRun": "Próbafutás",
   "next.crossSeed.excludedCategories": "Kihagyott kategóriák",
   "next.crossSeed.excludedTags": "Kihagyott címkék",
-  "next.crossSeed.partialPercent": "Legtöbb hiányzó tartalom",
-  "next.crossSeed.partialBytes": "Hiányzó rész letöltése eddig",
+  "next.crossSeed.partialPercent": "Megengedett méreteltérés",
+  "next.crossSeed.partialBytes": "Magától indul, ha legfeljebb ennyi hiányzik",
   "next.crossSeed.searchNow": "Keresés most",
   "next.crossSeed.now.STARTED": "A keresés elindult",
   "next.crossSeed.now.SEARCH_OFF": "A cross-seed keresés ki van kapcsolva",
@@ -3053,6 +3066,11 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Próbafutás: a(z) #{{id}} cross-seedje lenne",
   "next.crossSeed.nothingExcluded": "Nincs",
   "next.crossSeed.search": "Cross-seedek keresése",
+  "next.crossSeed.timing.spacing": "Kérések közötti idő",
+  "next.crossSeed.timing.sweepCount": "Keresések átnézésenként",
+  "next.crossSeed.timing.sweepPeriod": "Átnézések közötti idő",
+  "next.crossSeed.timing.searchAgain": "Újbóli keresés ennyi idő után",
+  "next.crossSeed.timing.searchedFor": "Keresés leállítása ennyi idő után",
   "next.crossSeed.searchSources": "Keresési források",
   "next.crossSeed.searchSource": "Keresési forrás",
   "next.crossSeed.addSearchSource": "Keresési forrás hozzáadása",
@@ -3073,7 +3091,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "Az URL töredéket (#) tartalmaz",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Kapcsos zárójelben csak {{query}} és {{key}} állhat",
+    "Kapcsos zárójelben csak {{query}}, {{secret}} és {{key}} állhat",
   "next.crossSeed.sourceReason.QUERY_MISSING": "A kérésben nincs {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Érvénytelen fejlécnév",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID": "Érvénytelen fejlécérték",
@@ -4147,6 +4165,7 @@ export const nextHu: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Visszaállítva",
   "next.rules.dryRunReason.MASS_MATCH": "Túl sok találat",
   "next.rules.list.add": "Szabály hozzáadása",
+  "next.rules.list.templates": "Sablonok",
   "next.rules.list.matches": "Találatok",
   "next.rules.list.lastAction": "Utolsó művelet",
   "next.rules.list.held": "Visszatartva",
@@ -4316,6 +4335,7 @@ export const nextHu: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Érvénytelen cím",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Túl hosszú üzenet",
   "next.webhooks.failure.SECRET_SEALED": "A tárolt titok nem olvasható",
+  "next.webhooks.failure.SECRET_UNUSABLE": "A csatolt titok nem használható",
   "next.webhooks.failure.QUEUE_FULL": "Túl sok kézbesítés várakozik",
   "next.webhooks.failure.EXPIRED": "Nem kézbesítve időben",
   "next.webhooks.failure.INTERNAL": "Az üzenetet nem sikerült megírni",
@@ -4351,6 +4371,9 @@ export const nextHu: LocaleDictionary = {
     "A(z) {{filter}} csak listákkal működik.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "A json_list csak JSON-ban működik.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Ismeretlen titok: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "A titokhoz nem adható szűrő vagy kitöltés.",
   "next.webhooks.header.EMPTY_NAME": "Adjon meg fejlécnevet.",
   "next.webhooks.header.NAME_TOO_LONG":
     "A fejléc neve hosszabb {{limit}} bájtnál.",
@@ -4389,6 +4412,9 @@ export const nextHu: LocaleDictionary = {
     "Az aláírási titoknak a base64 dekódolása után {{minimum}}–{{maximum}} bájtosnak kell lennie.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Írja az aláírási titkot base64 formában, előtte whsec_ előtaggal vagy anélkül.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Ez a titok már nem létezik.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Ez a titok nem olvasható. Adja meg újra az értékét.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "A webhookok nem tárolódnak, amíg a titkosítási kulcs csak a memóriában van. Állítson be kulcstárat, vagy adja meg a WEAVER_ENCRYPTION_KEY értékét.",
   "next.oidc.reason.unknown": "A bejelentkezés nem sikerült.",

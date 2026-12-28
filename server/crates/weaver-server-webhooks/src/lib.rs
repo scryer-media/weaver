@@ -9,6 +9,7 @@
 pub mod bounds;
 mod check;
 mod handler;
+mod links;
 pub mod model;
 pub mod refusal;
 mod sample;
@@ -17,14 +18,16 @@ mod service;
 mod store;
 
 pub use model::{
-    ContentType, HeaderEdit, Method, SecretEdit, StoredSecret, Webhook, WebhookEdit, WebhookHeader,
-    WebhookIdentity, WebhookName, WebhookRoute, WebhookSummary,
+    ContentType, Credential, HeaderEdit, Method, SecretEdit, SecretSlot, StoredSecret, Webhook,
+    WebhookEdit, WebhookHeader, WebhookIdentity, WebhookName, WebhookRoute, WebhookSummary,
 };
 pub use refusal::{
     BasicField, HeaderProblem, HeaderReason, TemplateField, TemplateProblem, TemplateProblemCode,
     WebhookRefusal, WebhookRefusalCode,
 };
-pub use service::{Preview, RouteChoice, TestResult, WebhookService, new_signing_secret};
+pub use service::{
+    PreparedWebhook, Preview, RouteChoice, TestResult, WebhookService, new_signing_secret,
+};
 pub use store::webhook_identities;
 pub use weaver_server_postproc::post_processing::deliveries::{
     DeliveryCause, DeliveryOutcome, DeliveryState, LoggedDelivery,

@@ -1476,3 +1476,81 @@ fn exit_95_leaves_the_previous_script_status_unchanged() {
         NzbgetScriptStatus::Failure
     );
 }
+
+// A plain input names a secret anywhere in its text: stored by id, shown by
+// the name it has now, and handed to a run with the value, of which the run's
+// output is cleared. A brace of no secret is the script's own.
+#[test]
+fn a_plain_input_names_secrets_in_its_text() {
+    let db = Database::open_in_memory().unwrap();
+    let token = db.create_secret("Token", "hunter2").unwrap().id;
+    let on = |value: &str| draft("notify.sh", InstanceTrigger::PostProcessing).input("Url", value);
+    let saved = db
+        .create_script_instance(on(
+            "{x} https://u:{secret:token}@mail.example/{secret:Token}",
+        ))
+        .unwrap();
+    assert_eq!(
+        shown(&saved),
+        [(
+            "Url",
+            "{x} https://u:{secret:Token}@mail.example/{secret:Token}",
+            None
+        )]
+    );
+    assert_eq!(
+        stored_input(&db, &saved.id, "Url").unwrap(),
+        format!("{{x}} https://u:{{secret:{token}}}@mail.example/{{secret:{token}}}")
+    );
+    let handed = |id: &str| {
+        let inputs = db.script_instance_run_inputs(id).unwrap().unwrap();
+        match inputs[0].value() {
+            OptionValue::Secret(value) => (
+                value.expose_for_execution().to_owned(),
+                value.redacted().map(str::to_owned).collect::<Vec<_>>(),
+            ),
+            other => panic!("not a secret: {other:?}"),
+        }
+    };
+    let (value, redacted) = handed(&saved.id);
+    assert_eq!(value, "{x} https://u:hunter2@mail.example/hunter2");
+    assert!(
+        redacted.iter().any(|held| held == "hunter2"),
+        "{redacted:?}"
+    );
+
+    // Renamed and changed, it is named and handed over as it is now.
+    db.update_secret(&token, Some("Key"), Some("n{secret:Key}ew"))
+        .unwrap();
+    let now = db.script_instance(&saved.id).unwrap().unwrap();
+    assert_eq!(
+        now.inputs[0].value,
+        "{x} https://u:{secret:Key}@mail.example/{secret:Key}"
+    );
+    // A value is not read as text that names secrets.
+    assert_eq!(
+        handed(&saved.id).0,
+        "{x} https://u:n{secret:Key}ew@mail.example/n{secret:Key}ew"
+    );
+
+    // It holds the secret as long as it names it.
+    assert!(matches!(
+        db.delete_secret(&token),
+        Err(SecretError::InUse(by)) if by.len() == 1 && by[0].id == saved.id
+    ));
+    db.update_script_instance(&saved.id, on("{x}")).unwrap();
+    assert_eq!(run_value(&db, &saved.id, "Url"), "{x}");
+    db.delete_secret(&token).unwrap();
+
+    db.create_secret("Lines", "two\nlines").unwrap();
+    assert!(matches!(
+        db.create_script_instance(on("{secret:Nobody}")),
+        Err(ScriptInstanceError::SecretUnknown { input, name })
+            if input == "Url" && name == "Nobody"
+    ));
+    assert!(matches!(
+        db.create_script_instance(on("{secret:Lines}")),
+        Err(ScriptInstanceError::SecretInvalid { input, name })
+            if input == "Url" && name == "Lines"
+    ));
+}

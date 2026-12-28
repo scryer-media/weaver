@@ -11,7 +11,10 @@ use crate::template::{
     MAX_FILTERS, MAX_JOIN_BYTES, MAX_LIST_LIMIT, MAX_PADDING_WIDTH, MAX_TEMPLATE_BYTES, MAX_TOKENS,
     MAX_TRUNCATE_CHARS,
 };
-use crate::{Escape, Fact, FactKind, Facts, FilterName, RenderError, Template, TemplateError};
+use crate::{
+    Escape, Fact, FactKind, Facts, FilterName, NoSecrets, RenderError, SecretText, Secrets,
+    Template, TemplateError,
+};
 
 const ROOMY: usize = 1 << 20;
 
@@ -45,7 +48,7 @@ impl Facts for Held {
 fn render_as(template: &str, facts: &Held, escape: Escape) -> String {
     Template::parse(template)
         .unwrap()
-        .render(facts, escape, ROOMY)
+        .render(facts, &NoSecrets, escape, ROOMY)
         .unwrap()
 }
 
@@ -473,7 +476,7 @@ fn a_render_refuses_what_validation_would() {
     ] {
         let rendered = Template::parse(template)
             .unwrap()
-            .render(&facts, escape, ROOMY);
+            .render(&facts, &NoSecrets, escape, ROOMY);
         assert_eq!(rendered, Err(RenderError::Template(error)), "{template}");
     }
 }
@@ -491,7 +494,9 @@ fn only_named_facts_are_asked_for() {
         ["name", "status", "files", "size"]
     );
     assert_eq!(*facts.asked.borrow(), Vec::<String>::new());
-    template.render(&facts, Escape::None, ROOMY).unwrap();
+    template
+        .render(&facts, &NoSecrets, Escape::None, ROOMY)
+        .unwrap();
     // The files stand in a group that is left out, so nothing loads them.
     assert_eq!(
         *facts.asked.borrow(),
@@ -567,10 +572,12 @@ fn escaped_facts_read_back_as_they_were() {
     let url = Template::parse("{name}").unwrap();
     for value in values {
         let facts = Held::default().text("name", &value);
-        let text = json.render(&facts, Escape::Json, ROOMY).unwrap();
+        let text = json
+            .render(&facts, &NoSecrets, Escape::Json, ROOMY)
+            .unwrap();
         assert!(weaver_json::from_str::<String>(&text).unwrap() == value);
 
-        let text = url.render(&facts, Escape::Url, ROOMY).unwrap();
+        let text = url.render(&facts, &NoSecrets, Escape::Url, ROOMY).unwrap();
         assert!(
             text.bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-._~%".contains(&byte))
@@ -596,19 +603,19 @@ fn a_render_stops_at_its_limit() {
         let parsed = Template::parse(template).unwrap();
         for limit in 0..length {
             assert_eq!(
-                parsed.render(&facts, escape, limit),
+                parsed.render(&facts, &NoSecrets, escape, limit),
                 Err(RenderError::TooLong { limit }),
                 "{template}"
             );
         }
-        let whole = parsed.render(&facts, escape, length).unwrap();
+        let whole = parsed.render(&facts, &NoSecrets, escape, length).unwrap();
         assert_eq!(whole.len(), length, "{template}");
     }
 
     // What follows the limit is not looked up.
     let facts = Held::default().text("name", "abc").text("status", "x");
     let parsed = Template::parse("{name}{status}").unwrap();
-    assert!(parsed.render(&facts, Escape::None, 2).is_err());
+    assert!(parsed.render(&facts, &NoSecrets, Escape::None, 2).is_err());
     assert_eq!(*facts.asked.borrow(), ["name"]);
 }
 
@@ -617,9 +624,105 @@ fn a_message_takes_no_more_room_than_its_limit() {
     let facts = Held::default().text("name", &"x".repeat(1000));
     let template = Template::parse("{name}").unwrap();
     for limit in [1000, 1001, 1023, 1500] {
-        let message = template.render(&facts, Escape::None, limit).unwrap();
+        let message = template
+            .render(&facts, &NoSecrets, Escape::None, limit)
+            .unwrap();
         assert!(message.capacity() <= limit, "{limit}");
     }
+}
+
+/// Has a value for `a1` and shows `b2`.
+struct Linked;
+
+impl Secrets for Linked {
+    fn secret(&self, id: &str) -> Option<SecretText<'_>> {
+        match id {
+            "a1" => Some(SecretText::Value("p/\"{name}")),
+            "b2" => Some(SecretText::Shown("{secret:My \"b\"}")),
+            _ => None,
+        }
+    }
+}
+
+fn render_linked(text: &str, escape: Escape, limit: usize) -> Result<String, RenderError> {
+    let facts = Held::default().text("name", "Neon");
+    Template::parse(text)
+        .unwrap()
+        .render(&facts, &Linked, escape, limit)
+}
+
+#[test]
+fn a_secrets_value_is_escaped_and_never_read_as_a_template() {
+    for (escape, expected) in [
+        (Escape::None, "Neon p/\"{name}"),
+        (Escape::Json, "Neon p/\\\"{name}"),
+        (Escape::Url, "Neon p%2F%22%7Bname%7D"),
+    ] {
+        assert_eq!(
+            render_linked("{name} {secret:a1}", escape, ROOMY).unwrap(),
+            expected
+        );
+        let limit = expected.len() - 1;
+        assert_eq!(
+            render_linked("{name} {secret:a1}", escape, limit),
+            Err(RenderError::TooLong { limit }),
+            "a secret counts toward the limit"
+        );
+        assert_eq!(
+            render_linked("{secret:b2}", escape, ROOMY).unwrap(),
+            "{secret:My \"b\"}",
+            "what is shown for a value stands as it is"
+        );
+    }
+}
+
+#[test]
+fn a_secret_without_a_value_fails_where_it_stands() {
+    assert_eq!(
+        render_linked("ab{secret:gone}", Escape::None, ROOMY),
+        Err(RenderError::NoSecret { offset: 2 })
+    );
+    assert_eq!(
+        render_linked("ab{?none:{secret:gone}}", Escape::None, ROOMY).unwrap(),
+        "ab",
+        "a group left out asks for nothing"
+    );
+}
+
+#[test]
+fn a_template_names_each_secret_once_and_no_fact_for_it() {
+    let template = Template::parse("{secret:a1}{name}{?name:{secret:b2}}{secret:a1}").unwrap();
+    assert_eq!(template.secrets().collect::<Vec<_>>(), ["a1", "b2"]);
+    assert_eq!(template.validate(&kinds, Escape::Json), Ok(()));
+    let literal = Template::parse("{{secret:a1}}").unwrap();
+    assert_eq!(literal.secrets().count(), 0);
+    assert_eq!(
+        literal
+            .render(&Held::default(), &NoSecrets, Escape::None, ROOMY)
+            .unwrap(),
+        "{secret:a1}"
+    );
+}
+
+#[test]
+fn a_secret_takes_no_filter_and_guards_nothing() {
+    for (text, expected) in [
+        (
+            "x{secret:a1|upper}",
+            TemplateError::SecretFilter { offset: 12 },
+        ),
+        ("{secret: }", TemplateError::EmptyName { offset: 0 }),
+        ("x{secret:a1", TemplateError::UnmatchedOpen { offset: 1 }),
+        (
+            "{secret:a{name}}",
+            TemplateError::UnmatchedOpen { offset: 0 },
+        ),
+    ] {
+        assert_eq!(Template::parse(text), Err(expected), "{text}");
+    }
+    let guarded = Template::parse("{?secret:a1}").unwrap();
+    assert_eq!(guarded.secrets().count(), 0, "a guard is a fact's name");
+    assert!(guarded.validate(&kinds, Escape::None).is_err());
 }
 
 /// The syntax characters, a letter, two digits, a space, and characters of
@@ -686,7 +789,8 @@ fn offset_of(error: &TemplateError) -> Option<usize> {
         | TemplateError::UnknownName { offset, .. }
         | TemplateError::PaddingOnList { offset }
         | TemplateError::ListFilterOnText { offset, .. }
-        | TemplateError::JsonListOutsideJson { offset } => Some(*offset),
+        | TemplateError::JsonListOutsideJson { offset }
+        | TemplateError::SecretFilter { offset } => Some(*offset),
     }
 }
 
@@ -720,7 +824,7 @@ fn withstands(text: &str) -> bool {
                 check(error);
             }
             for limit in [0, 1, 5, ROOMY] {
-                match template.render(facts, escape, limit) {
+                match template.render(facts, &NoSecrets, escape, limit) {
                     Ok(message) => assert!(message.len() <= limit, "{text:?}"),
                     Err(RenderError::TooLong { limit: at }) => {
                         assert_eq!(at, limit);
@@ -730,11 +834,14 @@ fn withstands(text: &str) -> bool {
                         assert!(valid.is_err(), "{text:?}");
                         check(&error);
                     }
+                    Err(RenderError::NoSecret { offset }) => {
+                        assert!(text[offset..].starts_with("{secret:"), "{text:?}");
+                    }
                 }
             }
         }
-        match template.render(&Same(None), escape, ROOMY) {
-            Ok(_) | Err(RenderError::TooLong { .. }) => {}
+        match template.render(&Same(None), &NoSecrets, escape, ROOMY) {
+            Ok(_) | Err(RenderError::TooLong { .. } | RenderError::NoSecret { .. }) => {}
             Err(RenderError::Template(error)) => check(&error),
         }
     }

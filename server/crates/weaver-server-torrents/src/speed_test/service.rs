@@ -13,6 +13,7 @@ use tracing::{info, warn};
 use weaver_nntp::socket_budget::ConnectionLoan;
 use weaver_nntp::transfer::{ServerTransferControl, StableServerId};
 
+use super::AskedUrl;
 use super::bandwidth::{self, BandwidthLeg, BandwidthPlan};
 use super::cause::{FastComFault, PathFault, RunFault, RunInvalid, ServeFault, ServerListFault};
 use super::failure::{Cause, SpeedTestFailure};
@@ -731,7 +732,7 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
         (SpeedTestKind::Bandwidth { provider, upload }, _) => {
             upload::validate(upload)?;
             match provider {
-                BandwidthProvider::Custom { url } if url.scheme() != "https" => {
+                BandwidthProvider::Custom { url } if url.url().scheme() != "https" => {
                     Err(RunInvalid::CustomUrl.into())
                 }
                 // A list provider run without a server takes the nearest one.
@@ -753,7 +754,7 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
                 return Err(RunInvalid::UsenetDuration.into());
             }
             match nzb {
-                TestNzbSource::Url(url) if !matches!(url.scheme(), "http" | "https") => {
+                TestNzbSource::Url(url) if !matches!(url.url().scheme(), "http" | "https") => {
                     Err(RunInvalid::NzbUrl.into())
                 }
                 _ => Ok(()),
@@ -881,7 +882,7 @@ struct RunPlan {
     server: Option<crate::servers::ServerConfig>,
     server_control: Option<Arc<ServerTransferControl>>,
     // `None` for an uploaded NZB, which the request itself holds.
-    nzb_url: Option<reqwest::Url>,
+    nzb_url: Option<AskedUrl>,
     // `None` for a provider whose endpoints are found through the route
     // once the run is under way.
     endpoints: Option<Endpoints>,

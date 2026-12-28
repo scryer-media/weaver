@@ -5,6 +5,8 @@
 // Every one serves arbitrary bytes over plain HTTPS; fast.com hands out a
 // token its own page carries.
 
+use super::asked::AskedUrl;
+
 pub const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
@@ -133,7 +135,7 @@ pub fn provider(id: &str) -> Option<&'static ProviderInfo> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoints {
     // Each new connection takes the next, in turn.
-    pub download: Vec<url::Url>,
+    pub download: Vec<AskedUrl>,
     // What one GET moves; `None` when only the response says.
     pub size: Option<u64>,
     // `None` for a provider that takes no post.
@@ -142,7 +144,7 @@ pub struct Endpoints {
 
 impl Endpoints {
     // A custom URL: pulled from, never posted to.
-    pub fn custom(url: url::Url) -> Self {
+    pub fn custom(url: AskedUrl) -> Self {
         Self {
             download: vec![url],
             size: None,
@@ -217,7 +219,7 @@ pub fn fixed_endpoints(provider: &ProviderInfo) -> Result<Endpoints, EndpointFau
     let on_host =
         |path: &str| url::Url::parse(&format!("https://{host}{path}")).map_err(EndpointFault::Url);
     Ok(Endpoints {
-        download: vec![on_host(download)?],
+        download: vec![on_host(download)?.into()],
         size: Some(bytes),
         upload: upload.map(on_host).transpose()?,
     })
@@ -225,7 +227,7 @@ pub fn fixed_endpoints(provider: &ProviderInfo) -> Result<Endpoints, EndpointFau
 
 // The URL every GET of a run on a fixed provider asks for.
 pub fn provider_url(provider: &ProviderInfo) -> Result<url::Url, EndpointFault> {
-    fixed_endpoints(provider).map(|endpoints| endpoints.download[0].clone())
+    fixed_endpoints(provider).map(|endpoints| endpoints.download[0].url().clone())
 }
 
 // One server of a list provider.
@@ -329,7 +331,7 @@ pub fn list_server_url(server: &ProviderServer) -> Result<url::Url, EndpointFaul
 // The endpoints of a run on a LibreSpeed server.
 pub fn list_server_endpoints(server: &ProviderServer) -> Result<Endpoints, EndpointFault> {
     Ok(Endpoints {
-        download: vec![list_server_url(server)?],
+        download: vec![list_server_url(server)?.into()],
         size: Some(LIBRESPEED_MAX_CHUNKS * MIB),
         upload: server
             .upload_url
@@ -410,7 +412,7 @@ pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, FastComAnswerFault> 
         .cloned()
         .ok_or(FastComAnswerFault::NoTarget)?;
     Ok(Endpoints {
-        download,
+        download: download.into_iter().map(AskedUrl::from).collect(),
         size: None,
         upload: Some(upload),
     })
@@ -703,7 +705,7 @@ mod tests {
             endpoints
                 .download
                 .iter()
-                .map(url::Url::as_str)
+                .map(|asked| asked.url().as_str())
                 .collect::<Vec<_>>(),
             vec![
                 "https://one.example.test/speedtest?c=a&e=1",

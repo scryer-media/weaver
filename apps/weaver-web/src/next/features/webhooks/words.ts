@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import { refusalKey } from "../../../lib/refusal.ts";
 import { isOneOf } from "../../data/named.ts";
 import { isQueueEvent, type QueueEvent } from "../../data/script-instances.ts";
 import { unknownLabel } from "../../i18n/labels.ts";
@@ -16,6 +17,7 @@ import {
   type WebhookHeaderProblem,
   type WebhookHeaderProblemCode,
   type WebhookOutcome,
+  type WebhookSecretProblemCode,
   type WebhookTemplateProblem,
   type WebhookTemplateProblemCode,
 } from "./types.ts";
@@ -76,6 +78,7 @@ const FAILURE_LABELS: Record<WebhookFailure, string> = {
   BAD_ADDRESS: "next.webhooks.failure.BAD_ADDRESS",
   MESSAGE_TOO_LONG: "next.webhooks.failure.MESSAGE_TOO_LONG",
   SECRET_SEALED: "next.webhooks.failure.SECRET_SEALED",
+  SECRET_UNUSABLE: "next.webhooks.failure.SECRET_UNUSABLE",
   QUEUE_FULL: "next.webhooks.failure.QUEUE_FULL",
   EXPIRED: "next.webhooks.failure.EXPIRED",
   INTERNAL: "next.webhooks.failure.INTERNAL",
@@ -101,6 +104,8 @@ const TEMPLATE_PROBLEM_LABELS: Record<WebhookTemplateProblemCode, string> = {
   PADDING_ON_LIST: "next.webhooks.template.PADDING_ON_LIST",
   LIST_FILTER_ON_TEXT: "next.webhooks.template.LIST_FILTER_ON_TEXT",
   JSON_LIST_OUTSIDE_JSON: "next.webhooks.template.JSON_LIST_OUTSIDE_JSON",
+  SECRET_UNKNOWN: "next.webhooks.template.SECRET_UNKNOWN",
+  SECRET_FILTER: "next.webhooks.template.SECRET_FILTER",
 };
 
 const HEADER_PROBLEM_LABELS: Record<WebhookHeaderProblemCode, string> = {
@@ -115,6 +120,7 @@ const HEADER_PROBLEM_LABELS: Record<WebhookHeaderProblemCode, string> = {
   DUPLICATE: "next.webhooks.header.DUPLICATE",
   TOO_MANY: "next.webhooks.header.TOO_MANY",
   VALUE_MISSING: "next.webhooks.header.VALUE_MISSING",
+  SECRET_UNKNOWN: "next.webhooks.template.SECRET_UNKNOWN",
 };
 
 /** What an event is called; one newer than this page is told as unknown. */
@@ -138,19 +144,40 @@ export const failureText = (
     ? t(FAILURE_LABELS[cause], { status: httpStatus ?? "" })
     : unknownLabel(t, cause);
 
+/** Why a linked secret keeps the webhook from being saved, where it is linked. */
+export const secretProblemText = (
+  t: Translate,
+  code: WebhookSecretProblemCode,
+) => t(refusalKey(code));
+
+/** A secret deleted since its name was read is told without one. */
+const secretGone = (
+  code: WebhookTemplateProblem["code"] | WebhookHeaderProblemCode,
+  name: string | null,
+) => code === "SECRET_UNKNOWN" && name === null;
+
 export const templateProblemText = (
   t: Translate,
   { code, limit, filter, name }: WebhookTemplateProblem,
-) =>
-  isOneOf(WEBHOOK_TEMPLATE_PROBLEMS, code)
+) => {
+  if (secretGone(code, name))
+    return secretProblemText(t, "WEBHOOK_SECRET_UNKNOWN");
+  return isOneOf(WEBHOOK_TEMPLATE_PROBLEMS, code)
     ? t(TEMPLATE_PROBLEM_LABELS[code], {
         limit: limit ?? "",
         filter: filter ?? "",
         name: name ?? "",
       })
     : unknownLabel(t, code);
+};
 
 export const headerProblemText = (
   t: Translate,
-  { reason, limit }: WebhookHeaderProblem,
-) => t(HEADER_PROBLEM_LABELS[reason], { limit: limit ?? "" });
+  { reason, limit, name }: WebhookHeaderProblem,
+) =>
+  secretGone(reason, name)
+    ? secretProblemText(t, "WEBHOOK_SECRET_UNKNOWN")
+    : t(HEADER_PROBLEM_LABELS[reason], {
+        limit: limit ?? "",
+        name: name ?? "",
+      });

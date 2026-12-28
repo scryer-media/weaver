@@ -324,6 +324,9 @@ codes! { NetworkRefusalCode:
     ProxyDnsTlsNameInvalid => "PROXY_DNS_TLS_NAME_INVALID",
     ProxyDnsUrlInvalid => "PROXY_DNS_URL_INVALID",
     ProxyDnsUrlHostname => "PROXY_DNS_URL_HOSTNAME",
+    ProxyDnsUrlSecretMisplaced => "PROXY_DNS_URL_SECRET_MISPLACED",
+    ProxyDnsUrlSecretUnknown => "PROXY_DNS_URL_SECRET_UNKNOWN",
+    ProxyDnsUrlSecretInvalid => "PROXY_DNS_URL_SECRET_INVALID",
     ProxyDnsPlainAfterEncrypted => "PROXY_DNS_PLAIN_AFTER_ENCRYPTED",
     ProxyDnsServerDuplicate => "PROXY_DNS_SERVER_DUPLICATE",
     ProxyCredentialTooLarge => "PROXY_CREDENTIAL_TOO_LARGE",
@@ -438,6 +441,8 @@ codes! { WebhookRefusalCode:
     SecretLength => "WEBHOOK_SECRET_LENGTH",
     SecretNotBase64 => "WEBHOOK_SECRET_NOT_BASE64",
     KeyNotKept => "WEBHOOK_KEY_NOT_KEPT",
+    SecretUnknown => "WEBHOOK_SECRET_UNKNOWN",
+    SecretUnusable => "WEBHOOK_SECRET_UNUSABLE",
 }
 
 // What a refused SMB share, or a folder on one, answers with.

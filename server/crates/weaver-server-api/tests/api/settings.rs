@@ -2142,3 +2142,27 @@ async fn the_cross_seed_match_defaults_flexible_then_persists() {
         "STRICT"
     );
 }
+
+// The fixed times of a cross-seed search are those the search itself keeps.
+#[tokio::test]
+async fn the_cross_seed_search_timings_are_those_in_force() {
+    let h = TestHarness::new().await;
+    let read = h
+        .execute(
+            "{ settings { torrent { crossSeedSearchTimings { spacingSeconds sweepSearchCount
+               sweepPeriodSeconds searchAgainAfterDays searchedForDays } } } }",
+        )
+        .await;
+    assert_no_errors(&read);
+    let timings = weaver_server_core::rss::SEARCH_TIMINGS;
+    assert_eq!(
+        response_data(&read)["settings"]["torrent"]["crossSeedSearchTimings"],
+        serde_json::json!({
+            "spacingSeconds": timings.spacing_secs,
+            "sweepSearchCount": timings.sweep_searchees,
+            "sweepPeriodSeconds": timings.sweep_every_secs,
+            "searchAgainAfterDays": timings.search_again_days,
+            "searchedForDays": timings.searched_for_days,
+        })
+    );
+}

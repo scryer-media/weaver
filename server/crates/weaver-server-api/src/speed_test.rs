@@ -4,13 +4,16 @@
 use std::time::Duration;
 
 use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject, Upload};
+use weaver_server_core::Database;
 use weaver_server_core::proxies as core_proxies;
+use weaver_server_core::secrets::address;
 use weaver_server_core::speed_test as core;
 
-use crate::auth::{AdminGuard, graphql_error};
+use crate::auth::{AdminGuard, graphql_error, require_fresh_admin};
 use crate::networking::{LegPathGql, NetworkConsumerKind, RouteFailover, RouteInput, RouteLegGql};
-use crate::observability::refusal_error;
+use crate::observability::{refusal_error, spawn_blocking_with};
 use crate::refusal_code::RefusalCode;
+use crate::secret_text::{SecretTextReason, linked_address};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 pub enum SpeedTestKind {
@@ -137,6 +140,8 @@ impl From<PathOverrideInput> for core::PathOverride {
 pub struct BandwidthTestInput {
     pub provider_id: Option<String>,
     pub server: Option<String>,
+    /// Pulled from, never posted to. May link named secrets in its path and
+    /// its query, as `{secret:NAME}`; that needs the recent password check.
     pub custom_url: Option<String>,
     // How much is posted to the provider after the run pulls, in MiB; 32
     // when not given, at most 128.
@@ -147,6 +152,7 @@ pub struct BandwidthTestInput {
 #[derive(Clone, Debug, InputObject)]
 pub struct UsenetTestInput {
     pub sab_size: Option<SabTestSize>,
+    /// May link named secrets as `customUrl` does.
     pub nzb_url: Option<String>,
     // One NZB file, read the way a fetched test NZB is.
     pub nzb_upload: Option<Upload>,
@@ -180,8 +186,28 @@ fn invalid(message: impl Into<String>) -> graphql_turbo::Error {
     graphql_error(RefusalCode::InvalidInput, message)
 }
 
+// The URL a run asks. One that links named secrets, in its path or its query,
+// is told of as it was written, and needs the recent password check: its
+// values go where the run is sent.
+async fn asked_url(ctx: &Context<'_>, field: &str, written: &str) -> Result<core::AskedUrl> {
+    let written = written.trim();
+    if address::names(written).is_empty() {
+        return reqwest::Url::parse(written)
+            .map(Into::into)
+            .map_err(|error| invalid(format!("{field}: {error}")));
+    }
+    require_fresh_admin(ctx).await?;
+    let (db, text) = (ctx.data::<Database>()?.clone(), written.to_owned());
+    let linked = spawn_blocking_with(move || linked_address(&db, &text), |error| error).await?;
+    let filled = linked
+        .filled()
+        .map_err(|_| SecretTextReason::SecretInvalid.refusal())?;
+    let url = reqwest::Url::parse(&filled).map_err(|_| SecretTextReason::UrlInvalid.refusal())?;
+    Ok(core::AskedUrl::naming(url, written.to_owned()))
+}
+
 impl SpeedTestInput {
-    fn request(
+    async fn request(
         self,
         ctx: &Context<'_>,
         service: &core::SpeedTestService,
@@ -195,8 +221,7 @@ impl SpeedTestInput {
                         server: bandwidth.server,
                     },
                     (None, Some(url)) => core::BandwidthProvider::Custom {
-                        url: reqwest::Url::parse(&url)
-                            .map_err(|e| invalid(format!("customUrl: {e}")))?,
+                        url: asked_url(ctx, "customUrl", &url).await?,
                     },
                     _ => {
                         return Err(invalid(
@@ -219,9 +244,9 @@ impl SpeedTestInput {
                     (Some(size), None, None, None) => {
                         core::TestNzbSource::SabnzbdTest { size: size.into() }
                     }
-                    (None, Some(url), None, None) => core::TestNzbSource::Url(
-                        reqwest::Url::parse(&url).map_err(|e| invalid(format!("nzbUrl: {e}")))?,
-                    ),
+                    (None, Some(url), None, None) => {
+                        core::TestNzbSource::Url(asked_url(ctx, "nzbUrl", &url).await?)
+                    }
                     (None, None, Some(upload), None) => {
                         let upload = upload
                             .value(ctx)
@@ -893,7 +918,7 @@ impl SpeedTestMutation {
         input: SpeedTestInput,
     ) -> Result<SpeedTestRun> {
         let service = service(ctx)?;
-        let request = input.request(ctx, &service)?;
+        let request = input.request(ctx, &service).await?;
         let run = service.start(request).await.map_err(speed_test_error)?;
         Ok(run.into())
     }

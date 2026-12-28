@@ -199,9 +199,9 @@ async fn deliver<D: PostprocDatabase>(
 ) -> Result<RunEnd, StateError> {
     let read = db.clone();
     // Turned off or removed as this was claimed: it is sent nothing.
-    let Some(webhook) = blocking(move || store::webhook(&read, id))
+    let Some((webhook, secrets)) = blocking(move || store::to_send(&read, id))
         .await?
-        .filter(|webhook| webhook.enabled)
+        .filter(|(webhook, _)| webhook.enabled)
     else {
         return Ok(RunEnd::Finished);
     };
@@ -229,7 +229,7 @@ async fn deliver<D: PostprocDatabase>(
         delivery_id: owed.id.as_str(),
         facts: &told,
     };
-    let (tried, took) = send(&proxies, &webhook, &message, now_ms).await;
+    let (tried, took) = send(&proxies, &webhook, &secrets, &message, now_ms).await;
     end(db, webhook, owed, tried, Some(took)).await
 }
 

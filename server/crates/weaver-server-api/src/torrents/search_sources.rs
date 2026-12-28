@@ -5,7 +5,7 @@
 // nor any text a source or a transport gave, and no refusal repeats any of a
 // request: a secret may have been written in it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use graphql_turbo::{
@@ -13,10 +13,14 @@ use graphql_turbo::{
 };
 use weaver_server_core::Database;
 use weaver_server_core::proxies::{Consumer, LegPath, ProxiesPersistenceQueries};
-use weaver_server_core::rss::SearchSourceFault;
 use weaver_server_core::rss::search_request::{
     MAX_BODY_BYTES, MAX_HEADER_NAME_BYTES, MAX_HEADER_VALUE_BYTES, MAX_HEADERS, MAX_NAME_CHARS,
-    MAX_URL_BYTES, RequestTemplate, TemplateFault, is_secret,
+    MAX_URL_BYTES, RequestTemplate, TemplateFault, linked_secrets, shown,
+};
+use weaver_server_core::rss::{SearchSourceFault, SearchTimings};
+use weaver_server_core::secrets::{
+    NamedSecrets, PostProcessingSecretsQueries, SecretId, SecretValue, directs_secret, is_secret,
+    moved,
 };
 use weaver_server_core::torrents::search_sources::{
     AddedSource, CrossSeedSearchSources, EditedSource, LastFault, MAX_SEARCH_SOURCES, SearchFault,
@@ -25,7 +29,7 @@ use weaver_server_core::torrents::search_sources::{
 };
 
 use super::cross_seed_controls::{left_out, require_cross_seeding};
-use crate::auth::{AdminGuard, invalid_input, not_found};
+use crate::auth::{AdminGuard, invalid_input, not_found, require_fresh_admin};
 use crate::jobs::types::ms_to_datetime;
 use crate::observability::{spawn_blocking_with, state_error};
 use crate::proxies::RoutingState;
@@ -68,13 +72,15 @@ impl From<CrossSeedSearchMethodGql> for SearchMethod {
 #[graphql(name = "CrossSeedSearchHeader")]
 pub struct CrossSeedSearchHeaderGql {
     pub name: String,
-    /// Its value as written, with `{key}` where the secret goes.
+    /// Its value as written, with `{key}` where the secret goes and
+    /// `{secret:NAME}` where a named one does.
     pub value: String,
 }
 
 /// A source searched for cross-seeds, and the request it is asked with.
 /// `{query}` in the URL, a header value or the body stands for the words
-/// searched for, and `{key}` for the secret.
+/// searched for, `{key}` for the secret, and `{secret:NAME}` for the named
+/// secret it links.
 #[derive(Clone, SimpleObject)]
 #[graphql(name = "CrossSeedSearchSource")]
 pub struct CrossSeedSearchSourceGql {
@@ -129,20 +135,29 @@ selected_fields! {
 }
 
 impl CrossSeedSearchSourceGql {
-    fn of(source: SearchSource, parts: SearchParts, state: SearchSourceState) -> Self {
+    // `names` holds the name of every secret it links.
+    fn of(
+        source: SearchSource,
+        parts: SearchParts,
+        state: SearchSourceState,
+        names: &BTreeMap<SecretId, String>,
+    ) -> Self {
         let now = Utc::now().timestamp();
         Self {
             id: source.id,
             name: source.name,
             enabled: source.enabled,
             method: source.method.into(),
-            url: source.url,
+            url: shown(&source.url, names),
             headers: parts
                 .headers
                 .into_iter()
-                .map(|SearchHeader { name, value }| CrossSeedSearchHeaderGql { name, value })
+                .map(|SearchHeader { name, value }| CrossSeedSearchHeaderGql {
+                    name,
+                    value: shown(&value, names),
+                })
                 .collect(),
-            body: parts.body,
+            body: parts.body.map(|body| shown(&body, names)),
             has_secret: source.secret != SourceSecret::None,
             snoozed_until: state
                 .snoozed_until
@@ -166,8 +181,9 @@ pub struct CrossSeedSearchHeaderInput {
 }
 
 /// A source to search for cross-seeds, and the request it is asked with.
-/// `{query}` stands for the words searched for and `{key}` for the secret,
-/// in the URL, a header value or the body: `{query}` at least once.
+/// `{query}` stands for the words searched for, `{key}` for the secret and
+/// `{secret:NAME}` for the named secret of that name, in the URL past its host
+/// and port, a header value or the body: `{query}` at least once.
 #[derive(InputObject)]
 #[graphql(name = "CrossSeedSearchSourceInput")]
 pub struct CrossSeedSearchSourceInput {
@@ -209,12 +225,68 @@ crate::wire_word::wire_words! {
         BodyWithoutPost => "BODY_WITHOUT_POST",
         BodyTooLong => "BODY_TOO_LONG",
         ContentTypeMissing => "CONTENT_TYPE_MISSING",
+        SecretUnknown => "SECRET_UNKNOWN",
+    }
+}
+
+// Why a source is refused, and the name of the named secret it is refused
+// for: `name` beside `reason`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SearchSourceRefusal {
+    reason: SearchSourceReason,
+    secret: Option<String>,
+}
+
+impl From<SearchSourceReason> for SearchSourceRefusal {
+    fn from(reason: SearchSourceReason) -> Self {
+        Self {
+            reason,
+            secret: None,
+        }
+    }
+}
+
+impl From<TemplateFault> for SearchSourceRefusal {
+    fn from(fault: TemplateFault) -> Self {
+        let secret = match &fault {
+            TemplateFault::SecretUnknown(name) => Some(name.clone()),
+            TemplateFault::Url
+            | TemplateFault::UrlCredentials
+            | TemplateFault::UrlFragment
+            | TemplateFault::Placeholder
+            | TemplateFault::NoQuery
+            | TemplateFault::TooManyHeaders
+            | TemplateFault::HeaderName
+            | TemplateFault::HeaderRefused
+            | TemplateFault::HeaderRepeated
+            | TemplateFault::HeaderValue
+            | TemplateFault::BodyWithoutPost
+            | TemplateFault::BodyTooLong
+            | TemplateFault::NoContentType => None,
+        };
+        Self {
+            reason: fault.into(),
+            secret,
+        }
+    }
+}
+
+impl SearchSourceRefusal {
+    fn refusal(self) -> graphql_turbo::Error {
+        let refused = self.reason.refusal();
+        match self.secret {
+            Some(name) => {
+                refused.extend_with(|_, extensions| extensions.set("name", name.as_str()))
+            }
+            None => refused,
+        }
     }
 }
 
 impl From<TemplateFault> for SearchSourceReason {
     fn from(fault: TemplateFault) -> Self {
         match fault {
+            TemplateFault::SecretUnknown(_) => Self::SecretUnknown,
             TemplateFault::Url => Self::UrlInvalid,
             TemplateFault::UrlCredentials => Self::UrlHasCredentials,
             TemplateFault::UrlFragment => Self::UrlHasFragment,
@@ -240,7 +312,7 @@ impl SearchSourceReason {
             }
             Self::TooManySources => format!("at most {MAX_SEARCH_SOURCES} search sources are kept"),
             Self::SecretInvalid => {
-                "the secret is too long, or holds a control character".to_owned()
+                "the secret is too long, holds a control character or does not open".to_owned()
             }
             Self::SecretMissing => "the request holds {key}, and there is no secret".to_owned(),
             Self::UrlInvalid => format!(
@@ -250,7 +322,9 @@ impl SearchSourceReason {
             Self::UrlHasCredentials => "the URL cannot hold a user name or password".to_owned(),
             Self::UrlHasFragment => "the URL cannot hold a fragment".to_owned(),
             Self::PlaceholderUnknown => {
-                "the URL and the headers hold no brace but those of {query} and {key}".to_owned()
+                "the URL and the headers hold no brace but those of {query}, {key} and \
+                 {secret:NAME}"
+                    .to_owned()
             }
             Self::QueryMissing => "no part of the request holds {query}".to_owned(),
             Self::TooManyHeaders => format!("at most {MAX_HEADERS} headers are sent"),
@@ -267,53 +341,171 @@ impl SearchSourceReason {
             Self::BodyWithoutPost => "only a POST sends a body".to_owned(),
             Self::BodyTooLong => format!("a body has at most {MAX_BODY_BYTES} bytes"),
             Self::ContentTypeMissing => "a body needs a Content-Type header".to_owned(),
+            Self::SecretUnknown => "no secret has the name the request links".to_owned(),
         };
         invalid_input(message).extend_with(|_, extensions| extensions.set("reason", self))
     }
 }
 
 impl CrossSeedSearchSourceInput {
-    fn edit(self) -> std::result::Result<SearchSourceEdit, SearchSourceReason> {
+    // Its request, as it was written.
+    fn written(&self) -> (SearchMethod, String, Vec<SearchHeader>, Option<String>) {
+        let headers = self.headers.iter().map(|header| SearchHeader {
+            name: header.name.clone(),
+            value: header.value.clone(),
+        });
+        (
+            SearchMethod::from(self.method),
+            self.url.trim().to_owned(),
+            headers.collect(),
+            self.body.clone().filter(|body| !body.is_empty()),
+        )
+    }
+
+    // What it makes of a source, once the secrets it links are found in
+    // `find`, which is given their names.
+    fn edit(self, find: impl FnOnce(&[&str]) -> Result<NamedSecrets>) -> Result<SearchSourceEdit> {
+        let (method, url, headers, body) = self.written();
+        let written = RequestTemplate {
+            method,
+            url: &url,
+            headers: &headers,
+            body: body.as_deref(),
+        };
+        let named = find(&written.secret_names())?;
+        self.linked_edit(&written, &named)
+            .map_err(SearchSourceRefusal::refusal)
+    }
+
+    fn linked_edit(
+        self,
+        written: &RequestTemplate<'_>,
+        named: &NamedSecrets,
+    ) -> std::result::Result<SearchSourceEdit, SearchSourceRefusal> {
         let name = self.name.trim().to_owned();
         if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
-            return Err(SearchSourceReason::NameInvalid);
+            return Err(SearchSourceReason::NameInvalid.into());
         }
         let secret = match self.secret {
             MaybeUndefined::Undefined => SecretEdit::Keep,
             MaybeUndefined::Null => SecretEdit::Clear,
             MaybeUndefined::Value(secret) => match secret.trim() {
                 "" => SecretEdit::Clear,
-                secret if !is_secret(secret) => return Err(SearchSourceReason::SecretInvalid),
+                secret if !is_secret(secret) => {
+                    return Err(SearchSourceReason::SecretInvalid.into());
+                }
                 secret => SecretEdit::Set(secret.to_owned()),
             },
         };
-        let method = SearchMethod::from(self.method);
-        let url = self.url.trim().to_owned();
-        let headers: Vec<_> = self
-            .headers
-            .into_iter()
-            .map(|CrossSeedSearchHeaderInput { name, value }| SearchHeader { name, value })
-            .collect();
-        let body = self.body.filter(|body| !body.is_empty());
+        let parts = written.to_stored(named)?;
         let template = RequestTemplate {
-            method,
-            url: &url,
-            headers: &headers,
-            body: body.as_deref(),
+            method: written.method,
+            url: &parts.url,
+            headers: &parts.headers,
+            body: parts.body.as_deref(),
         };
         template.check()?;
         let needs_secret = template.holds_key();
         Ok(SearchSourceEdit {
             name,
             enabled: self.enabled,
-            method,
-            url,
-            headers,
-            body,
+            method: written.method,
+            url: parts.url,
+            headers: parts.headers,
+            body: parts.body,
             secret,
             needs_secret,
+            linked: parts.secrets,
         })
     }
+}
+
+// What `input` makes of the source `id`, or of a new one, and whether only who
+// may change secrets may save it: it links a named secret that source does not,
+// or has one sent to another scheme, host or port than that source is asked at.
+fn prepare(
+    db: &Database,
+    id: Option<u32>,
+    input: CrossSeedSearchSourceInput,
+) -> Result<(SearchSourceEdit, bool)> {
+    let edit = input.edit(|names| db.secrets_named(names).map_err(state_error))?;
+    // Each is one a request can be filled with, as the source's own is.
+    let values = db.secret_values(&edit.linked).map_err(state_error)?;
+    for id in &edit.linked {
+        match values.get(id) {
+            Some(SecretValue::Open(value)) if is_secret(value) => {}
+            Some(SecretValue::Open(_) | SecretValue::Sealed) => {
+                return Err(SearchSourceReason::SecretInvalid.refusal());
+            }
+            None => return Err(SearchSourceReason::SecretUnknown.refusal()),
+        }
+    }
+    let before = match id {
+        Some(id) if !edit.linked.is_empty() => db
+            .cross_seed_search_source_linked(id)
+            .map_err(state_error)?,
+        Some(_) | None => None,
+    };
+    let elsewhere = before
+        .as_ref()
+        .is_none_or(|before| moved(&before.url, &edit.url));
+    let held = before.iter().flat_map(|before| &before.secrets);
+    let directs_secret = directs_secret(held, &edit.linked, elsewhere);
+    Ok((edit, directs_secret))
+}
+
+// Saves `input` as a new source, or over the one of `id`. Where a named secret
+// is sent is changed only by who may change secrets.
+async fn save(
+    ctx: &Context<'_>,
+    id: Option<u32>,
+    input: CrossSeedSearchSourceInput,
+) -> Result<CrossSeedSearchSourceGql> {
+    require_cross_seeding(ctx).await?;
+    let db = ctx.data::<Database>()?.clone();
+    let (edit, needs_fresh_admin) = {
+        let db = db.clone();
+        spawn_blocking_with(move || prepare(&db, id, input), |error| error).await?
+    };
+    if needs_fresh_admin {
+        require_fresh_admin(ctx).await?;
+    }
+    let saved = spawn_blocking_with(
+        move || {
+            let id = match id {
+                None => match db.add_cross_seed_search_source(edit).map_err(state_error)? {
+                    AddedSource::Added(id) => id,
+                    AddedSource::Full => {
+                        return Err(SearchSourceReason::TooManySources.refusal());
+                    }
+                    AddedSource::NoSecret => {
+                        return Err(SearchSourceReason::SecretMissing.refusal());
+                    }
+                    AddedSource::LinkedGone => {
+                        return Err(SearchSourceReason::SecretUnknown.refusal());
+                    }
+                },
+                Some(id) => match db
+                    .edit_cross_seed_search_source(id, edit)
+                    .map_err(state_error)?
+                {
+                    EditedSource::Edited => id,
+                    EditedSource::Gone => return Err(gone()),
+                    EditedSource::NoSecret => {
+                        return Err(SearchSourceReason::SecretMissing.refusal());
+                    }
+                    EditedSource::LinkedGone => {
+                        return Err(SearchSourceReason::SecretUnknown.refusal());
+                    }
+                },
+            };
+            read(&db, id)?.ok_or_else(gone)
+        },
+        |error| error,
+    )
+    .await?;
+    ctx.data::<RssService>()?.search_changed();
+    Ok(saved)
 }
 
 /// What a search source was found to be when it was asked.
@@ -322,9 +514,11 @@ impl CrossSeedSearchSourceInput {
 pub enum CrossSeedSearchSourceStatusGql {
     /// It answered a search with a feed.
     Ok,
-    /// Its stored secret does not open with this instance's key.
+    /// Its stored secret, or a named one it links, does not open with this
+    /// instance's key.
     SecretSealed,
-    /// Its request holds a secret, and none is stored.
+    /// Its request holds a secret, and none is stored, or links a named one
+    /// that is gone.
     SecretMissing,
     /// It asked not to be asked anything for now, and was not.
     Snoozed,
@@ -383,6 +577,36 @@ impl CrossSeedSearchSourceStatusGql {
             SearchFault::Unknown => Self::Unknown,
         };
         (status, None)
+    }
+}
+
+/// How often each source is searched for cross-seeds, and for what. The same
+/// for every source; no setting changes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "CrossSeedSearchTimings")]
+pub struct CrossSeedSearchTimingsGql {
+    /// Between two requests to one source, whatever they are for.
+    pub spacing_seconds: u32,
+    /// The most one sweep of a source searches for, torrents and Usenet jobs
+    /// together.
+    pub sweep_search_count: u32,
+    /// Between the starts of two sweeps of a source.
+    pub sweep_period_seconds: u32,
+    /// How long what was searched for is not searched for again.
+    pub search_again_after_days: u32,
+    /// How long after its first search it is still searched for.
+    pub searched_for_days: u32,
+}
+
+impl From<SearchTimings> for CrossSeedSearchTimingsGql {
+    fn from(timings: SearchTimings) -> Self {
+        Self {
+            spacing_seconds: timings.spacing_secs,
+            sweep_search_count: timings.sweep_searchees,
+            sweep_period_seconds: timings.sweep_every_secs,
+            search_again_after_days: timings.search_again_days,
+            searched_for_days: timings.searched_for_days,
+        }
     }
 }
 
@@ -493,15 +717,35 @@ fn gone() -> graphql_turbo::Error {
     not_found("there is no such search source")
 }
 
+// The name of each secret `sources` link in what is shown of them.
+fn names_of<'a>(
+    db: &Database,
+    sources: impl Iterator<Item = &'a SearchSource>,
+    parts: &BTreeMap<u32, SearchParts>,
+) -> std::result::Result<BTreeMap<SecretId, String>, weaver_server_core::StateError> {
+    let ids: BTreeSet<_> = sources
+        .map(|source| source.url.as_str())
+        .chain(parts.values().flat_map(|parts| {
+            let headers = parts.headers.iter().map(|header| header.value.as_str());
+            headers.chain(parts.body.as_deref())
+        }))
+        .flat_map(linked_secrets)
+        .collect();
+    db.secret_names(&ids.into_iter().collect::<Vec<_>>())
+}
+
 // Source `id` as it is stored. None when there is none.
 fn read(db: &Database, id: u32) -> Result<Option<CrossSeedSearchSourceGql>> {
     let Some(source) = db.cross_seed_search_source(id).map_err(state_error)? else {
         return Ok(None);
     };
     let parts = db.cross_seed_search_parts(&[id]).map_err(state_error)?;
+    let names = names_of(db, std::iter::once(&source), &parts).map_err(state_error)?;
     let parts = parts.into_values().next().unwrap_or_default();
     let state = db.cross_seed_search_source_state(id).map_err(state_error)?;
-    Ok(Some(CrossSeedSearchSourceGql::of(source, parts, state)))
+    Ok(Some(CrossSeedSearchSourceGql::of(
+        source, parts, state, &names,
+    )))
 }
 
 #[derive(Default)]
@@ -527,13 +771,14 @@ impl CrossSeedSearchSourcesQuery {
                 } else {
                     BTreeMap::new()
                 };
+                let names = names_of(&db, sources.iter(), &parts)?;
                 Ok::<_, weaver_server_core::StateError>(
                     sources
                         .into_iter()
                         .map(|source| {
                             let state = states.remove(&source.id).unwrap_or_default();
                             let parts = parts.remove(&source.id).unwrap_or_default();
-                            CrossSeedSearchSourceGql::of(source, parts, state)
+                            CrossSeedSearchSourceGql::of(source, parts, state, &names)
                         })
                         .collect(),
                 )
@@ -561,7 +806,8 @@ pub struct CrossSeedSearchSourcesMutation;
 #[Object]
 impl CrossSeedSearchSourcesMutation {
     /// Add a source to search for cross-seeds. It is searched once the
-    /// `crossSeedSearch` setting is on. A build without cross-seeding refuses
+    /// `crossSeedSearch` setting is on. One that links a named secret needs a
+    /// recent password check. A build without cross-seeding refuses
     /// this and every other change to a source, and a test of one
     /// (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
@@ -570,24 +816,13 @@ impl CrossSeedSearchSourcesMutation {
         ctx: &Context<'_>,
         input: CrossSeedSearchSourceInput,
     ) -> Result<CrossSeedSearchSourceGql> {
-        require_cross_seeding(ctx).await?;
-        let edit = input.edit().map_err(SearchSourceReason::refusal)?;
-        let db = ctx.data::<Database>()?.clone();
-        let added = spawn_blocking_with(
-            move || match db.add_cross_seed_search_source(edit).map_err(state_error)? {
-                AddedSource::Added(id) => read(&db, id)?.ok_or_else(gone),
-                AddedSource::Full => Err(SearchSourceReason::TooManySources.refusal()),
-                AddedSource::NoSecret => Err(SearchSourceReason::SecretMissing.refusal()),
-            },
-            |error| error,
-        )
-        .await?;
-        ctx.data::<RssService>()?.search_changed();
-        Ok(added)
+        save(ctx, None, input).await
     }
 
     /// Change a search source. One given another request or secret is no
-    /// longer snoozed, and its last fault is forgotten.
+    /// longer snoozed, and its last fault is forgotten. Linking a named secret
+    /// it does not link yet, or changing the scheme, host or port of one that
+    /// links any, needs a recent password check.
     #[graphql(guard = "AdminGuard")]
     async fn update_cross_seed_search_source(
         &self,
@@ -595,23 +830,7 @@ impl CrossSeedSearchSourcesMutation {
         id: u32,
         input: CrossSeedSearchSourceInput,
     ) -> Result<CrossSeedSearchSourceGql> {
-        require_cross_seeding(ctx).await?;
-        let edit = input.edit().map_err(SearchSourceReason::refusal)?;
-        let db = ctx.data::<Database>()?.clone();
-        let changed = spawn_blocking_with(
-            move || match db
-                .edit_cross_seed_search_source(id, edit)
-                .map_err(state_error)?
-            {
-                EditedSource::Edited => read(&db, id)?.ok_or_else(gone),
-                EditedSource::Gone => Err(gone()),
-                EditedSource::NoSecret => Err(SearchSourceReason::SecretMissing.refusal()),
-            },
-            |error| error,
-        )
-        .await?;
-        ctx.data::<RssService>()?.search_changed();
-        Ok(changed)
+        save(ctx, Some(id), input).await
     }
 
     /// Delete a search source, with what was asked of it. The cross-seeds it

@@ -931,9 +931,13 @@ export function SpeedPage({
           </div>
           <TestControls
             form={form}
-            onChange={setForm}
+            onChange={(next) => {
+              speedTest.edited();
+              setForm(next);
+            }}
             consumer={consumer}
             providers={providers}
+            refused={speedTest.refusal?.url ?? null}
           />
           <SpeedTestRunner
             consumer={consumer}

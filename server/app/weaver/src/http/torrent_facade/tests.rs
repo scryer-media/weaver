@@ -6711,6 +6711,56 @@ async fn a_read_key_sees_no_feed_or_blocklist_passkey() {
     );
 }
 
+// A blocklist address that links a secret is an Admin's: only an Admin key
+// names one or reads the name, none reads the value, and a lesser key that
+// writes back what it read changes nothing.
+#[tokio::test]
+async fn a_blocklist_secret_is_an_admin_keys() {
+    const PREFERENCES: &str = "/api/v2/app/preferences";
+    const NAMED: &str = "https://lists.invalid/level1.gz?token={secret:Token}";
+    let rig = rig().await;
+    with_control_key(&rig);
+    let token = rig.db.create_secret("Token", "list5ecret").unwrap().id;
+    let set = async |path: &str, key: &str| {
+        let json = url_encode(&json!({ "ip_filter_path": path }).to_string());
+        rig.post_as("/api/v2/app/setPreferences", &format!("json={json}"), key)
+            .await
+    };
+    let path = async |key: &str| {
+        let read = rig
+            .send(
+                Request::get(PREFERENCES)
+                    .header("x-api-key", key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(!read.body.contains("5ecret") && !read.body.contains(&token));
+        read.json()["ip_filter_path"].clone()
+    };
+    let saved = async || rig.config.read().await.torrent.blocklist.clone();
+
+    assert_eq!(set(NAMED, CONTROLLER).await.status, StatusCode::FORBIDDEN);
+    let unknown = "https://lists.invalid/{secret:Nobody}";
+    assert_eq!(set(unknown, ADMIN).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(saved().await, None);
+
+    assert_eq!(set(NAMED, ADMIN).await.status, StatusCode::OK);
+    let stored = format!("https://lists.invalid/level1.gz?token={{secret:{token}}}");
+    assert_eq!(saved().await.as_ref(), Some(&stored));
+    assert_eq!(path(ADMIN).await, NAMED);
+    let redacted = path(CONTROLLER).await;
+    assert_eq!(redacted, "https://lists.invalid:443/…");
+    assert_eq!(path(READER).await, redacted);
+
+    assert_eq!(
+        set(redacted.as_str().unwrap(), CONTROLLER).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(saved().await, Some(stored));
+    assert!(rig.db.delete_secret(&token).is_err());
+}
+
 // A feed added without a path is named by its url's scheme, host and port,
 // a second of that host by its id too, and no refusal repeats a url's key.
 #[tokio::test]

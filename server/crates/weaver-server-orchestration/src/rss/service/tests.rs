@@ -11,6 +11,7 @@ mod matching;
 mod proxy_body;
 mod proxy_routing;
 mod searching;
+mod secrets;
 
 use super::test_fixture::{
     build_service, build_service_with, build_service_with_security, route_feeds, sample_nzb_bytes,

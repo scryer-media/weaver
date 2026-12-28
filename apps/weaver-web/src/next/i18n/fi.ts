@@ -730,6 +730,7 @@ export const nextFi: LocaleDictionary = {
   "next.secrets.valueSaved": "Tallennettu · jätä tyhjäksi säilyttääksesi",
   "next.secrets.valueRequired": "Kirjoita säilytettävä arvo.",
   "next.secrets.usedBy": "Käyttäjät",
+  "next.secrets.dnsServerList": "DNS-palvelinluettelo",
   "next.secrets.unused": "Ei käytössä",
   "next.secrets.updated": "Päivitetty",
   "next.secrets.empty": "Ei vielä salaisuuksia.",
@@ -738,7 +739,7 @@ export const nextFi: LocaleDictionary = {
   "next.secrets.saved": "Salaisuus {{name}} tallennettu",
   "next.secrets.delete": "Poista salaisuus",
   "next.secrets.deleteBody":
-    "Poistetaanko {{name}}? Jos jokin tehtävä vielä viittaa siihen, sitä ei voi poistaa.",
+    "Poistetaanko {{name}}? Sitä ei voi poistaa niin kauan kuin jokin käyttää sitä.",
   "next.secrets.deleted": "Salaisuus {{name}} poistettu",
   "next.settings.panel.scriptRuns": "Ajot",
   "next.settings.panel.watchFolder": "Valvottu kansio",
@@ -1214,7 +1215,14 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.endpoint": "Julkinen IP ja portti",
   "next.i2p.rebind": "Sido uudelleen nykyiseen reittiin",
   "next.i2p.relay": "Välitys",
-  "next.i2p.drain": "Sammutuksen viive",
+  "next.i2p.tcpLinks": "TCP-yhteydet",
+  "next.i2p.udpLinks": "UDP-yhteydet",
+  "next.i2p.transportPort": "Siirtoportti",
+  "next.i2p.relayOthers": "Välitä muiden liikennettä",
+  "next.i2p.relayShare": "Välityksen osuus",
+  "next.i2p.relayTunnels": "Välitetyt tunnelit",
+  "next.proxies.samPort": "SAM-portti",
+  "next.i2p.drain": "I2P:n sammutusviive",
   "next.i2p.clearRouters": "Tyhjennä tunnetut reitittimet",
   "next.i2p.clearHistory": "Tyhjennä reititinhistoria",
   "next.i2p.resetIdentity": "Nollaa tunniste ja portti",
@@ -1222,7 +1230,7 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.resources": "Rajat ja resurssit",
   "next.i2p.network": "Osoitteet ja tavoitettavuus",
   "next.i2p.maintenance": "Ylläpito",
-  "next.proxies.i2pTunnels": "I2P-tunnelit",
+  "next.proxies.i2pTunnels": "Omat tunnelit",
   "next.proxies.i2pInboundQuantity": "Saapuvat tunnelit",
   "next.proxies.i2pOutboundQuantity": "Lähtevät tunnelit",
   "next.proxies.i2pInboundLength": "Saapuvat hypyt",
@@ -1732,7 +1740,8 @@ export const nextFi: LocaleDictionary = {
   "next.rss.credentials": "Tunnistetiedot",
   "next.rss.username": "Käyttäjänimi",
   "next.rss.password": "Salasana",
-  "next.rss.forgetPassword": "Unohda tallennettu salasana",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Salaisuus saa olla vain URL-osoitteen polussa tai kyselyosassa",
   "next.rss.feedCategories": "Syötteen kategoriat",
   "next.rss.minSize": "Vähimmäiskoko",
   "next.rss.maxSize": "Enimmäiskoko",
@@ -2382,6 +2391,10 @@ export const nextFi: LocaleDictionary = {
     "DNS over HTTPS -palvelin tarvitsee https-URL-osoitteen, jossa on IP-osoite ja polku.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Isäntänimellä nimetty DNS over HTTPS -palvelin tarvitsee myös IP-osoitteensa.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Salaisuus saa olla vain URL-osoitteen polussa.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Tätä salaisuutta ei enää ole.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Salaisuus ei kelpaa: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Salaamaton DNS-palvelin ei voi seurata salattua.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3046,8 +3059,8 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.dryRun": "Koeajo",
   "next.crossSeed.excludedCategories": "Pois jätetyt luokat",
   "next.crossSeed.excludedTags": "Pois jätetyt tunnisteet",
-  "next.crossSeed.partialPercent": "Eniten puuttuvaa sisältöä",
-  "next.crossSeed.partialBytes": "Lataa puuttuva enintään",
+  "next.crossSeed.partialPercent": "Sallittu kokoero",
+  "next.crossSeed.partialBytes": "Käynnistä itsestään, kun puuttuu enintään",
   "next.crossSeed.searchNow": "Hae nyt",
   "next.crossSeed.now.STARTED": "Haku aloitettu",
   "next.crossSeed.now.SEARCH_OFF": "Cross-seed-haku on pois päältä",
@@ -3058,6 +3071,11 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Koeajo: olisi kohteen #{{id}} cross-seed",
   "next.crossSeed.nothingExcluded": "Ei mitään",
   "next.crossSeed.search": "Hae cross-seedejä",
+  "next.crossSeed.timing.spacing": "Pyyntöjen väli",
+  "next.crossSeed.timing.sweepCount": "Hakuja läpikäyntiä kohden",
+  "next.crossSeed.timing.sweepPeriod": "Läpikäyntien väli",
+  "next.crossSeed.timing.searchAgain": "Uusi haku, kun on kulunut",
+  "next.crossSeed.timing.searchedFor": "Haku lopetetaan, kun on kulunut",
   "next.crossSeed.searchSources": "Hakulähteet",
   "next.crossSeed.searchSource": "Hakulähde",
   "next.crossSeed.addSearchSource": "Lisää hakulähde",
@@ -3078,7 +3096,7 @@ export const nextFi: LocaleDictionary = {
     "URL sisältää käyttäjänimen tai salasanan",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL sisältää fragmentin (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Aaltosulkeissa saa olla vain {{query}} ja {{key}}",
+    "Aaltosulkeissa saa olla vain {{query}}, {{secret}} ja {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Pyynnössä ei ole kohtaa {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Otsakkeen nimi ei kelpaa",
@@ -4146,6 +4164,7 @@ export const nextFi: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Palautettu",
   "next.rules.dryRunReason.MASS_MATCH": "Liikaa osumia",
   "next.rules.list.add": "Lisää sääntö",
+  "next.rules.list.templates": "Mallit",
   "next.rules.list.matches": "Osumat",
   "next.rules.list.lastAction": "Viimeisin toiminto",
   "next.rules.list.held": "Pidossa",
@@ -4316,6 +4335,8 @@ export const nextFi: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Viesti on liian pitkä",
   "next.webhooks.failure.SECRET_SEALED":
     "Tallennettua salaisuutta ei voi lukea",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Linkitettyä salaisuutta ei voi käyttää",
   "next.webhooks.failure.QUEUE_FULL": "Liian monta toimitusta odottaa",
   "next.webhooks.failure.EXPIRED": "Ei toimitettu ajoissa",
   "next.webhooks.failure.INTERNAL": "Viestiä ei voitu kirjoittaa",
@@ -4350,6 +4371,9 @@ export const nextFi: LocaleDictionary = {
     "{{filter}} toimii vain luetteloille.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list toimii vain JSONissa.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Tuntematon salaisuus: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Salaisuuteen ei voi liittää suodattimia eikä täyttöä.",
   "next.webhooks.header.EMPTY_NAME": "Anna otsakkeen nimi.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Otsakkeen nimi on yli {{limit}} tavua pitkä.",
@@ -4389,6 +4413,9 @@ export const nextFi: LocaleDictionary = {
     "Allekirjoitussalaisuudessa on oltava {{minimum}}–{{maximum}} tavua, kun se on purettu base64-muodosta.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Kirjoita allekirjoitussalaisuus base64-muodossa, edessä whsec_ tai ilman sitä.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Tätä salaisuutta ei enää ole.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Tätä salaisuutta ei voi lukea. Anna sen arvo uudelleen.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhookeja ei tallenneta, kun salausavain on vain muistissa. Määritä avainvarasto tai aseta WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Kirjautuminen epäonnistui.",

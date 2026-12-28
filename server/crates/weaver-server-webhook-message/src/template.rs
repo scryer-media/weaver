@@ -6,10 +6,12 @@
 //! - `{name}` inserts a fact; `{name:NN}` pads an all-digit one with zeros.
 //! - `{name|filter|filter}` passes it through filters, in order: `space:X`,
 //!   `truncate:N`, and for a list `limit:N`, `join:S` and `json_list`.
+//! - `{secret:ID}` inserts a stored secret. It takes no padding or filter.
 //! - `{?guard:body}` keeps its body only when `guard` has a value.
 //! - `{{` and `}}` are braces.
 //!
-//! A template is parsed once. A fact's value is never read as template text.
+//! A template is parsed once. The value of a fact or a secret is never read as
+//! template text.
 
 use std::borrow::Cow;
 
@@ -61,6 +63,30 @@ impl Fact<'_> {
 pub trait Facts {
     /// The fact called `name`, which is lowercase.
     fn fact(&self, name: &str) -> Option<Fact<'_>>;
+}
+
+/// Where a render gets the secrets its template links, by id.
+pub trait Secrets {
+    /// None for one that is gone or cannot be read.
+    fn secret(&self, id: &str) -> Option<SecretText<'_>>;
+}
+
+/// What stands where a template links a secret.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SecretText<'a> {
+    /// Its value, escaped as a fact's is.
+    Value(&'a str),
+    /// What is shown for the value, as it is.
+    Shown(&'a str),
+}
+
+/// For a template that links none.
+pub struct NoSecrets;
+
+impl Secrets for NoSecrets {
+    fn secret(&self, _id: &str) -> Option<SecretText<'_>> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,12 +167,17 @@ pub enum TemplateError {
     ListFilterOnText { offset: usize, filter: FilterName },
     #[error("the json_list filter at {offset} is for JSON only")]
     JsonListOutsideJson { offset: usize },
+    #[error("the secret at {offset} takes no filter")]
+    SecretFilter { offset: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RenderError {
     #[error("the message is longer than {limit} bytes")]
     TooLong { limit: usize },
+    /// A secret it links is gone or cannot be read.
+    #[error("the secret at {offset} has no value")]
+    NoSecret { offset: usize },
     /// `Template::validate` would have refused this use of the fact.
     #[error(transparent)]
     Template(#[from] TemplateError),
@@ -158,12 +189,15 @@ pub struct Template {
     pub(crate) parts: Vec<Part>,
     /// Each name read, once; parts refer to them by position.
     pub(crate) names: Vec<String>,
+    /// The id of each secret linked, once; parts refer to them by position.
+    pub(crate) secrets: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Part {
     Literal(String),
     Token(Token),
+    Secret(SecretUse),
     Group { guard: NameUse, body: Vec<Part> },
 }
 
@@ -171,6 +205,13 @@ pub(crate) enum Part {
 pub(crate) struct NameUse {
     /// Position in `Template::names`.
     pub(crate) name: usize,
+    pub(crate) offset: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SecretUse {
+    /// Position in `Template::secrets`.
+    pub(crate) secret: usize,
     pub(crate) offset: usize,
 }
 
@@ -215,6 +256,11 @@ impl Template {
         self.names.iter().map(String::as_str)
     }
 
+    /// The id of every secret the template links, each once.
+    pub fn secrets(&self) -> impl Iterator<Item = &str> {
+        self.secrets.iter().map(String::as_str)
+    }
+
     /// The names the template reads that `known` does not have.
     pub fn unknown_names(&self, known: &dyn Fn(&str) -> Option<FactKind>) -> Vec<&str> {
         self.names().filter(|name| known(name).is_none()).collect()
@@ -245,7 +291,7 @@ impl Template {
         };
         for part in parts {
             match part {
-                Part::Literal(_) => {}
+                Part::Literal(_) | Part::Secret(_) => {}
                 Part::Token(token) => {
                     let empty = match kind_of(token.used)? {
                         FactKind::Text => Fact::Text(Cow::Borrowed("")),
@@ -267,6 +313,7 @@ impl Template {
     pub fn render(
         &self,
         facts: &dyn Facts,
+        secrets: &dyn Secrets,
         escape: Escape,
         limit: usize,
     ) -> Result<String, RenderError> {
@@ -275,7 +322,7 @@ impl Template {
             escape,
             limit,
         };
-        self.render_parts(&self.parts, facts, &mut out)?;
+        self.render_parts(&self.parts, facts, secrets, &mut out)?;
         Ok(out.text)
     }
 
@@ -283,6 +330,7 @@ impl Template {
         &self,
         parts: &[Part],
         facts: &dyn Facts,
+        secrets: &dyn Secrets,
         out: &mut Output,
     ) -> Result<(), RenderError> {
         for part in parts {
@@ -291,12 +339,21 @@ impl Template {
                 Part::Token(token) => {
                     token.render(facts.fact(&self.names[token.used.name]), out)?
                 }
+                Part::Secret(used) => match secrets.secret(&self.secrets[used.secret]) {
+                    Some(SecretText::Value(value)) => out.push_fact(value.chars())?,
+                    Some(SecretText::Shown(text)) => out.push(text)?,
+                    None => {
+                        return Err(RenderError::NoSecret {
+                            offset: used.offset,
+                        });
+                    }
+                },
                 Part::Group { guard, body } => {
                     if facts
                         .fact(&self.names[guard.name])
                         .is_some_and(|fact| fact.has_value())
                     {
-                        self.render_parts(body, facts, out)?;
+                        self.render_parts(body, facts, secrets, out)?;
                     }
                 }
             }

@@ -7,6 +7,7 @@ import {
   type QueueEvent,
 } from "../../data/script-instances.ts";
 import { withoutTorrentOnly } from "../../data/torrents-shown.ts";
+import { storedChoice, type SecretChoice } from "../secrets/choice.ts";
 import type {
   Named,
   WebhookContentType,
@@ -29,9 +30,6 @@ export interface HeaderRow {
   storedAs: string | null;
 }
 
-/** A stored secret in the form: absent keeps it, null clears it, text replaces it. */
-export type SecretEdit = string | null | undefined;
-
 export interface WebhookForm {
   name: string;
   enabled: boolean;
@@ -44,8 +42,8 @@ export interface WebhookForm {
   template: string;
   headers: readonly HeaderRow[];
   username: string;
-  password: SecretEdit;
-  signingSecret: SecretEdit;
+  password: SecretChoice;
+  signingSecret: SecretChoice;
 }
 
 export const NEW_WEBHOOK: WebhookForm = {
@@ -60,8 +58,8 @@ export const NEW_WEBHOOK: WebhookForm = {
   template: "",
   headers: [],
   username: "",
-  password: undefined,
-  signingSecret: undefined,
+  password: { kind: "typed", edit: undefined },
+  signingSecret: { kind: "typed", edit: undefined },
 };
 
 export function webhookForm(webhook: WebhookDetail): WebhookForm {
@@ -82,8 +80,8 @@ export function webhookForm(webhook: WebhookDetail): WebhookForm {
       storedAs: hasValue ? name : null,
     })),
     username: webhook.username ?? "",
-    password: undefined,
-    signingSecret: undefined,
+    password: storedChoice(webhook.passwordSecret),
+    signingSecret: storedChoice(webhook.signingSecret),
   };
 }
 
@@ -154,7 +152,7 @@ export function headerWithoutValue(
   if (index === -1) return null;
   return {
     key: filledHeaders(rows)[index]!.key,
-    problem: { index, reason: "VALUE_MISSING", limit: null },
+    problem: { index, reason: "VALUE_MISSING", limit: null, name: null },
   };
 }
 
@@ -164,6 +162,20 @@ export const filledHeaders = (rows: readonly HeaderRow[]) =>
     (row) =>
       row.name.trim() !== "" || row.value !== "" || row.storedAs !== null,
   );
+
+const passwordInput = (
+  choice: SecretChoice,
+): Pick<WebhookInput, "password" | "passwordSecretId"> => {
+  if (choice.kind === "linked") return { passwordSecretId: choice.id };
+  return choice.edit === undefined ? {} : { password: choice.edit };
+};
+
+const signingSecretInput = (
+  choice: SecretChoice,
+): Pick<WebhookInput, "signingSecret" | "signingSecretId"> => {
+  if (choice.kind === "linked") return { signingSecretId: choice.id };
+  return choice.edit === undefined ? {} : { signingSecret: choice.edit };
+};
 
 export function webhookInput(form: WebhookForm): WebhookInput {
   const templated = form.body === "TEMPLATE" && form.method !== "GET";
@@ -183,10 +195,8 @@ export function webhookInput(form: WebhookForm): WebhookInput {
         : { name: row.name.trim(), value: row.value },
     ),
     username: form.username === "" ? null : form.username,
-    ...(form.password === undefined ? {} : { password: form.password }),
-    ...(form.signingSecret === undefined
-      ? {}
-      : { signingSecret: form.signingSecret }),
+    ...passwordInput(form.password),
+    ...signingSecretInput(form.signingSecret),
   };
 }
 

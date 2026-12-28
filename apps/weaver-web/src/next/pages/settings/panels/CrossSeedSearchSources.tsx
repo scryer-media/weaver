@@ -33,7 +33,14 @@ import { Cell } from "../../../components/rows";
 import { WorkingOverlay } from "../../../components/WorkingOverlay";
 import { EM_DASH, formatDate } from "../../../data/format";
 import { WV } from "../../../data/palette";
-import { settingsIds } from "../../../testids";
+import type { SecretRef } from "../../../data/secrets";
+import {
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "../../../features/PasswordCheckDialog";
+import { SecretTextInput } from "../../../features/secrets/SecretInserts";
+import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
+import { settingsIds, testIds } from "../../../testids";
 import type { FieldSpec, SettingsBlock } from "../framework";
 
 interface HeaderRow {
@@ -70,10 +77,12 @@ const localTime = (at: string) => formatDate(normalizeGraphqlTimestamp(at));
 function HeaderRows({
   t,
   rows,
+  secrets,
   onChange,
 }: {
   t: Translate;
   rows: readonly HeaderRow[];
+  secrets: readonly SecretRef[];
   onChange: (next: HeaderRow[]) => void;
 }) {
   const change = (key: number, next: Partial<HeaderRow>) =>
@@ -83,7 +92,7 @@ function HeaderRows({
       {rows.map((row, index) => (
         <div
           key={row.key}
-          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.2fr)_auto]"
+          className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.2fr)_auto]"
         >
           <TextField
             label={t("next.webhooks.headerName")}
@@ -93,14 +102,16 @@ function HeaderRows({
             onChange={(name) => change(row.key, { name })}
             testId={settingsIds.searchSourceHeaderName(index)}
           />
-          <TextField
-            label={t("next.webhooks.headerValue")}
-            placeholder={t("next.webhooks.headerValue")}
-            value={row.value}
-            className="w-full min-w-0 max-sm:order-last max-sm:col-span-2"
-            onChange={(value) => change(row.key, { value })}
-            testId={settingsIds.searchSourceHeaderValue(index)}
-          />
+          <div className="flex min-w-0 max-sm:order-last max-sm:col-span-2">
+            <SecretTextInput
+              label={t("next.webhooks.headerValue")}
+              placeholder={t("next.webhooks.headerValue")}
+              value={row.value}
+              secrets={secrets}
+              onChange={(value) => change(row.key, { value })}
+              testId={settingsIds.searchSourceHeaderValue(index)}
+            />
+          </div>
           <SecondaryButton
             className="px-[10px]"
             title={t("next.postProcessing.removeInput", { name: row.name })}
@@ -172,6 +183,10 @@ export function useCrossSeedSearchSources(t: Translate): {
     null,
   );
   const [tests, setTests] = useState<Tests>({});
+  const { secrets, failure: secretsFailure } = useSecretChoices(
+    editingId === null,
+  );
+  const passwordCheck = usePasswordCheck();
 
   const sources = data?.crossSeedSearchSources ?? [];
   const editing = sources.find((source) => source.id === editingId);
@@ -235,9 +250,9 @@ export function useCrossSeedSearchSources(t: Translate): {
     setWhole(true);
   };
 
-  const save = async () => {
+  const save = async (): Promise<CheckedOutcome> => {
     if (editingId === null || !whole) {
-      return;
+      return "done";
     }
     const secret = form.secret.trim();
     const input = {
@@ -260,9 +275,12 @@ export function useCrossSeedSearchSources(t: Translate): {
         ? await addSource({ input })
         : await updateSource({ id: editingId, input });
     setBusy(false);
+    if (passwordCheck.needed(result.error)) {
+      return "password";
+    }
     if (result.error) {
       setError(searchSourceRefusalText(t, result.error));
-      return;
+      return "done";
     }
     // What a test said was said of the source as it was.
     if (editingId !== "new") {
@@ -270,6 +288,7 @@ export function useCrossSeedSearchSources(t: Translate): {
     }
     close();
     refresh();
+    return "done";
   };
 
   const remove = async (id: number) => {
@@ -440,11 +459,19 @@ export function useCrossSeedSearchSources(t: Translate): {
   const bodyField: FieldSpec = {
     id: "body",
     label: t("next.webhooks.body"),
+    stacked: true,
     control: {
-      kind: "textarea",
-      rows: 6,
-      value: form.body,
-      onChange: (body) => patch({ body }),
+      kind: "custom",
+      control: (
+        <SecretTextInput
+          label={t("next.webhooks.body")}
+          rows={6}
+          value={form.body}
+          secrets={secrets}
+          onChange={(body) => patch({ body })}
+          testId={testIds.field("body")}
+        />
+      ),
     },
   };
 
@@ -457,7 +484,7 @@ export function useCrossSeedSearchSources(t: Translate): {
             ? t("next.crossSeed.addSearchSource")
             : (editing?.name ?? t("next.crossSeed.searchSource"))
         }
-        error={error}
+        error={error ?? secretsFailure}
         busy={busy}
         overlay={
           editing && !whole && error === null ? (
@@ -467,7 +494,7 @@ export function useCrossSeedSearchSources(t: Translate): {
         saveDisabled={
           !whole || form.name.trim() === "" || form.url.trim() === ""
         }
-        onSave={() => void save()}
+        onSave={() => void passwordCheck.run(save)}
         onDismiss={close}
         onDelete={editing ? () => setConfirming(editing) : undefined}
         deleteLabel={t("next.crossSeed.removeSearchSource")}
@@ -517,11 +544,20 @@ export function useCrossSeedSearchSources(t: Translate): {
               {
                 id: "url",
                 label: t("next.rss.url"),
+                stacked: true,
                 control: {
-                  kind: "text",
-                  type: "url",
-                  value: form.url,
-                  onChange: (url) => patch({ url }),
+                  kind: "custom",
+                  control: (
+                    <SecretTextInput
+                      label={t("next.rss.url")}
+                      type="url"
+                      value={form.url}
+                      placeholder="https://host/path?q={query}&apikey={key}"
+                      secrets={secrets}
+                      onChange={(url) => patch({ url })}
+                      testId={testIds.field("url")}
+                    />
+                  ),
                 },
               },
               ...(form.method === "POST" ? [bodyField] : []),
@@ -547,6 +583,7 @@ export function useCrossSeedSearchSources(t: Translate): {
               <HeaderRows
                 t={t}
                 rows={form.headers}
+                secrets={secrets}
                 onChange={(headers) => patch({ headers })}
               />
             ),
@@ -563,6 +600,8 @@ export function useCrossSeedSearchSources(t: Translate): {
         onConfirm={() => confirming && void remove(confirming.id)}
         onDismiss={() => setConfirming(null)}
       />
+      {/* Last, so it opens over the editor it interrupts. */}
+      {passwordCheck.dialog}
     </>
   );
 

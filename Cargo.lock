@@ -7532,6 +7532,7 @@ dependencies = [
  "weaver-server-rules-jobs",
  "weaver-server-rules-store",
  "weaver-server-script-runtimes",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-torrent-create",
  "weaver-server-torrents",
@@ -7756,6 +7757,7 @@ dependencies = [
  "weaver-server-db",
  "weaver-server-disk",
  "weaver-server-jobs",
+ "weaver-server-secrets",
  "weaver-torrent",
  "weaver-tunnel",
 ]
@@ -7798,6 +7800,7 @@ dependencies = [
  "weaver-server-oidc",
  "weaver-server-postproc",
  "weaver-server-rss",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-speedtest",
  "weaver-server-torrent-store",
@@ -7851,6 +7854,7 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-ingest",
  "weaver-server-pipeline",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-tunnel",
  "zstd",
@@ -8008,6 +8012,7 @@ dependencies = [
  "weaver-server-net",
  "weaver-server-posting-store",
  "weaver-server-rss",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "windows-sys 0.101.0",
  "zstd",
@@ -8097,6 +8102,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "weaver-server-secrets"
+version = "0.18.2"
+dependencies = [
+ "chrono",
+ "getrandom 0.4.4",
+ "hex",
+ "serde",
+ "thiserror 2.0.21",
+ "url",
+ "weaver-server-db",
+ "weaver-server-webhook-message",
+]
+
+[[package]]
 name = "weaver-server-settings"
 version = "0.18.2"
 dependencies = [
@@ -8121,6 +8140,7 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-jobs",
  "weaver-server-net",
+ "weaver-server-secrets",
  "weaver-torrent",
  "x509-parser",
  "zip",
@@ -8189,6 +8209,7 @@ dependencies = [
  "weaver-server-jobs",
  "weaver-server-net",
  "weaver-server-postproc",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-torrent",
  "weaver-tunnel",
@@ -8232,6 +8253,7 @@ dependencies = [
  "weaver-server-disk",
  "weaver-server-orchestration",
  "weaver-server-pipeline",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-speedtest",
  "weaver-server-torrent-store",
@@ -8275,6 +8297,7 @@ dependencies = [
  "weaver-server-net",
  "weaver-server-net-runtime",
  "weaver-server-postproc",
+ "weaver-server-secrets",
  "weaver-server-settings",
  "weaver-server-webhook-message",
 ]

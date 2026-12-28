@@ -11,7 +11,7 @@ use weaver_server_core::settings::model::CrossSeeding;
 use weaver_server_core::settings::{Leaf, Level};
 
 use crate::jobs::types::{DuplicateActionGql, ProtocolGql};
-use crate::torrents::search_sources::CrossSeedSearchRouteGql;
+use crate::torrents::search_sources::{CrossSeedSearchRouteGql, CrossSeedSearchTimingsGql};
 
 #[derive(SimpleObject)]
 pub struct ArchivePasswordSettings {
@@ -2051,7 +2051,8 @@ pub struct TorrentSettings {
     /// whatever its tracker rule says.
     pub pex: bool,
     pub blocklist_enabled: bool,
-    /// An http, https or file URL, or a path.
+    // As it is stored, a secret it links by its id.
+    #[graphql(skip)]
     pub blocklist: Option<String>,
     pub stop_tracker_timeout_secs: u32,
     /// Each one address or `first - last`.
@@ -2111,6 +2112,20 @@ pub struct TorrentSettings {
 
 #[graphql_turbo::ComplexObject]
 impl TorrentSettings {
+    /// An http, https or file URL, or a path. A named secret that an http or
+    /// https URL links is shown as `{secret:NAME}`, never as its value.
+    async fn blocklist(
+        &self,
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<Option<String>> {
+        let Some(blocklist) = &self.blocklist else {
+            return Ok(None);
+        };
+        crate::secret_text::shown_blocklist(ctx, blocklist)
+            .await
+            .map(Some)
+    }
+
     /// Whether the search sources can be asked on the cross-seed search
     /// route.
     async fn cross_seed_search_route(
@@ -2118,6 +2133,11 @@ impl TorrentSettings {
         ctx: &graphql_turbo::Context<'_>,
     ) -> graphql_turbo::Result<CrossSeedSearchRouteGql> {
         CrossSeedSearchRouteGql::read(ctx).await
+    }
+
+    /// How often each search source is searched, and for what.
+    async fn cross_seed_search_timings(&self) -> CrossSeedSearchTimingsGql {
+        weaver_server_core::rss::SEARCH_TIMINGS.into()
     }
 }
 
@@ -2220,7 +2240,11 @@ pub struct TorrentSettingsInput {
     pub lsd: Option<bool>,
     pub pex: Option<bool>,
     pub blocklist_enabled: Option<bool>,
-    /// An http, https or file URL, or a path.
+    /// An http, https or file URL, or a path. An http or https URL may link
+    /// named secrets in its path and its query, as `{secret:NAME}`; that needs
+    /// the recent password check. One that cannot be linked is refused with
+    /// `INVALID_INPUT` and a `reason`: `URL_INVALID`, `SECRET_MISPLACED`,
+    /// `SECRET_UNKNOWN` or `SECRET_INVALID`.
     pub blocklist: MaybeUndefined<String>,
     pub stop_tracker_timeout_secs: Option<u32>,
     /// Each an address, `first - last` or a subnet; the whole list.

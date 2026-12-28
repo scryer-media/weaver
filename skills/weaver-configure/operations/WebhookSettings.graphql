@@ -1,7 +1,9 @@
 # Read. One webhook as it is edited: the input of UpdateWebhook.
 # address is whole and may hold a token: keep it in a file, never print it.
 # The other secrets are never returned: hasValue, hasPassword and
-# hasSigningSecret say whether one is stored. Null once it is gone.
+# hasSigningSecret say whether there is one. A named secret is told by its name:
+# {secret:NAME} in address and bodyTemplate, passwordSecret, signingSecret.
+# Null once it is gone.
 # Scope: ADMIN.
 # Variables: {"id": 1}
 query WebhookSettings($id: Int!) {
@@ -24,6 +26,14 @@ query WebhookSettings($id: Int!) {
     }
     username
     hasPassword
+    passwordSecret {
+      id
+      name
+    }
     hasSigningSecret
+    signingSecret {
+      id
+      name
+    }
   }
 }

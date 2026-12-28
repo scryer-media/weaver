@@ -17,7 +17,7 @@ use weaver_server_api::auth::CallerScope;
 const INSTANCE: &str = "id name script trigger queueEvent inputs { name value secret { id name } sealed } categories enabled blocking timeoutSeconds runOrder scriptProblem headerDrift";
 
 // Write a bare script into the harness's `data_dir/scripts`.
-async fn write_script(harness: &TestHarness, name: &str, body: &str) {
+pub(crate) async fn write_script(harness: &TestHarness, name: &str, body: &str) {
     let data_dir = std::path::PathBuf::from(harness.config.read().await.data_dir.clone());
     let scripts = data_dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
@@ -126,9 +126,8 @@ async fn script_changes_are_refused_by_code_where_scripts_are_not_offered() {
             InstanceTrigger::PostProcessing,
         ))
         .unwrap();
-    let secret = harness.db.create_secret("token", "kept").unwrap();
+    harness.db.create_secret("token", "kept").unwrap();
     let id = &saved.id;
-    let secret = &secret.id;
     let read = format!(
         "{{ postProcessingSettings {{ scriptDirectory executionEnabled concurrency }} scriptInstances {{ {INSTANCE} }} secrets {{ id name }} }}"
     );
@@ -143,8 +142,6 @@ async fn script_changes_are_refused_by_code_where_scripts_are_not_offered() {
         format!(r#"reorderScriptInstances(trigger: POST_PROCESSING, ids: ["{id}"]) {{ id }}"#),
         r#"setUpScriptFromHeader(script: "tidy.sh") { id }"#.to_string(),
         format!(r#"reapplyScriptHeader(id: "{id}") {{ id }}"#),
-        r#"createSecret(name: "other", value: "x") { id }"#.to_string(),
-        format!(r#"updateSecret(id: "{secret}", name: "renamed") {{ id }}"#),
         format!(r#"testScriptInstance(id: "{id}") {{ id }}"#),
         "rerunPostProcessing(jobId: 1)".to_string(),
         format!(r#"addRssFeed(input: {{ name: "Feed", url: "https://feed.invalid/rss", enabled: false, scriptInstanceIds: ["{id}"] }}) {{ id }}"#),

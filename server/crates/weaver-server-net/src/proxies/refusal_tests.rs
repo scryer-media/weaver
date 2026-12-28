@@ -319,6 +319,25 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "a DNS over HTTPS server named by a host name also needs its IP address",
         ),
         (
+            R::ProxyDnsUrlSecretMisplaced,
+            "PROXY_DNS_URL_SECRET_MISPLACED",
+            "a DNS over HTTPS URL can link a secret in its path, and nowhere else",
+        ),
+        (
+            R::ProxyDnsUrlSecretUnknown {
+                name: Some("Resolver".into()),
+            },
+            "PROXY_DNS_URL_SECRET_UNKNOWN",
+            "a DNS over HTTPS URL links a secret that does not exist",
+        ),
+        (
+            R::ProxyDnsUrlSecretInvalid {
+                name: "Resolver".into(),
+            },
+            "PROXY_DNS_URL_SECRET_INVALID",
+            "a secret a DNS over HTTPS URL links does not open, or cannot be part of a path",
+        ),
+        (
             R::ProxyDnsPlainAfterEncrypted,
             "PROXY_DNS_PLAIN_AFTER_ENCRYPTED",
             "a plain DNS server cannot follow an encrypted one",
@@ -775,9 +794,12 @@ fn slot(refusal: &R) -> usize {
         R::SpeedTestOverI2p => 121,
         R::FeedRouteInUse { .. } => 122,
         R::BuiltInRouterUnconfirmed => 123,
+        R::ProxyDnsUrlSecretMisplaced => 124,
+        R::ProxyDnsUrlSecretUnknown { .. } => 125,
+        R::ProxyDnsUrlSecretInvalid { .. } => 126,
     }
 }
-const SLOTS: usize = 124;
+const SLOTS: usize = 127;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {

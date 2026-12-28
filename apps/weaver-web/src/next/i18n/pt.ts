@@ -740,6 +740,7 @@ export const nextPt: LocaleDictionary = {
   "next.secrets.valueSaved": "Salvo · deixe em branco para manter",
   "next.secrets.valueRequired": "Digite o valor a guardar.",
   "next.secrets.usedBy": "Usado por",
+  "next.secrets.dnsServerList": "Lista de servidores DNS",
   "next.secrets.unused": "Não usado",
   "next.secrets.updated": "Atualizado",
   "next.secrets.empty": "Ainda não há segredos.",
@@ -748,7 +749,7 @@ export const nextPt: LocaleDictionary = {
   "next.secrets.saved": "Segredo {{name}} salvo",
   "next.secrets.delete": "Excluir segredo",
   "next.secrets.deleteBody":
-    "Excluir {{name}}? Enquanto um trabalho o vincular, ele não pode ser excluído.",
+    "Excluir {{name}}? Não pode ser excluído enquanto algo ainda o usa.",
   "next.secrets.deleted": "Segredo {{name}} excluído",
   "next.settings.panel.scriptRuns": "Execuções",
   "next.settings.panel.watchFolder": "Pasta monitorada",
@@ -1222,7 +1223,14 @@ export const nextPt: LocaleDictionary = {
   "next.i2p.endpoint": "IP público e porta",
   "next.i2p.rebind": "Vincular novamente à rota atual",
   "next.i2p.relay": "Retransmissão",
-  "next.i2p.drain": "Espera ao desligar",
+  "next.i2p.tcpLinks": "Conexões TCP",
+  "next.i2p.udpLinks": "Conexões UDP",
+  "next.i2p.transportPort": "Porta de transporte",
+  "next.i2p.relayOthers": "Retransmitir tráfego de outros",
+  "next.i2p.relayShare": "Cota de retransmissão",
+  "next.i2p.relayTunnels": "Túneis retransmitidos",
+  "next.proxies.samPort": "Porta SAM",
+  "next.i2p.drain": "Espera do I2P ao desligar",
   "next.i2p.clearRouters": "Limpar roteadores conhecidos",
   "next.i2p.clearHistory": "Limpar histórico do roteador",
   "next.i2p.resetIdentity": "Redefinir identidade e porta",
@@ -1230,7 +1238,7 @@ export const nextPt: LocaleDictionary = {
   "next.i2p.resources": "Limites e recursos",
   "next.i2p.network": "Endereços e acessibilidade",
   "next.i2p.maintenance": "Manutenção",
-  "next.proxies.i2pTunnels": "Túneis I2P",
+  "next.proxies.i2pTunnels": "Túneis próprios",
   "next.proxies.i2pInboundQuantity": "Túneis de entrada",
   "next.proxies.i2pOutboundQuantity": "Túneis de saída",
   "next.proxies.i2pInboundLength": "Saltos de entrada",
@@ -1748,7 +1756,8 @@ export const nextPt: LocaleDictionary = {
   "next.rss.credentials": "Credenciais",
   "next.rss.username": "Usuário",
   "next.rss.password": "Senha",
-  "next.rss.forgetPassword": "Esquecer a senha salva",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Um segredo só pode estar no caminho ou na consulta da URL",
   "next.rss.feedCategories": "Categorias do feed",
   "next.rss.minSize": "Tamanho mínimo",
   "next.rss.maxSize": "Tamanho máximo",
@@ -2405,6 +2414,10 @@ export const nextPt: LocaleDictionary = {
     "Um servidor de DNS sobre HTTPS precisa de uma URL https com um endereço IP e um caminho.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Um servidor de DNS sobre HTTPS indicado por um nome de host também precisa do endereço IP.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Um segredo só pode estar no caminho da URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Este segredo não existe mais.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Segredo inválido: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Um servidor DNS sem criptografia não pode vir depois de um criptografado.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3065,8 +3078,8 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.dryRun": "Simulação",
   "next.crossSeed.excludedCategories": "Categorias excluídas",
   "next.crossSeed.excludedTags": "Etiquetas excluídas",
-  "next.crossSeed.partialPercent": "Máximo de conteúdo em falta",
-  "next.crossSeed.partialBytes": "Transferir o que falta até",
+  "next.crossSeed.partialPercent": "Diferença de tamanho permitida",
+  "next.crossSeed.partialBytes": "Iniciar sozinho se faltar no máximo",
   "next.crossSeed.searchNow": "Pesquisar agora",
   "next.crossSeed.now.STARTED": "Pesquisa iniciada",
   "next.crossSeed.now.SEARCH_OFF": "A pesquisa de cross-seeds está desligada",
@@ -3078,6 +3091,11 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Simulação: seria um cross-seed de #{{id}}",
   "next.crossSeed.nothingExcluded": "Nenhuma",
   "next.crossSeed.search": "Pesquisar cross-seeds",
+  "next.crossSeed.timing.spacing": "Tempo entre solicitações",
+  "next.crossSeed.timing.sweepCount": "Buscas por passagem",
+  "next.crossSeed.timing.sweepPeriod": "Tempo entre passagens",
+  "next.crossSeed.timing.searchAgain": "Buscar novamente após",
+  "next.crossSeed.timing.searchedFor": "Parar de buscar após",
   "next.crossSeed.searchSources": "Fontes de pesquisa",
   "next.crossSeed.searchSource": "Fonte de pesquisa",
   "next.crossSeed.addSearchSource": "Adicionar fonte de pesquisa",
@@ -3100,7 +3118,7 @@ export const nextPt: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "O URL contém um fragmento (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Só {{query}} e {{key}} podem estar entre chavetas",
+    "Só {{query}}, {{secret}} e {{key}} podem estar entre chavetas",
   "next.crossSeed.sourceReason.QUERY_MISSING": "O pedido não contém {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
     "Nome de cabeçalho inválido",
@@ -4182,6 +4200,7 @@ export const nextPt: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Restaurada",
   "next.rules.dryRunReason.MASS_MATCH": "Correspondências demais",
   "next.rules.list.add": "Adicionar regra",
+  "next.rules.list.templates": "Modelos",
   "next.rules.list.matches": "Correspondências",
   "next.rules.list.lastAction": "Última ação",
   "next.rules.list.held": "Retida",
@@ -4353,6 +4372,8 @@ export const nextPt: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Mensagem longa demais",
   "next.webhooks.failure.SECRET_SEALED":
     "Não é possível ler o segredo guardado",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "O segredo vinculado não pode ser usado",
   "next.webhooks.failure.QUEUE_FULL": "Demasiadas entregas em espera",
   "next.webhooks.failure.EXPIRED": "Não entregue a tempo",
   "next.webhooks.failure.INTERNAL": "Não foi possível escrever a mensagem",
@@ -4387,6 +4408,9 @@ export const nextPt: LocaleDictionary = {
     "{{filter}} só funciona com listas.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list só funciona em JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Segredo desconhecido: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Um segredo não aceita filtros nem preenchimento.",
   "next.webhooks.header.EMPTY_NAME": "Informe um nome de cabeçalho.",
   "next.webhooks.header.NAME_TOO_LONG":
     "O nome do cabeçalho tem mais de {{limit}} bytes.",
@@ -4428,6 +4452,9 @@ export const nextPt: LocaleDictionary = {
     "O segredo de assinatura deve ter de {{minimum}} a {{maximum}} bytes depois de decodificado do base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Escreva o segredo de assinatura em base64, com ou sem whsec_ na frente.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Este segredo não existe mais.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Não é possível ler este segredo. Informe o valor novamente.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Os webhooks não são salvos enquanto a chave de criptografia fica apenas na memória. Configure um armazenamento de chaves ou defina WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Não foi possível entrar.",

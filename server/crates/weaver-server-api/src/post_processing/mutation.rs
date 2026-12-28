@@ -15,6 +15,8 @@ use super::*;
 use crate::auth::{AdminGuard, FreshAdminGuard, graphql_error, invalid_input, not_found};
 use crate::observability::{scheduler_error, spawn_blocking_with, state_code, state_error};
 use crate::refusal_code::RefusalCode;
+use crate::secret_text::SecretTextReason;
+use graphql_turbo::ErrorExtensions;
 use weaver_server_core::post_processing::confinement::{
     ConfinementPathError, validate_operator_paths,
 };
@@ -38,6 +40,7 @@ use weaver_server_core::post_processing::settings::ScriptDirectoryError;
 use weaver_server_core::post_processing::settings::normalize_script_directory;
 use weaver_server_core::post_processing::test_run::ScriptTestError;
 use weaver_server_core::post_processing::test_run::start_script_test;
+use weaver_server_core::secrets::{SecretUse, SecretUseKind};
 use weaver_server_disk::store::Location;
 
 fn parse_script_name(value: String) -> Result<ScriptName> {
@@ -77,11 +80,24 @@ pub(super) fn listing_error(error: ListingError) -> graphql_turbo::Error {
     }
 }
 
+// An input refused for the secret of `name` in it.
+fn input_secret_refusal(reason: SecretTextReason, input: &str, name: &str) -> graphql_turbo::Error {
+    reason
+        .refusal_of(name)
+        .extend_with(|_, extensions| extensions.set("input", input))
+}
+
 fn instance_error(error: ScriptInstanceError) -> graphql_turbo::Error {
     let message = error.to_string();
     match error {
         ScriptInstanceError::Invalid(_) | ScriptInstanceError::NoOwnSecret(_) => {
             invalid_input(message)
+        }
+        ScriptInstanceError::SecretUnknown { input, name } => {
+            input_secret_refusal(SecretTextReason::SecretUnknown, &input, &name)
+        }
+        ScriptInstanceError::SecretInvalid { input, name } => {
+            input_secret_refusal(SecretTextReason::SecretInvalid, &input, &name)
         }
         ScriptInstanceError::NotFound => not_found(message),
         ScriptInstanceError::Storage(state) => state_error(state),
@@ -469,10 +485,10 @@ impl PostProcessingMutation {
         Ok(view(ctx, instance).await)
     }
 
-    /// Keep a value encrypted under a name, for script inputs to link. The
-    /// value can be replaced but never read back. Adding one changes nothing
-    /// already saved, so it asks for no recent password check; changing or
-    /// removing one does.
+    /// Keep a value encrypted under a name, for script inputs, webhooks, search
+    /// sources, RSS feeds, DNS server lists and the IP filter to link. The value
+    /// can be replaced but never read back. Adding one changes nothing already saved, so it asks for no recent
+    /// password check; changing or removing one does.
     #[graphql(guard = "AdminGuard")]
     async fn create_secret(
         &self,
@@ -480,7 +496,6 @@ impl PostProcessingMutation {
         name: String,
         value: String,
     ) -> Result<SecretGql> {
-        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(move || db.create_secret(&name, &value), secret_error)
             .await
@@ -488,7 +503,8 @@ impl PostProcessingMutation {
     }
 
     /// Rename a secret, replace its value, or both. Whatever links it follows
-    /// along: the next run is handed the new value.
+    /// along: the next run, delivery, search, poll, lookup or download of the IP
+    /// filter is handed the new value.
     #[graphql(guard = "FreshAdminGuard")]
     async fn update_secret(
         &self,
@@ -497,17 +513,30 @@ impl PostProcessingMutation {
         name: Option<String>,
         value: Option<String>,
     ) -> Result<SecretGql> {
-        require_scripts_offered(ctx.data::<Database>()?)?;
         let db = ctx.data::<Database>()?.clone();
-        spawn_blocking_with(
+        let replaced = value.is_some();
+        let secret = spawn_blocking_with(
             move || db.update_secret(&id, name.as_deref(), value.as_deref()),
             secret_error,
         )
-        .await
-        .map(Into::into)
+        .await?;
+        // The routes hold each DNS server's path as it was filled when they
+        // were loaded.
+        let resolves = |secret_use: &SecretUse| secret_use.kind == SecretUseKind::DnsServerList;
+        if replaced
+            && secret.uses.iter().any(resolves)
+            && let Some(runtime) = ctx
+                .data_opt::<SchedulerHandle>()
+                .and_then(SchedulerHandle::proxy_runtime)
+        {
+            let _guard = runtime.mutations.lock().await;
+            crate::proxies::refresh(ctx).await?;
+        }
+        Ok(secret.into())
     }
 
-    /// Remove a secret. Refused while any script job links it.
+    /// Remove a secret. Refused while a script job, a webhook, a search source,
+    /// an RSS feed, a DNS server list or the IP filter links it.
     #[graphql(guard = "FreshAdminGuard")]
     async fn delete_secret(&self, ctx: &Context<'_>, id: String) -> Result<bool> {
         let db = ctx.data::<Database>()?.clone();

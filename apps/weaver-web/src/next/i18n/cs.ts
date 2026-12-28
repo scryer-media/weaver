@@ -753,6 +753,7 @@ export const nextCs: LocaleDictionary = {
   "next.secrets.valueSaved": "Uloženo · ponechte prázdné pro zachování",
   "next.secrets.valueRequired": "Zadejte hodnotu, která se má uložit.",
   "next.secrets.usedBy": "Používá",
+  "next.secrets.dnsServerList": "Seznam serverů DNS",
   "next.secrets.unused": "Nepoužito",
   "next.secrets.updated": "Aktualizováno",
   "next.secrets.empty": "Zatím žádné tajné údaje.",
@@ -761,7 +762,7 @@ export const nextCs: LocaleDictionary = {
   "next.secrets.saved": "Tajný údaj {{name}} uložen",
   "next.secrets.delete": "Smazat tajný údaj",
   "next.secrets.deleteBody":
-    "Smazat {{name}}? Dokud na něj odkazuje některá úloha, smazat ho nelze.",
+    "Smazat {{name}}? Dokud se používá, nelze jej smazat.",
   "next.secrets.deleted": "Tajný údaj {{name}} smazán",
   "next.settings.panel.scriptRuns": "Spuštění",
   "next.settings.panel.watchFolder": "Sledovaná složka",
@@ -1225,7 +1226,14 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.endpoint": "Veřejná IP a port",
   "next.i2p.rebind": "Znovu svázat s aktuální trasou",
   "next.i2p.relay": "Předávání",
-  "next.i2p.drain": "Lhůta pro vypnutí",
+  "next.i2p.tcpLinks": "Spojení TCP",
+  "next.i2p.udpLinks": "Spojení UDP",
+  "next.i2p.transportPort": "Transportní port",
+  "next.i2p.relayOthers": "Předávat provoz ostatních",
+  "next.i2p.relayShare": "Podíl pro předávání",
+  "next.i2p.relayTunnels": "Předávané tunely",
+  "next.proxies.samPort": "Port SAM",
+  "next.i2p.drain": "Čekání I2P při vypnutí",
   "next.i2p.clearRouters": "Vymazat známé směrovače",
   "next.i2p.clearHistory": "Vymazat historii směrovače",
   "next.i2p.resetIdentity": "Obnovit identitu a port",
@@ -1233,7 +1241,7 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.resources": "Limity a prostředky",
   "next.i2p.network": "Adresy a dosažitelnost",
   "next.i2p.maintenance": "Údržba",
-  "next.proxies.i2pTunnels": "Tunely I2P",
+  "next.proxies.i2pTunnels": "Vlastní tunely",
   "next.proxies.i2pInboundQuantity": "Příchozí tunely",
   "next.proxies.i2pOutboundQuantity": "Odchozí tunely",
   "next.proxies.i2pInboundLength": "Příchozí skoky",
@@ -1749,7 +1757,8 @@ export const nextCs: LocaleDictionary = {
   "next.rss.credentials": "Přihlašovací údaje",
   "next.rss.username": "Uživatelské jméno",
   "next.rss.password": "Heslo",
-  "next.rss.forgetPassword": "Zapomenout uložené heslo",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Tajný údaj smí být jen v cestě nebo dotazu URL",
   "next.rss.feedCategories": "Kategorie kanálu",
   "next.rss.minSize": "Minimální velikost",
   "next.rss.maxSize": "Maximální velikost",
@@ -2383,6 +2392,11 @@ export const nextCs: LocaleDictionary = {
     "Server DNS přes HTTPS potřebuje URL https s IP adresou a cestou.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Server DNS přes HTTPS zadaný názvem hostitele potřebuje také svou IP adresu.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Tajný údaj smí být jen v cestě URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "Tento tajný údaj už neexistuje.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Neplatný tajný údaj: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Nešifrovaný server DNS nemůže následovat za šifrovaným.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3037,8 +3051,8 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.dryRun": "Zkušební běh",
   "next.crossSeed.excludedCategories": "Vynechané kategorie",
   "next.crossSeed.excludedTags": "Vynechané štítky",
-  "next.crossSeed.partialPercent": "Nejvíce chybějícího obsahu",
-  "next.crossSeed.partialBytes": "Stáhnout chybějící až do",
+  "next.crossSeed.partialPercent": "Povolený rozdíl velikosti",
+  "next.crossSeed.partialBytes": "Spustit samo, když chybí nejvýše",
   "next.crossSeed.searchNow": "Hledat nyní",
   "next.crossSeed.now.STARTED": "Hledání spuštěno",
   "next.crossSeed.now.SEARCH_OFF": "Hledání cross-seedů je vypnuté",
@@ -3049,6 +3063,11 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Zkušební běh: byl by cross-seedem #{{id}}",
   "next.crossSeed.nothingExcluded": "Žádné",
   "next.crossSeed.search": "Hledat cross-seedy",
+  "next.crossSeed.timing.spacing": "Čas mezi požadavky",
+  "next.crossSeed.timing.sweepCount": "Hledání na jeden průchod",
+  "next.crossSeed.timing.sweepPeriod": "Čas mezi průchody",
+  "next.crossSeed.timing.searchAgain": "Hledat znovu po",
+  "next.crossSeed.timing.searchedFor": "Přestat hledat po",
   "next.crossSeed.searchSources": "Zdroje hledání",
   "next.crossSeed.searchSource": "Zdroj hledání",
   "next.crossSeed.addSearchSource": "Přidat zdroj hledání",
@@ -3068,7 +3087,7 @@ export const nextCs: LocaleDictionary = {
     "URL obsahuje uživatelské jméno nebo heslo",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL obsahuje fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Ve složených závorkách smí být jen {{query}} a {{key}}",
+    "Ve složených závorkách smí být jen {{query}}, {{secret}} a {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "Požadavek neobsahuje {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Neplatný název hlavičky",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID":
@@ -4136,6 +4155,7 @@ export const nextCs: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Obnoveno",
   "next.rules.dryRunReason.MASS_MATCH": "Příliš mnoho shod",
   "next.rules.list.add": "Přidat pravidlo",
+  "next.rules.list.templates": "Šablony",
   "next.rules.list.matches": "Shody",
   "next.rules.list.lastAction": "Poslední akce",
   "next.rules.list.held": "Zadrženo",
@@ -4304,6 +4324,7 @@ export const nextCs: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Neplatná adresa",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Zpráva je příliš dlouhá",
   "next.webhooks.failure.SECRET_SEALED": "Uložený klíč nelze přečíst",
+  "next.webhooks.failure.SECRET_UNUSABLE": "Propojený tajný údaj nelze použít",
   "next.webhooks.failure.QUEUE_FULL": "Příliš mnoho čekajících doručení",
   "next.webhooks.failure.EXPIRED": "Nedoručeno včas",
   "next.webhooks.failure.INTERNAL": "Zprávu nelze zapsat",
@@ -4338,6 +4359,9 @@ export const nextCs: LocaleDictionary = {
     "{{filter}} funguje jen se seznamy.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list funguje jen v JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Neznámý tajný údaj: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Tajný údaj nepřijímá filtry ani doplnění.",
   "next.webhooks.header.EMPTY_NAME": "Zadejte název hlavičky.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Název hlavičky je delší než {{limit}} bajtů.",
@@ -4379,6 +4403,9 @@ export const nextCs: LocaleDictionary = {
     "Podpisový klíč musí mít po dekódování z base64 {{minimum}} až {{maximum}} bajtů.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Zapište podpisový klíč v base64, s předponou whsec_ nebo bez ní.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Tento tajný údaj už neexistuje.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Tento tajný údaj nelze přečíst. Zadejte jeho hodnotu znovu.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooky se neukládají, dokud je šifrovací klíč jen v paměti. Nastavte úložiště klíčů nebo proměnnou WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Přihlášení se nezdařilo.",

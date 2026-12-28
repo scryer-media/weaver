@@ -726,6 +726,7 @@ export const nextTr: LocaleDictionary = {
   "next.secrets.valueSaved": "Kaydedildi · tutmak için boş bırakın",
   "next.secrets.valueRequired": "Tutulacak değeri yazın.",
   "next.secrets.usedBy": "Kullanan",
+  "next.secrets.dnsServerList": "DNS sunucu listesi",
   "next.secrets.unused": "Kullanılmıyor",
   "next.secrets.updated": "Güncellendi",
   "next.secrets.empty": "Henüz gizli değer yok.",
@@ -734,7 +735,7 @@ export const nextTr: LocaleDictionary = {
   "next.secrets.saved": "Gizli değer kaydedildi: {{name}}",
   "next.secrets.delete": "Gizli değeri sil",
   "next.secrets.deleteBody":
-    "“{{name}}” silinsin mi? Onu hâlâ bağlayan bir iş varsa silinemez.",
+    "{{name}} silinsin mi? Hâlâ kullanıldığı sürece silinemez.",
   "next.secrets.deleted": "Gizli değer silindi: {{name}}",
   "next.settings.panel.scriptRuns": "Çalıştırmalar",
   "next.settings.panel.watchFolder": "İzlenen klasör",
@@ -1203,7 +1204,14 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.endpoint": "Genel IP ve bağlantı noktası",
   "next.i2p.rebind": "Geçerli rotaya yeniden bağla",
   "next.i2p.relay": "Aktarma",
-  "next.i2p.drain": "Kapanış bekleme süresi",
+  "next.i2p.tcpLinks": "TCP bağlantıları",
+  "next.i2p.udpLinks": "UDP bağlantıları",
+  "next.i2p.transportPort": "Aktarım bağlantı noktası",
+  "next.i2p.relayOthers": "Başkalarının trafiğini aktar",
+  "next.i2p.relayShare": "Aktarma payı",
+  "next.i2p.relayTunnels": "Aktarılan tüneller",
+  "next.proxies.samPort": "SAM bağlantı noktası",
+  "next.i2p.drain": "I2P kapanış bekleme süresi",
   "next.i2p.clearRouters": "Bilinen yönlendiricileri temizle",
   "next.i2p.clearHistory": "Yönlendirici geçmişini temizle",
   "next.i2p.resetIdentity": "Kimliği ve bağlantı noktasını sıfırla",
@@ -1211,7 +1219,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.resources": "Sınırlar ve kaynaklar",
   "next.i2p.network": "Adresler ve erişilebilirlik",
   "next.i2p.maintenance": "Bakım",
-  "next.proxies.i2pTunnels": "I2P tünelleri",
+  "next.proxies.i2pTunnels": "Kendi tünelleri",
   "next.proxies.i2pInboundQuantity": "Gelen tüneller",
   "next.proxies.i2pOutboundQuantity": "Giden tüneller",
   "next.proxies.i2pInboundLength": "Gelen atlamalar",
@@ -1715,7 +1723,8 @@ export const nextTr: LocaleDictionary = {
   "next.rss.credentials": "Kimlik bilgileri",
   "next.rss.username": "Kullanıcı adı",
   "next.rss.password": "Parola",
-  "next.rss.forgetPassword": "Kayıtlı parolayı unut",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Gizli değer yalnızca URL'nin yolunda veya sorgusunda olabilir",
   "next.rss.feedCategories": "Akış kategorileri",
   "next.rss.minSize": "En küçük boyut",
   "next.rss.maxSize": "En büyük boyut",
@@ -2352,6 +2361,10 @@ export const nextTr: LocaleDictionary = {
     "HTTPS üzerinden DNS sunucusu, IP adresi ve yol içeren bir https URL'si gerektirir.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Ana makine adıyla belirtilen bir HTTPS üzerinden DNS sunucusu, IP adresini de gerektirir.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Gizli değer yalnızca URL'nin yolunda olabilir.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Bu gizli değer artık yok.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Gizli değer geçersiz: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Düz bir DNS sunucusu şifreli bir sunucudan sonra gelemez.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -2996,8 +3009,9 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.dryRun": "Deneme çalıştırması",
   "next.crossSeed.excludedCategories": "Hariç tutulan kategoriler",
   "next.crossSeed.excludedTags": "Hariç tutulan etiketler",
-  "next.crossSeed.partialPercent": "En fazla eksik içerik",
-  "next.crossSeed.partialBytes": "Eksik olanı şu boyuta kadar indir",
+  "next.crossSeed.partialPercent": "İzin verilen boyut farkı",
+  "next.crossSeed.partialBytes":
+    "En fazla bu kadar eksikse kendiliğinden başlat",
   "next.crossSeed.searchNow": "Şimdi ara",
   "next.crossSeed.now.STARTED": "Arama başladı",
   "next.crossSeed.now.SEARCH_OFF": "Cross-seed araması kapalı",
@@ -3008,6 +3022,11 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Deneme: #{{id}} için cross-seed olurdu",
   "next.crossSeed.nothingExcluded": "Yok",
   "next.crossSeed.search": "Cross-seed ara",
+  "next.crossSeed.timing.spacing": "İstekler arasındaki süre",
+  "next.crossSeed.timing.sweepCount": "Tarama başına arama",
+  "next.crossSeed.timing.sweepPeriod": "Taramalar arasındaki süre",
+  "next.crossSeed.timing.searchAgain": "Yeniden arama süresi",
+  "next.crossSeed.timing.searchedFor": "Aramayı bırakma süresi",
   "next.crossSeed.searchSources": "Arama kaynakları",
   "next.crossSeed.searchSource": "Arama kaynağı",
   "next.crossSeed.addSearchSource": "Arama kaynağı ekle",
@@ -3027,7 +3046,7 @@ export const nextTr: LocaleDictionary = {
     "URL bir kullanıcı adı veya parola içeriyor",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL bir parça (#) içeriyor",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Süslü ayraç içinde yalnızca {{query}} ve {{key}} olabilir",
+    "Süslü ayraç içinde yalnızca {{query}}, {{secret}} ve {{key}} olabilir",
   "next.crossSeed.sourceReason.QUERY_MISSING": "İstek {{query}} içermiyor",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Başlık adı geçersiz",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID": "Başlık değeri geçersiz",
@@ -4084,6 +4103,7 @@ export const nextTr: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Geri yüklendi",
   "next.rules.dryRunReason.MASS_MATCH": "Çok fazla eşleşme",
   "next.rules.list.add": "Kural ekle",
+  "next.rules.list.templates": "Şablonlar",
   "next.rules.list.matches": "Eşleşmeler",
   "next.rules.list.lastAction": "Son işlem",
   "next.rules.list.held": "Bekletiliyor",
@@ -4251,6 +4271,7 @@ export const nextTr: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Adres geçersiz",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "İleti çok uzun",
   "next.webhooks.failure.SECRET_SEALED": "Kayıtlı gizli anahtar okunamıyor",
+  "next.webhooks.failure.SECRET_UNUSABLE": "Bağlı gizli değer kullanılamıyor",
   "next.webhooks.failure.QUEUE_FULL": "Bekleyen teslimat çok fazla",
   "next.webhooks.failure.EXPIRED": "Zamanında teslim edilmedi",
   "next.webhooks.failure.INTERNAL": "İleti yazılamadı",
@@ -4285,6 +4306,9 @@ export const nextTr: LocaleDictionary = {
     "{{filter}} yalnızca listelerde çalışır.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list yalnızca JSON içinde çalışır.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Bilinmeyen gizli değer: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Gizli değer filtre veya dolgu almaz.",
   "next.webhooks.header.EMPTY_NAME": "Bir başlık adı girin.",
   "next.webhooks.header.NAME_TOO_LONG": "Başlık adı {{limit}} bayttan uzun.",
   "next.webhooks.header.NAME_LINE_BREAK": "Başlık adında satır sonu var.",
@@ -4322,6 +4346,9 @@ export const nextTr: LocaleDictionary = {
     "İmza gizli anahtarı base64'ten çözüldüğünde {{minimum}} ile {{maximum}} bayt arasında olmalıdır.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "İmza gizli anahtarını, başında whsec_ olsun ya da olmasın, base64 olarak yazın.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Bu gizli değer artık yok.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Bu gizli değer okunamıyor. Değerini yeniden girin.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Şifreleme anahtarı yalnızca bellekte tutulurken webhook'lar saklanmaz. Bir anahtar deposu yapılandırın veya WEAVER_ENCRYPTION_KEY değerini ayarlayın.",
   "next.oidc.reason.unknown": "Oturum açılamadı.",

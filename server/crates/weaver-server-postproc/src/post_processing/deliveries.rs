@@ -61,6 +61,8 @@ pub enum DeliveryCause {
     BadAddress,
     MessageTooLong,
     SecretUnreadable,
+    // A linked secret holds what cannot stand where it is linked.
+    SecretUnusable,
     QueueFull,
     // It was owed longer than a delivery may be.
     Expired,
@@ -69,7 +71,7 @@ pub enum DeliveryCause {
 }
 
 impl DeliveryCause {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::HttpStatus,
         Self::NoRoute,
         Self::RoutesChanging,
@@ -81,6 +83,7 @@ impl DeliveryCause {
         Self::BadAddress,
         Self::MessageTooLong,
         Self::SecretUnreadable,
+        Self::SecretUnusable,
         Self::QueueFull,
         Self::Expired,
         Self::Internal,
@@ -99,6 +102,7 @@ impl DeliveryCause {
             Self::BadAddress => "bad_address",
             Self::MessageTooLong => "message_too_long",
             Self::SecretUnreadable => "secret_unreadable",
+            Self::SecretUnusable => "secret_unusable",
             Self::QueueFull => "queue_full",
             Self::Expired => "expired",
             Self::Internal => "internal",
@@ -122,6 +126,7 @@ impl DeliveryCause {
             | Self::BadAddress
             | Self::MessageTooLong
             | Self::SecretUnreadable
+            | Self::SecretUnusable
             | Self::QueueFull
             | Self::Expired
             | Self::Internal => false,

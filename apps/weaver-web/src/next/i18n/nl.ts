@@ -741,6 +741,7 @@ export const nextNl: LocaleDictionary = {
   "next.secrets.valueSaved": "Opgeslagen · laat leeg om te behouden",
   "next.secrets.valueRequired": "Typ de waarde die bewaard moet worden.",
   "next.secrets.usedBy": "Gebruikt door",
+  "next.secrets.dnsServerList": "DNS-serverlijst",
   "next.secrets.unused": "Niet gebruikt",
   "next.secrets.updated": "Bijgewerkt",
   "next.secrets.empty": "Nog geen geheimen.",
@@ -749,7 +750,7 @@ export const nextNl: LocaleDictionary = {
   "next.secrets.saved": "Geheim {{name}} opgeslagen",
   "next.secrets.delete": "Geheim verwijderen",
   "next.secrets.deleteBody":
-    "{{name}} verwijderen? Zolang een taak het nog koppelt, kan het niet worden verwijderd.",
+    "{{name}} verwijderen? Dat kan niet zolang het nog wordt gebruikt.",
   "next.secrets.deleted": "Geheim {{name}} verwijderd",
   "next.settings.panel.scriptRuns": "Uitvoeringen",
   "next.settings.panel.watchFolder": "Bewaakte map",
@@ -1222,7 +1223,14 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.endpoint": "Openbaar IP-adres en poort",
   "next.i2p.rebind": "Opnieuw aan huidige route koppelen",
   "next.i2p.relay": "Doorsturen",
-  "next.i2p.drain": "Wachttijd bij afsluiten",
+  "next.i2p.tcpLinks": "TCP-verbindingen",
+  "next.i2p.udpLinks": "UDP-verbindingen",
+  "next.i2p.transportPort": "Transportpoort",
+  "next.i2p.relayOthers": "Verkeer van anderen doorsturen",
+  "next.i2p.relayShare": "Aandeel voor doorsturen",
+  "next.i2p.relayTunnels": "Doorgestuurde tunnels",
+  "next.proxies.samPort": "SAM-poort",
+  "next.i2p.drain": "I2P-wachttijd bij afsluiten",
   "next.i2p.clearRouters": "Bekende routers wissen",
   "next.i2p.clearHistory": "Routergeschiedenis wissen",
   "next.i2p.resetIdentity": "Identiteit en poort herstellen",
@@ -1230,7 +1238,7 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.resources": "Limieten en middelen",
   "next.i2p.network": "Adressen en bereikbaarheid",
   "next.i2p.maintenance": "Onderhoud",
-  "next.proxies.i2pTunnels": "I2P-tunnels",
+  "next.proxies.i2pTunnels": "Eigen tunnels",
   "next.proxies.i2pInboundQuantity": "Inkomende tunnels",
   "next.proxies.i2pOutboundQuantity": "Uitgaande tunnels",
   "next.proxies.i2pInboundLength": "Inkomende hops",
@@ -1752,7 +1760,8 @@ export const nextNl: LocaleDictionary = {
   "next.rss.credentials": "Inloggegevens",
   "next.rss.username": "Gebruikersnaam",
   "next.rss.password": "Wachtwoord",
-  "next.rss.forgetPassword": "Het opgeslagen wachtwoord vergeten",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Een geheim mag alleen in het pad of de query van de URL staan",
   "next.rss.feedCategories": "Feedcategorieën",
   "next.rss.minSize": "Minimale grootte",
   "next.rss.maxSize": "Maximale grootte",
@@ -2409,6 +2418,10 @@ export const nextNl: LocaleDictionary = {
     "Een DNS-over-HTTPS-server heeft een https-URL met een IP-adres en een pad nodig.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Een DNS-over-HTTPS-server die met een hostnaam is opgegeven, heeft ook zijn IP-adres nodig.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Een geheim mag alleen in het pad van de URL staan.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Dit geheim bestaat niet meer.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Geheim niet geldig: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Een onversleutelde DNS-server kan niet na een versleutelde komen.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3061,8 +3074,8 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.dryRun": "Proefdraaien",
   "next.crossSeed.excludedCategories": "Uitgesloten categorieën",
   "next.crossSeed.excludedTags": "Uitgesloten labels",
-  "next.crossSeed.partialPercent": "Meeste ontbrekende inhoud",
-  "next.crossSeed.partialBytes": "Ontbrekende inhoud downloaden tot",
+  "next.crossSeed.partialPercent": "Toegestaan grootteverschil",
+  "next.crossSeed.partialBytes": "Zelf starten als hoogstens ontbreekt",
   "next.crossSeed.searchNow": "Nu zoeken",
   "next.crossSeed.now.STARTED": "Zoeken gestart",
   "next.crossSeed.now.SEARCH_OFF": "Zoeken naar cross-seeds staat uit",
@@ -3075,6 +3088,11 @@ export const nextNl: LocaleDictionary = {
     "Proefdraaien: zou een cross-seed van #{{id}} zijn",
   "next.crossSeed.nothingExcluded": "Geen",
   "next.crossSeed.search": "Naar cross-seeds zoeken",
+  "next.crossSeed.timing.spacing": "Tijd tussen verzoeken",
+  "next.crossSeed.timing.sweepCount": "Zoekopdrachten per ronde",
+  "next.crossSeed.timing.sweepPeriod": "Tijd tussen rondes",
+  "next.crossSeed.timing.searchAgain": "Opnieuw zoeken na",
+  "next.crossSeed.timing.searchedFor": "Stoppen met zoeken na",
   "next.crossSeed.searchSources": "Zoekbronnen",
   "next.crossSeed.searchSource": "Zoekbron",
   "next.crossSeed.addSearchSource": "Zoekbron toevoegen",
@@ -3095,7 +3113,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "De URL bevat een fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Alleen {{query}} en {{key}} mogen tussen accolades staan",
+    "Alleen {{query}}, {{secret}} en {{key}} mogen tussen accolades staan",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Het verzoek bevat geen {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Headernaam niet geldig",
@@ -4169,6 +4187,7 @@ export const nextNl: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Hersteld",
   "next.rules.dryRunReason.MASS_MATCH": "Te veel overeenkomsten",
   "next.rules.list.add": "Regel toevoegen",
+  "next.rules.list.templates": "Sjablonen",
   "next.rules.list.matches": "Overeenkomsten",
   "next.rules.list.lastAction": "Laatste actie",
   "next.rules.list.held": "Vastgehouden",
@@ -4340,6 +4359,8 @@ export const nextNl: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Adres niet geldig",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Bericht te lang",
   "next.webhooks.failure.SECRET_SEALED": "Opgeslagen geheim is niet leesbaar",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Gekoppeld geheim kan niet worden gebruikt",
   "next.webhooks.failure.QUEUE_FULL": "Te veel leveringen in de wacht",
   "next.webhooks.failure.EXPIRED": "Niet op tijd geleverd",
   "next.webhooks.failure.INTERNAL": "Bericht kon niet worden geschreven",
@@ -4375,6 +4396,9 @@ export const nextNl: LocaleDictionary = {
     "{{filter}} werkt alleen op lijsten.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list werkt alleen in JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Onbekend geheim: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Een geheim neemt geen filters of opvulling aan.",
   "next.webhooks.header.EMPTY_NAME": "Voer een headernaam in.",
   "next.webhooks.header.NAME_TOO_LONG":
     "De headernaam is langer dan {{limit}} bytes.",
@@ -4414,6 +4438,9 @@ export const nextNl: LocaleDictionary = {
     "Het ondertekeningsgeheim moet na decodering uit base64 {{minimum}} tot {{maximum}} bytes bevatten.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Schrijf het ondertekeningsgeheim in base64, met of zonder whsec_ ervoor.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Dit geheim bestaat niet meer.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Dit geheim kan niet worden gelezen. Voer de waarde opnieuw in.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhooks worden niet opgeslagen zolang de versleutelingssleutel alleen in het geheugen staat. Stel een sleutelopslag in of geef WEAVER_ENCRYPTION_KEY op.",
   "next.oidc.reason.unknown": "Aanmelden is mislukt.",

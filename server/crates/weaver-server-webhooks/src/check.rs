@@ -6,12 +6,14 @@
 
 use weaver_server_postproc::post_processing::facts::{self, fact_names, origin};
 use weaver_server_postproc::post_processing::model::QueueEvent;
+use weaver_server_secrets::{SecretId, SecretValues};
 use weaver_server_webhook_message::{
     Escape, FactKind, SecretError, SigningKey, Template, TemplateError, validate_headers,
 };
 
 use crate::bounds::{MAX_ADDRESS_BYTES, MAX_NAME_CHARS, MAX_PASSWORD_BYTES, MAX_USERNAME_BYTES};
-use crate::model::{ContentType, SecretEdit, WebhookEdit};
+use crate::links::{LinkedEdit, whole};
+use crate::model::{ContentType, SecretEdit, SecretSlot, WebhookEdit};
 use crate::refusal::{
     BasicField, HeaderProblem, HeaderReason, TemplateField, TemplateProblem, WebhookRefusal,
 };
@@ -88,67 +90,85 @@ pub(crate) fn destination(address: &str) -> Option<String> {
     origin(&format!("{scheme}://{authority}"))
 }
 
-impl WebhookEdit {
+fn signing_key(secret: &str) -> Result<(), WebhookRefusal> {
+    match SigningKey::of(secret) {
+        Ok(_) => Ok(()),
+        Err(SecretError::TooShort { .. } | SecretError::TooLong { .. }) => {
+            Err(WebhookRefusal::SecretLength)
+        }
+        Err(SecretError::NotBase64) => Err(WebhookRefusal::SecretNotBase64),
+    }
+}
+
+impl LinkedEdit {
     // The edit as it is saved, with where it is sent, or the first thing
     // wrong with it. `feed_known` is whether the feed whose route it takes
-    // exists, and `kept` whether a header's value is stored under a name.
+    // exists, `kept` whether a header's value is stored under a name, and
+    // `values` holds the secrets it links whole.
     pub(crate) fn checked(
-        mut self,
+        self,
         feed_known: bool,
         kept: &dyn Fn(&str) -> bool,
+        values: &SecretValues,
     ) -> Result<CheckedEdit, WebhookRefusal> {
-        self.name = self.name.trim().to_owned();
-        self.address = self.address.trim().to_owned();
-        if self.name.is_empty() {
+        let Self {
+            mut edit,
+            address,
+            body,
+            links,
+        } = self;
+        edit.name = edit.name.trim().to_owned();
+        if edit.name.is_empty() {
             return Err(WebhookRefusal::NameRequired);
         }
-        if self.name.chars().count() > MAX_NAME_CHARS {
+        if edit.name.chars().count() > MAX_NAME_CHARS {
             return Err(WebhookRefusal::NameLength);
         }
         // In the one order events are listed in, each once.
-        self.events = QueueEvent::ALL
+        edit.events = QueueEvent::ALL
             .into_iter()
-            .filter(|event| self.events.contains(event))
+            .filter(|event| edit.events.contains(event))
             .collect();
-        if self.events.is_empty() {
+        if edit.events.is_empty() {
             return Err(WebhookRefusal::NoEvents);
         }
-        if let Some(event) = self.events.iter().find(|event| !offered(**event)) {
+        if let Some(event) = edit.events.iter().find(|event| !offered(**event)) {
             return Err(WebhookRefusal::EventNotOffered(*event));
         }
         if !feed_known {
             return Err(WebhookRefusal::RouteUnknown);
         }
         for (field, text) in [
-            (TemplateField::Address, Some(&self.address)),
-            (TemplateField::Body, self.body_template.as_ref()),
+            (TemplateField::Address, Some(&address)),
+            (TemplateField::Body, body.as_ref()),
         ] {
             if let Some(text) = text {
-                template(field, text, self.content_type, &self.events)
-                    .map_err(|problem| WebhookRefusal::TemplateInvalid(field, problem))?;
+                template(field, &text.stored, edit.content_type, &edit.events).map_err(
+                    |problem| WebhookRefusal::TemplateInvalid(field, text.as_written(problem)),
+                )?;
             }
         }
-        let destination = destination(&self.address).ok_or(WebhookRefusal::AddressInvalid)?;
-        self.username = self.username.filter(|name| !name.is_empty());
-        if self.password == SecretEdit::Set(String::new()) {
-            self.password = SecretEdit::Clear;
+        let destination = destination(&edit.address).ok_or(WebhookRefusal::AddressInvalid)?;
+        edit.username = edit.username.filter(|name| !name.is_empty());
+        if edit.password == SecretEdit::Set(String::new()) {
+            edit.password = SecretEdit::Clear;
         }
-        self.check_headers(kept)?;
-        self.check_basic()?;
-        if let SecretEdit::Set(secret) = &self.signing_secret {
-            SigningKey::of(secret).map_err(|error| match error {
-                SecretError::TooShort { .. } | SecretError::TooLong { .. } => {
-                    WebhookRefusal::SecretLength
-                }
-                SecretError::NotBase64 => WebhookRefusal::SecretNotBase64,
-            })?;
+        edit.check_headers(kept)?;
+        edit.check_basic(values)?;
+        match &edit.signing_secret {
+            SecretEdit::Set(secret) => signing_key(secret)?,
+            SecretEdit::Link(id) => signing_key(whole(values, SecretSlot::Signing, id)?)?,
+            SecretEdit::Keep | SecretEdit::Clear => {}
         }
         Ok(CheckedEdit {
-            edit: self,
+            edit,
             destination,
+            links,
         })
     }
+}
 
+impl WebhookEdit {
     fn check_headers(&self, kept: &dyn Fn(&str) -> bool) -> Result<(), WebhookRefusal> {
         let refused = |problem| WebhookRefusal::HeaderInvalid(problem);
         // A value that is kept was checked when it was stored.
@@ -160,7 +180,7 @@ impl WebhookEdit {
         .map_err(|error| refused(error.into()))?;
         let basic = self.username.is_some()
             || match self.password {
-                SecretEdit::Set(_) => true,
+                SecretEdit::Set(_) | SecretEdit::Link(_) => true,
                 SecretEdit::Keep | SecretEdit::Clear => false,
             };
         for (index, header) in self.headers.iter().enumerate() {
@@ -181,7 +201,7 @@ impl WebhookEdit {
         Ok(())
     }
 
-    fn check_basic(&self) -> Result<(), WebhookRefusal> {
+    fn check_basic(&self, values: &SecretValues) -> Result<(), WebhookRefusal> {
         if let Some(username) = &self.username {
             if username.len() > MAX_USERNAME_BYTES {
                 return Err(WebhookRefusal::BasicLength(BasicField::Username));
@@ -190,12 +210,15 @@ impl WebhookEdit {
                 return Err(WebhookRefusal::UsernameInvalid);
             }
         }
-        match &self.password {
-            SecretEdit::Set(password) if password.len() > MAX_PASSWORD_BYTES => {
-                Err(WebhookRefusal::BasicLength(BasicField::Password))
-            }
-            SecretEdit::Set(_) | SecretEdit::Keep | SecretEdit::Clear => Ok(()),
+        let password = match &self.password {
+            SecretEdit::Set(password) => password,
+            SecretEdit::Link(id) => whole(values, SecretSlot::Password, id)?,
+            SecretEdit::Keep | SecretEdit::Clear => return Ok(()),
+        };
+        if password.len() > MAX_PASSWORD_BYTES {
+            return Err(WebhookRefusal::BasicLength(BasicField::Password));
         }
+        Ok(())
     }
 }
 
@@ -203,4 +226,29 @@ impl WebhookEdit {
 pub(crate) struct CheckedEdit {
     pub edit: WebhookEdit,
     pub destination: String,
+    pub links: Vec<(SecretSlot, SecretId)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use weaver_server_secrets::moved;
+
+    use super::*;
+
+    #[test]
+    fn a_webhook_moves_by_its_scheme_host_or_port_alone() {
+        let stored = destination("https://chat.test/a/{name}").unwrap();
+        for (address, elsewhere) in [
+            ("https://chat.test/b?of={event}", false),
+            ("HTTPS://Chat.Test:443", false),
+            ("https://chat.test:8443/a/{name}", true),
+            ("http://chat.test:443/a/{name}", true),
+            ("http://chat.test/a/{name}", true),
+            ("https://chat.test.example/a/{name}", true),
+        ] {
+            let saved = destination(address).unwrap();
+            assert_eq!(moved(&stored, &saved), elsewhere, "{address}");
+        }
+        assert!(moved("", &stored));
+    }
 }

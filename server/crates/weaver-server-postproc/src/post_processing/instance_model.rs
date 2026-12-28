@@ -338,6 +338,14 @@ pub enum ScriptInstanceError {
     // the instance holds none under that name to keep.
     #[error("input \"{0}\" is marked secret but was given no value, and none is saved for it")]
     NoOwnSecret(String),
+    // A plain input names a secret there is none of.
+    #[error("input \"{input}\" names a secret that does not exist: \"{name}\"")]
+    SecretUnknown { input: String, name: String },
+    // A plain input names one whose value cannot be put in a text.
+    #[error(
+        "input \"{input}\" names a secret that is too long, holds a control character or does not open: \"{name}\""
+    )]
+    SecretInvalid { input: String, name: String },
     #[error("script job does not exist")]
     NotFound,
     #[error(transparent)]

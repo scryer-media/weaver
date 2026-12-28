@@ -22,5 +22,6 @@ weaver-server-jobs = { path = "../weaver-server-jobs" }
 weaver-server-net = { path = "../weaver-server-net" }
 weaver-server-net-runtime = { path = "../weaver-server-net-runtime" }
 weaver-server-postproc = { path = "../weaver-server-postproc" }
+weaver-server-secrets = { path = "../weaver-server-secrets" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-webhook-message = { path = "../weaver-server-webhook-message" }

@@ -1003,7 +1003,6 @@ export type RuleTab = "rule" | "matches" | "actions" | "revisions";
 export type RulesPlace =
   | { kind: "list" }
   | { kind: "actions" }
-  | { kind: "start" }
   /** Null for a rule that starts from nothing. */
   | { kind: "new"; template: RuleTemplateId | UnknownName | null }
   | { kind: "rule"; id: number; tab: RuleTab };
@@ -1027,12 +1026,11 @@ export function rulesPlace(query: URLSearchParams): RulesPlace {
   }
   if (rule === "new") {
     const template = query.get("template");
-    return template === null
-      ? { kind: "start" }
-      : {
-          kind: "new",
-          template: template === "" ? null : readTemplateId(template),
-        };
+    return {
+      kind: "new",
+      template:
+        template === null || template === "" ? null : readTemplateId(template),
+    };
   }
   const id = Number(rule);
   return Number.isSafeInteger(id) && id > 0
@@ -1046,8 +1044,6 @@ export function rulesQuery(place: RulesPlace): Record<string, string> {
       return {};
     case "actions":
       return { view: "actions" };
-    case "start":
-      return { rule: "new" };
     case "new":
       return { rule: "new", template: place.template ?? "" };
     case "rule":

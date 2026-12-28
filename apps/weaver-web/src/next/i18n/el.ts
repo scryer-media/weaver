@@ -745,6 +745,7 @@ export const nextEl: LocaleDictionary = {
   "next.secrets.valueSaved": "Αποθηκεύτηκε · αφήστε κενό για διατήρηση",
   "next.secrets.valueRequired": "Πληκτρολογήστε την τιμή που θα φυλαχτεί.",
   "next.secrets.usedBy": "Χρησιμοποιείται από",
+  "next.secrets.dnsServerList": "Λίστα διακομιστών DNS",
   "next.secrets.unused": "Δεν χρησιμοποιείται",
   "next.secrets.updated": "Ενημερώθηκε",
   "next.secrets.empty": "Δεν υπάρχουν μυστικά ακόμα.",
@@ -753,7 +754,7 @@ export const nextEl: LocaleDictionary = {
   "next.secrets.saved": "Το μυστικό {{name}} αποθηκεύτηκε",
   "next.secrets.delete": "Διαγραφή μυστικού",
   "next.secrets.deleteBody":
-    "Διαγραφή του μυστικού {{name}}; Αν κάποια εργασία το χρησιμοποιεί ακόμα, η διαγραφή δεν είναι δυνατή.",
+    "Διαγραφή του {{name}}; Δεν μπορεί να διαγραφεί όσο χρησιμοποιείται ακόμη.",
   "next.secrets.deleted": "Το μυστικό {{name}} διαγράφηκε",
   "next.settings.panel.scriptRuns": "Εκτελέσεις",
   "next.settings.panel.watchFolder": "Φάκελος παρακολούθησης",
@@ -1235,7 +1236,14 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.endpoint": "Δημόσια IP και θύρα",
   "next.i2p.rebind": "Νέα σύνδεση με την τρέχουσα διαδρομή",
   "next.i2p.relay": "Αναμετάδοση",
-  "next.i2p.drain": "Αναμονή τερματισμού",
+  "next.i2p.tcpLinks": "Συνδέσεις TCP",
+  "next.i2p.udpLinks": "Συνδέσεις UDP",
+  "next.i2p.transportPort": "Θύρα μεταφοράς",
+  "next.i2p.relayOthers": "Αναμετάδοση κίνησης άλλων",
+  "next.i2p.relayShare": "Μερίδιο αναμετάδοσης",
+  "next.i2p.relayTunnels": "Αναμεταδιδόμενες σήραγγες",
+  "next.proxies.samPort": "Θύρα SAM",
+  "next.i2p.drain": "Αναμονή τερματισμού I2P",
   "next.i2p.clearRouters": "Εκκαθάριση γνωστών δρομολογητών",
   "next.i2p.clearHistory": "Εκκαθάριση ιστορικού δρομολογητή",
   "next.i2p.resetIdentity": "Επαναφορά ταυτότητας και θύρας",
@@ -1243,7 +1251,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.resources": "Όρια και πόροι",
   "next.i2p.network": "Διευθύνσεις και προσβασιμότητα",
   "next.i2p.maintenance": "Συντήρηση",
-  "next.proxies.i2pTunnels": "Σήραγγες I2P",
+  "next.proxies.i2pTunnels": "Δικές σας σήραγγες",
   "next.proxies.i2pInboundQuantity": "Εισερχόμενες σήραγγες",
   "next.proxies.i2pOutboundQuantity": "Εξερχόμενες σήραγγες",
   "next.proxies.i2pInboundLength": "Εισερχόμενα άλματα",
@@ -1778,7 +1786,8 @@ export const nextEl: LocaleDictionary = {
   "next.rss.credentials": "Διαπιστευτήρια",
   "next.rss.username": "Όνομα χρήστη",
   "next.rss.password": "Κωδικός πρόσβασης",
-  "next.rss.forgetPassword": "Διαγραφή του αποθηκευμένου κωδικού",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Ένα μυστικό επιτρέπεται μόνο στη διαδρομή ή στο ερώτημα του URL",
   "next.rss.feedCategories": "Κατηγορίες ροής",
   "next.rss.minSize": "Ελάχιστο μέγεθος",
   "next.rss.maxSize": "Μέγιστο μέγεθος",
@@ -2449,6 +2458,11 @@ export const nextEl: LocaleDictionary = {
     "Ένας διακομιστής DNS over HTTPS χρειάζεται URL https με διεύθυνση IP και διαδρομή.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Ένας διακομιστής DNS over HTTPS που ορίζεται με όνομα κεντρικού υπολογιστή χρειάζεται και τη διεύθυνση IP του.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Ένα μυστικό επιτρέπεται μόνο στη διαδρομή του URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN":
+    "Αυτό το μυστικό δεν υπάρχει πλέον.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Μη έγκυρο μυστικό: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Ένας μη κρυπτογραφημένος διακομιστής DNS δεν μπορεί να ακολουθεί έναν κρυπτογραφημένο.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3123,8 +3137,8 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.dryRun": "Δοκιμαστική εκτέλεση",
   "next.crossSeed.excludedCategories": "Κατηγορίες που εξαιρούνται",
   "next.crossSeed.excludedTags": "Ετικέτες που εξαιρούνται",
-  "next.crossSeed.partialPercent": "Μέγιστο περιεχόμενο που λείπει",
-  "next.crossSeed.partialBytes": "Λήψη όσων λείπουν έως",
+  "next.crossSeed.partialPercent": "Επιτρεπόμενη διαφορά μεγέθους",
+  "next.crossSeed.partialBytes": "Αυτόματη έναρξη όταν λείπουν το πολύ",
   "next.crossSeed.searchNow": "Αναζήτηση τώρα",
   "next.crossSeed.now.STARTED": "Η αναζήτηση ξεκίνησε",
   "next.crossSeed.now.SEARCH_OFF": "Η αναζήτηση cross-seed είναι ανενεργή",
@@ -3137,6 +3151,11 @@ export const nextEl: LocaleDictionary = {
     "Δοκιμαστική εκτέλεση: θα ήταν cross-seed του #{{id}}",
   "next.crossSeed.nothingExcluded": "Καμία",
   "next.crossSeed.search": "Αναζήτηση για cross-seed",
+  "next.crossSeed.timing.spacing": "Χρόνος μεταξύ αιτημάτων",
+  "next.crossSeed.timing.sweepCount": "Αναζητήσεις ανά σάρωση",
+  "next.crossSeed.timing.sweepPeriod": "Χρόνος μεταξύ σαρώσεων",
+  "next.crossSeed.timing.searchAgain": "Νέα αναζήτηση μετά από",
+  "next.crossSeed.timing.searchedFor": "Τέλος αναζήτησης μετά από",
   "next.crossSeed.searchSources": "Πηγές αναζήτησης",
   "next.crossSeed.searchSource": "Πηγή αναζήτησης",
   "next.crossSeed.addSearchSource": "Προσθήκη πηγής αναζήτησης",
@@ -3158,7 +3177,7 @@ export const nextEl: LocaleDictionary = {
     "Το URL περιέχει όνομα χρήστη ή κωδικό πρόσβασης",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "Το URL περιέχει τμήμα (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Μόνο τα {{query}} και {{key}} επιτρέπονται σε άγκιστρα",
+    "Μόνο τα {{query}}, {{secret}} και {{key}} επιτρέπονται σε άγκιστρα",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Το αίτημα δεν περιέχει {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID":
@@ -4245,6 +4264,7 @@ export const nextEl: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Επαναφέρθηκε",
   "next.rules.dryRunReason.MASS_MATCH": "Πάρα πολλές αντιστοιχίες",
   "next.rules.list.add": "Προσθήκη κανόνα",
+  "next.rules.list.templates": "Πρότυπα",
   "next.rules.list.matches": "Αντιστοιχίες",
   "next.rules.list.lastAction": "Τελευταία ενέργεια",
   "next.rules.list.held": "Σε αναμονή",
@@ -4419,6 +4439,8 @@ export const nextEl: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Πολύ μεγάλο μήνυμα",
   "next.webhooks.failure.SECRET_SEALED":
     "Το αποθηκευμένο μυστικό δεν διαβάζεται",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Το συνδεδεμένο μυστικό δεν μπορεί να χρησιμοποιηθεί",
   "next.webhooks.failure.QUEUE_FULL": "Πάρα πολλές παραδόσεις σε αναμονή",
   "next.webhooks.failure.EXPIRED": "Δεν παραδόθηκε εγκαίρως",
   "next.webhooks.failure.INTERNAL": "Δεν ήταν δυνατή η σύνταξη του μηνύματος",
@@ -4454,6 +4476,9 @@ export const nextEl: LocaleDictionary = {
     "Το {{filter}} λειτουργεί μόνο σε λίστες.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "Το json_list λειτουργεί μόνο σε JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Άγνωστο μυστικό: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Ένα μυστικό δεν δέχεται φίλτρα ούτε συμπλήρωση.",
   "next.webhooks.header.EMPTY_NAME": "Εισαγάγετε όνομα κεφαλίδας.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Το όνομα της κεφαλίδας ξεπερνά τα {{limit}} byte.",
@@ -4496,6 +4521,9 @@ export const nextEl: LocaleDictionary = {
     "Το μυστικό υπογραφής πρέπει να έχει από {{minimum}} έως {{maximum}} byte μετά την αποκωδικοποίηση από base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Γράψτε το μυστικό υπογραφής σε base64, με ή χωρίς whsec_ μπροστά.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Αυτό το μυστικό δεν υπάρχει πλέον.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Αυτό το μυστικό δεν μπορεί να διαβαστεί. Δώστε ξανά την τιμή του.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Τα webhook δεν αποθηκεύονται όσο το κλειδί κρυπτογράφησης υπάρχει μόνο στη μνήμη. Ρυθμίστε έναν χώρο κλειδιών ή ορίστε το WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Η σύνδεση απέτυχε.",

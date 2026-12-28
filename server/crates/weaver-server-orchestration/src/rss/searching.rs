@@ -19,7 +19,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinSet;
 
 use super::holding::settled;
-use super::matching::{BodyFailure, FetchFault, fetchable, turn_of_seen};
+use super::matching::{BodyFailure, FetchFault, requestable, turn_of_seen};
 use super::owned::owned;
 use super::service::RssService;
 
@@ -32,7 +32,7 @@ use crate::proxies::{
 use crate::rss::persistence::guid_hash;
 use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
 use crate::rss::search_request::{
-    FillFault, RequestTemplate, SearchRequest, headers_hold_key, search_words,
+    FillFault, RequestTemplate, SearchRequest, headers_hold_key, linked_secrets, search_words,
 };
 use crate::settings::model::{CrossSeeding, CrossSeedingLeftOut, TorrentConfig};
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
@@ -44,18 +44,40 @@ use crate::torrents::snatches::{
     BegunSnatch, CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, SnatchKey,
 };
 use crate::{Database, StateError};
+use weaver_server_secrets::{PostProcessingSecretsQueries, SecretId, SecretValues};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
+
+/// How often one source is searched, and for what: the same for each, and no
+/// setting changes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchTimings {
+    pub spacing_secs: u32,
+    pub sweep_searchees: u32,
+    pub sweep_every_secs: u32,
+    pub search_again_days: u32,
+    pub searched_for_days: u32,
+}
+
+/// Those in force, each named where it is used below.
+pub const SEARCH_TIMINGS: SearchTimings = SearchTimings {
+    spacing_secs: 30,
+    sweep_searchees: 400,
+    sweep_every_secs: DAY_SECS as u32,
+    search_again_days: 3,
+    searched_for_days: 14,
+};
+
 /// Between two requests to one source, whatever they are for.
-pub(super) const SEARCH_SPACING_SECS: i64 = 30;
+pub(super) const SEARCH_SPACING_SECS: i64 = SEARCH_TIMINGS.spacing_secs as i64;
 /// The most one sweep searches for, torrents and Usenet jobs together.
-pub(super) const SWEEP_SEARCHEES: usize = 400;
+pub(super) const SWEEP_SEARCHEES: usize = SEARCH_TIMINGS.sweep_searchees as usize;
 /// Between the starts of two sweeps.
-pub(super) const SWEEP_EVERY_SECS: i64 = DAY_SECS;
+pub(super) const SWEEP_EVERY_SECS: i64 = SEARCH_TIMINGS.sweep_every_secs as i64;
 /// How long a torrent searched for is not searched for again.
-pub(super) const SEARCH_AGAIN_SECS: i64 = 3 * DAY_SECS;
+pub(super) const SEARCH_AGAIN_SECS: i64 = SEARCH_TIMINGS.search_again_days as i64 * DAY_SECS;
 /// How long after its first search a torrent is searched for.
-pub(super) const SEARCHED_FOR_SECS: i64 = 14 * DAY_SECS;
+pub(super) const SEARCHED_FOR_SECS: i64 = SEARCH_TIMINGS.searched_for_days as i64 * DAY_SECS;
 /// How long a source that says it was asked too much, and not for how long,
 /// is not asked anything.
 pub(super) const SNOOZE_SECS: i64 = 60 * 60;
@@ -107,9 +129,10 @@ pub enum SearchSourceFault {
     NotInBuild(CrossSeedingLeftOut),
     /// There is none of that id.
     Gone,
-    /// Its stored secret does not open.
+    /// Its stored secret, or a named one it links, does not open.
     SecretSealed,
-    /// Its request holds a secret, and none is stored.
+    /// Its request holds a secret, and none is stored, or links a named one
+    /// that is gone.
     SecretMissing,
     /// It asked not to be asked anything before this time.
     Snoozed(i64),
@@ -285,7 +308,8 @@ impl From<AnswerFault> for SearchSourceFault {
 impl From<FillFault> for SearchSourceFault {
     fn from(fault: FillFault) -> Self {
         match fault {
-            FillFault::NoSecret => Self::SecretMissing,
+            FillFault::NoSecret | FillFault::LinkedGone => Self::SecretMissing,
+            FillFault::LinkedSealed => Self::SecretSealed,
             FillFault::Unusable => Self::Url,
         }
     }
@@ -306,6 +330,8 @@ struct Unanswered {
     counts: bool,
     // Whether it was sent on, and is what another host said.
     elsewhere: bool,
+    // Whether it was sent on to an address that is neither http nor https.
+    other_scheme: bool,
 }
 
 impl From<SearchSourceFault> for Unanswered {
@@ -314,6 +340,7 @@ impl From<SearchSourceFault> for Unanswered {
             fault,
             counts: true,
             elsewhere: false,
+            other_scheme: false,
         }
     }
 }
@@ -1411,11 +1438,13 @@ impl RssService {
             .await
             .map(|told| told.body);
         let fault = fetched.as_ref().err().map(|unanswered| unanswered.fault);
-        let fetched = fetched.map_err(|Unanswered { fault, counts, .. }| match fault {
+        let fetched = fetched.map_err(|unanswered| match unanswered.fault {
+            // The result's own, and it leads there however often it is asked.
+            _ if unanswered.other_scheme => BodyFailure::NotATorrent,
             SearchSourceFault::TooLarge => BodyFailure::TooLarge(BodyError::TooLarge {
                 limit: MAX_TORRENT_FILE_BYTES as u64,
             }),
-            fault if counts => BodyFailure::Failed(FetchFault::Search(fault)),
+            fault if unanswered.counts => BodyFailure::Failed(FetchFault::Search(fault)),
             fault => BodyFailure::Unsent(FetchFault::Search(fault)),
         });
         if self.keep_fetched(key, fetched).await.is_ok() {
@@ -1445,8 +1474,7 @@ impl RssService {
                 let mut alike: Vec<_> = results
                     .iter()
                     .filter_map(|result| {
-                        let (url, size) = fetchable(&result.item).ok()?;
-                        let url = Url::parse(url).ok()?;
+                        let (url, size) = requestable(&result.item).ok()?;
                         let guid = guid_hash(&result.item.item_id);
                         (leeway.about(size).is_of(total) && seen.insert(guid)).then_some((
                             guid,
@@ -1563,7 +1591,8 @@ impl RssService {
             body: parts.body.as_deref(),
         };
         let secret = secret_of(source, template.holds_key())?;
-        Ok(template.fill(words, secret)?)
+        let linked = self.linked_values(template.linked_secrets()).await?;
+        Ok(template.fill(words, secret, &linked)?)
     }
 
     // The request for the .torrent at `url`, a result of `source`. Only the
@@ -1578,7 +1607,20 @@ impl RssService {
         }
         let headers = self.parts_of(source).await?.headers;
         let secret = secret_of(source, headers_hold_key(&headers))?;
-        Ok(SearchRequest::with_headers(url, &headers, secret)?)
+        let ids = headers
+            .iter()
+            .flat_map(|header| linked_secrets(&header.value));
+        let linked = self.linked_values(ids.collect()).await?;
+        Ok(SearchRequest::with_headers(url, &headers, secret, &linked)?)
+    }
+
+    // What the named secrets of `ids` hold as a request is made: one read, and
+    // none for a request that links none.
+    async fn linked_values(&self, ids: Vec<SecretId>) -> Result<SecretValues, SearchSourceFault> {
+        if ids.is_empty() {
+            return Ok(SecretValues::default());
+        }
+        Ok(self.ask(move |db| db.secret_values(&ids)).await?)
     }
 
     // The headers and the body `source` is asked with, while it is as it was
@@ -1605,6 +1647,7 @@ impl RssService {
             fault,
             counts: false,
             elsewhere: false,
+            other_scheme: false,
         };
         let runtime = self.inner.handle.proxy_runtime();
         let runtime = runtime.ok_or_else(|| unsent(SearchSourceFault::NoRoute))?;
@@ -1628,13 +1671,17 @@ impl RssService {
                 turn.left = left_before;
                 return Err(unsent(failure.kind.into()));
             }
-            Err(failure) => return Err(SearchSourceFault::from(failure.kind).into()),
+            Err(failure) => {
+                return Err(Unanswered {
+                    other_scheme: failure.of_other_scheme(),
+                    ..SearchSourceFault::from(failure.kind).into()
+                });
+            }
         };
         let elsewhere = response.url().host_str() != host_of(source).as_deref();
         let failed = |fault| Unanswered {
-            fault,
-            counts: true,
             elsewhere,
+            ..Unanswered::from(fault)
         };
         let status = response.status();
         if !status.is_success() {

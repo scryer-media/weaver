@@ -42,6 +42,8 @@ pub(crate) mod proxy_dns_v125;
 pub(crate) mod proxy_resolver_v64;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
+#[cfg(test)]
+pub(crate) mod secret_links_v206;
 pub(crate) mod server_limit_v92;
 pub(crate) mod stored_forms_v200;
 pub(crate) use weaver_server_migrations::schema_migrations::job_attributes_v157;
@@ -1980,7 +1982,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 205);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 206);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -5839,7 +5841,10 @@ mod tests {
              FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
              WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%'
                AND m.name NOT LIKE 'cross_seed_usenet%'
-               AND m.name NOT LIKE 'cross_seed_excluded%' ORDER BY 1";
+               AND m.name NOT LIKE 'cross_seed_excluded%'
+               AND m.name NOT IN ('search_source_secrets', 'rss_feed_secrets',
+                                  'script_instance_input_secrets', 'dns_server_list_secrets',
+                                  'setting_secrets') ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];

@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
-import { refusalMessage, type FailedRequest } from "./refusal.ts";
+import { refusalKey, refusalMessage, type FailedRequest } from "./refusal.ts";
 import { statusI18nKey } from "./status-tokens.ts";
 import { torrentStateLabelKey, type TorrentState } from "./torrents.ts";
 
@@ -249,7 +249,11 @@ const SOURCE_STATUS_LABELS: Record<
 };
 
 /** What a request template may hold in braces, for the texts that name one. */
-const PLACEHOLDERS = { query: "{query}", key: "{key}" };
+const PLACEHOLDERS = {
+  query: "{query}",
+  key: "{key}",
+  secret: "{secret:…}",
+};
 
 const sourceStatusText = (
   t: Translate,
@@ -293,6 +297,7 @@ const SOURCE_REASON_LABELS = {
   TOO_MANY_SOURCES: "next.crossSeed.sourceReason.TOO_MANY_SOURCES",
   SECRET_INVALID: "next.crossSeed.sourceReason.SECRET_INVALID",
   SECRET_MISSING: "next.crossSeed.status.SECRET_MISSING",
+  SECRET_UNKNOWN: "next.webhooks.template.SECRET_UNKNOWN",
   URL_INVALID: "next.crossSeed.status.BAD_URL",
   URL_HAS_CREDENTIALS: "next.crossSeed.sourceReason.URL_HAS_CREDENTIALS",
   URL_HAS_FRAGMENT: "next.crossSeed.sourceReason.URL_HAS_FRAGMENT",
@@ -318,10 +323,16 @@ export function searchSourceRefusalText(
   t: Translate,
   error: FailedRequest,
 ): string {
-  const reason = error.graphQLErrors[0]?.extensions?.reason;
-  return isSourceReason(reason)
-    ? t(SOURCE_REASON_LABELS[reason], PLACEHOLDERS)
-    : refusalMessage(t, error);
+  const { reason, name } = error.graphQLErrors[0]?.extensions ?? {};
+  if (!isSourceReason(reason)) return refusalMessage(t, error);
+  const named = typeof name === "string" ? name : null;
+  // Deleted since its name was read, a secret is told without one.
+  if (reason === "SECRET_UNKNOWN" && named === null)
+    return t(refusalKey("WEBHOOK_SECRET_UNKNOWN"));
+  return t(SOURCE_REASON_LABELS[reason], {
+    ...PLACEHOLDERS,
+    name: named ?? "",
+  });
 }
 
 /** An item a cross-seed was asked for, as the activity page lists it. */
@@ -530,4 +541,65 @@ export interface CrossSeedAnswer {
   trackersAdded: { id: number; count: number } | null;
   trackersLeftOut: { id: number; leftOut: number } | null;
   refusal: CrossSeedRefusal | null;
+}
+
+/** How often each search source is searched, and for what. No setting changes them. */
+export interface CrossSeedSearchTimings {
+  /** Between two requests to one source. */
+  spacingSeconds: number;
+  /** The most one sweep of a source searches for. */
+  sweepSearchCount: number;
+  /** Between the starts of two sweeps of a source. */
+  sweepPeriodSeconds: number;
+  /** How long what was searched for is not searched for again. */
+  searchAgainAfterDays: number;
+  /** How long after its first search it is still searched for. */
+  searchedForDays: number;
+}
+
+const DAY_SECONDS = 86_400;
+const HOUR_SECONDS = 3_600;
+
+/** Seconds in the largest of days, hours and seconds they divide into whole. */
+function secondsText(t: Translate, seconds: number): string {
+  if (seconds > 0 && seconds % DAY_SECONDS === 0)
+    return `${seconds / DAY_SECONDS} ${t("next.seeding.days")}`;
+  if (seconds > 0 && seconds % HOUR_SECONDS === 0)
+    return `${seconds / HOUR_SECONDS} ${t("next.seeding.hours")}`;
+  return `${seconds} ${t("next.general.seconds")}`;
+}
+
+/** The timings as the rows that show them. */
+export function crossSeedTimingRows(
+  t: Translate,
+  timings: CrossSeedSearchTimings,
+): { id: string; label: string; value: string }[] {
+  const days = (count: number) => `${count} ${t("next.seeding.days")}`;
+  return [
+    {
+      id: "crossSeedSearchSpacing",
+      label: t("next.crossSeed.timing.spacing"),
+      value: secondsText(t, timings.spacingSeconds),
+    },
+    {
+      id: "crossSeedSweepCount",
+      label: t("next.crossSeed.timing.sweepCount"),
+      value: String(timings.sweepSearchCount),
+    },
+    {
+      id: "crossSeedSweepPeriod",
+      label: t("next.crossSeed.timing.sweepPeriod"),
+      value: secondsText(t, timings.sweepPeriodSeconds),
+    },
+    {
+      id: "crossSeedSearchAgain",
+      label: t("next.crossSeed.timing.searchAgain"),
+      value: days(timings.searchAgainAfterDays),
+    },
+    {
+      id: "crossSeedSearchedFor",
+      label: t("next.crossSeed.timing.searchedFor"),
+      value: days(timings.searchedForDays),
+    },
+  ];
 }

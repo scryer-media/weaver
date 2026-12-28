@@ -3261,3 +3261,20 @@ kind = "sql"
 file = "migrations/0205_release_check/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 206
+description = "The named secrets webhooks, search sources, RSS feeds, script inputs, DNS server lists and the IP filter link"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0206_secret_links/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0206_secret_links/postgres.sql"
+engine = "postgres"
+scope = "all"

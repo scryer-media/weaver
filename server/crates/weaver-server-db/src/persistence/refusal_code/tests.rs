@@ -191,6 +191,9 @@ fn every_domains_codes_are_as_released() {
             "PROXY_DNS_TLS_NAME_INVALID",
             "PROXY_DNS_URL_INVALID",
             "PROXY_DNS_URL_HOSTNAME",
+            "PROXY_DNS_URL_SECRET_MISPLACED",
+            "PROXY_DNS_URL_SECRET_UNKNOWN",
+            "PROXY_DNS_URL_SECRET_INVALID",
             "PROXY_DNS_PLAIN_AFTER_ENCRYPTED",
             "PROXY_DNS_SERVER_DUPLICATE",
             "PROXY_CREDENTIAL_TOO_LARGE",
@@ -309,6 +312,8 @@ fn every_domains_codes_are_as_released() {
             "WEBHOOK_SECRET_LENGTH",
             "WEBHOOK_SECRET_NOT_BASE64",
             "WEBHOOK_KEY_NOT_KEPT",
+            "WEBHOOK_SECRET_UNKNOWN",
+            "WEBHOOK_SECRET_UNUSABLE",
         ]
     );
     assert_eq!(

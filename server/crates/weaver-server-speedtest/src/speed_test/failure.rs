@@ -5,6 +5,8 @@ use std::error::Error;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::sync::Arc;
 
+use super::asked::AskedUrl;
+
 // The typed failure behind a report, held by all who carry it: the component
 // that met it owns its type, and the report its words. Two are equal when
 // they say the same.
@@ -98,7 +100,7 @@ impl SpeedTestFailure {
     }
 
     // A GET of `url` answered with `status`, which is not a success.
-    pub fn answered(url: &url::Url, status: http::StatusCode) -> Self {
+    pub fn answered(url: &AskedUrl, status: http::StatusCode) -> Self {
         if status == http::StatusCode::TOO_MANY_REQUESTS {
             Self::RateLimited {
                 url: url.to_string(),

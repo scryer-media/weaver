@@ -34,6 +34,7 @@ toml = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-disk = { path = "../weaver-server-disk" }
+weaver-server-secrets = { path = "../weaver-server-secrets" }
 
 [dev-dependencies]
 serde_json = { workspace = true }

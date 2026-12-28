@@ -8,7 +8,7 @@ use super::model::{
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, MAX_SCRIPT_OUTPUT_BYTES, NzbgetScriptStatus,
     bounded_output_for_test, cancellation_grace_for_test, exit_disposition_for_test,
-    redact_bytes_for_test,
+    option_secrets, redact_bytes_for_test,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -200,6 +200,30 @@ fn secret_options_reach_the_script_verbatim() {
     )];
     let (_, env) = contract(&request);
     assert_eq!(env.get("NZBPO_Token").unwrap(), "hunter2");
+}
+
+// What a run's output is cleared of for a plain input that names secrets:
+// each of them, wherever the script prints it from.
+#[test]
+fn an_input_that_names_secrets_is_cleared_of_each() {
+    let value = OptionValue::Secret(SecretOptionValue::holding(
+        "https://mail.example/hunter2?k=sw0rdfish",
+        vec!["hunter2".into(), "sw0rdfish".into()],
+    ));
+    let cleared = option_secrets(&value);
+    for held in ["hunter2", "sw0rdfish"] {
+        assert!(cleared.contains(&held.as_bytes().to_vec()), "{held}");
+    }
+    let mut request = request(ScriptAdapter::Sabnzbd);
+    request.options = vec![ResolvedOption::new(OptionName::new("Url").unwrap(), value)];
+    let (_, env) = contract(&request);
+    for name in ["WEAVER_INPUT_URL", "SAB_OPTION_URL", "NZBPO_Url"] {
+        assert_eq!(
+            env.get(name).unwrap(),
+            "https://mail.example/hunter2?k=sw0rdfish",
+            "{name}"
+        );
+    }
 }
 
 #[test]

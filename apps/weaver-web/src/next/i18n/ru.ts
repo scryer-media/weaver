@@ -770,6 +770,7 @@ export const nextRu: LocaleDictionary = {
   "next.secrets.valueSaved": "Сохранено · оставьте пустым, чтобы не менять",
   "next.secrets.valueRequired": "Введите значение для сохранения.",
   "next.secrets.usedBy": "Используется",
+  "next.secrets.dnsServerList": "Список DNS-серверов",
   "next.secrets.unused": "Не используется",
   "next.secrets.updated": "Обновлено",
   "next.secrets.empty": "Секретов пока нет.",
@@ -778,7 +779,7 @@ export const nextRu: LocaleDictionary = {
   "next.secrets.saved": "Секрет {{name}} сохранён",
   "next.secrets.delete": "Удалить секрет",
   "next.secrets.deleteBody":
-    "Удалить {{name}}? Если на секрет ещё ссылается задание, удалить его нельзя.",
+    "Удалить {{name}}? Пока секрет используется, удалить его нельзя.",
   "next.secrets.deleted": "Секрет {{name}} удалён",
   "next.settings.panel.scriptRuns": "Запуски",
   "next.settings.panel.watchFolder": "Наблюдаемая папка",
@@ -1264,7 +1265,14 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.endpoint": "Публичный IP и порт",
   "next.i2p.rebind": "Заново привязать к текущему маршруту",
   "next.i2p.relay": "Ретрансляция",
-  "next.i2p.drain": "Время на остановку",
+  "next.i2p.tcpLinks": "Соединения TCP",
+  "next.i2p.udpLinks": "Соединения UDP",
+  "next.i2p.transportPort": "Транспортный порт",
+  "next.i2p.relayOthers": "Ретранслировать чужой трафик",
+  "next.i2p.relayShare": "Доля ретрансляции",
+  "next.i2p.relayTunnels": "Ретранслируемые туннели",
+  "next.proxies.samPort": "Порт SAM",
+  "next.i2p.drain": "Ожидание I2P при остановке",
   "next.i2p.clearRouters": "Очистить список маршрутизаторов",
   "next.i2p.clearHistory": "Очистить историю маршрутизатора",
   "next.i2p.resetIdentity": "Сбросить идентификатор и порт",
@@ -1272,7 +1280,7 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.resources": "Лимиты и ресурсы",
   "next.i2p.network": "Адреса и доступность",
   "next.i2p.maintenance": "Обслуживание",
-  "next.proxies.i2pTunnels": "Туннели I2P",
+  "next.proxies.i2pTunnels": "Свои туннели",
   "next.proxies.i2pInboundQuantity": "Входящие туннели",
   "next.proxies.i2pOutboundQuantity": "Исходящие туннели",
   "next.proxies.i2pInboundLength": "Входящие переходы",
@@ -1787,7 +1795,8 @@ export const nextRu: LocaleDictionary = {
   "next.rss.credentials": "Учётные данные",
   "next.rss.username": "Имя пользователя",
   "next.rss.password": "Пароль",
-  "next.rss.forgetPassword": "Забыть сохранённый пароль",
+  "next.rss.reason.SECRET_MISPLACED":
+    "Секрет допустим только в пути или запросе URL",
   "next.rss.feedCategories": "Категории ленты",
   "next.rss.minSize": "Минимальный размер",
   "next.rss.maxSize": "Максимальный размер",
@@ -2437,6 +2446,10 @@ export const nextRu: LocaleDictionary = {
     "Для сервера DNS over HTTPS нужен URL https с IP-адресом и путём.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "Серверу DNS over HTTPS, заданному именем хоста, нужен также его IP-адрес.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "Секрет допустим только в пути URL.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Этого секрета больше нет.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Неверный секрет: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "Нешифрованный DNS-сервер не может следовать за шифрованным.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3100,8 +3113,8 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.dryRun": "Пробный запуск",
   "next.crossSeed.excludedCategories": "Исключённые категории",
   "next.crossSeed.excludedTags": "Исключённые метки",
-  "next.crossSeed.partialPercent": "Наибольшая доля недостающего",
-  "next.crossSeed.partialBytes": "Загружать недостающее до",
+  "next.crossSeed.partialPercent": "Допустимая разница размера",
+  "next.crossSeed.partialBytes": "Запускать само, если не хватает не более",
   "next.crossSeed.searchNow": "Искать сейчас",
   "next.crossSeed.now.STARTED": "Поиск начат",
   "next.crossSeed.now.SEARCH_OFF": "Поиск кросс-сидов выключен",
@@ -3112,6 +3125,11 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.wouldAdd": "Пробный запуск: стал бы кросс-сидом #{{id}}",
   "next.crossSeed.nothingExcluded": "Нет",
   "next.crossSeed.search": "Искать кросс-сиды",
+  "next.crossSeed.timing.spacing": "Время между запросами",
+  "next.crossSeed.timing.sweepCount": "Поисков за проход",
+  "next.crossSeed.timing.sweepPeriod": "Время между проходами",
+  "next.crossSeed.timing.searchAgain": "Искать снова через",
+  "next.crossSeed.timing.searchedFor": "Прекратить поиск через",
   "next.crossSeed.searchSources": "Источники поиска",
   "next.crossSeed.searchSource": "Источник поиска",
   "next.crossSeed.addSearchSource": "Добавить источник поиска",
@@ -3132,7 +3150,7 @@ export const nextRu: LocaleDictionary = {
     "URL содержит имя пользователя или пароль",
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT": "URL содержит фрагмент (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "В фигурных скобках допустимы только {{query}} и {{key}}",
+    "В фигурных скобках допустимы только {{query}}, {{secret}} и {{key}}",
   "next.crossSeed.sourceReason.QUERY_MISSING": "В запросе нет {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Неверное имя заголовка",
   "next.crossSeed.sourceReason.HEADER_VALUE_INVALID":
@@ -4207,6 +4225,7 @@ export const nextRu: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Восстановлено",
   "next.rules.dryRunReason.MASS_MATCH": "Слишком много совпадений",
   "next.rules.list.add": "Добавить правило",
+  "next.rules.list.templates": "Шаблоны",
   "next.rules.list.matches": "Совпадения",
   "next.rules.list.lastAction": "Последнее действие",
   "next.rules.list.held": "Задержано",
@@ -4374,6 +4393,8 @@ export const nextRu: LocaleDictionary = {
   "next.webhooks.failure.BAD_ADDRESS": "Неверный адрес",
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Сообщение слишком длинное",
   "next.webhooks.failure.SECRET_SEALED": "Сохранённый секрет не читается",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Связанный секрет нельзя использовать",
   "next.webhooks.failure.QUEUE_FULL": "Слишком много доставок в ожидании",
   "next.webhooks.failure.EXPIRED": "Не доставлено вовремя",
   "next.webhooks.failure.INTERNAL": "Не удалось составить сообщение",
@@ -4408,6 +4429,9 @@ export const nextRu: LocaleDictionary = {
     "{{filter}} работает только со списками.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list работает только в JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Неизвестный секрет: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "Секрет не принимает фильтры и дополнение.",
   "next.webhooks.header.EMPTY_NAME": "Введите имя заголовка.",
   "next.webhooks.header.NAME_TOO_LONG": "Имя заголовка длиннее {{limit}} байт.",
   "next.webhooks.header.NAME_LINE_BREAK":
@@ -4448,6 +4472,9 @@ export const nextRu: LocaleDictionary = {
     "После декодирования из base64 секрет подписи должен содержать от {{minimum}} до {{maximum}} байт.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Запишите секрет подписи в base64, с префиксом whsec_ или без него.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Этого секрета больше нет.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Этот секрет не удаётся прочитать. Задайте его значение снова.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Вебхуки не сохраняются, пока ключ шифрования находится только в памяти. Настройте хранилище ключей или задайте WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Не удалось войти.",

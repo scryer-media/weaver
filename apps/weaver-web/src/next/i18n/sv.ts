@@ -721,6 +721,7 @@ export const nextSv: LocaleDictionary = {
   "next.secrets.valueSaved": "Sparat · lämna tomt för att behålla",
   "next.secrets.valueRequired": "Skriv värdet som ska sparas.",
   "next.secrets.usedBy": "Används av",
+  "next.secrets.dnsServerList": "DNS-serverlista",
   "next.secrets.unused": "Används inte",
   "next.secrets.updated": "Uppdaterad",
   "next.secrets.empty": "Inga hemligheter än.",
@@ -729,7 +730,7 @@ export const nextSv: LocaleDictionary = {
   "next.secrets.saved": "Hemligheten {{name}} sparades",
   "next.secrets.delete": "Radera hemlighet",
   "next.secrets.deleteBody":
-    "Radera {{name}}? Ett jobb som fortfarande länkar den hindrar att den raderas.",
+    "Ta bort {{name}}? Den kan inte tas bort så länge något använder den.",
   "next.secrets.deleted": "Hemligheten {{name}} raderades",
   "next.settings.panel.scriptRuns": "Körningar",
   "next.settings.panel.watchFolder": "Bevakad mapp",
@@ -1194,7 +1195,14 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.endpoint": "Offentlig IP och port",
   "next.i2p.rebind": "Bind till aktuell rutt igen",
   "next.i2p.relay": "Vidarebefordran",
-  "next.i2p.drain": "Väntetid vid avstängning",
+  "next.i2p.tcpLinks": "TCP-länkar",
+  "next.i2p.udpLinks": "UDP-länkar",
+  "next.i2p.transportPort": "Transportport",
+  "next.i2p.relayOthers": "Vidarebefordra andras trafik",
+  "next.i2p.relayShare": "Andel för vidarebefordran",
+  "next.i2p.relayTunnels": "Vidarebefordrade tunnlar",
+  "next.proxies.samPort": "SAM-port",
+  "next.i2p.drain": "I2P-väntetid vid avstängning",
   "next.i2p.clearRouters": "Rensa kända routrar",
   "next.i2p.clearHistory": "Rensa routerhistorik",
   "next.i2p.resetIdentity": "Återställ identitet och port",
@@ -1202,7 +1210,7 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.resources": "Gränser och resurser",
   "next.i2p.network": "Adresser och nåbarhet",
   "next.i2p.maintenance": "Underhåll",
-  "next.proxies.i2pTunnels": "I2P-tunnlar",
+  "next.proxies.i2pTunnels": "Egna tunnlar",
   "next.proxies.i2pInboundQuantity": "Inkommande tunnlar",
   "next.proxies.i2pOutboundQuantity": "Utgående tunnlar",
   "next.proxies.i2pInboundLength": "Inkommande hopp",
@@ -1713,7 +1721,8 @@ export const nextSv: LocaleDictionary = {
   "next.rss.credentials": "Inloggningsuppgifter",
   "next.rss.username": "Användarnamn",
   "next.rss.password": "Lösenord",
-  "next.rss.forgetPassword": "Glöm det sparade lösenordet",
+  "next.rss.reason.SECRET_MISPLACED":
+    "En hemlighet får bara stå i URL:ens sökväg eller frågedel",
   "next.rss.feedCategories": "Flödeskategorier",
   "next.rss.minSize": "Minsta storlek",
   "next.rss.maxSize": "Största storlek",
@@ -2355,6 +2364,10 @@ export const nextSv: LocaleDictionary = {
     "En DNS över HTTPS-server behöver en https-URL med IP-adress och sökväg.",
   "next.refusal.PROXY_DNS_URL_HOSTNAME":
     "En DNS över HTTPS-server som anges med värdnamn behöver även sin IP-adress.",
+  "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED":
+    "En hemlighet får bara stå i URL:ens sökväg.",
+  "next.refusal.PROXY_DNS_URL_SECRET_UNKNOWN": "Hemligheten finns inte längre.",
+  "next.refusal.PROXY_DNS_URL_SECRET_INVALID": "Ogiltig hemlighet: {{name}}",
   "next.refusal.PROXY_DNS_PLAIN_AFTER_ENCRYPTED":
     "En okrypterad DNS-server kan inte komma efter en krypterad.",
   "next.refusal.PROXY_DNS_SERVER_DUPLICATE":
@@ -3002,8 +3015,8 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.dryRun": "Testkörning",
   "next.crossSeed.excludedCategories": "Utelämnade kategorier",
   "next.crossSeed.excludedTags": "Utelämnade taggar",
-  "next.crossSeed.partialPercent": "Mest saknat innehåll",
-  "next.crossSeed.partialBytes": "Hämta det som saknas upp till",
+  "next.crossSeed.partialPercent": "Tillåten storleksskillnad",
+  "next.crossSeed.partialBytes": "Starta själv när högst saknas",
   "next.crossSeed.searchNow": "Sök nu",
   "next.crossSeed.now.STARTED": "Sökningen har startat",
   "next.crossSeed.now.SEARCH_OFF": "Cross-seed-sökning är av",
@@ -3015,6 +3028,11 @@ export const nextSv: LocaleDictionary = {
     "Testkörning: skulle vara en cross-seed av #{{id}}",
   "next.crossSeed.nothingExcluded": "Inga",
   "next.crossSeed.search": "Sök efter cross-seeds",
+  "next.crossSeed.timing.spacing": "Tid mellan förfrågningar",
+  "next.crossSeed.timing.sweepCount": "Sökningar per genomgång",
+  "next.crossSeed.timing.sweepPeriod": "Tid mellan genomgångar",
+  "next.crossSeed.timing.searchAgain": "Sök igen efter",
+  "next.crossSeed.timing.searchedFor": "Sluta söka efter",
   "next.crossSeed.searchSources": "Sökkällor",
   "next.crossSeed.searchSource": "Sökkälla",
   "next.crossSeed.addSearchSource": "Lägg till sökkälla",
@@ -3036,7 +3054,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.sourceReason.URL_HAS_FRAGMENT":
     "URL:en innehåller ett fragment (#)",
   "next.crossSeed.sourceReason.PLACEHOLDER_UNKNOWN":
-    "Endast {{query}} och {{key}} får stå inom klammerparenteser",
+    "Endast {{query}}, {{secret}} och {{key}} får stå inom klammerparenteser",
   "next.crossSeed.sourceReason.QUERY_MISSING":
     "Begäran innehåller inte {{query}}",
   "next.crossSeed.sourceReason.HEADER_NAME_INVALID": "Ogiltigt huvudnamn",
@@ -4094,6 +4112,7 @@ export const nextSv: LocaleDictionary = {
   "next.rules.dryRunReason.RESTORED": "Återställd",
   "next.rules.dryRunReason.MASS_MATCH": "För många träffar",
   "next.rules.list.add": "Lägg till regel",
+  "next.rules.list.templates": "Mallar",
   "next.rules.list.matches": "Träffar",
   "next.rules.list.lastAction": "Senaste åtgärd",
   "next.rules.list.held": "Hålls kvar",
@@ -4263,6 +4282,8 @@ export const nextSv: LocaleDictionary = {
   "next.webhooks.failure.MESSAGE_TOO_LONG": "Meddelandet är för långt",
   "next.webhooks.failure.SECRET_SEALED":
     "Den sparade hemligheten kan inte läsas",
+  "next.webhooks.failure.SECRET_UNUSABLE":
+    "Den länkade hemligheten kan inte användas",
   "next.webhooks.failure.QUEUE_FULL": "För många leveranser väntar",
   "next.webhooks.failure.EXPIRED": "Inte levererat i tid",
   "next.webhooks.failure.INTERNAL": "Meddelandet kunde inte skrivas",
@@ -4296,6 +4317,9 @@ export const nextSv: LocaleDictionary = {
     "{{filter}} fungerar bara på listor.",
   "next.webhooks.template.JSON_LIST_OUTSIDE_JSON":
     "json_list fungerar bara i JSON.",
+  "next.webhooks.template.SECRET_UNKNOWN": "Okänd hemlighet: {{name}}",
+  "next.webhooks.template.SECRET_FILTER":
+    "En hemlighet tar varken filter eller utfyllnad.",
   "next.webhooks.header.EMPTY_NAME": "Ange ett huvudnamn.",
   "next.webhooks.header.NAME_TOO_LONG":
     "Huvudnamnet är längre än {{limit}} byte.",
@@ -4333,6 +4357,9 @@ export const nextSv: LocaleDictionary = {
     "Signeringshemligheten måste vara {{minimum}} till {{maximum}} byte efter avkodning från base64.",
   "next.refusal.WEBHOOK_SECRET_NOT_BASE64":
     "Skriv signeringshemligheten i base64, med eller utan whsec_ framför.",
+  "next.refusal.WEBHOOK_SECRET_UNKNOWN": "Hemligheten finns inte längre.",
+  "next.refusal.WEBHOOK_SECRET_UNUSABLE":
+    "Hemligheten kan inte läsas. Ange dess värde igen.",
   "next.refusal.WEBHOOK_KEY_NOT_KEPT":
     "Webhookar sparas inte så länge krypteringsnyckeln bara finns i minnet. Konfigurera ett nyckellager eller ange WEAVER_ENCRYPTION_KEY.",
   "next.oidc.reason.unknown": "Inloggningen misslyckades.",

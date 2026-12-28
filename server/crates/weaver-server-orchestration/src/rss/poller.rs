@@ -52,6 +52,7 @@ impl RssService {
             .ok_or(RssServiceError::FeedNotFound(feed_id))?;
         feed.etag = None;
         feed.last_modified = None;
+        let feed = self.filled_feed(feed).await?;
         let response = self.fetch_feed_response(&feed).await?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             return Ok(Vec::new());
@@ -449,6 +450,7 @@ impl RssService {
         cancellation: &crate::bandwidth::schedule::ScheduleCancellation,
     ) -> Result<RssFeedSyncReport, RssServiceError> {
         let now = self.now();
+        let feed = &self.filled_feed(feed.clone()).await?;
         let response = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Ok(RssFeedSyncReport::default()),

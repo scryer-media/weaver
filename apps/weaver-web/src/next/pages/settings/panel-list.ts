@@ -92,6 +92,11 @@ export const PANEL_ENTRIES = [
     icon: "security",
   },
   {
+    slug: "secrets",
+    label: "next.settings.panel.secrets",
+    icon: "secrets",
+  },
+  {
     slug: "rss",
     label: "next.settings.panel.rss",
     icon: "rss",
@@ -186,13 +191,6 @@ export const PANEL_ENTRIES = [
     icon: "scriptConfiguration",
   },
   {
-    slug: "scripts/secrets",
-    group: "scripts",
-    label: "next.settings.panel.secrets",
-    tag: "beta",
-    icon: "secrets",
-  },
-  {
     slug: "scripts/list",
     group: "scripts",
     label: "next.settings.panel.scriptJobs",
@@ -254,6 +252,7 @@ export const SETTINGS_MOVED: readonly (readonly [string, PanelSlug])[] = [
   ["networking/bandwidth", "networking/egress"],
   ["post-processing", "scripts/configuration"],
   ["scripts", "scripts/configuration"],
+  ["scripts/secrets", "secrets"],
   ["torrents", "torrents/general"],
   ["webhooks", "webhooks/configuration"],
 ];
