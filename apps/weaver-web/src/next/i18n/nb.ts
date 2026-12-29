@@ -2354,6 +2354,7 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.browsing.empty": "Ingen navn i adresseboken.",
   "next.i2p.browsing.openHere": "Åpne her",
   "next.i2p.browsing.openNewTab": "Åpne i ny fane",
+  "next.i2p.browsing.heldGone": "Denne torrenten er ikke lenger tilgjengelig.",
   "next.i2p.browsing.siteFailed": "Weaver kunne ikke åpne dette nettstedet.",
   "next.i2p.route.noPath":
     "Ingen lagret rute ender i en aktivert proxy med innebygd I2P.",

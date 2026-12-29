@@ -2314,6 +2314,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.empty": "주소록에 이름이 없습니다.",
   "next.i2p.browsing.openHere": "여기서 열기",
   "next.i2p.browsing.openNewTab": "새 탭에서 열기",
+  "next.i2p.browsing.heldGone": "이 토렌트는 더 이상 사용할 수 없습니다.",
   "next.i2p.browsing.siteFailed": "Weaver가 이 사이트를 열지 못했습니다.",
   "next.i2p.route.noPath":
     "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",

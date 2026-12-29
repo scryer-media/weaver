@@ -2488,6 +2488,7 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.browsing.empty": "Brak nazw w książce adresowej.",
   "next.i2p.browsing.openHere": "Otwórz tutaj",
   "next.i2p.browsing.openNewTab": "Otwórz w nowej karcie",
+  "next.i2p.browsing.heldGone": "Ten torrent nie jest już dostępny.",
   "next.i2p.browsing.siteFailed": "Weaver nie mógł otworzyć tej witryny.",
   "next.i2p.route.noPath":
     "Żadna zapisana trasa nie kończy się włączonym proxy z wbudowanym I2P.",

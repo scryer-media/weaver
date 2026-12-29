@@ -79,7 +79,7 @@ fn preferred_encoding(headers: &HeaderMap) -> AssetEncoding {
 
 /// The weight `Accept-Encoding` gives one coding: its own entry, else the
 /// wildcard's, else none. A weight that does not parse counts as refused.
-fn accepted_quality(value: &str, encoding: &str) -> f32 {
+pub(super) fn accepted_quality(value: &str, encoding: &str) -> f32 {
     let mut wildcard = None;
     let mut named = None;
     for entry in value.split(',') {

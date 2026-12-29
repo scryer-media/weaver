@@ -220,6 +220,31 @@ export const I2P_SITE_OPEN_MUTATION = gql`
   }
 `;
 
+/** The torrents that a site shown in a frame here led to, not added yet. */
+export const I2P_SITE_HELD_QUERY = gql`
+  query I2pSiteHeld($host: String!) {
+    i2pSiteHeld(host: $host) {
+      id
+      name
+      sizeBytes
+    }
+  }
+`;
+
+export const I2P_SITE_HELD_ADD_MUTATION = gql`
+  mutation AddI2pSiteHeld($id: String!) {
+    addI2pSiteHeld(id: $id) {
+      status
+    }
+  }
+`;
+
+export const I2P_SITE_HELD_DROP_MUTATION = gql`
+  mutation DropI2pSiteHeld($id: String!) {
+    dropI2pSiteHeld(id: $id)
+  }
+`;
+
 export const I2P_ADDRESS_BOOK_UPDATE_MUTATION = gql`
   mutation UpdateI2pAddressBook {
     updateI2pAddressBook

@@ -16,16 +16,17 @@ mod status;
 mod tests;
 
 use super::{AdminGuard, runtime};
-use crate::auth::{graphql_error, invalid_input};
+use crate::auth::{ControlGuard, graphql_error, invalid_input};
 use crate::observability::refusal_error;
 use crate::refusal_code::RefusalCode;
+use crate::torrents::types::SubmitTorrentResultGql;
 use browsing::{
     I2pAddressBookPage, I2pBrowsing, I2pBrowsingInput, I2pBrowsingLogin, I2pBrowsingSaved,
 };
 use graphql_turbo::{Context, Object, Result};
 use names::{I2pNameInput, I2pNamesPage};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
-use site_pass::I2pSitePass;
+use site_pass::{I2pSiteHeld, I2pSitePass};
 use starter_list::{I2pListSettingsInput, I2pStarterList};
 use status::I2pRouterStatus;
 use std::{
@@ -450,6 +451,15 @@ impl I2pQuery {
     ) -> Result<I2pAddressBookPage> {
         browsing::book(ctx, filter, first, after).await
     }
+
+    /// The torrents a page of the site at `host`, shown in a frame of the
+    /// web, led the caller to, the oldest first. Each is held for 2 minutes
+    /// and at most 4 at once, until it is added or dropped. For a signed-in
+    /// browser alone.
+    #[graphql(name = "i2pSiteHeld", guard = "ControlGuard")]
+    async fn site_held(&self, ctx: &Context<'_>, host: String) -> Result<Vec<I2pSiteHeld>> {
+        site_pass::held(ctx, &host)
+    }
 }
 
 #[derive(Default)]
@@ -592,6 +602,21 @@ impl I2pMutation {
     #[graphql(name = "openI2pSite", guard = "AdminGuard")]
     async fn open_site(&self, ctx: &Context<'_>, host: String) -> Result<I2pSitePass> {
         site_pass::open(ctx, &host).await
+    }
+
+    /// Add a torrent `i2pSiteHeld` lists, as `submitTorrent` adds one given
+    /// nothing but its source. Refused with NOT_FOUND once it is held no
+    /// longer, and for one held for another session.
+    #[graphql(name = "addI2pSiteHeld", guard = "ControlGuard")]
+    async fn add_site_held(&self, ctx: &Context<'_>, id: String) -> Result<SubmitTorrentResultGql> {
+        site_pass::add_held(ctx, &id).await
+    }
+
+    /// Hold a torrent `i2pSiteHeld` lists no longer. Refused with NOT_FOUND
+    /// as `addI2pSiteHeld` is.
+    #[graphql(name = "dropI2pSiteHeld", guard = "ControlGuard")]
+    async fn drop_site_held(&self, ctx: &Context<'_>, id: String) -> Result<bool> {
+        site_pass::drop_held(ctx, &id)
     }
 
     /// Look for a newer address book now, on the outbound route.

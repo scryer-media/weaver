@@ -3594,6 +3594,37 @@ type I2pRouterStatus {
 }
 
 """
+A torrent that a page of an I2P site led to, held until it is added.
+"""
+type I2pSiteHeld {
+	id: String!
+	kind: I2pSiteHeldKind!
+	"""
+	Its name as it gives it, cut at 1024 characters; a magnet link that
+	gives none has its info hash.
+	"""
+	name: String!
+	"""
+	The size of its files; absent for a magnet link that does not say.
+	"""
+	sizeBytes: Int
+}
+
+"""
+What led to a torrent held for the operator.
+"""
+enum I2pSiteHeldKind {
+	"""
+	A torrent file the site answered with.
+	"""
+	TORRENT_FILE
+	"""
+	A magnet link on a page of the site.
+	"""
+	MAGNET
+}
+
+"""
 Leave to show one I2P site in a frame of the web.
 """
 type I2pSitePass {
@@ -4838,6 +4869,17 @@ type MutationRoot {
 	and refused with CONFLICT while browsing is off.
 	"""
 	openI2pSite(host: String!): I2pSitePass!
+	"""
+	Add a torrent `i2pSiteHeld` lists, as `submitTorrent` adds one given
+	nothing but its source. Refused with NOT_FOUND once it is held no
+	longer, and for one held for another session.
+	"""
+	addI2pSiteHeld(id: String!): SubmitTorrentResult!
+	"""
+	Hold a torrent `i2pSiteHeld` lists no longer. Refused with NOT_FOUND
+	as `addI2pSiteHeld` is.
+	"""
+	dropI2pSiteHeld(id: String!): Boolean!
 	"""
 	Look for a newer address book now, on the outbound route.
 	`i2pAddressBook` tells when that has ended, and how. Refused with
@@ -7397,6 +7439,13 @@ type QueryRoot {
 	Empty while browsing is off.
 	"""
 	i2pAddressBook(filter: String, first: Int, after: String): I2pAddressBookPage!
+	"""
+	The torrents a page of the site at `host`, shown in a frame of the
+	web, led the caller to, the oldest first. Each is held for 2 minutes
+	and at most 4 at once, until it is added or dropped. For a signed-in
+	browser alone.
+	"""
+	i2pSiteHeld(host: String!): [I2pSiteHeld!]!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!

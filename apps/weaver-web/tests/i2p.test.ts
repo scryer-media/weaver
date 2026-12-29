@@ -11,6 +11,7 @@ import {
 } from "../src/lib/proxies.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
+import { serverCodes } from "./refusal-codes.ts";
 import {
   EMPTY_FIRST_ENABLE,
   i2pFirstEnableFilled,
@@ -28,7 +29,10 @@ import {
   i2pB32Name,
   i2pB32Short,
   i2pSiteFrameUrl,
+  i2pHeldFailure,
+  i2pHeldQueue,
   i2pSiteLeave,
+  i2pSiteSaid,
   i2pSiteName,
   i2pSiteRoute,
   i2pBrowsingBindFaultKey,
@@ -1036,4 +1040,50 @@ test("a page shown here leads only to another I2P site", () => {
     i2pSiteRoute("other.i2p", "/a?b=1&c"),
     "/i2p-browsing/site/other.i2p?path=%2Fa%3Fb%3D1%26c",
   );
+});
+
+test("only the site's own frame is heard", () => {
+  const frame = {};
+  const held = { kind: "held" };
+  assert.deepEqual(i2pSiteSaid(frame, frame, held), { kind: "HELD" });
+  const to = { host: "other.i2p", path: "/a" };
+  assert.deepEqual(i2pSiteSaid(frame, frame, to), { kind: "LEAVE", to });
+  for (const said of [held, to]) {
+    assert.equal(i2pSiteSaid({}, frame, said), null);
+    // A frame that is gone is not one with no source.
+    assert.equal(i2pSiteSaid(null, null, said), null);
+    assert.equal(i2pSiteSaid(undefined, undefined, said), null);
+  }
+  for (const said of [null, "held", {}, { kind: "HELD" }, { kind: 1 }]) {
+    assert.equal(i2pSiteSaid(frame, frame, said), null, JSON.stringify(said));
+  }
+});
+
+test("held torrents are asked about in turn, and each once", () => {
+  const [a, b, c] = ["a", "b", "c"].map((id) => ({
+    id,
+    name: id,
+    sizeBytes: null,
+  }));
+  const none = new Set<string>();
+  assert.deepEqual(i2pHeldQueue([], [], none), []);
+  assert.deepEqual(i2pHeldQueue([], [a, b], none), [a, b]);
+  // The one asked about stays first, and stays when it is held no longer.
+  assert.deepEqual(i2pHeldQueue([b, a], [a, b, c], none), [b, a, c]);
+  assert.deepEqual(i2pHeldQueue([a, b], [c], none), [a, c]);
+  assert.deepEqual(i2pHeldQueue([], [a, b], new Set(["a"])), [b]);
+});
+
+test("a held torrent not added is gone, or refused in the daemon's words", () => {
+  const failed = (extensions?: Record<string, unknown>) =>
+    i2pHeldFailure({
+      message: "",
+      graphQLErrors: [{ message: "", extensions }],
+    });
+  assert.ok([...serverCodes("RefusalCode").values()].includes("NOT_FOUND"));
+  assert.equal(failed({ code: "NOT_FOUND" }), "GONE");
+  for (const extensions of [undefined, { code: 1 }, { code: "FORBIDDEN" }]) {
+    assert.equal(failed(extensions), "OTHER", JSON.stringify(extensions));
+  }
+  assert.equal(i2pHeldFailure({ message: "", graphQLErrors: [] }), "OTHER");
 });

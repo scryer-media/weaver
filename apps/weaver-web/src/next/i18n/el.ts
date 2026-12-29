@@ -2446,6 +2446,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.empty": "Δεν υπάρχουν ονόματα στο βιβλίο διευθύνσεων.",
   "next.i2p.browsing.openHere": "Άνοιγμα εδώ",
   "next.i2p.browsing.openNewTab": "Άνοιγμα σε νέα καρτέλα",
+  "next.i2p.browsing.heldGone": "Αυτό το torrent δεν είναι πλέον διαθέσιμο.",
   "next.i2p.browsing.siteFailed":
     "Το Weaver δεν μπόρεσε να ανοίξει αυτόν τον ιστότοπο.",
   "next.i2p.route.noPath":

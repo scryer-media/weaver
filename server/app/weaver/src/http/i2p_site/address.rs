@@ -4,13 +4,27 @@
 // Where what a page of a site names is found through Weaver.
 
 use url::Url;
+use url::form_urlencoded::{byte_serialize, parse};
 use weaver_server_core::proxies::browsing_proxy::site_host;
 
 // The first part of a path that leaves the framed site for another. No site's
 // own page is reached under it.
 pub(super) const LEAVE: &str = ".weaver-leave";
+// And the first part of one that gives Weaver the magnet link in its query,
+// where nothing between the browser and Weaver reads it.
+pub(super) const ADD: &str = ".weaver-add";
+// The most bytes of a magnet link as its address here has it. An address
+// longer than 64 KiB is read by no server.
+const MAX_LINK_BYTES: usize = 32 * 1024;
 // What an address that leads off I2P becomes.
 pub(super) const BLOCKED: &str = "about:blank#blocked";
+
+// The magnet link in the query of an address that has one, as
+// [`Address::map`] writes it.
+pub(super) fn link(query: &str) -> Option<String> {
+    let (link, _) = parse(query.as_bytes()).next()?;
+    Some(link.into_owned())
+}
 
 // What a page does with an address it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +78,23 @@ impl Address {
                 self.within(&url, usage)
                     .unwrap_or_else(|| BLOCKED.to_owned()),
             ),
+            "magnet" => Some(
+                self.adding(&url, usage)
+                    .unwrap_or_else(|| BLOCKED.to_owned()),
+            ),
             "data" | "blob" | "about" | "javascript" => None,
             _ => Some(BLOCKED.to_owned()),
+        }
+    }
+
+    // Where the magnet link `url` is given to Weaver.
+    fn adding(&self, url: &Url, usage: Use) -> Option<String> {
+        match usage {
+            Use::Load => None,
+            Use::Go => {
+                let link: String = byte_serialize(url.as_str().as_bytes()).collect();
+                (link.len() <= MAX_LINK_BYTES).then(|| format!("{}/{ADD}?{link}", self.root))
+            }
         }
     }
 

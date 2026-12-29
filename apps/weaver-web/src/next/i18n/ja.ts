@@ -2372,6 +2372,7 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
   "next.i2p.browsing.openHere": "ここで開く",
   "next.i2p.browsing.openNewTab": "新しいタブで開く",
+  "next.i2p.browsing.heldGone": "このトレントは利用できなくなりました。",
   "next.i2p.browsing.siteFailed": "Weaverはこのサイトを開けませんでした。",
   "next.i2p.route.noPath":
     "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",

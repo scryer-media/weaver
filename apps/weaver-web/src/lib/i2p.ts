@@ -534,6 +534,68 @@ export interface I2pSiteLeave {
   path: string;
 }
 
+/** What the frame of a site told this page. */
+export type I2pSiteSaid =
+  | { kind: "LEAVE"; to: I2pSiteLeave }
+  /** That a torrent may be held for it. It is asked for, never told of here. */
+  | { kind: "HELD" };
+
+/**
+ * What `message` from `source` says, or null if it says nothing known or
+ * `source` is not the site's own `frame`. A site can say any of it unasked.
+ */
+export function i2pSiteSaid(
+  source: unknown,
+  frame: unknown,
+  message: unknown,
+): I2pSiteSaid | null {
+  if (source === null || source === undefined || source !== frame) return null;
+  if (typeof message !== "object" || message === null) return null;
+  if ("kind" in message && message.kind === "held") return { kind: "HELD" };
+  const to = i2pSiteLeave(message);
+  return to === null ? null : { kind: "LEAVE", to };
+}
+
+/** A torrent held until the operator adds it or not. */
+export interface I2pSiteHeld {
+  id: string;
+  name: string;
+  sizeBytes: number | null;
+}
+
+/**
+ * The torrents to ask about, in turn: `held` as the daemon has them now,
+ * without those `answered`. The one asked about, the first of `asking`,
+ * stays, so that no other takes its place under a click.
+ */
+export function i2pHeldQueue(
+  asking: readonly I2pSiteHeld[],
+  held: readonly I2pSiteHeld[],
+  answered: ReadonlySet<string>,
+): I2pSiteHeld[] {
+  const first = asking.slice(0, 1);
+  const rest = held.filter(
+    ({ id }) => id !== first[0]?.id && !answered.has(id),
+  );
+  return [...first, ...rest];
+}
+
+/** Why a held torrent was not added. */
+export type I2pHeldFailure =
+  /** It is held no longer. */
+  | "GONE"
+  /** Anything else, which `refusalMessage` words. */
+  | "OTHER";
+
+export function i2pHeldFailure(error: FailedRequest): I2pHeldFailure {
+  switch (error.graphQLErrors[0]?.extensions?.code) {
+    case "NOT_FOUND":
+      return "GONE";
+    default:
+      return "OTHER";
+  }
+}
+
 /** What a page shown here says it leads to, or null if it says anything else. */
 export function i2pSiteLeave(message: unknown): I2pSiteLeave | null {
   if (typeof message !== "object" || message === null) return null;

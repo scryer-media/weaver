@@ -2347,6 +2347,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.empty": "Adres defterinde ad yok.",
   "next.i2p.browsing.openHere": "Burada aç",
   "next.i2p.browsing.openNewTab": "Yeni sekmede aç",
+  "next.i2p.browsing.heldGone": "Bu torrent artık kullanılamıyor.",
   "next.i2p.browsing.siteFailed": "Weaver bu siteyi açamadı.",
   "next.i2p.route.noPath":
     "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",

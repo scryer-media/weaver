@@ -14,13 +14,14 @@ import { useTranslate } from "@/lib/context/translate-context";
 import {
   i2pChangeFailure,
   i2pSiteFrameUrl,
-  i2pSiteLeave,
   i2pSiteName,
   i2pSiteRoute,
+  i2pSiteSaid,
 } from "@/lib/i2p";
 import { EmptyState } from "../components/chrome";
 import { SecondaryButton, SecondaryLink } from "../components/controls";
 import { useI2pBrowsingPresence } from "../data/use-i2p-browsing";
+import { I2pHeldDialog, useI2pSiteHeld } from "../features/I2pSiteHeld";
 import { NextShell } from "../shell/NextShell";
 import { testIds } from "../testids";
 
@@ -66,15 +67,24 @@ function Site({
   useEffect(() => {
     void open({ host });
   }, [open, host]);
+  const { held, look, answered } = useI2pSiteHeld(host);
   useEffect(() => {
-    const onMessage = ({ source, data: said }: MessageEvent<unknown>) => {
-      if (source === null || source !== frame.current?.contentWindow) return;
-      const to = i2pSiteLeave(said);
-      if (to !== null) void navigate(i2pSiteRoute(to.host, to.path));
+    const onMessage = ({ source, data: message }: MessageEvent<unknown>) => {
+      const said = i2pSiteSaid(source, frame.current?.contentWindow, message);
+      switch (said?.kind) {
+        case "LEAVE":
+          void navigate(i2pSiteRoute(said.to.host, said.to.path));
+          break;
+        case "HELD":
+          look();
+          break;
+        case undefined:
+          break;
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [navigate]);
+  }, [navigate, look]);
   const site = data?.openI2pSite;
   const address =
     site === undefined
@@ -154,6 +164,9 @@ function Site({
           />
         )}
       </div>
+      {held === null ? null : (
+        <I2pHeldDialog key={held.id} held={held} onAnswered={answered} />
+      )}
     </NextShell>
   );
 }
