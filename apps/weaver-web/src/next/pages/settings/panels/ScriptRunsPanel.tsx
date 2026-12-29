@@ -58,6 +58,7 @@ import {
   PanelControls,
   SettingsBlocks,
   usePanelStatus,
+  useSettingsPanelActive,
   type SettingsBlock,
 } from "../framework";
 
@@ -274,6 +275,8 @@ function RunDetail({
 export function ScriptRunsPanel() {
   const t = useTranslate();
   const touch = useTouchLayout();
+  // One there only to answer the settings search does not widen the page.
+  const panelActive = useSettingsPanelActive();
   const navigate = useNavigate();
   const client = useClient();
   const [kind, setKind] = useState<ScriptKind | typeof ANY_KIND>(ANY_KIND);
@@ -638,7 +641,7 @@ export function ScriptRunsPanel() {
       <SettingsBlocks blocks={blocks} loading={page === null} />
 
       {page === null ? null : (
-        <div aria-busy={loading} data-wv-wide="">
+        <div aria-busy={loading} data-wv-wide={panelActive ? "" : undefined}>
           <Pagination
             pageIndex={pageIndex}
             pageCount={pageCount}

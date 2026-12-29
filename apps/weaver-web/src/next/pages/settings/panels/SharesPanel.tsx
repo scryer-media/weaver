@@ -32,7 +32,7 @@ import { settingsIds, testIds } from "../../../testids";
 import {
   SettingsBlocks,
   useSettingsPanelActive,
-  useSettingsSearch,
+  useSettingsResultsShown,
   type SettingsBlock,
 } from "../framework";
 import { FindServersDialog, HostSharesDialog } from "./ShareLookups";
@@ -66,7 +66,7 @@ export function SharesPanel() {
   // search still lists the shares as the table does.
   const tv = onTv();
   const active = useSettingsPanelActive();
-  const searching = useSettingsSearch().trim() !== "";
+  const searching = useSettingsResultsShown();
   const [server, setServer] = useState<SmbServerFound | null>(null);
   const [focusShare, setFocusShare] = useState<number | null>(null);
 

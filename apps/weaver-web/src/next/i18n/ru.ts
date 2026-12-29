@@ -795,6 +795,7 @@ export const nextRu: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Открыть «{{panel}}»",
   "next.settings.searchOpenNow": "Открыть",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Показать все результаты ({{count}})",
   "next.settings.revert": "Отменить изменения",
   "next.settings.discard": "Не сохранять",
   "next.settings.keepEditing": "Продолжить редактирование",

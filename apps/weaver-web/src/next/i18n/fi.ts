@@ -755,6 +755,7 @@ export const nextFi: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Avaa {{panel}}",
   "next.settings.searchOpenNow": "Avaa nyt",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Näytä kaikki tulokset ({{count}})",
   "next.settings.revert": "Palauta",
   "next.settings.discard": "Hylkää",
   "next.settings.keepEditing": "Jatka muokkausta",

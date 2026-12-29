@@ -760,6 +760,7 @@ export const nextFr: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Ouvrir {{panel}}",
   "next.settings.searchOpenNow": "Ouvert",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Afficher tous les résultats ({{count}})",
   "next.settings.revert": "Annuler",
   "next.settings.discard": "Abandonner",
   "next.settings.keepEditing": "Continuer la modification",

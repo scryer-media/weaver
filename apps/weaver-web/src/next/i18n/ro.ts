@@ -794,6 +794,7 @@ export const nextRo: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Deschide {{panel}}",
   "next.settings.searchOpenNow": "Deschide acum",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Afișează toate rezultatele ({{count}})",
   "next.settings.revert": "Renunță la modificări",
   "next.settings.discard": "Abandonează",
   "next.settings.keepEditing": "Continuă editarea",

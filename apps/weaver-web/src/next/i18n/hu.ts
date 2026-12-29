@@ -758,6 +758,7 @@ export const nextHu: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Megnyitás: {{panel}}",
   "next.settings.searchOpenNow": "Megnyitás most",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Összes találat megjelenítése ({{count}})",
   "next.settings.revert": "Visszaállítás",
   "next.settings.discard": "Elvetés",
   "next.settings.keepEditing": "Szerkesztés folytatása",

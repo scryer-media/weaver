@@ -740,6 +740,7 @@ export const nextKo: LocaleDictionary = {
   "next.settings.searchOpenPanel": "{{panel}} 열기",
   "next.settings.searchOpenNow": "열려 있음",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "모든 결과 보기 ({{count}})",
   "next.settings.revert": "되돌리기",
   "next.settings.discard": "버리기",
   "next.settings.keepEditing": "계속 편집",

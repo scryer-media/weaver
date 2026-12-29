@@ -51,7 +51,15 @@ import type { IconName } from "@/next/components/icons";
 import type { DraftFate } from "@/lib/form-edits";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
-import { filterBlocks, type SearchRegistry } from "./search";
+import {
+  filterBlocks,
+  holdsTarget,
+  revealTarget,
+  searchItems,
+  type SearchItem,
+  type SearchRegistry,
+  type SettingTarget,
+} from "./search";
 
 /**
  * The settings screen's shared machinery.
@@ -432,10 +440,15 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
       )}
     </FormRow>
   );
-  if (field.collapsed === undefined) {
-    return row;
-  }
-  return <Fold open={!field.collapsed}>{row}</Fold>;
+  return (
+    <div data-wv-setting-field={field.id}>
+      {field.collapsed === undefined ? (
+        row
+      ) : (
+        <Fold open={!field.collapsed}>{row}</Fold>
+      )}
+    </div>
+  );
 });
 
 /**
@@ -731,9 +744,11 @@ export type SettingsBlock =
  * Render a panel's blocks, filtered by the shell's search box.
  *
  * Without a query the blocks draw where the panel put them. With one, the
- * shell mounts every panel and hides its page; each list of blocks draws only
- * what matched, under that panel's heading in the cross-panel results, and
- * reports how much it found so the heading and the shell's empty state know.
+ * shell mounts every panel, and each list of blocks reports what it found, for
+ * the list under the search box, the headings and the shell's empty state.
+ * The open panel stays drawn whole until the cross-panel results are asked
+ * for; then every page is hidden and each list draws only what matched, under
+ * that panel's heading.
  * Blocks a panel kept from its last render are not filtered or drawn again.
  */
 export const SettingsBlocks = memo(function SettingsBlocks({
@@ -747,14 +762,29 @@ export const SettingsBlocks = memo(function SettingsBlocks({
   const t = useTranslate();
   const search = useContext(SearchContext);
   const scope = useContext(PanelScopeContext);
+  const results = useContext(ResultsContext);
   const resultsHost = useContext(ResultsHostContext);
-  const searching = search.trim() !== "";
+  const { revealed } = useContext(ArrivalContext);
+  const asking = search.trim() !== "";
+  // Outside a panel's place in the settings area there are no results to ask for.
+  const searching = asking && (results || scope === null);
 
   const present = blocks.filter(
     (block): block is SettingsBlock => block !== null,
   );
-  const visible = filterBlocks(present, search);
-  useSearchReport(loading ? 0 : visible.length, loading);
+  const items = asking && !loading ? searchItems(present, search) : NO_ITEMS;
+  const visible = searching
+    ? filterBlocks(present, search)
+    : revealed === null
+      ? present
+      : revealTarget(present, revealed);
+  useReport(items.length, loading, items);
+  useArrival(present, !loading && !searching && scope?.active === true);
+
+  // A panel there only to answer the query has no page to draw.
+  if (asking && !searching && scope?.active === false) {
+    return null;
+  }
 
   if (searching && scope !== null) {
     // The panel's own page is hidden while searching; the matches belong in
@@ -793,19 +823,76 @@ export const SettingsBlocks = memo(function SettingsBlocks({
  * layout effect, so the first frame of a search already knows.
  */
 export function useSearchReport(count: number, pending: boolean): void {
+  useReport(count, pending, NO_ITEMS);
+}
+
+const NO_ITEMS: readonly SearchItem[] = [];
+
+function useReport(
+  count: number,
+  pending: boolean,
+  items: readonly SearchItem[],
+): void {
   const { registry } = useShell();
-  const searching = useContext(SearchingContext);
+  const asking = useContext(AskingContext);
   const scope = useContext(PanelScopeContext);
   const key = useId();
   const slug = scope?.slug ?? null;
 
   useLayoutEffect(() => {
-    if (!searching || slug === null) {
+    if (asking && slug !== null) {
+      registry.report(key, slug, { count, loading: pending, items });
+    }
+  }, [asking, count, items, key, pending, registry, slug]);
+
+  // Apart from the report, so a list whose answer changes keeps its place
+  // among its panel's.
+  useLayoutEffect(() => {
+    if (asking && slug !== null) {
+      return () => registry.remove(key);
+    }
+  }, [asking, key, registry, slug]);
+}
+
+/** How long a setting stays highlighted: the length of `wv-landed` in the theme. */
+const LANDED_MS = 2500;
+
+/** What `target` names, as the open panel draws it. */
+function targetElement({ block, field }: SettingTarget): Element | null {
+  const section = document.querySelector(
+    `[data-wv-setting-block="${CSS.escape(block)}"]`,
+  );
+  return field === null
+    ? section
+    : (section?.querySelector(
+        `[data-wv-setting-field="${CSS.escape(field)}"]`,
+      ) ?? null);
+}
+
+/** Bring the setting the address names into view and highlight it, once these blocks draw it. */
+function useArrival(blocks: readonly SettingsBlock[], drawn: boolean): void {
+  const { target, onShown } = useContext(ArrivalContext);
+  const shown = useEffectEvent(onShown);
+  const here = drawn && target !== null && holdsTarget(blocks, target);
+
+  useEffect(() => {
+    const element = here && target !== null ? targetElement(target) : null;
+    if (element === null) {
       return;
     }
-    registry.report(key, slug, { count, loading: pending });
-    return () => registry.remove(key);
-  }, [count, key, pending, registry, searching, slug]);
+    const still =
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    element.scrollIntoView({
+      block: "center",
+      behavior: still ? "auto" : "smooth",
+    });
+    element.setAttribute("data-wv-landed", "");
+    const timer = window.setTimeout(() => shown(), LANDED_MS);
+    return () => {
+      window.clearTimeout(timer);
+      element.removeAttribute("data-wv-landed");
+    };
+  }, [here, target]);
 }
 
 /** Blocks drawn as they are, with no search over them; the first-run setup draws them outside the settings area. */
@@ -833,6 +920,7 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
       <section
         aria-label={block.title}
         data-testid={testIds.section(block.id)}
+        data-wv-setting-block={block.id}
         className="flex flex-none flex-col"
       >
         {grouped ? null : (
@@ -868,6 +956,7 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
     <section
       aria-label={block.title}
       data-testid={testIds.section(block.id)}
+      data-wv-setting-block={block.id}
       data-wv-wide={block.kind !== "section" && block.wide ? "" : undefined}
       data-wv-full={block.kind === "custom" && block.full ? "" : undefined}
       className="flex flex-none flex-col"
@@ -1186,15 +1275,35 @@ interface ShellApi {
 
 const ShellContext = createContext<ShellApi | null>(null);
 
-// The query, whether there is one, and the top bar's slot each reach only the
-// components that read them: a keystroke or the slot arriving does not draw
-// every panel again.
+/** The setting an address named, and what came of it. */
+export interface SettingArrival {
+  /** What to bring into view and highlight; a new object each time an address names one. */
+  target: SettingTarget | null;
+  /** The field that stays open though its toggle is off: the last target of this panel. */
+  revealed: SettingTarget | null;
+  /** The highlight is over. */
+  onShown: () => void;
+}
+
+const NO_ARRIVAL: SettingArrival = {
+  target: null,
+  revealed: null,
+  onShown: () => {},
+};
+
+// The query, whether there is one, whether its results stand for the page, and
+// the top bar's slot each reach only the components that read them: a keystroke
+// or the slot arriving does not draw every panel again.
 const SearchContext = createContext("");
-const SearchingContext = createContext(false);
+const AskingContext = createContext(false);
+const ResultsContext = createContext(true);
+const ArrivalContext = createContext<SettingArrival>(NO_ARRIVAL);
 const ControlsHostContext = createContext<HTMLElement | null>(null);
 
 export function SettingsShellProvider({
   search,
+  results = true,
+  arrival = NO_ARRIVAL,
   actionsRef,
   setFlags,
   controlsHost,
@@ -1202,9 +1311,13 @@ export function SettingsShellProvider({
   children,
 }: ShellApi & {
   search: string;
+  /** While there is a query, its results across the panels stand for the open page. */
+  results?: boolean;
+  arrival?: SettingArrival;
   controlsHost: HTMLElement | null;
   children: ReactNode;
 }) {
+  const asking = search.trim() !== "";
   const value = useMemo<ShellApi>(
     () => ({ actionsRef, setFlags, registry }),
     [actionsRef, registry, setFlags],
@@ -1212,11 +1325,15 @@ export function SettingsShellProvider({
   return (
     <ShellContext.Provider value={value}>
       <SearchContext.Provider value={search}>
-        <SearchingContext.Provider value={search.trim() !== ""}>
-          <ControlsHostContext.Provider value={controlsHost}>
-            {children}
-          </ControlsHostContext.Provider>
-        </SearchingContext.Provider>
+        <AskingContext.Provider value={asking}>
+          <ResultsContext.Provider value={results}>
+            <ArrivalContext.Provider value={arrival}>
+              <ControlsHostContext.Provider value={controlsHost}>
+                {children}
+              </ControlsHostContext.Provider>
+            </ArrivalContext.Provider>
+          </ResultsContext.Provider>
+        </AskingContext.Provider>
       </SearchContext.Provider>
     </ShellContext.Provider>
   );
@@ -1230,8 +1347,11 @@ function useShell(): ShellApi {
   return shell;
 }
 
-export function useSettingsSearch(): string {
-  return useContext(SearchContext);
+/** Whether the results of a query stand for the open page. */
+export function useSettingsResultsShown(): boolean {
+  const asking = useContext(AskingContext);
+  const results = useContext(ResultsContext);
+  return asking && results;
 }
 
 /* -------------------------------------------------------------- panel scope */
@@ -1275,7 +1395,8 @@ const PANEL_COLUMN =
 /**
  * One panel's place in the settings area.
  *
- * Without a query it draws the panel's page. With one it hides the page — the
+ * It draws the open panel's page, and keeps another's, mounted to answer a
+ * query, hidden. With the query's results shown it hides every page — the
  * panel stays mounted, so an open panel keeps its unsaved edits — and draws a
  * heading with whatever the panel's lists found beneath it, or nothing when
  * they found nothing. The open panel's matches stay live; another panel's are
@@ -1297,7 +1418,7 @@ export function SettingsPanelScope({
 }) {
   const t = useTranslate();
   const { registry } = useShell();
-  const searching = useContext(SearchingContext);
+  const searching = useSettingsResultsShown();
   const [resultsHost, setResultsHost] = useState<HTMLElement | null>(null);
   const found = useSyncExternalStore(
     registry.subscribe,
@@ -1362,7 +1483,9 @@ export function SettingsPanelScope({
             />
           </div>
         </section>
-        <div className={cn(searching ? "hidden" : "contents", column)}>
+        <div
+          className={cn(searching || !active ? "hidden" : "contents", column)}
+        >
           {children}
         </div>
       </ResultsHostContext.Provider>

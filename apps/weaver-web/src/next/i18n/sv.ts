@@ -746,6 +746,7 @@ export const nextSv: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Öppna {{panel}}",
   "next.settings.searchOpenNow": "Öppna nu",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Visa alla resultat ({{count}})",
   "next.settings.revert": "Återställ",
   "next.settings.discard": "Släng",
   "next.settings.keepEditing": "Fortsätt redigera",

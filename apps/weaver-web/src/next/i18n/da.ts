@@ -748,6 +748,7 @@ export const nextDa: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Åbn {{panel}}",
   "next.settings.searchOpenNow": "Åbn nu",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Vis alle resultater ({{count}})",
   "next.settings.revert": "Fortryd",
   "next.settings.discard": "Kassér",
   "next.settings.keepEditing": "Fortsæt redigering",

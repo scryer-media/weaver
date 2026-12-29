@@ -773,6 +773,7 @@ export const nextSr: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Отвори {{panel}}",
   "next.settings.searchOpenNow": "Отвори сада",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Прикажи све резултате ({{count}})",
   "next.settings.revert": "Врати",
   "next.settings.discard": "Одбаци",
   "next.settings.keepEditing": "Настави уређивање",

@@ -770,6 +770,7 @@ export const nextEl: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Άνοιγμα: {{panel}}",
   "next.settings.searchOpenNow": "Άνοιγμα τώρα",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Εμφάνιση όλων των αποτελεσμάτων ({{count}})",
   "next.settings.revert": "Επαναφορά",
   "next.settings.discard": "Απόρριψη",
   "next.settings.keepEditing": "Συνέχεια επεξεργασίας",

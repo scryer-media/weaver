@@ -824,6 +824,7 @@ export const nextUk: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Відкрити {{panel}}",
   "next.settings.searchOpenNow": "Відкрити зараз",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Показати всі результати ({{count}})",
   "next.settings.revert": "Скасувати зміни",
   "next.settings.discard": "Відхилити",
   "next.settings.keepEditing": "Продовжити редагування",

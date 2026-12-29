@@ -756,6 +756,7 @@ export const nextJa: LocaleDictionary = {
   "next.settings.searchOpenPanel": "{{panel}} を開く",
   "next.settings.searchOpenNow": "表示中",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "すべての結果を表示 ({{count}})",
   "next.settings.revert": "元に戻す",
   "next.settings.discard": "破棄",
   "next.settings.keepEditing": "編集を続ける",

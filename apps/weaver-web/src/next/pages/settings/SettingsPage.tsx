@@ -29,11 +29,7 @@ import { useRssInBuild } from "../../data/use-rss-in-build";
 import { useScriptsOffered } from "../../data/use-scripts-offered";
 import { useTorrentsState } from "../../data/use-torrents-shown";
 import { BetaTag, EmptyState } from "../../components/chrome";
-import {
-  PrimaryButton,
-  SecondaryButton,
-  TextField,
-} from "../../components/controls";
+import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import {
   SettingsPanelScope,
   SettingsShellProvider,
@@ -46,7 +42,14 @@ import {
   settingsRail,
 } from "./panel-list";
 import { findPanel, settingsPanels, type PanelDefinition } from "./panels";
-import { SearchRegistry, searchOutcome } from "./search";
+import {
+  formatTarget,
+  parseTarget,
+  SearchRegistry,
+  searchOutcome,
+  type SettingTarget,
+} from "./search";
+import { SettingsSearch } from "./SettingsSearch";
 import { settingsIds } from "@/next/testids";
 import { onTv } from "../../components/tv-frame";
 import { TvSettings } from "./TvSettings";
@@ -87,9 +90,10 @@ function SearchOutcomeState({
  * the list-shaped ones and General — simply never publish, and the two buttons stay in
  * their resting state, which is exactly what the handoff draws.
  *
- * The search box searches every panel, not only the open one: while it holds
- * a query, each panel's matches show under that panel's heading, and clearing
- * it returns to the open panel as it was left.
+ * The search box searches every panel, not only the open one, and lists what
+ * matches under it; picking a setting opens its panel at it. Asked for all the
+ * results, the page gives way to each panel's matches under that panel's
+ * heading, and clearing the query returns to the open panel as it was left.
  */
 
 const CLEAN: PanelFlags = {
@@ -162,6 +166,27 @@ const PanelSlot = memo(function PanelSlot({
   );
 });
 
+/** The setting the address in view named, if it named one. */
+interface Landing {
+  key: string;
+  hash: string;
+  slug: string | undefined;
+  target: SettingTarget | null;
+  /** The last one named on this panel, which stays open though its toggle is off. */
+  revealed: SettingTarget | null;
+}
+
+function landing(
+  previous: Landing | null,
+  { key, hash }: { key: string; hash: string },
+  slug: string | undefined,
+): Landing {
+  // The TV app has no settings search, and no address names a setting there.
+  const target = onTv() ? null : parseTarget(hash);
+  const kept = previous?.slug === slug ? (previous?.revealed ?? null) : null;
+  return { key, hash, slug, target, revealed: target ?? kept };
+}
+
 /**
  * Settings at its own address and at each panel's. With no panel named the TV
  * app has a screen of its own; every other browser goes on to General.
@@ -229,6 +254,24 @@ export function SettingsScreen({
       setSearchShown(true);
   }
   const [search, setSearch] = useState("");
+  // Whether every result was asked for, in place of the page.
+  const [resultsAsked, setResultsAsked] = useState(false);
+  const type = (next: string) => {
+    setSearch(next);
+    setResultsAsked(false);
+  };
+  const [landed, setLanded] = useState(() => landing(null, location, slug));
+  if (
+    landed.key !== location.key ||
+    landed.hash !== location.hash ||
+    landed.slug !== slug
+  ) {
+    const next = landing(landed, location, slug);
+    setLanded(next);
+    // The query led here; it goes as the page arrives.
+    if (next.target !== null) type("");
+  }
+  const navigate = useNavigate();
   const [registry] = useState(() => new SearchRegistry());
   const [flags, setFlagsState] = useState<PanelFlags>(CLEAN);
   const [controlsHost, setControlsHost] = useState<HTMLElement | null>(null);
@@ -267,10 +310,38 @@ export function SettingsScreen({
       ? "text-wv-warn"
       : undefined;
 
-  // A query searches every panel, so every panel mounts to answer it; without
-  // one only the open panel does.
-  const searching = search.trim() !== "";
-  const mounted = searching ? panels : panel ? [panel] : [];
+  // A query searches every panel, so every panel mounts to answer it, hidden;
+  // without one only the open panel does.
+  const asking = search.trim() !== "";
+  const searching = asking && resultsAsked;
+  const mounted = asking ? panels : panel ? [panel] : [];
+  const titles = useMemo(
+    () =>
+      new Map(panels.map((entry) => [entry.slug, panelSearchTitle(t, entry)])),
+    [panels, t],
+  );
+  // Held between draws: a keystroke in the search box is not an arrival, and
+  // must not draw every panel again.
+  const arrival = useMemo(
+    () => ({
+      target: landed.target,
+      revealed: landed.revealed,
+      // Without the hash a reload does not highlight the setting again.
+      onShown: () =>
+        void navigate(
+          { pathname: location.pathname, search: location.search, hash: "" },
+          { replace: true, state: location.state },
+        ),
+    }),
+    [
+      landed.target,
+      landed.revealed,
+      navigate,
+      location.pathname,
+      location.search,
+      location.state,
+    ],
+  );
 
   const title = panel ? t(panel.label) : t("nav.settings");
   const titleTag = panel?.tag === "beta" ? <BetaTag /> : undefined;
@@ -286,13 +357,18 @@ export function SettingsScreen({
       : t("next.settings.saved");
   const settled = !flags.dirty && !flags.busy;
   const searchField = (className: string) => (
-    <TextField
-      testId={settingsIds.search}
-      label={t("next.settings.search")}
-      placeholder={t("next.settings.search")}
-      mono={false}
-      value={search}
-      onChange={setSearch}
+    <SettingsSearch
+      query={search}
+      onQuery={type}
+      titles={titles}
+      registry={registry}
+      onPick={(item) =>
+        void navigate({
+          pathname: `/settings/${item.panel}`,
+          hash: formatTarget(item),
+        })
+      }
+      onShowAll={() => setResultsAsked(true)}
       className={className}
     />
   );
@@ -300,6 +376,8 @@ export function SettingsScreen({
   const page = (
     <SettingsShellProvider
       search={search}
+      results={resultsAsked}
+      arrival={arrival}
       actionsRef={actionsRef}
       setFlags={setFlags}
       controlsHost={controlsHost}
@@ -367,9 +445,9 @@ export function SettingsScreen({
               <PhoneIconButton
                 icon="search"
                 label={t("next.settings.search")}
-                aria-expanded={searchShown || searching}
+                aria-expanded={searchShown || asking}
                 onClick={() => {
-                  if (searchShown) setSearch("");
+                  if (searchShown) type("");
                   setSearchShown(!searchShown);
                 }}
                 testId={settingsIds.searchOpen}
@@ -399,7 +477,7 @@ export function SettingsScreen({
       beforeContent={
         touch ? (
           <>
-            {searchShown || searching ? (
+            {searchShown || asking ? (
               <div className="flex-none bg-wv-chrome px-4 pb-3">
                 {searchField("w-full")}
               </div>

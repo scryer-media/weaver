@@ -722,6 +722,7 @@ export const nextZh: LocaleDictionary = {
   "next.settings.searchOpenPanel": "打开{{panel}}",
   "next.settings.searchOpenNow": "当前",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "显示全部结果 ({{count}})",
   "next.settings.revert": "还原",
   "next.settings.discard": "放弃",
   "next.settings.keepEditing": "继续编辑",

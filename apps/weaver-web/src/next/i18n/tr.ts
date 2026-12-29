@@ -751,6 +751,7 @@ export const nextTr: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Aç: {{panel}}",
   "next.settings.searchOpenNow": "Şimdi aç",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Tüm sonuçları göster ({{count}})",
   "next.settings.revert": "Geri al",
   "next.settings.discard": "Değişiklikleri sil",
   "next.settings.keepEditing": "Düzenlemeye devam et",

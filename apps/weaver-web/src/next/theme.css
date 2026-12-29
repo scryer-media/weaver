@@ -1044,6 +1044,37 @@ html[data-palette="TERMINAL"] .wv-ping:focus-visible {
   }
 }
 
+/*
+ * The setting an address led to: a tint of the accent over it that fades out.
+ * It lies over the row and takes no clicks, so it shows on a phone's cards as
+ * well. The settings framework takes the mark off after the same 2.5s, which
+ * is all that ends it with reduced motion.
+ */
+html [data-wv-landed] {
+  position: relative;
+}
+
+html [data-wv-landed]::after {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--wv-accent) 22%, transparent);
+  content: "";
+  pointer-events: none;
+  animation: wv-landed 2.5s ease-in both;
+}
+
+@keyframes wv-landed {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html [data-wv-landed]::after {
+    animation: none;
+  }
+}
+
 /* A phone panel sliding in from the right edge. */
 .wv-sheet-right {
   animation: wv-sheet-right 180ms cubic-bezier(0.2, 0.8, 0.2, 1);

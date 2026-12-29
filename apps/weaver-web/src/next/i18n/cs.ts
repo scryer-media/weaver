@@ -778,6 +778,7 @@ export const nextCs: LocaleDictionary = {
   "next.settings.searchOpenPanel": "Otevřít {{panel}}",
   "next.settings.searchOpenNow": "Otevřít hned",
   "next.settings.searchPanelPath": "{{group}} / {{panel}}",
+  "next.settings.searchShowAll": "Zobrazit všechny výsledky ({{count}})",
   "next.settings.revert": "Vrátit",
   "next.settings.discard": "Zahodit",
   "next.settings.keepEditing": "Pokračovat v úpravách",

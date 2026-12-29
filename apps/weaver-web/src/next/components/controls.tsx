@@ -741,7 +741,9 @@ export function MultiSelect<T extends string>({
  * The open state of a dropdown whose menu is pinned to the viewport under its
  * trigger: where the menu sits while it is open, and null while it is shut.
  */
-export function usePinnedMenu<T extends HTMLElement = HTMLButtonElement>() {
+export function usePinnedMenu<T extends HTMLElement = HTMLButtonElement>(
+  tallest = MENU_MAX_HEIGHT,
+) {
   const [placement, setPlacement] = useState<MenuPlacement | null>(null);
   const triggerRef = useRef<T>(null);
   const open = placement !== null;
@@ -761,7 +763,7 @@ export function usePinnedMenu<T extends HTMLElement = HTMLButtonElement>() {
         return;
       }
       if (triggerRef.current) {
-        setPlacement(placeMenu(triggerRef.current));
+        setPlacement(placeMenu(triggerRef.current, tallest));
       }
     };
     // An on-screen keyboard moves the sheet the trigger is in, which has been
@@ -782,7 +784,7 @@ export function usePinnedMenu<T extends HTMLElement = HTMLButtonElement>() {
       window.visualViewport?.removeEventListener("resize", settle);
       window.visualViewport?.removeEventListener("scroll", settle);
     };
-  }, [open]);
+  }, [open, tallest]);
 
   return { placement, setPlacement, triggerRef, open };
 }
@@ -806,7 +808,10 @@ const MENU_MARGIN = 8;
  * wide, or above it when the window runs out below and there is more room up.
  * What an on-screen keyboard covers is no room.
  */
-export function placeMenu(trigger: HTMLElement): MenuPlacement {
+export function placeMenu(
+  trigger: HTMLElement,
+  tallest = MENU_MAX_HEIGHT,
+): MenuPlacement {
   const rect = trigger.getBoundingClientRect();
   const viewport = document.documentElement;
   const right = viewport.clientWidth - rect.right;
@@ -831,13 +836,13 @@ export function placeMenu(trigger: HTMLElement): MenuPlacement {
     return {
       ...sides,
       bottom: (viewport.clientHeight - rect.top + MENU_GAP) * own,
-      maxHeight: Math.min(MENU_MAX_HEIGHT, above * own),
+      maxHeight: Math.min(tallest, above * own),
     };
   }
   return {
     ...sides,
     top: (rect.bottom + MENU_GAP) * own,
-    maxHeight: Math.min(MENU_MAX_HEIGHT, below * own),
+    maxHeight: Math.min(tallest, below * own),
   };
 }
 
