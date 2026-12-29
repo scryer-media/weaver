@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CallName } from "../src/messages.ts";
-import { area, LINK } from "./memory.ts";
+import { area, browser, LINK, type Heard } from "./memory.ts";
 
 const OWN = "chrome-extension://own/";
 
@@ -23,24 +23,6 @@ const CALLS: Record<CallName, true> = {
   sendAsked: true,
   dropAsked: true,
 };
-
-type Heard = (
-  message: { name: string; ask: unknown },
-  sender: { url?: string; tab?: { id: number }; frameId?: number },
-  respond: (answer: unknown) => void,
-) => boolean;
-
-/** A browser that answers nothing of note, except where `known` says. */
-function browser(known: Record<string, unknown>): unknown {
-  return new Proxy(() => {}, {
-    get: (_, name) => {
-      // Not a promise: awaiting it ends here.
-      if (name === "then" || typeof name === "symbol") return undefined;
-      return known[name] ?? browser({});
-    },
-    apply: () => Promise.resolve(undefined),
-  });
-}
 
 test("a script in a site is told nothing of the link", async () => {
   const disk = area();
@@ -89,6 +71,7 @@ test("a script in a site is told nothing of the link", async () => {
     // All that such a script can ask.
     assert.equal(await ask(url, "catching"), true);
     assert.equal(await ask(url, "caught"), null);
+    assert.deepEqual(await ask(url, "mark"), { kind: "notLinked" });
   }
 
   assert.equal(asked[0], "level");

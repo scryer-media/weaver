@@ -14,6 +14,7 @@ import {
 import { fetchFile, fetchFromPage } from "./fetching.ts";
 import { CHECK_HOST, I2P_ORIGINS, I2P_SITES } from "./hosts.ts";
 import { classifyLink, linkName, pageLinks, parseTyped } from "./links.ts";
+import { Marking } from "./marking.ts";
 import {
   menuEntries,
   menuIdText,
@@ -51,7 +52,7 @@ import {
   type SendResult,
 } from "./send.ts";
 import { badgeOf, SendBook } from "./sends.ts";
-import { linkTurn } from "./store.ts";
+import { baseIn, linkTurn } from "./store.ts";
 import { outcomeText, text } from "./texts.ts";
 import {
   alarmWanted,
@@ -462,6 +463,15 @@ async function forgetItems(): Promise<void> {
   }
 }
 
+// ── The mark on the linked Weaver's pages ──
+
+const marking = new Marking({
+  local,
+  scripting: api.scripting,
+  tabs: api.tabs,
+  version: () => api.runtime.getManifest().version,
+});
+
 // ── Clicks on I2P sites ──
 
 async function catching(): Promise<boolean> {
@@ -480,6 +490,7 @@ async function tellSites(): Promise<void> {
 
 api.storage.local.onChanged.addListener((changes) => {
   const turn = linkTurn(changes.link);
+  void marking.linkTurned(turn, baseIn(changes.link?.oldValue));
   if (turn !== "same" || changes.catchClicks !== undefined) void tellSites();
   if (turn !== "same") {
     void session
@@ -582,6 +593,7 @@ const site: SiteHandlers = {
     void caught(found, page);
     return null;
   },
+  mark: (_, __, from) => marking.answer(from),
 };
 
 // ── The address bar ──
@@ -679,6 +691,7 @@ api.runtime.onStartup.addListener(() => {
   void bringMenu({ fresh: false, anew: true });
   void refresh(false);
 });
+void marking.reconcile();
 void bringMenu({ fresh: false, anew: false });
 void api.action.setBadgeTextColor({ color: "#ffffff" });
 void showBadge();

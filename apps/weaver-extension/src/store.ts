@@ -46,7 +46,8 @@ export interface LocalItems {
   tracked: Tracked[];
 }
 
-function baseIn(value: unknown): string | null {
+/** Where the Weaver of a stored link is, or null when it is none. */
+export function baseIn(value: unknown): string | null {
   return typeof value === "object" &&
     value !== null &&
     "base" in value &&
