@@ -19,7 +19,14 @@ import {
   I2P_SITE_TRANSITIONS_SUBSCRIPTION,
 } from "@/graphql/i2p";
 import { cn } from "@/lib/utils";
+import { subscribeDrawnAppearance } from "@/lib/android-bridge";
 import { i2pScriptsChoice, i2pSiteFrameUrl, i2pSiteSaidBy } from "@/lib/i2p";
+import {
+  i2pLookNow,
+  i2pPageBase,
+  type I2pLook,
+  type I2pPageBase,
+} from "../data/i2p-colors";
 import {
   i2pLive,
   i2pRevisits,
@@ -41,13 +48,24 @@ import { testIds } from "../testids";
  */
 export function I2pLiveSiteProvider({ children }: { children: ReactNode }) {
   const presence = useI2pBrowsingPresence();
-  const [live, change] = useReducer(i2pLive, NO_I2P_LIVE);
+  const [live, change] = useReducer(i2pLive, NO_I2P_LIVE, (none) => ({
+    ...none,
+    look: i2pLookNow(),
+  }));
   const [slot, place] = useState<HTMLElement | null>(null);
   const [frames] = useState(() => new Map<number, HTMLIFrameElement>());
 
   useEffect(() => {
     if (presence === "OFF") change({ kind: "CLOSE_ALL" });
   }, [presence]);
+
+  // Pages go with Weaver's theme, also where the system decides that.
+  useEffect(() => {
+    const follow = () =>
+      change({ kind: "SCHEME", scheme: i2pLookNow().scheme });
+    follow();
+    return subscribeDrawnAppearance(follow);
+  }, []);
 
   // What a frame tells is its own tab's, shown or not.
   useEffect(() => {
@@ -95,6 +113,7 @@ export function I2pLiveSiteProvider({ children }: { children: ReactNode }) {
             id={id}
             tab={tab}
             site={site}
+            look={live.look}
             shown={live.route !== null && live.active === id}
             slot={slot}
             frames={frames}
@@ -138,11 +157,18 @@ function ReadChoice({
   return null;
 }
 
+/** What a page that names no background is drawn on. */
+const PAGE_BASES = {
+  WHITE: "bg-white",
+  DARK: "bg-[#181a1b]",
+} as const satisfies Record<I2pPageBase, string>;
+
 /** The frame of the tab of `id`, which is `tab` to the daemon. */
 function SiteFrame({
   id,
   tab,
   site,
+  look,
   shown,
   slot,
   frames,
@@ -151,6 +177,7 @@ function SiteFrame({
   id: number;
   tab: number;
   site: I2pLiveSite;
+  look: I2pLook;
   shown: boolean;
   slot: HTMLElement | null;
   frames: Map<number, HTMLIFrameElement>;
@@ -159,6 +186,7 @@ function SiteFrame({
   const client = useClient();
   const box = useRef<HTMLDivElement>(null);
   const { host, turn, opened, going, loads, unread, from } = site;
+  const { colors, scheme } = look;
   const pass = opened?.pass ?? null;
 
   // Asked again each time it is shown: its pass may have ended since.
@@ -170,6 +198,8 @@ function SiteFrame({
       .mutation<{ openI2pSite: I2pSiteOpened }>(I2P_SITE_OPEN_MUTATION, {
         host,
         tab,
+        colors,
+        scheme,
       })
       .toPromise()
       .then(({ data, error }) => {
@@ -190,10 +220,10 @@ function SiteFrame({
     return () => {
       left = true;
     };
-  }, [client, host, tab, turn, due, change]);
+  }, [client, host, tab, colors, scheme, turn, due, change]);
 
-  // No script of Weaver's runs in the frame, so the daemon tells when it sets
-  // out for a page. It ends with the pass.
+  // Nothing in the frame tells when it sets out for a page, so the daemon does.
+  // It ends with the pass.
   useEffect(() => {
     if (pass === null) return;
     const { unsubscribe } = client
@@ -333,8 +363,11 @@ function SiteFrame({
         referrerPolicy="no-referrer"
         data-testid={testIds.field(`i2p-site-frame-${tab}`)}
         onLoad={() => change({ kind: "LOADED", tab: id, pass: opened.pass })}
-        // A page that names no background is drawn on white, as it expects.
-        className={cn("block size-full border-0", shows && "bg-white")}
+        // With none in, what is behind it is seen: the backdrop.
+        className={cn(
+          "block size-full border-0",
+          shows && PAGE_BASES[i2pPageBase(look)],
+        )}
       />
     </div>
   );

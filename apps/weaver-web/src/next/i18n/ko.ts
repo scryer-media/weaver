@@ -2331,6 +2331,10 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "즐겨찾기에서 제거",
   "next.i2p.browsing.favoritesFull": "즐겨찾기는 사이트 256개까지 가능합니다.",
   "next.i2p.browsing.scripts": "사이트 스크립트",
+  "next.i2p.browsing.colors": "페이지 색상",
+  "next.i2p.browsing.colorsSites": "사이트 그대로",
+  "next.i2p.browsing.colorsRewritten": "테마에 맞춤",
+  "next.i2p.browsing.colorsDarkReader": "테마에 맞춤 (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "이 사이트를 신뢰하는 경우 스크립트를 켜세요. 스크립트를 끄면 많은 사이트가 제대로 로드되지 않을 수 있습니다.",
   "next.i2p.browsing.loadScripts": "스크립트 로드",

@@ -9,6 +9,12 @@ import {
   type I2pSiteFailure,
 } from "../../lib/i2p.ts";
 import type { FailedRequest } from "../../lib/refusal.ts";
+import {
+  I2P_COLORS_DEFAULT,
+  type I2pColorScheme,
+  type I2pLook,
+  type I2pSiteColors,
+} from "./i2p-colors.ts";
 
 /** What the daemon opened a site with. */
 export interface I2pSiteOpened {
@@ -127,6 +133,8 @@ export interface I2pLive {
   ids: number;
   /** How many times the daemon was asked of a site, or to open one. */
   turns: number;
+  /** What every site is opened in. */
+  look: I2pLook;
 }
 
 export const NO_I2P_LIVE: I2pLive = {
@@ -135,6 +143,7 @@ export const NO_I2P_LIVE: I2pLive = {
   route: null,
   ids: 0,
   turns: 0,
+  look: { colors: I2P_COLORS_DEFAULT, scheme: "DARK" },
 };
 
 /** How many tabs there can be, as the daemon has it. */
@@ -165,6 +174,12 @@ export type I2pLiveChange =
    * that is on it or waits to be.
    */
   | { kind: "REOPEN"; host: string }
+  /**
+   * Open every site under other passes, in other colours. One whose page
+   * failed is tried again.
+   */
+  | { kind: "COLORS"; colors: I2pSiteColors }
+  | { kind: "SCHEME"; scheme: I2pColorScheme }
   /** The operator's moves in the active tab. */
   | { kind: "BACK" }
   | { kind: "FORWARD" }
@@ -242,11 +257,19 @@ export function i2pLive(now: I2pLive, change: I2pLiveChange): I2pLive {
             const { site, asking } = tab;
             if (asking?.host === change.host) return begun(tab, asking, turn);
             return site?.host === change.host
-              ? { ...tab, site: asked({ ...site, opened: null }, turn) }
+              ? { ...tab, site: reopened(site, turn) }
               : tab;
           }),
         now,
       );
+    case "COLORS":
+      return now.look.colors === change.colors
+        ? now
+        : seenIn(now, { ...now.look, colors: change.colors });
+    case "SCHEME":
+      return now.look.scheme === change.scheme
+        ? now
+        : seenIn(now, { ...now.look, scheme: change.scheme });
     case "BACK":
     case "FORWARD": {
       const by = change.kind === "BACK" ? -1 : 1;
@@ -385,6 +408,19 @@ function changedSite(
     const site = change(tab.site, turn);
     return site === tab.site ? tab : { ...tab, site };
   });
+}
+
+/** `site` to be opened under another pass, where it was. */
+function reopened(site: I2pLiveSite, turn: number): I2pLiveSite {
+  return asked({ ...site, opened: null }, turn);
+}
+
+/** With every site opened again in `look`. One that is asked about waits on. */
+function seenIn(now: I2pLive, look: I2pLook): I2pLive {
+  return now.tabs.reduce<I2pLive>(
+    (live, { id }) => changedSite(live, id, reopened),
+    { ...now, look },
+  );
 }
 
 /** With one more tab, which is active: on `to`, or on the address book. */
@@ -790,6 +826,19 @@ export function i2pTabMoves(tab: I2pTab): { back: boolean; forward: boolean } {
     back: !waits && index > 0,
     forward: !waits && index + 1 < tab.entries.length,
   };
+}
+
+/**
+ * What the sites are seen in, as `tab` lets the operator change it. Null while
+ * it asks about a site's scripts, and while no tab is on a site.
+ */
+export function i2pTabColors(
+  { tabs, look }: I2pLive,
+  tab: I2pTab,
+): I2pSiteColors | null {
+  return tab.asking === null && tabs.some(({ site }) => site !== null)
+    ? look.colors
+    : null;
 }
 
 /** Whether `tab` waits for a page, or for the daemon to say what is chosen. */

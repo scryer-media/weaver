@@ -27,6 +27,7 @@ import {
   i2pActiveTab,
   i2pBrowsingRoute,
   i2pBrowsingTo,
+  i2pTabColors,
   i2pTabLoads,
   i2pTabPlace,
   i2pTabStarts,
@@ -138,6 +139,7 @@ export function I2pBrowser({ book }: { book: ReactNode }) {
             >
               <I2pSiteBar
                 tab={tab}
+                colors={i2pTabColors(live, tab)}
                 setting={setting}
                 change={change}
                 onScripts={(host, scripts) => void toggleScripts(host, scripts)}

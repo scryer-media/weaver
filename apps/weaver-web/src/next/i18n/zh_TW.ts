@@ -2227,6 +2227,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "取消收藏",
   "next.i2p.browsing.favoritesFull": "最多可收藏 256 個網站。",
   "next.i2p.browsing.scripts": "網站指令碼",
+  "next.i2p.browsing.colors": "頁面色彩",
+  "next.i2p.browsing.colorsSites": "與網站一致",
+  "next.i2p.browsing.colorsRewritten": "配合主題",
+  "next.i2p.browsing.colorsDarkReader": "配合主題 (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "如果您信任此網站，請啟用指令碼。停用指令碼後，許多網站可能無法正常載入。",
   "next.i2p.browsing.loadScripts": "載入指令碼",

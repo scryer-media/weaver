@@ -3300,6 +3300,14 @@ enum I2pBrowsingUnrouted {
 }
 
 """
+The scheme that the colours of a page are brought to.
+"""
+enum I2pColorScheme {
+	LIGHT
+	DARK
+}
+
+"""
 The route and the DNS profile the operator confirms when the built-in I2P
 router is enabled for the first time.
 """
@@ -3617,6 +3625,25 @@ type I2pRouterStatus {
 	Absent when no router generation is running.
 	"""
 	counters: I2pRouterCounters
+}
+
+"""
+How the colours of an I2P site's pages are brought to a scheme.
+"""
+enum I2pSiteColors {
+	"""
+	They are left as the site has them.
+	"""
+	SITES
+	"""
+	Weaver rewrites them as it passes a page on.
+	"""
+	REWRITTEN
+	"""
+	The Dark Reader library does, in the page. It makes a page dark alone,
+	so that Weaver rewrites one that is to be light.
+	"""
+	DARK_READER
 }
 
 """
@@ -4930,11 +4957,13 @@ type MutationRoot {
 	A pass that shows an I2P site in a frame of the web. Asked for again,
 	it is the same one while that lasts. Each `tab`, from 0 to 7, has its
 	own. A session has at most 16: one more ends the one it left unused
-	the longest. For a signed-in browser alone, and refused with CONFLICT
-	while browsing is off, or while nothing is chosen for the site's
-	scripts: the reason is then I2P_SITE_SCRIPTS_NOT_CHOSEN.
+	the longest. Its pages are shown in `colors`, brought to `scheme` where
+	those are not the site's own: asked for with others, the pass ends and
+	another is given. For a signed-in browser alone, and refused with
+	CONFLICT while browsing is off, or while nothing is chosen for the
+	site's scripts: the reason is then I2P_SITE_SCRIPTS_NOT_CHOSEN.
 	"""
-	openI2pSite(host: String!, tab: Int! = 0): I2pSitePass!
+	openI2pSite(host: String!, tab: Int! = 0, colors: I2pSiteColors! = SITES, scheme: I2pColorScheme! = DARK): I2pSitePass!
 	"""
 	Mark that the frame `openI2pSite` let the caller show the site at
 	`host` in, in `tab`, next goes back or forward to the page at `at`, its

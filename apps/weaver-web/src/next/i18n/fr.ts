@@ -2435,6 +2435,10 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "256 sites au maximum peuvent être des favoris.",
   "next.i2p.browsing.scripts": "Scripts du site",
+  "next.i2p.browsing.colors": "Couleurs des pages",
+  "next.i2p.browsing.colorsSites": "Comme le site",
+  "next.i2p.browsing.colorsRewritten": "Selon le thème",
+  "next.i2p.browsing.colorsDarkReader": "Selon le thème (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "Activez les scripts si vous faites confiance à ce site. De nombreux sites risquent de ne pas se charger correctement sans les scripts.",
   "next.i2p.browsing.loadScripts": "Charger les scripts",

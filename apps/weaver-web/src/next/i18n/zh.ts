@@ -2210,6 +2210,10 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "取消收藏",
   "next.i2p.browsing.favoritesFull": "最多可收藏 256 个网站。",
   "next.i2p.browsing.scripts": "网站脚本",
+  "next.i2p.browsing.colors": "页面颜色",
+  "next.i2p.browsing.colorsSites": "与网站一致",
+  "next.i2p.browsing.colorsRewritten": "匹配主题",
+  "next.i2p.browsing.colorsDarkReader": "匹配主题 (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "如果您信任此网站，请启用脚本。禁用脚本后，许多网站可能无法正常加载。",
   "next.i2p.browsing.loadScripts": "加载脚本",

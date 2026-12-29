@@ -13,6 +13,8 @@ pub(super) const LEAVE: &str = ".weaver-leave";
 // And the first part of one that gives Weaver the magnet link in its query,
 // where nothing between the browser and Weaver reads it.
 pub(super) const ADD: &str = ".weaver-add";
+// And the first part of what Weaver has a page of a site load for its colours.
+pub(super) const COLORS: &str = ".weaver-colors";
 // And the first part of one shown in a frame within a page. It is taken off
 // before a site is asked, so that no site is ever told of it.
 const FRAME: &str = ".weaver-frame";

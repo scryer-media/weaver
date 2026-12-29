@@ -2395,6 +2395,10 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Eltávolítás a kedvencek közül",
   "next.i2p.browsing.favoritesFull": "Legfeljebb 256 webhely lehet kedvenc.",
   "next.i2p.browsing.scripts": "A webhely szkriptjei",
+  "next.i2p.browsing.colors": "Oldalszínek",
+  "next.i2p.browsing.colorsSites": "A webhely szerint",
+  "next.i2p.browsing.colorsRewritten": "A témához igazítva",
+  "next.i2p.browsing.colorsDarkReader": "A témához igazítva (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "Engedélyezze a szkripteket, ha megbízik ebben a webhelyben. Kikapcsolt szkriptekkel sok webhely nem biztos, hogy megfelelően betöltődik.",
   "next.i2p.browsing.loadScripts": "Szkriptek betöltése",

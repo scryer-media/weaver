@@ -19,8 +19,11 @@
 mod address;
 mod caching;
 mod coding;
+mod colors;
 mod cookies;
+mod library;
 mod page;
+mod recolor;
 mod style;
 
 use std::net::SocketAddr;
@@ -42,7 +45,7 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 use tower_http::limit::RequestBodyLimitLayer;
 use weaver_server_api::proxies::{
-    I2pSitePasses, KeptPage, MAX_KEPT_PAGE_BYTES, PageIcon, PassHolder,
+    I2pSitePasses, KeptPage, MAX_KEPT_PAGE_BYTES, PageColors, PageIcon, PassHolder,
 };
 use weaver_server_core::ingest::{self, classify::classify};
 use weaver_server_core::persistence::i2p::SiteScripts;
@@ -53,10 +56,12 @@ use weaver_server_core::{MAX_TORRENT_FILE_BYTES, SchedulerHandle};
 use super::RequestAuthContext;
 use super::assets::BaseUrl;
 use super::auth::{BrowserSessionPolicy, LoginRateLimiter, login_client_id, resolve_caller};
-use address::{ADD, Address, LEAVE, Place, Use};
+use address::{ADD, Address, COLORS, LEAVE, Place, Use};
 use coding::{Coding, MAX_STEP_UNPACKED_BYTES, MAX_UNPACKED_BYTES};
 use cookies::Jar;
+use library::{Library, Script};
 use page::Page;
+use recolor::Recolor;
 use style::Style;
 
 // Where every address of a framed site is, beneath the base URL.
@@ -116,6 +121,7 @@ struct Shared {
     // Wrong passes, counted apart from failed logins.
     failures: LoginRateLimiter,
     reading: Semaphore,
+    library: Library,
 }
 
 // Why a frame has no answer of its site's.
@@ -181,6 +187,13 @@ impl IntoResponse for Failed {
     }
 }
 
+// What a pass has the pages of its site do.
+#[derive(Clone, Copy)]
+struct Manner {
+    scripts: SiteScripts,
+    colors: PageColors,
+}
+
 // What a frame asked for came to: something to show, or a torrent to hold.
 enum Answered {
     // A page that a frame which asks for it is then on, and its icon.
@@ -219,18 +232,23 @@ enum Tells<'a> {
 }
 
 impl I2pSites {
-    pub(super) fn new(reach: impl Fn() -> Option<Reach> + Send + Sync + 'static) -> Self {
+    pub(super) fn new(
+        reach: impl Fn() -> Option<Reach> + Send + Sync + 'static,
+        library: Library,
+    ) -> Self {
         Self(Arc::new(Shared {
             reach: Box::new(reach),
             cookies: Jar::default(),
             failures: LoginRateLimiter::default(),
             reading: Semaphore::new(TORRENTS_READ),
+            library,
         }))
     }
 
     // The way browsing takes now, on whatever route it has by then.
     pub(super) fn of(handle: SchedulerHandle) -> Self {
-        Self::new(move || Some(handle.proxy_runtime()?.network.i2p_browsing_reach()))
+        let reach = move || Some(handle.proxy_runtime()?.network.i2p_browsing_reach());
+        Self::new(reach, library::built)
     }
 }
 
@@ -315,9 +333,13 @@ async fn site_handler(
     let given = parts(uri.path())
         .filter(|(_, host, _)| site_host(host).as_deref() == Some(*host))
         .and_then(|(pass, host, path)| Some((pass, host, path, passes.holder(pass, host)?)));
-    let Some((pass, host, path, (holder, scripts))) = given else {
+    let Some((pass, host, path, (holder, scripts, look))) = given else {
         shared.failures.record_failure_from(&client);
         return refused();
+    };
+    let manner = Manner {
+        scripts,
+        colors: look.page_colors(),
     };
     if !signed_in(&auth, &holder).await {
         passes.end(pass);
@@ -371,12 +393,20 @@ async fn site_handler(
         (Given::KeptPage(icon), page)
     } else if let Some(to) = own.strip_prefix(LEAVE) {
         (Given::Weavers, leave(to))
+    } else if let Some(script) = own.strip_prefix(COLORS) {
+        let answer = match manner.colors {
+            PageColors::Library => {
+                library::answer(shared.library, script, request.method(), request.headers()).await
+            }
+            PageColors::Sites | PageColors::Rewritten(_) => refused(),
+        };
+        (Given::Sites, answer)
     } else {
         let answered = match own.strip_prefix(ADD) {
             Some(given) => magnet(given),
             None => {
                 shared
-                    .ask(&address, scripts, host, path, &target, request)
+                    .ask(&address, manner, host, path, &target, request)
                     .await
             }
         };
@@ -396,9 +426,14 @@ async fn site_handler(
             }
         })
     };
-    let runs = match given {
-        Given::Weavers | Given::Failure => SiteScripts::On,
-        Given::SitesPage(_) | Given::KeptPage(_) | Given::Sites => scripts,
+    // Weaver's own pages run their own script, whatever the site's may do, and
+    // are in no colours but theirs.
+    let held = match given {
+        Given::Weavers | Given::Failure => Manner {
+            scripts: SiteScripts::On,
+            colors: PageColors::Sites,
+        },
+        Given::SitesPage(_) | Given::KeptPage(_) | Given::Sites => manner,
     };
     // The page the site's own frame is on now, and none while that is one of
     // Weaver's. What is asked for otherwise leaves it where it was.
@@ -432,7 +467,7 @@ async fn site_handler(
             Given::SitesPage(_) | Given::Sites => {}
         }
     }
-    let policy = policy(&site, runs);
+    let policy = policy(&site, held);
     let Ok(policy) = HeaderValue::try_from(policy) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -568,14 +603,27 @@ fn own_site(headers: &HeaderMap, address: &Address) -> Option<String> {
 // What holds a page to its own site through Weaver, whatever its scripts do.
 // What a page carries itself, as `data:` or `blob:`, it may show and run but not
 // frame, start a worker from or connect to. With its scripts off it runs none,
-// and what styles it is inline or its site's.
-fn policy(site: &str, scripts: SiteScripts) -> String {
-    let runs = match scripts {
-        SiteScripts::On => format!(
-            "sandbox allow-scripts allow-forms allow-downloads; \
+// and what styles it is inline or its site's. Where Weaver's library makes it
+// dark, it runs the two scripts of that, by their whole addresses, and still
+// none of its own.
+fn policy(site: &str, manner: Manner) -> String {
+    let runs = match (manner.scripts, manner.colors) {
+        // The library's are among the site's own addresses.
+        (SiteScripts::On, PageColors::Sites | PageColors::Rewritten(_) | PageColors::Library) => {
+            format!(
+                "sandbox allow-scripts allow-forms allow-downloads; \
              default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:"
-        ),
-        SiteScripts::Off => format!(
+            )
+        }
+        (SiteScripts::Off, PageColors::Library) => {
+            let [library, start] = Script::ALL.map(Script::path);
+            format!(
+                "sandbox allow-scripts allow-forms allow-downloads; \
+                 default-src {site} data: blob:; script-src {site}{library} {site}{start}; \
+                 style-src {site} 'unsafe-inline'"
+            )
+        }
+        (SiteScripts::Off, PageColors::Sites | PageColors::Rewritten(_)) => format!(
             "sandbox allow-forms allow-downloads; \
              default-src {site} data: blob:; script-src 'none'; \
              style-src {site} 'unsafe-inline'"
@@ -643,7 +691,7 @@ impl Shared {
     async fn ask(
         &self,
         address: &Address,
-        scripts: SiteScripts,
+        manner: Manner,
         host: &str,
         path: &str,
         target: &str,
@@ -716,7 +764,16 @@ impl Shared {
             let read = read.map_err(|_| Refusal::TimedOut)??;
             return Ok(Answered::Torrent(AddSource::Metainfo(read)));
         }
-        let (shown, icon) = shown(address, scripts, kind, &given.method, &answer, coding, body)?;
+        let rewriting = Rewriter::of(address, manner, kind, &answer)?;
+        let (shown, icon) = shown(
+            address,
+            rewriting,
+            kind,
+            &given.method,
+            &answer,
+            coding,
+            body,
+        )?;
         Ok(if kind == Kind::Page && turns_to(&answer) {
             Answered::Page(shown, icon)
         } else {
@@ -821,7 +878,7 @@ fn charset(content_type: &str) -> Option<&str> {
 // What a frame is given of an answer, and the icon it names if it is a page.
 fn shown(
     address: &Address,
-    scripts: SiteScripts,
+    (rewriting, icon): (Option<Rewriter>, PageIcon),
     kind: Kind,
     method: &Method,
     answer: &Parts,
@@ -830,18 +887,6 @@ fn shown(
 ) -> Result<(Response, PageIcon), Refusal> {
     let (status, site) = (answer.status, &answer.headers);
     let text = |name: HeaderName| text(site, name);
-    let content_type = text(header::CONTENT_TYPE).unwrap_or_default();
-    let icon = PageIcon::default();
-    let rewriting = match kind {
-        // It has no body: the browser has the one it asked about.
-        _ if status == StatusCode::NOT_MODIFIED => None,
-        Kind::Page => {
-            let page = Page::new(address, charset(content_type), scripts, icon.clone());
-            Some(Rewriter::Page(page.ok_or(Refusal::BadAnswer)?))
-        }
-        Kind::Style => Some(Rewriter::Style(address.clone(), Style::new())),
-        Kind::Torrent | Kind::Other => None,
-    };
     // What does not unpack here cannot be rewritten.
     if rewriting.is_some() && coding == Coding::Other {
         return Err(Refusal::BadAnswer);
@@ -882,7 +927,8 @@ fn shown(
 
 enum Rewriter {
     Page(Page),
-    Style(Address, Style),
+    // What brings its colours to a scheme reads what the first has written.
+    Style(Address, Style, Option<Recolor>),
 }
 
 // The rest of an answer cannot be rewritten, so it breaks off.
@@ -898,17 +944,52 @@ impl std::fmt::Display for Unreadable {
 impl std::error::Error for Unreadable {}
 
 impl Rewriter {
+    // What rewrites an answer, if anything does, and the icon it names if it is
+    // a page.
+    fn of(
+        address: &Address,
+        Manner { scripts, colors }: Manner,
+        kind: Kind,
+        answer: &Parts,
+    ) -> Result<(Option<Self>, PageIcon), Refusal> {
+        let icon = PageIcon::default();
+        let rewriter = match kind {
+            // It has no body: the browser has the one it asked about.
+            _ if answer.status == StatusCode::NOT_MODIFIED => None,
+            Kind::Page => {
+                let given = text(&answer.headers, header::CONTENT_TYPE).unwrap_or_default();
+                let page = Page::new(address, charset(given), scripts, colors, icon.clone());
+                Some(Self::Page(page.ok_or(Refusal::BadAnswer)?))
+            }
+            Kind::Style => Some(Self::Style(
+                address.clone(),
+                Style::new(),
+                colors.rewritten_to().map(Recolor::new),
+            )),
+            Kind::Torrent | Kind::Other => None,
+        };
+        Ok((rewriter, icon))
+    }
+
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<u8>, Unreadable> {
         match self {
             Self::Page(page) => page.push(chunk).map_err(|_| Unreadable),
-            Self::Style(address, style) => sheet(address, style, chunk, false),
+            Self::Style(address, style, recolor) => {
+                sheet(address, style, recolor.as_mut(), chunk, false)
+            }
         }
     }
 
     fn end(self) -> Result<Vec<u8>, Unreadable> {
         match self {
             Self::Page(page) => page.end().map_err(|_| Unreadable),
-            Self::Style(address, mut style) => sheet(&address, &mut style, &[], true),
+            Self::Style(address, mut style, mut recolor) => {
+                let mut out = sheet(&address, &mut style, recolor.as_mut(), &[], true)?;
+                if let Some(recolor) = recolor {
+                    recolor.end(&mut out);
+                }
+                Ok(out)
+            }
         }
     }
 }
@@ -916,6 +997,7 @@ impl Rewriter {
 fn sheet(
     address: &Address,
     style: &mut Style,
+    recolor: Option<&mut Recolor>,
     chunk: &[u8],
     last: bool,
 ) -> Result<Vec<u8>, Unreadable> {
@@ -923,6 +1005,10 @@ fn sheet(
     style
         .push(address, chunk, last, &mut out)
         .map_err(|_| Unreadable)?;
+    if let Some(recolor) = recolor {
+        let given = std::mem::take(&mut out);
+        recolor.push(&given, &mut out);
+    }
     Ok(out)
 }
 

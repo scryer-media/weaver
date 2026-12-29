@@ -2448,6 +2448,10 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "В избранном может быть не более 256 сайтов.",
   "next.i2p.browsing.scripts": "Скрипты сайта",
+  "next.i2p.browsing.colors": "Цвета страниц",
+  "next.i2p.browsing.colorsSites": "Как на сайте",
+  "next.i2p.browsing.colorsRewritten": "По теме",
+  "next.i2p.browsing.colorsDarkReader": "По теме (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "Включите скрипты, если доверяете этому сайту. Многие сайты могут загружаться неправильно, если скрипты отключены.",
   "next.i2p.browsing.loadScripts": "Загрузить скрипты",

@@ -2504,6 +2504,10 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Usuń z ulubionych",
   "next.i2p.browsing.favoritesFull": "Ulubionych witryn może być najwyżej 256.",
   "next.i2p.browsing.scripts": "Skrypty witryny",
+  "next.i2p.browsing.colors": "Kolory stron",
+  "next.i2p.browsing.colorsSites": "Jak na witrynie",
+  "next.i2p.browsing.colorsRewritten": "Zgodnie z motywem",
+  "next.i2p.browsing.colorsDarkReader": "Zgodnie z motywem (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "Włącz skrypty, jeśli ufasz tej witrynie. Wiele witryn może nie wczytywać się poprawnie z wyłączonymi skryptami.",
   "next.i2p.browsing.loadScripts": "Wczytaj skrypty",

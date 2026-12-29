@@ -147,6 +147,11 @@ async fn bench() -> Bench {
 }
 
 pub(in crate::http) async fn bench_over(passes: I2pSitePasses) -> Bench {
+    bench_with(passes, || None).await
+}
+
+// `library` is what the web's build has of it.
+async fn bench_with(passes: I2pSitePasses, library: Library) -> Bench {
     let db = Database::open_in_memory().unwrap();
     browse(&db, true).await;
     let now = Utc::now().timestamp();
@@ -179,7 +184,7 @@ pub(in crate::http) async fn bench_over(passes: I2pSitePasses) -> Bench {
         .unwrap();
     let site = Arc::new(Site::default());
     let reach = Reach::new(site.clone(), Slots::default());
-    let app = routes(I2pSites::new(move || Some(reach.clone())))
+    let app = routes(I2pSites::new(move || Some(reach.clone()), library))
         .layer(Extension(auth))
         .layer(Extension(passes.clone()))
         .layer(Extension(BaseUrl(Arc::new("/base".to_owned()))));
@@ -1922,3 +1927,6 @@ async fn a_page_the_site_never_answers_for_tells_that_it_took_too_long() {
         assert_eq!(shown.body.contains(told), tells, "{path} {dest}");
     }
 }
+
+#[path = "look_tests.rs"]
+mod looks;

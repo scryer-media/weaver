@@ -2468,6 +2468,10 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "Έως 256 ιστότοποι μπορούν να είναι αγαπημένοι.",
   "next.i2p.browsing.scripts": "Σενάρια ιστότοπου",
+  "next.i2p.browsing.colors": "Χρώματα σελίδας",
+  "next.i2p.browsing.colorsSites": "Όπως ο ιστότοπος",
+  "next.i2p.browsing.colorsRewritten": "Σύμφωνα με το θέμα",
+  "next.i2p.browsing.colorsDarkReader": "Σύμφωνα με το θέμα (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "Ενεργοποιήστε τα σενάρια αν εμπιστεύεστε αυτόν τον ιστότοπο. Πολλοί ιστότοποι ενδέχεται να μη φορτώνουν σωστά με απενεργοποιημένα τα σενάρια.",
   "next.i2p.browsing.loadScripts": "Φόρτωση σεναρίων",

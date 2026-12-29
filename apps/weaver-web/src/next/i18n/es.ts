@@ -2418,6 +2418,10 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "Puede haber como máximo 256 sitios favoritos.",
   "next.i2p.browsing.scripts": "Scripts del sitio",
+  "next.i2p.browsing.colors": "Colores de la página",
+  "next.i2p.browsing.colorsSites": "Como el sitio",
+  "next.i2p.browsing.colorsRewritten": "Según el tema",
+  "next.i2p.browsing.colorsDarkReader": "Según el tema (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "Active los scripts si confía en este sitio. Es posible que muchos sitios no se carguen correctamente con los scripts desactivados.",
   "next.i2p.browsing.loadScripts": "Cargar scripts",

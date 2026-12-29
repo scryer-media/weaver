@@ -12,10 +12,13 @@ use lol_html::errors::RewritingError;
 use lol_html::html_content::{ContentType, TextChunk};
 use lol_html::send::{Element, HtmlRewriter, Settings};
 use lol_html::{AsciiCompatibleEncoding, HandlerResult, MemorySettings, element, text};
-use weaver_server_api::proxies::PageIcon;
+use weaver_server_api::proxies::{I2pColorScheme, PageColors, PageIcon};
 use weaver_server_core::persistence::i2p::SiteScripts;
 
 use super::address::{Address, Use};
+use super::colors::{Color, Role};
+use super::library::Script;
+use super::recolor::{self, Recolor};
 use super::style::Style;
 
 // The most a page has held at once: a tag, or a run of text cut short.
@@ -36,6 +39,7 @@ impl Page {
         address: &Address,
         charset: Option<&str>,
         scripts: SiteScripts,
+        colors: PageColors,
         icon: PageIcon,
     ) -> Option<Self> {
         let encoding = match charset {
@@ -48,20 +52,49 @@ impl Page {
             .with_adjust_charset_on_meta_tag(charset.is_none());
         match scripts {
             SiteScripts::On => {}
-            SiteScripts::Off => settings = with_noscript(address, settings),
+            SiteScripts::Off => {
+                settings = with_noscript(address, colors, settings);
+                // The browser runs the library's scripts, so it would show
+                // nothing of a `noscript`: what is in one stands in its place.
+                if colors == PageColors::Library {
+                    settings = settings.append_element_content_handler(element!(
+                        "noscript",
+                        |element: &mut Element<'_, '_>| -> HandlerResult {
+                            element.remove_and_keep_content();
+                            Ok(())
+                        }
+                    ));
+                }
+            }
         }
-        Some(Self::of(address, settings, icon))
+        let opening = opening(address, colors);
+        Some(Self::of(address, settings, colors, opening, icon))
     }
 
-    fn of(address: &Address, settings: Settings<'static, 'static>, icon: PageIcon) -> Self {
+    // `opening` is put before all else of the page.
+    fn of(
+        address: &Address,
+        settings: Settings<'static, 'static>,
+        colors: PageColors,
+        mut opening: Option<String>,
+        icon: PageIcon,
+    ) -> Self {
+        let scheme = colors.rewritten_to();
         let elements = address.clone();
         let sheets = address.clone();
         let mut style = Style::new();
+        let mut recolor = scheme.map(Recolor::new);
         let settings = settings
             .with_strict(false)
             .with_memory_settings(MemorySettings::new().with_max_allowed_memory_usage(MAX_HELD))
             .append_element_content_handler(element!("*", move |element: &mut Element<'_, '_>| {
-                rewrite(&elements, &icon, element)
+                // Read before the page's own is, as that may remove it.
+                open(&mut opening, element);
+                rewrite(&elements, &icon, element)?;
+                if let Some(scheme) = scheme {
+                    attributes(scheme, element)?;
+                }
+                Ok(())
             }))
             .append_element_content_handler(text!("style", move |chunk: &mut TextChunk<'_>| {
                 let last = chunk.last_in_text_node();
@@ -69,8 +102,16 @@ impl Page {
                 style
                     .push(&sheets, chunk.as_str().as_bytes(), last, &mut out)
                     .map_err(|_| RewritingFault)?;
+                if let Some(recolor) = &mut recolor {
+                    let given = std::mem::take(&mut out);
+                    recolor.push(&given, &mut out);
+                }
                 if last {
                     style = Style::new();
+                    if let Some(ended) = recolor.take() {
+                        ended.end(&mut out);
+                        recolor = scheme.map(Recolor::new);
+                    }
                 }
                 chunk.replace(&String::from_utf8_lossy(&out), ContentType::Html);
                 Ok(())
@@ -105,6 +146,7 @@ impl Page {
 // rewritten as a page too.
 fn with_noscript(
     address: &Address,
+    colors: PageColors,
     settings: Settings<'static, 'static>,
 ) -> Settings<'static, 'static> {
     let address = address.clone();
@@ -115,7 +157,7 @@ fn with_noscript(
         }
         held.push_str(chunk.as_str());
         if chunk.last_in_text_node() {
-            let within = noscript(&address, &std::mem::take(&mut held))?;
+            let within = noscript(&address, colors, &std::mem::take(&mut held))?;
             chunk.replace(&within.unwrap_or_default(), ContentType::Html);
         } else {
             chunk.remove();
@@ -128,7 +170,11 @@ fn with_noscript(
 // one that leaves a tag, a comment or a script open: a browser would read on
 // into the page past it, and not as the rewriter does. What is of another
 // markup than a page's is none either, as that is left open too.
-fn noscript(address: &Address, within: &str) -> Result<Option<String>, RewritingError> {
+fn noscript(
+    address: &Address,
+    colors: PageColors,
+    within: &str,
+) -> Result<Option<String>, RewritingError> {
     const END: &str = "weaver-end";
     let ended = Arc::new(AtomicBool::new(false));
     let foreign = Arc::new(AtomicBool::new(false));
@@ -152,7 +198,7 @@ fn noscript(address: &Address, within: &str) -> Result<Option<String>, Rewriting
             }
         ));
     // It may be left out yet, so no icon is taken from it.
-    let mut page = Page::of(address, settings, PageIcon::default());
+    let mut page = Page::of(address, settings, colors, None, PageIcon::default());
     let mut out = page.push(within.as_bytes())?;
     // Read as a tag only where nothing before it is open.
     ended.store(false, Ordering::Relaxed);
@@ -162,6 +208,132 @@ fn noscript(address: &Address, within: &str) -> Result<Option<String>, Rewriting
     }
     out.extend(page.end()?);
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
+}
+
+// What of Weaver's is first in a page of a site: the colours of what the site
+// gives none, or the library that makes them. A rule here is weaker than any
+// of the site's.
+fn opening(address: &Address, colors: PageColors) -> Option<String> {
+    match colors {
+        PageColors::Sites => None,
+        PageColors::Rewritten(I2pColorScheme::Dark) => Some(
+            "<style>:root{color-scheme:dark}\
+             :where(html){background-color:#181a1b;color:#e8e6e3}\
+             :where(a:link){color:#8cb4ff}:where(a:visited){color:#c8a8ff}</style>"
+                .to_owned(),
+        ),
+        PageColors::Rewritten(I2pColorScheme::Light) => Some(
+            "<style>:root{color-scheme:light}\
+             :where(html){background-color:#ffffff;color:#1a1a1a}\
+             :where(a:link){color:#0000ee}:where(a:visited){color:#551a8b}</style>"
+                .to_owned(),
+        ),
+        PageColors::Library => {
+            let root = address.root().replace('&', "&amp;").replace('"', "&quot;");
+            let [library, start] = Script::ALL.map(Script::path);
+            Some(format!(
+                "<style>:root{{color-scheme:dark}}</style>\
+                 <script src=\"{root}/{library}\"></script>\
+                 <script src=\"{root}/{start}\"></script>"
+            ))
+        }
+    }
+}
+
+// Put `opening` first in the head, or before the first element of a page that
+// has none.
+fn open(opening: &mut Option<String>, element: &mut Element<'_, '_>) {
+    let tag = element.tag_name();
+    if tag == "html" {
+        return;
+    }
+    let Some(opening) = opening.take() else {
+        return;
+    };
+    if tag == "head" {
+        element.prepend(&opening, ContentType::Html);
+    } else {
+        element.before(&opening, ContentType::Html);
+    }
+}
+
+// Bring the colours that `element` names outside a sheet to `scheme`.
+fn attributes(scheme: I2pColorScheme, element: &mut Element<'_, '_>) -> HandlerResult {
+    if element.removed() {
+        return Ok(());
+    }
+    if let Some(given) = element.get_attribute("style") {
+        let given = decoded(&given);
+        let brought = Recolor::attribute(scheme, &given);
+        if brought != given {
+            set(element, "style", &brought)?;
+        }
+    }
+    if element.namespace_uri() == SVG {
+        for name in ["fill", "stroke"] {
+            if let Some(given) = element.get_attribute(name)
+                && let Some(brought) = recolor::value(&decoded(&given), Role::Ink, scheme)
+            {
+                set(element, name, &brought)?;
+            }
+        }
+        return Ok(());
+    }
+    let tag = element.tag_name();
+    for (name, role) in [("bgcolor", Role::Surface), ("bordercolor", Role::Line)] {
+        plain(scheme, element, name, role)?;
+    }
+    match tag.as_str() {
+        "font" | "basefont" | "hr" => {
+            plain(scheme, element, "color", Role::Ink)?;
+        }
+        "body" => {
+            plain(scheme, element, "text", Role::Ink)?;
+            // Weaver's own rules for a link are stronger than these, and give
+            // way to the same colour as a rule.
+            let mut rules = String::new();
+            for (name, state) in [("link", "link"), ("vlink", "visited"), ("alink", "active")] {
+                if let Some(color) = plain(scheme, element, name, Role::Ink)? {
+                    rules.push_str(&format!(":where(a:{state}){{color:{color}}}"));
+                }
+            }
+            if !rules.is_empty() {
+                element.prepend(&format!("<style>{rules}</style>"), ContentType::Html);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+const SVG: &str = "http://www.w3.org/2000/svg";
+
+// Bring the colour that the attribute `name` holds to `scheme`, and tell what
+// it is then. One not written as a sheet would write it stays, and is none.
+fn plain(
+    scheme: I2pColorScheme,
+    element: &mut Element<'_, '_>,
+    name: &str,
+    role: Role,
+) -> Result<Option<String>, lol_html::errors::AttributeNameError> {
+    let Some(given) = element.get_attribute(name) else {
+        return Ok(None);
+    };
+    let given = decoded(&given);
+    let given = given.trim_ascii();
+    let color = match given.strip_prefix('#') {
+        Some(digits) if matches!(digits.len(), 3 | 6) => Color::hex(digits.as_bytes()),
+        Some(_) => None,
+        None => Color::named(given.as_bytes()),
+    };
+    let Some(color) = color else {
+        return Ok(None);
+    };
+    let Some(brought) = color.brought(role, scheme) else {
+        return Ok(Some(given.to_owned()));
+    };
+    element.set_attribute(name, &brought)?;
+    Ok(Some(brought))
 }
 
 fn taken(written: &Written) -> Vec<u8> {
@@ -300,13 +472,14 @@ fn set(element: &mut Element<'_, '_>, name: &str, value: &str) -> HandlerResult 
 // An attribute's value with its character references read: by number, and the
 // five names an address or a style is written with. Any other stays, and is
 // escaped when it is set.
-fn decoded(value: &str) -> String {
+pub(super) fn decoded(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     while let Some((before, after)) = rest.split_once('&') {
         out.push_str(before);
-        let read = after
-            .split_once(';')
+        let read = candidate(after)
+            .find(';')
+            .and_then(|end| Some((after.get(..end)?, after.get(end + 1..)?)))
             .and_then(|(name, after)| Some((reference(name)?, after)));
         rest = match read {
             Some((read, after)) => {
@@ -323,7 +496,15 @@ fn decoded(value: &str) -> String {
     out
 }
 
-fn reference(name: &str) -> Option<char> {
+// What of the text after a `&` may be a reference: up to the next `&`, which
+// none holds. A number may have any count of zeros before it, so no length
+// tells. As no two of these share a byte, looking through each is linear in the
+// whole.
+pub(super) fn candidate(after: &str) -> &str {
+    after.split('&').next().unwrap_or(after)
+}
+
+pub(super) fn reference(name: &str) -> Option<char> {
     match name {
         "amp" => Some('&'),
         "lt" => Some('<'),

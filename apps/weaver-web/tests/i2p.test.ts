@@ -19,6 +19,7 @@ import {
   i2pRevisits,
   i2pSiteShows,
   i2pTabAddress,
+  i2pTabColors,
   i2pTabIcon,
   i2pTabLoads,
   i2pTabMoves,
@@ -31,6 +32,14 @@ import {
   type I2pLiveChange,
   type I2pLiveSite,
 } from "../src/next/data/i2p-live-site.ts";
+import {
+  I2P_COLORS_KEY,
+  i2pPageBase,
+  i2pSchemeOf,
+  keepI2pColors,
+  keptI2pColors,
+} from "../src/next/data/i2p-colors.ts";
+import { appearanceMessage } from "../src/lib/android-bridge.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 import { serverCodes } from "./refusal-codes.ts";
@@ -1823,6 +1832,84 @@ test("a toggle opens each tab on the site again, where it was", () => {
   }
 });
 
+test("other colours or another theme open every site again once, where it was", () => {
+  let live = browsed("/a");
+  const first = activeOf(live).id;
+  live = load(
+    answer(go(i2pLive(live, { kind: "OPEN" }), "b.i2p", "/q"), "two"),
+    "/q",
+  );
+  const second = activeOf(live).id;
+  live = i2pLive(live, { kind: "OPEN" });
+  const book = activeOf(live);
+  assert.deepEqual(live.look, { colors: "REWRITTEN", scheme: "DARK" });
+  for (const [change, look] of [
+    [
+      { kind: "COLORS", colors: "DARK_READER" },
+      { colors: "DARK_READER", scheme: "DARK" },
+    ],
+    [
+      { kind: "SCHEME", scheme: "LIGHT" },
+      { colors: "DARK_READER", scheme: "LIGHT" },
+    ],
+  ] as const) {
+    const before = live;
+    live = i2pLive(live, change);
+    assert.deepEqual(live.look, look);
+    assert.equal(activeOf(live), book);
+    for (const [id, page] of [
+      [first, "/a"],
+      [second, "/q"],
+    ] as const) {
+      assert.equal(siteOf(live, id).opened, null);
+      assert.notEqual(siteOf(live, id).turn, siteOf(before, id).turn);
+      live = answer(live, `${change.kind} ${id}`, id);
+      assert.equal(siteOf(live, id).from, page);
+    }
+    // What it is in already is no change.
+    assert.equal(i2pLive(live, change), live);
+  }
+});
+
+test("the colours of pages are kept by this browser and match the theme at first", () => {
+  const kept = new Map<string, string>();
+  const storage = () =>
+    ({
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => void kept.set(key, value),
+    }) as Storage;
+  assert.equal(keptI2pColors(storage), "REWRITTEN");
+  for (const colors of ["SITES", "DARK_READER", "REWRITTEN"] as const) {
+    keepI2pColors(colors, storage);
+    assert.equal(kept.get(I2P_COLORS_KEY), colors);
+    assert.equal(keptI2pColors(storage), colors);
+  }
+  for (const other of ["", "dark", "sites"]) {
+    kept.set(I2P_COLORS_KEY, other);
+    assert.equal(keptI2pColors(storage), "REWRITTEN");
+  }
+  const blocked = () => {
+    throw new Error("blocked");
+  };
+  keepI2pColors("SITES", blocked);
+  assert.equal(keptI2pColors(blocked), "REWRITTEN");
+});
+
+test("pages go to the scheme that Weaver is drawn in", () => {
+  const drawn = (ink: string, page: string) =>
+    appearanceMessage((color) => (color === "var(--color-wv-fg)" ? ink : page));
+  assert.equal(i2pSchemeOf(drawn("#222222", "#f4f1e8")), "LIGHT");
+  assert.equal(i2pSchemeOf(drawn("#e6e6e6", "#1a1b1e")), "DARK");
+  assert.equal(i2pSchemeOf(null), "DARK");
+  for (const colors of ["REWRITTEN", "DARK_READER"] as const) {
+    assert.equal(i2pPageBase({ colors, scheme: "DARK" }), "DARK");
+    assert.equal(i2pPageBase({ colors, scheme: "LIGHT" }), "WHITE");
+  }
+  for (const scheme of ["DARK", "LIGHT"] as const) {
+    assert.equal(i2pPageBase({ colors: "SITES", scheme }), "WHITE");
+  }
+});
+
 test("a site opened again is on the page it was on, with its history", () => {
   const on = load(move(browsed("/a", "/b", "/c"), "BACK"), "/b");
   const tab = activeOf(on).id;
@@ -2216,6 +2303,39 @@ test("a tab tells why a page failed until it goes on", () => {
   // Nor is there any on the address book.
   const book = after(NO_I2P_LIVE, show(null));
   assert.equal(fail(book), book);
+});
+
+test("other colours leave a tab asking, and try a failed page again", () => {
+  const other = { kind: "COLORS", colors: "SITES" } as const;
+  const light = { kind: "SCHEME", scheme: "LIGHT" } as const;
+  const failed = load(fail(browsed("/a")), "/a");
+  const first = activeOf(failed).id;
+  assert.equal(i2pTabColors(failed, activeOf(failed)), "REWRITTEN");
+  const beside = i2pLiveAsking(failed, { kind: "OPEN" });
+  // The address book can change them for the site of another tab.
+  assert.equal(i2pTabColors(beside, activeOf(beside)), "REWRITTEN");
+  const live = askingFor(beside, "b.i2p", "/x");
+  assert.equal(i2pTabColors(live, activeOf(live)), null);
+  for (const change of [other, light]) {
+    const next = i2pLiveAsking(live, change);
+    assert.equal(activeOf(next), activeOf(live), change.kind);
+    // One the daemon has a choice for is opened, not asked about.
+    const { asking, site } = tabOf(next, first);
+    assert.equal(asking, null, change.kind);
+    assert.ok(site);
+    assert.deepEqual(
+      [site.failed, site.opened, site.loading],
+      [null, null, true],
+      change.kind,
+    );
+    assert.equal(i2pTabStarts(tabOf(next, first)), true, change.kind);
+  }
+  const alone = askingFor(after(NO_I2P_LIVE, show(null)), "b.i2p");
+  const next = i2pLiveAsking(alone, other);
+  assert.equal(next.tabs, alone.tabs);
+  assert.equal(next.look.colors, "SITES");
+  const book = after(NO_I2P_LIVE, show(null));
+  assert.equal(i2pTabColors(book, activeOf(book)), null);
 });
 
 test("a tab that is not shown keeps why its page failed", () => {

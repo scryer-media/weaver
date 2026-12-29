@@ -2415,6 +2415,10 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "I siti preferiti possono essere al massimo 256.",
   "next.i2p.browsing.scripts": "Script del sito",
+  "next.i2p.browsing.colors": "Colori delle pagine",
+  "next.i2p.browsing.colorsSites": "Come il sito",
+  "next.i2p.browsing.colorsRewritten": "In base al tema",
+  "next.i2p.browsing.colorsDarkReader": "In base al tema (Dark Reader)",
   "next.i2p.browsing.scriptsAsk":
     "Attiva gli script se ti fidi di questo sito. Molti siti potrebbero non caricarsi correttamente con gli script disattivati.",
   "next.i2p.browsing.loadScripts": "Carica script",

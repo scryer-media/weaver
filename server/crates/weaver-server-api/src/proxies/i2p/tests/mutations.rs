@@ -1141,12 +1141,75 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
     }
     let first = opened(ask(browser(), "site.i2p").await);
 
+    // Asked for in other colours it has another pass, that ends the first.
+    let looks_of = |host: &str, colors: &str| {
+        let document =
+            format!("mutation {{openI2pSite(host:\"{host}\"{colors}) {{host pass scripts}}}}");
+        let request = graphql_turbo::Request::new(document).data(browser()).data(
+            NetworkRequestSecurityContext {
+                peer: None,
+                headers: Default::default(),
+            },
+        );
+        schema.execute(request)
+    };
+    let looks = |colors: &str| looks_of("site.i2p", colors);
+    use crate::proxies::{I2pColorScheme, I2pSiteColors, PageLook};
+    let passes = schema.data::<I2pSitePasses>().unwrap();
+    let look = |pass: &serde_json::Value| {
+        let held = passes.holder(pass["pass"].as_str().unwrap(), "site.i2p");
+        held.map(|(_, _, look)| look)
+    };
+    let mut last = first;
+    assert_eq!(look(&last), Some(PageLook::default()));
+    for (asked, colors, scheme) in [
+        (
+            ", colors:REWRITTEN",
+            I2pSiteColors::Rewritten,
+            I2pColorScheme::Dark,
+        ),
+        (
+            ", colors:REWRITTEN, scheme:LIGHT",
+            I2pSiteColors::Rewritten,
+            I2pColorScheme::Light,
+        ),
+        (
+            ", colors:DARK_READER, scheme:LIGHT",
+            I2pSiteColors::DarkReader,
+            I2pColorScheme::Light,
+        ),
+        (
+            ", colors:SITES, scheme:DARK",
+            I2pSiteColors::Sites,
+            I2pColorScheme::Dark,
+        ),
+    ] {
+        let next = opened(looks(asked).await);
+        assert_ne!(next["pass"], last["pass"], "{asked}");
+        assert_eq!(next["scripts"], true, "{asked}");
+        assert_eq!(look(&last), None, "{asked}");
+        assert_eq!(look(&next), Some(PageLook { colors, scheme }), "{asked}");
+        assert_eq!(opened(looks(asked).await), next, "{asked}");
+        last = next;
+    }
+    // The call without them asks for the site's own.
+    let first = opened(ask(browser(), "site.i2p").await);
+    assert_eq!(first, last);
+    // Colours neither choose a site's scripts nor stand in for the choice.
+    let off = opened(looks_of(&b32, ", colors:DARK_READER").await);
+    assert_eq!(off["scripts"], false);
+    let not_chosen = looks_of("new.i2p", ", colors:REWRITTEN").await;
+    let not_chosen = reason(&not_chosen);
+    assert_eq!(not_chosen, Some(&"I2P_SITE_SCRIPTS_NOT_CHOSEN".into()));
+    let refused = looks(", colors:PLAID").await;
+    assert!(!refused.errors.is_empty());
+
     // Its scripts were chosen on. Another choice ends every pass to it; the
     // next is another, that follows.
     let passes = schema.data::<I2pSitePasses>().unwrap();
     let live = |pass: &serde_json::Value| {
         let held = passes.holder(pass["pass"].as_str().unwrap(), "site.i2p");
-        held.map(|(_, scripts)| scripts)
+        held.map(|(_, scripts, _)| scripts)
     };
     assert_eq!(first["scripts"], true);
     let on = Some(SiteScripts::On);

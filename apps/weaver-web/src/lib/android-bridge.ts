@@ -188,7 +188,7 @@ export function appearanceMessage(
  * in its own cascade (palette, mode, accent) and painted to read back its
  * pixel, so whatever form the computed value takes, the app gets `#rrggbb`.
  */
-function readAppearance() {
+export function drawnAppearance() {
   const probe = document.createElement("span");
   probe.hidden = true;
   document.documentElement.appendChild(probe);
@@ -211,6 +211,17 @@ function readAppearance() {
   } finally {
     probe.remove();
   }
+}
+
+/** Calls `changed` when the document may be drawn in other colours. */
+export function subscribeDrawnAppearance(changed: () => void): () => void {
+  const system = window.matchMedia("(prefers-color-scheme: dark)");
+  const unsubscribe = subscribeAppearance(changed);
+  system.addEventListener("change", changed);
+  return () => {
+    unsubscribe();
+    system.removeEventListener("change", changed);
+  };
 }
 
 /*
@@ -472,7 +483,7 @@ export function startAndroidBridge(
   const system = target.matchMedia("(prefers-color-scheme: dark)");
   let last = "";
   const sendAppearance = () => {
-    const message = readAppearance();
+    const message = drawnAppearance();
     if (message === null) return;
     const text = `${system.matches} ${JSON.stringify(message)}`;
     if (text === last) return;

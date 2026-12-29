@@ -11,6 +11,7 @@ import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { constants as zlibConstants } from "node:zlib";
 import { compression, defineAlgorithm } from "vite-plugin-compression2";
+import { readFileSync } from "node:fs";
 import path from "path";
 import { ACCENTS, MODES, PALETTES } from "./src/lib/appearance.ts";
 import {
@@ -347,6 +348,26 @@ self.addEventListener("fetch", (event) => {
   };
 }
 
+/**
+ * The library that an I2P site's page can be darkened by, as one file for the
+ * server to serve under the site's address. No page of Weaver's own loads it.
+ */
+function buildI2pColorsPlugin(): Plugin {
+  return {
+    name: "weaver-i2p-colors",
+    apply: "build",
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "i2p-colors/dark-reader.js",
+        source: readFileSync(
+          path.resolve(__dirname, "node_modules/darkreader/darkreader.js"),
+        ),
+      });
+    },
+  };
+}
+
 function buildDevSessionPlugin(): Plugin {
   return {
     name: "weaver-dev-session",
@@ -381,6 +402,7 @@ export default defineConfig(({ mode }) => ({
       ? [babel({ presets: [reactCompilerPreset()] })]
       : []),
     buildManualPwaPlugin(),
+    buildI2pColorsPlugin(),
     // The server embeds the Brotli copy alone and makes any other form from
     // it, so every text file gets one, however little it saves.
     compression({
