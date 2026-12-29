@@ -187,7 +187,7 @@ export default function SetupPage({
         disabled={!form.canSubmit}
         className="w-full justify-center"
       >
-        {form.submitting ? "Setting up…" : "Finish setup"}
+        {form.submitting ? "Setting up…" : "Continue"}
       </PrimaryButton>
     </SetupFrame>
   );

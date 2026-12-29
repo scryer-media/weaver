@@ -930,14 +930,14 @@ test("a setup code in the address fills the form and leaves the address", async 
     hash: "#setup-code=ABCD-2345",
   });
   const field = page.locator("#setup-code");
-  await page.getByRole("button", { name: "Finish setup" }).waitFor();
+  await page.getByRole("button", { name: "Continue" }).waitFor();
   assert.equal(await page.evaluate(() => location.hash), "");
   // The app handed it over, so it is not shown until the form is turned down.
   assert.equal(await field.count(), 0);
   await page.getByLabel("Username", { exact: true }).fill("operator");
   await page.getByLabel("Password", { exact: true }).fill("test-only");
   await page.getByLabel("Confirm password", { exact: true }).fill("test-only");
-  await page.getByRole("button", { name: "Finish setup" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
   await field.waitFor();
   assert.equal(await field.inputValue(), "ABCD-2345");
   // The app pins the address itself; the page says nothing of how.
