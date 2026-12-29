@@ -298,6 +298,12 @@ pub(super) async fn static_handler(
     {
         return response;
     }
+    // The shell is a page, for a browser showing one. A program asking for a
+    // path there is nothing at (a download client trying another client's
+    // address) is told so, and is not handed a page to read as its answer.
+    if !path.is_empty() && path != "index.html" && !asks_for_a_page(&headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
 
     let entry = SpaEntry {
         base_url: &base_url,
@@ -399,6 +405,17 @@ fn entry_response(
     }
 
     spa_entry_response(entry, trusted_peer, session_token, security)
+}
+
+// Whether a request is a browser's for a page to show, as its `Accept` says.
+fn asks_for_a_page(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|range| range.split(';').next())
+        .any(|range| range.trim().eq_ignore_ascii_case("text/html"))
 }
 
 fn spa_entry_response(
@@ -978,6 +995,27 @@ mod tests {
         let body = body_text(response).await;
         assert!(body.contains("Browser Access Restricted"), "{body}");
         assert!(!body.contains("<title>Set up Weaver</title>"), "{body}");
+    }
+
+    // A download client that tries an address of another client's (qBittorrent's
+    // old `/version/api`, `/query/torrents`) is told there is nothing there, as
+    // that client tells it, and never reads Weaver's page as the answer.
+    #[tokio::test]
+    async fn a_program_asking_for_a_path_there_is_nothing_at_gets_no_page() {
+        let security = RuntimeSecurityConfig::default();
+        for path in ["/version/api", "/query/torrents", "/api/v2/torrents/info"] {
+            let response = entry_page(path, security.clone(), None).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        // A browser going to a page of the web is shown the web.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"),
+        );
+        assert!(asks_for_a_page(&headers));
+        headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        assert!(!asks_for_a_page(&headers));
     }
 
     #[tokio::test]
