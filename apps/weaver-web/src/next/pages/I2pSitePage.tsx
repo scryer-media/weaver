@@ -144,7 +144,13 @@ function Site({
             referrerPolicy="no-referrer"
             data-testid={testIds.field("i2p-site-frame")}
             onLoad={() => setLoaded(true)}
-            className="min-h-0 w-full flex-1 border-0 bg-white"
+            // Out of sight until its page is in: an empty frame is white.
+            // A page that names no background is drawn on white, as it expects.
+            className={
+              loaded
+                ? "min-h-0 w-full flex-1 border-0 bg-white"
+                : "h-0 w-full flex-none border-0 opacity-0"
+            }
           />
         )}
       </div>
