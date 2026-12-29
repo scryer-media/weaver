@@ -104,6 +104,8 @@ fn no_output_field_returns_a_password() {
         if name.to_ascii_lowercase().contains("password")
             && returns != "Boolean!"
             && returns != "ArchivePasswordOrigin"
+            // A link to a saved secret: its name, never its value.
+            && returns != "SecretRef"
             && !password_count
             && !password_place
             && !upload_password
