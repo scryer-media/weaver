@@ -55,6 +55,14 @@ pub(crate) const RECOVERY: [(&[u8; 8], RecoveryKind); 2] = [
     (b"PAR3\0PKT", RecoveryKind::Par3),
 ];
 
+// Where a span of `len` bytes from `at` ends, when a position can say so. A
+// span is told from its own start by a signed shift, so the start must fit
+// one, and the end must fit a position.
+pub(crate) fn span_end(at: u64, len: u64) -> Option<u64> {
+    i64::try_from(at).ok()?;
+    at.checked_add(len)
+}
+
 // The object for a kind this crate has, or `None` for one it has not. An
 // object that decodes as it places, as a 7z store parses its header, holds
 // to what `budget` grants it.

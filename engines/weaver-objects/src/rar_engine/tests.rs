@@ -2455,3 +2455,23 @@ fn a_lone_archive_states_its_window() {
         assert_eq!(<Rar as Format>::window(&bytes), Some(window), "{path}");
     }
 }
+
+// A segment said to end past any position is left out of where the open
+// member's packed data lies.
+#[test]
+fn a_segment_ending_past_any_position_is_no_place_of_the_member() {
+    let archive = unrar_rs::RarArchive::open_prefix(
+        io::Cursor::new(ENCRYPTED.to_vec()),
+        Some("testpass123"),
+        NonZeroUsize::MAX,
+    )
+    .expect("the archive");
+    let segments = archive.member_segments(0).expect("a member");
+    let mut segment = segments[0].clone();
+    let at = ByteRange::at(segment.data_offset, segment.data_size);
+    assert_eq!(run::packed_at(&segment), Some((VolumeIndex(0), at)));
+    for size in [u64::MAX, u64::MAX - segment.data_offset + 1] {
+        segment.data_size = size;
+        assert_eq!(run::packed_at(&segment), None, "{size}");
+    }
+}

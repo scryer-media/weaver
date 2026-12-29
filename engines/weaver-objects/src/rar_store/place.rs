@@ -582,10 +582,13 @@ impl RarStore {
         let stream = match entry.store {
             Some(_) => {
                 let start = (range.start - range.start % BLOCK).saturating_sub(BLOCK);
-                let end = range.end.div_ceil(BLOCK) * BLOCK;
-                let end = match entry.complete {
-                    true => end.min(entry.packed()),
-                    false => end,
+                let end = range.end.checked_next_multiple_of(BLOCK);
+                let end = match (entry.complete, end) {
+                    (true, end) => end.map_or(entry.packed(), |end| end.min(entry.packed())),
+                    (false, Some(end)) => end,
+                    // No part placed so far reaches a block past the last
+                    // position.
+                    (false, None) => return Located::NotYet,
                 };
                 ByteRange::new(start, end.max(start))
             }

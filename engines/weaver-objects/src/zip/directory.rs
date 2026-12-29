@@ -19,6 +19,7 @@ use super::records::{self, Central, END64_LEN, LOCAL_LEN, LOCATOR_LEN, Shape, TA
 use super::{Zip, refusal};
 use crate::grid::crc32;
 use crate::kept::Kept;
+use crate::span_end;
 
 impl Zip {
     // Keep a range the directory read needs, and bid for it unless the walk
@@ -268,13 +269,11 @@ impl Zip {
         let first = map.entries.first().map_or(start, |entry| entry.header);
         self.kept.want(ByteRange::new(0, first));
         for (index, entry) in map.entries.iter().enumerate() {
-            let stretch = ByteRange::new(entry.header, map.stretch_end(index));
             match entry.streams {
-                true => self.kept.want(ByteRange::new(
-                    stretch.start,
-                    (stretch.start + LOCAL_LEN).min(stretch.end),
-                )),
-                false => self.kept.want(stretch),
+                true => self.kept.want(fixed(&map, index)),
+                false => self
+                    .kept
+                    .want(ByteRange::new(entry.header, map.stretch_end(index))),
             }
         }
         if self.map.is_none() {
@@ -473,14 +472,17 @@ impl Zip {
         let Some(map) = &self.map else {
             return false;
         };
-        // The whole header once its fixed part says how long it is.
+        // The whole header once its fixed part says how long it is. One no
+        // position says the end of is not waited for: the walk refuses it.
         let waits = |header: u64| {
-            let len = self
-                .kept
-                .read(ByteRange::at(header, LOCAL_LEN))
-                .and_then(records::local_len)
-                .unwrap_or(LOCAL_LEN);
-            ByteRange::at(header, len).intersect(range).is_some()
+            header.checked_add(LOCAL_LEN).is_some_and(|fixed| {
+                let end = self
+                    .kept
+                    .read(ByteRange::new(header, fixed))
+                    .and_then(records::local_len)
+                    .map_or(Some(fixed), |len| header.checked_add(len));
+                end.is_some_and(|end| ByteRange::new(header, end).intersect(range).is_some())
+            })
         };
         let walked = self.walking && map.end.is_none() && waits(map.frontier);
         walked
@@ -549,7 +551,13 @@ enum Local {
 // so these ends never fall from one entry to the next.
 fn fixed(map: &Map, index: usize) -> ByteRange {
     let header = map.entries[index].header;
-    ByteRange::new(header, (header + LOCAL_LEN).min(map.stretch_end(index)))
+    let end = map.stretch_end(index);
+    ByteRange::new(
+        header,
+        header
+            .checked_add(LOCAL_LEN)
+            .map_or(end, |fixed| fixed.min(end)),
+    )
 }
 
 // The first entry at or after position `from` still waiting for its local
@@ -594,7 +602,6 @@ fn local(kept: &mut Kept, map: &Map, index: usize) -> Local {
     } else {
         0
     };
-    let streams = entry.streams.then_some(entry.length + prefix);
     let (header, stretch_end) = (entry.header, map.stretch_end(index));
     let fixed = fixed(map, index);
     let Some(bytes) = kept.read(fixed) else {
@@ -603,13 +610,20 @@ fn local(kept: &mut Kept, map: &Map, index: usize) -> Local {
     let Some(len) = records::local_len(bytes) else {
         return Local::Damaged(fixed);
     };
-    let data = header + len;
     // A header, or data, that runs into the next header is no layout this
-    // store reads.
-    if data + streams.unwrap_or(0) > stretch_end {
+    // store reads, and nor is one that runs past what a position can say.
+    let start = header.checked_add(len).and_then(|data| {
+        let start = data.checked_add(prefix)?;
+        let end = match entry.streams {
+            true => span_end(start, entry.length)?,
+            false => data,
+        };
+        (end <= stretch_end).then_some(start)
+    });
+    let Some(start) = start else {
         return Local::Unsupported;
-    }
-    let range = ByteRange::new(header, data + prefix);
+    };
+    let range = ByteRange::new(header, start);
     kept.want(range);
     let Some(bytes) = kept.read(range) else {
         return Local::Waiting;
@@ -623,7 +637,7 @@ fn local(kept: &mut Kept, map: &Map, index: usize) -> Local {
     Local::Agreed {
         range,
         crc: crc32(bytes),
-        data: streams.map(|_| data + prefix),
+        data: entry.streams.then_some(start),
     }
 }
 

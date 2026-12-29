@@ -3218,3 +3218,30 @@ fn a_member_refuted_under_a_key_on_trial_condemns_it_and_opens_under_the_next() 
     owner.refuted(member_id(&owner, "alpha.bin"));
     assert_eq!(owner.said.len(), before, "{:?}", owner.said);
 }
+
+// A range of an enciphered member running to the last position there is
+// still reads as the blocks its parts hold.
+#[test]
+fn a_range_to_the_last_position_of_an_enciphered_member_is_its_parts() {
+    let mut options = Options::new(Version::Rar5);
+    options.password = Some(PASSWORD);
+    let mut owner = Owner::named(store(), write(&items(), &options));
+    owner.offer(PASSWORD);
+    owner.whole(4096);
+    let member = member_id(&owner, "alpha.bin");
+    let mut whole = Vec::new();
+    let length = owner.member("alpha.bin").bytes.len() as u64;
+    let range = ByteRange::new(0, length);
+    assert_eq!(
+        owner.object.member_extent(member, range, &mut whole),
+        Located::Whole
+    );
+    let mut all = Vec::new();
+    let range = ByteRange::new(0, u64::MAX);
+    assert_eq!(
+        owner.object.member_extent(member, range, &mut all),
+        Located::Whole
+    );
+    assert!(!all.is_empty());
+    assert_eq!(all, whole);
+}
