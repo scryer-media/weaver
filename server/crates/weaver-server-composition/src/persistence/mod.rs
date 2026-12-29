@@ -8,6 +8,7 @@ pub use weaver_server_db::persistence::database_target;
 pub mod encryption;
 pub use weaver_server_db::persistence::error;
 use weaver_server_db::persistence::executor;
+pub use weaver_server_db::persistence::i2p;
 pub(crate) mod maintenance;
 pub mod migrations;
 pub(crate) mod postgres_migrations;

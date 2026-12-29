@@ -30,6 +30,7 @@ import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
+import { useI2pBrowsingListed } from "../data/use-i2p-browsing";
 import { useRssInBuild } from "../data/use-rss-in-build";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import {
@@ -548,6 +549,7 @@ const RailHead = memo(function RailHead({
 }) {
   const t = useTranslate();
   const torrents = useTorrentsShown();
+  const browsing = useI2pBrowsingListed();
 
   // The prototypes each wire up only their own screens, so their rails show
   // different subsets. In the product the list is always whole — otherwise
@@ -575,6 +577,15 @@ const RailHead = memo(function RailHead({
             to: "/cross-seeds",
             label: t("next.nav.crossSeeds"),
             icon: "compare" as const,
+          },
+        ]
+      : []),
+    ...(browsing
+      ? [
+          {
+            to: "/i2p-browsing",
+            label: t("next.nav.i2pBrowsing"),
+            icon: "egress" as const,
           },
         ]
       : []),

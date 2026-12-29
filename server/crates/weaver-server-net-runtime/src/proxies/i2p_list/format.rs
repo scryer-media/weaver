@@ -127,7 +127,7 @@ impl<'de> Deserialize<'de> for SourceEntry {
 }
 
 // Struct deserialization can otherwise accept positional JSON arrays too.
-struct Fields<T>(T);
+pub(super) struct Fields<T>(pub(super) T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Fields<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -145,7 +145,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Fields<T> {
     }
 }
 
-struct Bounded<T, const N: usize>(Vec<T>);
+pub(super) struct Bounded<T, const N: usize>(pub(super) Vec<T>);
 
 impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for Bounded<T, N> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

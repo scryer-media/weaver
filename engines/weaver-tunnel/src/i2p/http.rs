@@ -30,7 +30,7 @@ use std::task::{Context, Poll};
 use hyper::body::{Body as _, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1;
 use hyper::header::{self, HeaderMap, HeaderValue};
-use hyper::{Request, StatusCode, Uri};
+use hyper::{Request, Response, StatusCode, Uri};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::session::{Caller, Fault, FirstBytes, Unreached};
@@ -46,7 +46,7 @@ pub const HEADERS: usize = 64;
 const ENCODINGS: &str = "zstd,gzip,deflate,br";
 /// The port a stream is opened to when the URL names none: HTTP's
 /// (I2PSocketEepGet.java:142-144).
-const PORT: u16 = 80;
+pub(super) const PORT: u16 = 80;
 
 /// Why a GET on I2P had no answer.
 #[derive(Debug, thiserror::Error)]
@@ -116,7 +116,7 @@ pub enum Answer {
 }
 
 impl Answer {
-    fn of(error: &hyper::Error) -> Self {
+    pub(super) fn of(error: &hyper::Error) -> Self {
         if error.is_parse() || error.is_parse_status() {
             Self::Head
         } else if error.is_incomplete_message() {
@@ -383,7 +383,7 @@ pub struct Target<'a> {
 
 /// The far end a URL on I2P names: the hash a `.b32.i2p` name spells, or
 /// the name for the router to look up. None off I2P.
-fn peer_of<'a>(target: &Target<'a>) -> Result<Peer<'a>, HttpFault> {
+pub(super) fn peer_of<'a>(target: &Target<'a>) -> Result<Peer<'a>, HttpFault> {
     match target.scheme {
         Scheme::Http => {}
         Scheme::Https => return Err(HttpFault::Https),
@@ -432,22 +432,11 @@ pub async fn get(
         progress: progress.cloned(),
         wrote: false,
     };
-    let (mut send, connection) = http1::Builder::new()
-        .title_case_headers(title_case)
-        .max_buf_size(HEAD_CAP)
-        .max_headers(HEADERS)
-        .handshake::<_, NoBody>(Io::new(stream, Arc::default()))
-        .await
-        .map_err(|error| HttpFault::Answer(Answer::of(&error)))?;
-    let connection = Connection(tokio::spawn(async move {
-        let _ = connection.await;
-    }));
     let mut request = Request::get(uri)
         .body(NoBody)
         .map_err(|_| HttpFault::Request)?;
     *request.headers_mut() = headers;
-    let response = send
-        .send_request(request)
+    let (response, connection) = exchange(stream, request, title_case)
         .await
         .map_err(|error| HttpFault::Answer(Answer::of(&error)))?;
     let (mut head, body) = response.into_parts();
@@ -471,6 +460,32 @@ pub async fn get(
         body: Body(body),
         connection,
     })
+}
+
+/// Send `request` on `stream`, a connection of its own, and read its answer's
+/// head, bounded as [`HEAD_CAP`] and [`HEADERS`] say. The body comes as long
+/// as the connection is kept.
+pub(super) async fn exchange<S, B>(
+    stream: S,
+    request: Request<B>,
+    title_case: bool,
+) -> Result<(Response<Incoming>, Connection), hyper::Error>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let (mut send, connection) = http1::Builder::new()
+        .title_case_headers(title_case)
+        .max_buf_size(HEAD_CAP)
+        .max_headers(HEADERS)
+        .handshake(Io::new(stream, Arc::default()))
+        .await?;
+    let connection = Connection(tokio::spawn(async move {
+        let _ = connection.await;
+    }));
+    Ok((send.send_request(request).await?, connection))
 }
 
 // A GET's stream, which moves its progress on to the answer's head once
@@ -529,20 +544,22 @@ fn complete(headers: &mut HeaderMap, target: &Target<'_>) -> Result<(), HttpFaul
         headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(ENCODINGS));
     }
     if !headers.contains_key(header::HOST) {
-        let host = target.host.ok_or(HttpFault::NoHost)?;
-        let host = match target.port {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
-        };
-        headers.insert(
-            header::HOST,
-            HeaderValue::from_str(&host).map_err(|_| HttpFault::Request)?,
-        );
+        headers.insert(header::HOST, host_header(target)?);
     }
     if !headers.contains_key(header::CONNECTION) {
         headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     Ok(())
+}
+
+/// The `Host` a request for `target` carries.
+pub(super) fn host_header(target: &Target<'_>) -> Result<HeaderValue, HttpFault> {
+    let host = target.host.ok_or(HttpFault::NoHost)?;
+    let host = match target.port {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    HeaderValue::from_str(&host).map_err(|_| HttpFault::Request)
 }
 
 /// An answer from a host on I2P, its body unread.

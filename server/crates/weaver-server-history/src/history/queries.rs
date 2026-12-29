@@ -4,7 +4,9 @@
 use super::model::{HistoryFilter, HistoryOrder, HistoryOrderKey};
 use weaver_server_db::persistence::{
     StateError,
-    sql_runtime::{SqlArg, SqlEngine, SqlRuntime, StoreDatastore, max_rows_for_engine},
+    sql_runtime::{
+        SqlArg, SqlEngine, SqlRuntime, StoreDatastore, contains_pattern, max_rows_for_engine,
+    },
 };
 
 // The attribute filters match public pairs only, and a job once however
@@ -187,13 +189,13 @@ pub fn append_history_row_filter_predicates(
         match engine {
             SqlEngine::Sqlite => {
                 sql.push_str(" AND h.search_key LIKE {} ESCAPE '\\'");
-                args.push(SqlArg::Text(history_like_pattern(&needle)));
+                args.push(SqlArg::Text(contains_pattern(&needle)));
             }
             SqlEngine::Postgres => {
                 sql.push_str(
                     " AND (h.search_key LIKE {} ESCAPE '\\' OR weaver_history_fuzzy({}, h.search_key))",
                 );
-                args.push(SqlArg::Text(history_like_pattern(&needle)));
+                args.push(SqlArg::Text(contains_pattern(&needle)));
                 args.push(SqlArg::Text(needle));
             }
         }
@@ -201,20 +203,6 @@ pub fn append_history_row_filter_predicates(
     if filter.nzbget_shown_only {
         sql.push_str(" AND h.nzbget_hidden = 0");
     }
-}
-
-// The LIKE pattern that finds `needle` anywhere in a name.
-fn history_like_pattern(needle: &str) -> String {
-    let mut pattern = String::with_capacity(needle.len() + 2);
-    pattern.push('%');
-    for c in needle.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(c);
-    }
-    pattern.push('%');
-    pattern
 }
 
 // ASCII upper and lower case, for Postgres's `translate`. SQLite's LOWER

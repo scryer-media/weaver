@@ -1955,3 +1955,228 @@ async fn a_peer_accepted_through_the_route_is_named_by_its_hash() {
     weaver_tunnel::TunnelProvider::shutdown(&peer).await;
     fixture.runtime.shutdown().await;
 }
+
+// The destination the site at `name` saw a stream of `consumer` come from.
+async fn asks_as(
+    fixture: &Fixture,
+    listening: &dyn weaver_tunnel::pipe::InboundListener,
+    consumer: Consumer,
+) -> weaver_tunnel::i2p::DestHash {
+    let route = fixture.runtime.route(consumer, 1, WAIT).unwrap();
+    let site = target("site.i2p");
+    let (dialed, accepted) = tokio::join!(route.weighted.dial(&site), listening.accept());
+    drop((dialed.unwrap(), accepted.unwrap()));
+    let connect = commands_like(&fixture.bridge, "STREAM CONNECT");
+    let id = connect
+        .last()
+        .unwrap()
+        .split(' ')
+        .find_map(|field| field.strip_prefix("ID="))
+        .unwrap();
+    let destination = fixture.bridge.state(|state| state.session_destination(id));
+    destination.unwrap().hash()
+}
+
+// On one router, torrents, browsing, and feeds with searches each have a
+// destination of their own, and each keeps it.
+#[tokio::test]
+async fn each_tenant_of_a_router_has_a_destination_of_its_own() {
+    let fixture = fixture(Rung::Proxy { id: I2P }, vec![]).await;
+    let mut config = fixture.runtime.configuration.read().unwrap().clone();
+    let [search, feed] = FETCHING;
+    for consumer in [search, feed, Consumer::I2pBrowsing] {
+        config.consumers.insert(consumer.key());
+        config
+            .policies
+            .insert(consumer.key(), torrent_route(Rung::Proxy { id: I2P }));
+    }
+    fixture.runtime.apply_configuration(config).unwrap();
+    let (peer, listening) = peer_at(&fixture.bridge, "site.i2p").await;
+    // A tenant that asked for nothing has no session.
+    assert_eq!(fixture.bridge.state(|state| state.session_ids().len()), 1);
+    let mut seen = Vec::new();
+    for consumer in [
+        Consumer::Torrent(SCOPE),
+        Consumer::I2pBrowsing,
+        feed,
+        search,
+        Consumer::I2pBrowsing,
+    ] {
+        seen.push(asks_as(&fixture, &*listening, consumer).await);
+    }
+    let [torrents, browsing, feeds, searches, again] = seen[..] else {
+        panic!("{seen:?}")
+    };
+    assert_eq!(feeds, searches);
+    assert_eq!(browsing, again);
+    assert!(torrents != browsing && torrents != feeds && browsing != feeds);
+    // The peer's session, and one for each tenant.
+    assert_eq!(fixture.bridge.state(|state| state.session_ids().len()), 4);
+    weaver_tunnel::TunnelProvider::shutdown(&peer).await;
+    fixture.runtime.shutdown().await;
+}
+
+fn built_in() -> ProxyProfile {
+    let mut profile = i2p_at(0);
+    profile.host.clear();
+    profile.i2p_mode = I2pMode::BuiltIn;
+    profile
+}
+
+#[tokio::test]
+async fn browsing_has_a_route_only_over_the_one_path_to_the_built_in_router() {
+    use crate::proxies::network_runtime::BrowsingUnrouted;
+
+    let runtime = NetworkRuntime::new(
+        Database::open_in_memory().unwrap(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let torrent = Consumer::Torrent(SCOPE).key();
+    let feed = Consumer::Rss(FEED).key();
+    let configure = |routes: &[(&String, Rung)], i2p: ProxyProfile| {
+        let mut config = runtime.configuration.write().unwrap();
+        config.profiles = HashMap::from([(SOCKS, proxy()), (I2P, i2p)]);
+        config.policies = routes
+            .iter()
+            .map(|(consumer, rung)| ((*consumer).clone(), torrent_route(rung.clone())))
+            .collect();
+    };
+    let (alone, beneath) = (
+        Rung::Proxy { id: I2P },
+        Rung::Chain {
+            ids: vec![SOCKS, I2P],
+        },
+    );
+    let none = Err(BrowsingUnrouted::NoPath);
+    configure(&[], built_in());
+    assert_eq!(runtime.i2p_browsing_routed(), none);
+    configure(&[(&torrent, Rung::Proxy { id: SOCKS })], built_in());
+    assert_eq!(runtime.i2p_browsing_routed(), none);
+    // Another router's bridge, or a built-in proxy that is off, is none.
+    configure(&[(&torrent, alone.clone())], i2p_at(7656));
+    assert_eq!(runtime.i2p_browsing_routed(), none);
+    let off = ProxyProfile {
+        enabled: false,
+        ..built_in()
+    };
+    configure(&[(&torrent, alone.clone())], off);
+    assert_eq!(runtime.i2p_browsing_routed(), none);
+
+    configure(
+        &[(&torrent, alone.clone()), (&feed, beneath.clone())],
+        built_in(),
+    );
+    assert_eq!(
+        runtime.i2p_browsing_routed(),
+        Err(BrowsingUnrouted::PathsDiffer)
+    );
+    configure(&[(&torrent, beneath.clone()), (&feed, beneath)], built_in());
+    assert_eq!(runtime.i2p_browsing_routed(), Ok(()));
+    configure(&[(&torrent, alone)], built_in());
+    assert_eq!(runtime.i2p_browsing_routed(), Ok(()));
+}
+
+struct OpenGate;
+
+impl crate::proxies::browsing_proxy::Gate for OpenGate {
+    fn admit(
+        &self,
+        _: std::net::SocketAddr,
+        _: Option<&crate::proxies::browsing_proxy::HeaderValue>,
+    ) -> crate::proxies::browsing_proxy::Admission {
+        crate::proxies::browsing_proxy::Admission::Granted
+    }
+}
+
+impl crate::proxies::browsing_proxy::BrowsingGate for OpenGate {
+    fn with_login(
+        &self,
+        _: Option<weaver_server_db::persistence::i2p::BrowsingLogin>,
+    ) -> Arc<dyn crate::proxies::browsing_proxy::Gate> {
+        Arc::new(OpenGate)
+    }
+}
+
+// The listener follows the settings and the routes: closed until browsing is
+// on and has a route, on the path of the routes when it opens, told apart
+// when its port is taken, and closed again with either.
+#[tokio::test]
+async fn the_browsing_listener_follows_its_settings_and_the_routes() {
+    use crate::proxies::network_runtime::{BrowsingBindFault, BrowsingListener};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use weaver_server_db::persistence::i2p::BrowsingSettings;
+
+    let db = Database::open_in_memory().unwrap();
+    let runtime =
+        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let network = runtime.network.clone();
+    without_built_in_list(&network).await;
+    let state = Arc::clone(network.i2p_browsing());
+    let mut listener = state.listener();
+    let serving = tokio::spawn(network.clone().serve_i2p_browsing(Arc::new(OpenGate)));
+
+    // Its port is held by another until it is let go.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = taken.local_addr().unwrap();
+    let mut settings = BrowsingSettings {
+        enabled: true,
+        port: at.port().try_into().unwrap(),
+        ..Default::default()
+    };
+    let store = network.i2p_browsing_store();
+    store.save_settings(&settings).await.unwrap();
+    runtime.reload().await.unwrap();
+    // On, with no route: it says why, and has not listened.
+    assert!(network.i2p_browsing_routed().is_err());
+    assert!(network.route(Consumer::I2pBrowsing, 1, WAIT).is_err());
+    assert_eq!(*listener.borrow(), BrowsingListener::Off);
+
+    let confirmed = crate::proxies::I2pFirstEnable {
+        egress_id: SYSTEM_EGRESS_ID,
+        proxy_ids: vec![],
+        dns_profile_id: SYSTEM_DNS_PROFILE_ID,
+    };
+    let router = db.save_first_i2p_router(&built_in(), &confirmed).unwrap();
+    runtime.reload().await.unwrap();
+    let failed = BrowsingListener::Failed(BrowsingBindFault::PortInUse);
+    listener.wait_for(|now| *now == failed).await.unwrap();
+    // Its route ends in the built-in router and nowhere else.
+    let policy = network.configuration.read().unwrap().policies[&Consumer::I2pBrowsing.key()]
+        .route()
+        .legs;
+    let [leg] = &policy[..] else {
+        panic!("{policy:?}")
+    };
+    assert!(
+        matches!(&leg.path, LegPath::Ladder { rungs, direct_fallback: false }
+            if *rungs == [Rung::Proxy { id: router.id }]),
+        "{leg:?}"
+    );
+
+    drop(taken);
+    state.settings_saved();
+    listener
+        .wait_for(|now| *now == BrowsingListener::Listening)
+        .await
+        .unwrap();
+    let mut browser = tokio::net::TcpStream::connect(at).await.unwrap();
+    browser
+        .write_all(b"CONNECT site.i2p:443 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    browser.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+
+    settings.enabled = false;
+    store.save_settings(&settings).await.unwrap();
+    runtime.reload().await.unwrap();
+    listener
+        .wait_for(|now| *now == BrowsingListener::Off)
+        .await
+        .unwrap();
+    assert!(network.route(Consumer::I2pBrowsing, 1, WAIT).is_err());
+    serving.abort();
+    runtime.stop_all().await;
+}

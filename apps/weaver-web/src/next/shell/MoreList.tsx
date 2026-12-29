@@ -14,6 +14,7 @@ import { useApplicationUpgradeStatus } from "@/next/features/updates/use-applica
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
 import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
+import { useI2pBrowsingListed } from "../data/use-i2p-browsing";
 import { useRssInBuild } from "../data/use-rss-in-build";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useTorrentsShown, useTorrentsState } from "../data/use-torrents-shown";
@@ -65,6 +66,7 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
   const t = useTranslate();
   const settings = useMoreSettings();
   const torrents = useTorrentsShown();
+  const browsing = useI2pBrowsingListed();
   const tools: { to: string; label: string; icon: IconName }[] = [
     { to: "/upload", label: t("next.nav.upload"), icon: "post" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
@@ -74,6 +76,15 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
             to: "/cross-seeds",
             label: t("next.nav.crossSeeds"),
             icon: "compare" as const,
+          },
+        ]
+      : []),
+    ...(browsing
+      ? [
+          {
+            to: "/i2p-browsing",
+            label: t("next.nav.i2pBrowsing"),
+            icon: "egress" as const,
           },
         ]
       : []),

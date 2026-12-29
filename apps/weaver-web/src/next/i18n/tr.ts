@@ -11,6 +11,7 @@ export const nextTr: LocaleDictionary = {
   "next.nav.monitoring": "İzleme",
   "next.nav.logs": "Günlükler",
   "next.nav.crossSeeds": "Cross-seed’ler",
+  "next.nav.i2pBrowsing": "I2P’de gezinme",
   "next.nav.analyzer": "Analiz",
   "next.nav.linkDevice": "Cihaz bağla",
   "next.settings.browserSetup": "Tarayıcıda ayarla",
@@ -2299,6 +2300,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.fetch.status": "Beklenmeyen yanıt",
   "next.i2p.fetch.signature": "Doğrulanmadı",
   "next.i2p.fetch.older": "Kullanılan listeden eski",
+  "next.i2p.fetch.unknownVersion": "Desteklenmeyen sürüm",
   "next.i2p.fetch.malformed": "Okunamıyor",
   "next.i2p.listFault.version": "Bu liste biçimi sürümü desteklenmiyor.",
   "next.i2p.listFault.incomplete": "Listede kaynak veya imzalayan yok.",
@@ -2316,6 +2318,25 @@ export const nextTr: LocaleDictionary = {
     "Başka bir I2P yönlendirici değişikliği hâlâ uygulanıyor. Tamamlandığında yeniden deneyin.",
   "next.i2p.conflict.stopping":
     "I2P yönlendiricisi kapanıyor. Weaver yeniden başladıktan sonra tekrar deneyin.",
+  "next.i2p.conflict.browsingOff":
+    "I2P'de gezinme kapalı. Açıp yeniden deneyin.",
+  "next.i2p.browsing.portInUse":
+    "Bu bağlantı noktasını başka bir program kullanıyor.",
+  "next.i2p.browsing.notPermitted":
+    "Sistem, Weaver'ın bu bağlantı noktasını kullanmasına izin vermiyor.",
+  "next.i2p.browsing.portFailed": "Weaver bu bağlantı noktasını dinleyemedi.",
+  "next.i2p.browsing.title": "Gezinme",
+  "next.i2p.browsing.reach": "Erişim",
+  "next.i2p.browsing.thisDevice": "Yalnızca bu cihaz",
+  "next.i2p.browsing.otherDevices": "Diğer cihazlar",
+  "next.i2p.browsing.listening": "Dinliyor",
+  "next.i2p.browsing.notListening": "Dinlemiyor",
+  "next.i2p.browsing.passwordSet": "Ayarlandı",
+  "next.i2p.browsing.newPasswordConfirm": "Geçerli parola artık çalışmaz.",
+  "next.i2p.browsing.configFile": "Proksi yapılandırma dosyası",
+  "next.i2p.browsing.addressBook": "Adres defteri",
+  "next.i2p.browsing.update": "Güncelle",
+  "next.i2p.browsing.empty": "Adres defterinde ad yok.",
   "next.i2p.route.noPath":
     "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",
   "next.i2p.route.pathsDiffer":

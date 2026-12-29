@@ -297,6 +297,11 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         // the Host allowlist rather than opening an unguarded side door.
         .route("/healthz", get(super::health::healthz_handler))
         .route("/readyz", get(super::health::readyz_handler))
+        // Public while I2P browsing is on, and not found otherwise.
+        .route(
+            "/i2p/proxy.pac",
+            get(super::i2p_browsing::proxy_pac_handler),
+        )
         .route("/graphql", post(super::graphql::graphql_handler))
         .route("/mcp", post(super::mcp::mcp_handler))
         .route(

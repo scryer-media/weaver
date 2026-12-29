@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// A stream the routing layer opened, as the IO hyper's client connections
-// read and write: DNS over HTTPS on its TLS stream, and HTTP to a host on
-// I2P on the leg's stream. It opens nothing.
+// A stream as the IO hyper's connections read and write. Of the streams the
+// routing layer opened: DNS over HTTPS on its TLS stream, and HTTP to a host
+// on I2P on the leg's stream. And the browsers' to the proxy for I2P sites.
+// It opens nothing.
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,5 +58,29 @@ impl<S: AsyncWrite + Unpin> hyper::rt::Write for Io<S> {
     }
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.get_mut().stream).poll_shutdown(cx)
+    }
+}
+
+// Tokio's clock, as hyper's server connections time a request's head.
+#[derive(Clone, Copy)]
+pub(crate) struct Timer;
+
+struct Sleep(Pin<Box<tokio::time::Sleep>>);
+
+impl Future for Sleep {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.0.as_mut().poll(cx)
+    }
+}
+
+impl hyper::rt::Sleep for Sleep {}
+
+impl hyper::rt::Timer for Timer {
+    fn sleep(&self, duration: std::time::Duration) -> Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(Sleep(Box::pin(tokio::time::sleep(duration))))
+    }
+    fn sleep_until(&self, deadline: std::time::Instant) -> Pin<Box<dyn hyper::rt::Sleep>> {
+        Box::pin(Sleep(Box::pin(tokio::time::sleep_until(deadline.into()))))
     }
 }

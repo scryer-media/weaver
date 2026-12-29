@@ -20,6 +20,7 @@ pub mod operations {
     pub mod speed_test;
     pub mod usage_history;
 }
+pub mod random_text;
 pub mod runtime;
 pub mod security;
 

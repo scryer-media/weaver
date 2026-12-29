@@ -6,6 +6,7 @@
 //! saved; stopping or updating the router follows in the background, and
 //! a relay can drain independently of unrelated proxy edits.
 
+pub(crate) mod browsing;
 pub(crate) mod names;
 mod settings;
 mod starter_list;
@@ -17,6 +18,9 @@ use super::{AdminGuard, runtime};
 use crate::auth::{graphql_error, invalid_input};
 use crate::observability::refusal_error;
 use crate::refusal_code::RefusalCode;
+use browsing::{
+    I2pAddressBookPage, I2pBrowsing, I2pBrowsingInput, I2pBrowsingLogin, I2pBrowsingSaved,
+};
 use graphql_turbo::{Context, Object, Result};
 use names::{I2pNameInput, I2pNamesPage};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
@@ -73,6 +77,7 @@ crate::wire_word::wire_words! {
         Firewalled => "I2P_ROUTE_FIREWALLED",
         ChangeInProgress => "I2P_CHANGE_IN_PROGRESS",
         Stopping => "I2P_STOPPING",
+        BrowsingOff => "I2P_BROWSING_OFF",
         NameInvalid => "I2P_NAME_INVALID",
         DestinationInvalid => "I2P_DESTINATION_INVALID",
         ListTooLarge => "I2P_LIST_TOO_LARGE",
@@ -193,7 +198,7 @@ impl Busy {
 type Followup = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// The answer for the caller, and the router work left after it.
-struct Saved(Result<()>, Option<Followup>);
+struct Saved<T = ()>(Result<T>, Option<Followup>);
 
 impl Saved {
     fn done() -> Self {
@@ -209,17 +214,28 @@ fn restart(runtime: &Arc<ProxyRuntime>) -> Followup {
     Box::pin(async move { runtime.network.restart_i2p().await })
 }
 
-// Answer once the change is validated and saved. Stopping or updating the
-// router, and the route refresh after it, run in the background under the
-// mutation permit, so a second change meanwhile is refused with CONFLICT.
-// The save itself is detached from the request: a client disconnect
-// cannot strand a committed edit without its follow-up.
 async fn mutate<F>(
     runtime: Arc<ProxyRuntime>,
     persist: impl FnOnce(Arc<ProxyRuntime>) -> F + Send + 'static,
 ) -> Result<bool>
 where
     F: Future<Output = Result<Saved>> + Send + 'static,
+{
+    mutate_for(runtime, persist).await.map(|()| true)
+}
+
+// Answer once the change is validated and saved. Stopping or updating the
+// router, and the route refresh after it, run in the background under the
+// mutation permit, so a second change meanwhile is refused with CONFLICT.
+// The save itself is detached from the request: a client disconnect
+// cannot strand a committed edit without its follow-up.
+async fn mutate_for<T, F>(
+    runtime: Arc<ProxyRuntime>,
+    persist: impl FnOnce(Arc<ProxyRuntime>) -> F + Send + 'static,
+) -> Result<T>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<Saved<T>>> + Send + 'static,
 {
     let guard = runtime
         .network
@@ -240,7 +256,7 @@ where
                 refresh(&runtime).await;
             });
         }
-        answer.map(|()| true)
+        answer
     })
     .await
     .map_err(|_| graphql_error(RefusalCode::Internal, "I2P router update interrupted."))?
@@ -410,6 +426,27 @@ impl I2pQuery {
     ) -> Result<I2pNamesPage> {
         names::read_names(ctx, after, limit).await
     }
+
+    /// Browsing I2P sites as saved, and what its proxy port is doing. A build
+    /// without it answers as one that has it off.
+    #[graphql(name = "i2pBrowsing", guard = "AdminGuard")]
+    async fn browsing(&self, ctx: &Context<'_>) -> Result<I2pBrowsing> {
+        browsing::read(ctx).await
+    }
+
+    /// The I2P sites whose name has `filter` in it, or all of them, in order
+    /// of name: the `first` (50 when not given, at most 200) past `after`.
+    /// Empty while browsing is off.
+    #[graphql(name = "i2pAddressBook", guard = "AdminGuard")]
+    async fn address_book(
+        &self,
+        ctx: &Context<'_>,
+        filter: Option<String>,
+        first: Option<u32>,
+        after: Option<String>,
+    ) -> Result<I2pAddressBookPage> {
+        browsing::book(ctx, filter, first, after).await
+    }
 }
 
 #[derive(Default)]
@@ -524,6 +561,34 @@ impl I2pMutation {
             Ok(apply_list_change(&runtime, change))
         })
         .await
+    }
+
+    /// Whether I2P sites can be browsed through a proxy port, and where that
+    /// listens. The first save that enables it makes the login of browsers on
+    /// other hosts, and is the only answer with that password. Enabling it
+    /// fetches the address book, disabling it empties that.
+    #[graphql(name = "saveI2pBrowsing", guard = "AdminGuard")]
+    async fn save_browsing(
+        &self,
+        ctx: &Context<'_>,
+        input: I2pBrowsingInput,
+    ) -> Result<I2pBrowsingSaved> {
+        browsing::save(ctx, input).await
+    }
+
+    /// Replace the password browsers on other hosts give. The one before
+    /// stops working, and connections made with it end.
+    #[graphql(name = "newI2pBrowsingPassword", guard = "AdminGuard")]
+    async fn new_browsing_password(&self, ctx: &Context<'_>) -> Result<I2pBrowsingLogin> {
+        browsing::new_password(ctx).await
+    }
+
+    /// Look for a newer address book now, on the outbound route.
+    /// `i2pAddressBook` tells when that has ended, and how. Refused with
+    /// CONFLICT while browsing is off.
+    #[graphql(name = "updateI2pAddressBook", guard = "AdminGuard")]
+    async fn update_address_book(&self, ctx: &Context<'_>) -> Result<bool> {
+        browsing::update_book(ctx).await
     }
 
     #[graphql(name = "clearI2pHistory", guard = "AdminGuard")]

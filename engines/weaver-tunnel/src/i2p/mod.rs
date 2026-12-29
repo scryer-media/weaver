@@ -11,6 +11,7 @@ pub mod http;
 mod leg;
 mod options;
 mod provider;
+pub mod proxy;
 mod sam;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -23,7 +24,7 @@ mod contract_tests;
 #[cfg(test)]
 mod tests;
 
-pub use built_in::{BuiltInFault, BuiltInLeg, NamesLock, RouterUnavailable};
+pub use built_in::{BuiltInFault, BuiltInLeg, NameLookup, NamesLock, RouterUnavailable};
 pub use codec::{
     B32Host, DestHash, Destination, DestinationError, base32_decode_hash, base32_encode,
     base64_decode, base64_encode, hash_of_b32_host, is_i2p_name, sha256,

@@ -11,6 +11,7 @@ export const nextFi: LocaleDictionary = {
   "next.nav.monitoring": "Valvonta",
   "next.nav.logs": "Lokit",
   "next.nav.crossSeeds": "Cross-seedit",
+  "next.nav.i2pBrowsing": "I2P-selaus",
   "next.nav.analyzer": "Analysaattori",
   "next.nav.linkDevice": "Yhdistä laite",
   "next.settings.browserSetup": "Määritä selaimessa",
@@ -2326,6 +2327,7 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.fetch.status": "Odottamaton vastaus",
   "next.i2p.fetch.signature": "Ei vahvistettu",
   "next.i2p.fetch.older": "Vanhempi kuin käytössä oleva lista",
+  "next.i2p.fetch.unknownVersion": "Versiota ei tueta",
   "next.i2p.fetch.malformed": "Ei luettavissa",
   "next.i2p.listFault.version": "Tätä luettelomuodon versiota ei tueta.",
   "next.i2p.listFault.incomplete":
@@ -2344,6 +2346,25 @@ export const nextFi: LocaleDictionary = {
     "Toinen I2P-reitittimen muutos on vielä käynnissä. Yritä uudelleen, kun se on valmis.",
   "next.i2p.conflict.stopping":
     "I2P-reititin sammuu. Yritä uudelleen, kun Weaver on käynnistynyt uudelleen.",
+  "next.i2p.conflict.browsingOff":
+    "I2P-selaus on pois päältä. Ota se käyttöön ja yritä uudelleen.",
+  "next.i2p.browsing.portInUse": "Toinen ohjelma käyttää tätä porttia.",
+  "next.i2p.browsing.notPermitted":
+    "Järjestelmä ei salli Weaverin käyttää tätä porttia.",
+  "next.i2p.browsing.portFailed": "Weaver ei voinut kuunnella tätä porttia.",
+  "next.i2p.browsing.title": "Selaus",
+  "next.i2p.browsing.reach": "Tavoitettavuus",
+  "next.i2p.browsing.thisDevice": "Vain tämä laite",
+  "next.i2p.browsing.otherDevices": "Muut laitteet",
+  "next.i2p.browsing.listening": "Kuuntelee",
+  "next.i2p.browsing.notListening": "Ei kuuntele",
+  "next.i2p.browsing.passwordSet": "Asetettu",
+  "next.i2p.browsing.newPasswordConfirm":
+    "Nykyinen salasana lakkaa toimimasta.",
+  "next.i2p.browsing.configFile": "Välityspalvelimen asetustiedosto",
+  "next.i2p.browsing.addressBook": "Osoitekirja",
+  "next.i2p.browsing.update": "Päivitä",
+  "next.i2p.browsing.empty": "Osoitekirjassa ei ole nimiä.",
   "next.i2p.route.noPath":
     "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
   "next.i2p.route.pathsDiffer":

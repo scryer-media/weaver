@@ -882,6 +882,7 @@ impl std::fmt::Display for RouteHolder {
             Consumer::Outbound => f.write_str("the default outbound route"),
             Consumer::SignIn => f.write_str("the sign-in provider route"),
             Consumer::CrossSeedSearch => f.write_str("the cross-seed search route"),
+            Consumer::I2pBrowsing => f.write_str("the I2P browsing route"),
             Consumer::Share(id) => write!(f, "SMB share {id}"),
             Consumer::ShareDiscovery => f.write_str("the SMB server search route"),
             Consumer::Torrent(TorrentScope::Default) => f.write_str("the default torrent route"),

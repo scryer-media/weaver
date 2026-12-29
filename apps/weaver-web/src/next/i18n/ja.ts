@@ -12,6 +12,7 @@ export const nextJa: LocaleDictionary = {
   "next.nav.monitoring": "モニタリング",
   "next.nav.logs": "ログ",
   "next.nav.crossSeeds": "クロスシード",
+  "next.nav.i2pBrowsing": "I2P ブラウジング",
   "next.nav.analyzer": "アナライザー",
   "next.nav.linkDevice": "デバイスをリンク",
   "next.settings.browserSetup": "ブラウザーで設定",
@@ -2321,6 +2322,7 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.fetch.status": "予期しない応答",
   "next.i2p.fetch.signature": "未検証",
   "next.i2p.fetch.older": "使用中のリストより古い",
+  "next.i2p.fetch.unknownVersion": "未対応のバージョン",
   "next.i2p.fetch.malformed": "読み取り不可",
   "next.i2p.listFault.version":
     "このリスト形式のバージョンには対応していません。",
@@ -2339,6 +2341,26 @@ export const nextJa: LocaleDictionary = {
     "別の I2P ルーターの変更をまだ適用中です。完了してからもう一度お試しください。",
   "next.i2p.conflict.stopping":
     "I2P ルーターを停止しています。Weaver の再起動後にもう一度お試しください。",
+  "next.i2p.conflict.browsingOff":
+    "I2P ブラウジングはオフです。オンにしてからもう一度お試しください。",
+  "next.i2p.browsing.portInUse": "別のプログラムがこのポートを使用しています。",
+  "next.i2p.browsing.notPermitted":
+    "システムにより、Weaver はこのポートを使用できません。",
+  "next.i2p.browsing.portFailed":
+    "Weaver はこのポートで待ち受けできませんでした。",
+  "next.i2p.browsing.title": "ブラウジング",
+  "next.i2p.browsing.reach": "公開範囲",
+  "next.i2p.browsing.thisDevice": "このデバイスのみ",
+  "next.i2p.browsing.otherDevices": "他のデバイス",
+  "next.i2p.browsing.listening": "待ち受け中",
+  "next.i2p.browsing.notListening": "待ち受けていません",
+  "next.i2p.browsing.passwordSet": "設定済み",
+  "next.i2p.browsing.newPasswordConfirm":
+    "現在のパスワードは使えなくなります。",
+  "next.i2p.browsing.configFile": "プロキシ設定ファイル",
+  "next.i2p.browsing.addressBook": "アドレス帳",
+  "next.i2p.browsing.update": "更新",
+  "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
   "next.i2p.route.noPath":
     "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
   "next.i2p.route.pathsDiffer":

@@ -1,6 +1,6 @@
 ---
 name: weaver-configure
-description: Reads and changes an operator's Weaver settings through the API - adds or edits news servers (host, TLS, connections, priority, backfill, speed cap, quota, posting), tests one, switches Usenet posting, adds or edits categories, adds, edits, tests or deletes SMB shares finished jobs are sent to, lists or revokes apps linked with OAuth, adds a .torrent as a cross-seed, sets up sources searched for cross-seeds, writes, tries, enables or deletes rules that act on jobs, manages webhooks, and installs, updates or removes the Python and Go toolchains of scripts - showing every change before it is made. Use when an operator wants to add, edit, disable or test a news server, add or edit a download category, send finished downloads to a NAS or SMB share, see or revoke a connected app, cross-seed a .torrent, have other sources searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, have Weaver send an HTTP request when something happens, or install Python or Go for scripts.
+description: Reads and changes an operator's Weaver settings through the API - adds or edits news servers (host, TLS, connections, priority, backfill, speed cap, quota, posting), tests one, switches Usenet posting, adds or edits categories, edits, tests or deletes SMB shares jobs are sent to, lists or revokes apps linked with OAuth, adds cross-seeds, sets up sources searched for them, writes, tries, enables or deletes rules that act on jobs, manages webhooks, installs, updates or removes the Python and Go toolchains of scripts, and sets up I2P browsing - showing every change before it is made. Use when an operator wants to add, edit, disable or test a news server, add or edit a download category, send finished downloads to a NAS or SMB share, see or revoke a connected app, cross-seed a .torrent, have other sources searched for cross-seeds, have jobs tagged, limited, paused or run through a script by rules, have Weaver send an HTTP request when something happens, install Python or Go for scripts, or browse .i2p sites.
 ---
 
 # Configure news servers, categories, SMB shares, webhooks and script toolchains, add cross-seeds, write rules
@@ -81,6 +81,11 @@ is shown to the operator first and waits for a yes.
 | `SetWebhookEnabled` | `setWebhookEnabled` | ADMIN |
 | `RemoveWebhook` | `removeWebhook` | ADMIN |
 | `TestWebhook` | `testWebhook` | ADMIN |
+| `I2pBrowsing` | `i2pBrowsing`, `settings` | ADMIN |
+| `I2pAddressBook` | `i2pAddressBook` | ADMIN |
+| `SaveI2pBrowsing` | `saveI2pBrowsing` | ADMIN |
+| `NewI2pBrowsingPassword` | `newI2pBrowsingPassword` | ADMIN |
+| `UpdateI2pAddressBook` | `updateI2pAddressBook` | ADMIN |
 | `ListSmbShares` | `smbShares` | ADMIN |
 | `AddSmbShare` | `addSmbShare` | ADMIN |
 | `UpdateSmbShare` | `updateSmbShare` | ADMIN |
@@ -504,6 +509,39 @@ itself when `autoUpdate` is on. `availableUnsafe` is of a later line, which may
 break scripts: it is installed only with `UpgradeScriptRuntime`, after a yes
 that says so. `lineState` `NO_LONGER_LISTED` means the publisher dropped the
 installed line: it gets no safe update. The downloads leave on the **Default outbound** route.
+
+## Browse I2P sites
+
+Weaver can carry a browser's requests to `.i2p` sites through its built-in I2P
+router. The browser is pointed at a proxy port of Weaver's own, 4444 unless
+changed. Off until switched on. The port carries plain `http` to `.i2p` names
+only, and refuses everything else, `https` included, with 403.
+
+1. `I2pBrowsing`. `i2pBrowsingInBuild` false: this build has none of it, every
+   write here is refused with `NOT_IN_BUILD`, and only another build brings it.
+   `unrouted` `NO_PATH`: no saved route ends in an enabled built-in I2P proxy;
+   `PATHS_DIFFER`: saved routes reach built-in I2P proxies by different paths.
+   Either is put right in the web UI, **Settings → Networking**. Until then
+   the port is not opened.
+2. `SaveI2pBrowsing`, after a yes. Say that turning it on contacts GitHub for
+   the address book. `bind` `LOOPBACK` takes browsers on Weaver's own host
+   only; `ALL_INTERFACES` takes those of other hosts too, on IPv4. The Android
+   app takes them only once **Allow other devices** is on.
+3. A browser on Weaver's own host needs no login. Any other gives the username
+   and password that the first save returned. Never print the password: write
+   the answer to a private file, and tell the operator where it is. Lost, it
+   is replaced with `NewI2pBrowsingPassword`, after a yes.
+4. The operator sets the browser up with the automatic proxy address
+   `<Weaver's address>/i2p/proxy.pac`, which sends `.i2p` names to the proxy
+   and everything else direct. It is not found while browsing is off.
+5. `I2pAddressBook` lists the sites known by name. It is fetched each time
+   browsing is turned on, with the I2P starter list's own automatic update
+   where that is on, and by `UpdateI2pAddressBook`, after a yes. Names set by
+   the operator, and those of the starter list, go before it.
+   `updateFailure`: `UNREACHABLE` (the outbound route did not reach the host),
+   `NOT_PUBLISHED`, `STATUS` (an unexpected answer), `SIGNATURE` (it is not
+   signed for its release), `MALFORMED`, `UNKNOWN_VERSION` (it needs a newer
+   Weaver), `OLDER` or `STORAGE`. The book held before stays in use.
 
 ## Stop and ask
 

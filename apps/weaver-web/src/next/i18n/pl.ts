@@ -11,6 +11,7 @@ export const nextPl: LocaleDictionary = {
   "next.nav.monitoring": "Monitorowanie",
   "next.nav.logs": "Logi",
   "next.nav.crossSeeds": "Cross-seedy",
+  "next.nav.i2pBrowsing": "Przeglądanie I2P",
   "next.nav.analyzer": "Analizator",
   "next.nav.linkDevice": "Połącz urządzenie",
   "next.settings.browserSetup": "Skonfiguruj w przeglądarce",
@@ -2440,6 +2441,7 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.fetch.status": "Nieoczekiwana odpowiedź",
   "next.i2p.fetch.signature": "Niezweryfikowana",
   "next.i2p.fetch.older": "Starsza niż używana lista",
+  "next.i2p.fetch.unknownVersion": "Nieobsługiwana wersja",
   "next.i2p.fetch.malformed": "Nieczytelna",
   "next.i2p.listFault.version": "Ta wersja formatu listy nie jest obsługiwana.",
   "next.i2p.listFault.incomplete": "Lista nie ma źródeł lub podpisujących.",
@@ -2457,6 +2459,24 @@ export const nextPl: LocaleDictionary = {
     "Inna zmiana routera I2P jest jeszcze wprowadzana. Spróbuj ponownie po jej zakończeniu.",
   "next.i2p.conflict.stopping":
     "Router I2P jest zamykany. Spróbuj ponownie po ponownym uruchomieniu Weavera.",
+  "next.i2p.conflict.browsingOff":
+    "Przeglądanie I2P jest wyłączone. Włącz je i spróbuj ponownie.",
+  "next.i2p.browsing.portInUse": "Inny program używa tego portu.",
+  "next.i2p.browsing.notPermitted":
+    "System nie pozwala Weaverowi używać tego portu.",
+  "next.i2p.browsing.portFailed": "Weaver nie mógł nasłuchiwać na tym porcie.",
+  "next.i2p.browsing.title": "Przeglądanie",
+  "next.i2p.browsing.reach": "Zasięg",
+  "next.i2p.browsing.thisDevice": "Tylko to urządzenie",
+  "next.i2p.browsing.otherDevices": "Inne urządzenia",
+  "next.i2p.browsing.listening": "Nasłuchuje",
+  "next.i2p.browsing.notListening": "Nie nasłuchuje",
+  "next.i2p.browsing.passwordSet": "Ustawione",
+  "next.i2p.browsing.newPasswordConfirm": "Obecne hasło przestanie działać.",
+  "next.i2p.browsing.configFile": "Plik konfiguracyjny proxy",
+  "next.i2p.browsing.addressBook": "Książka adresowa",
+  "next.i2p.browsing.update": "Aktualizuj",
+  "next.i2p.browsing.empty": "Brak nazw w książce adresowej.",
   "next.i2p.route.noPath":
     "Żadna zapisana trasa nie kończy się włączonym proxy z wbudowanym I2P.",
   "next.i2p.route.pathsDiffer":

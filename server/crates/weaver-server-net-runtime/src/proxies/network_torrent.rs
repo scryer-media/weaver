@@ -244,7 +244,9 @@ impl PinnedMember {
             .lock()
             .expect("network pools")
             .iter()
-            .filter(|((_, egress_id), _)| *egress_id == self.egress_id)
+            .filter(|(key, _)| {
+                key.egress == self.egress_id && key.tenant == SessionTenant::Torrents
+            })
             .find_map(|(_, pool)| pool.pin_same(&pin));
         match moved {
             Some(moved) => {
@@ -942,7 +944,7 @@ impl NetworkRuntime {
             None => (stage, None),
             Some(member) => {
                 let pool = pool_of(&definition.path).ok_or(MissingPart::LegPool)?;
-                let key = (pool, definition.egress_id);
+                let key = PoolKey::torrents(pool, definition.egress_id);
                 let stage = self
                     .pools
                     .lock()
@@ -1062,7 +1064,7 @@ impl NetworkRuntime {
     /// nothing now does not, by id, as `PoolStage::members_down` says. A pool
     /// no route has started yet holds every member up.
     pub fn pool_members_down(&self, pool: u32, egress_id: u32) -> HashMap<u32, LegDown> {
-        let key = (pool, egress_id);
+        let key = PoolKey::torrents(pool, egress_id);
         let stage = self.pools.lock().expect("network pools").get(&key).cloned();
         stage.map_or_default(|stage| stage.members_down())
     }

@@ -6,9 +6,11 @@
 //! This is the one place that puts them together; the router and the API
 //! both read it here.
 
+mod book;
 mod format;
 mod merge;
 
+pub use book::{BookForm, MAX_BOOK_BYTES, MAX_BOOK_FILE_BYTES, read_book};
 pub use format::{List, ListFault, MAX_ENTRIES, name_entry};
 pub use merge::{ListOrigin, Listed};
 #[cfg(feature = "test-support")]

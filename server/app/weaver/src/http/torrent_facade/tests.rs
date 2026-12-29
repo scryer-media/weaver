@@ -19,6 +19,8 @@ use weaver_server_core::torrents::queries::TorrentsQueries;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
 use weaver_json::{Value, json};

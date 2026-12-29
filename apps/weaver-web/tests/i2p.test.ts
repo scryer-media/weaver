@@ -23,6 +23,19 @@ import {
   i2pChangeOutcome,
   i2pEnableOffered,
   i2pEnableStep,
+  I2P_BROWSING_BINDS,
+  I2pBrowsingSaver,
+  i2pB32Name,
+  i2pB32Short,
+  i2pBrowsingBindFaultKey,
+  i2pBrowsingBindKey,
+  i2pBrowsingListenerKey,
+  i2pBrowsingPatch,
+  i2pBrowsingPortFits,
+  i2pBrowsingStatusKeys,
+  i2pBrowsingUnroutedKey,
+  i2pProxyConfigUrl,
+  i2pSiteHref,
   i2pConflictKey,
   i2pListFaultKey,
   i2pUpdatedRelease,
@@ -36,6 +49,7 @@ import {
   settingsPatch,
   i2pUnsavable,
   I2pSettingsSaver,
+  type I2pBrowsingSettings,
   type I2pChangeOutcome,
   type I2pSaveCalls,
   type I2pSettings,
@@ -466,6 +480,10 @@ test("every state, reason and list value the server serves has its own words", (
     ["I2pState", i2pStateKey],
     ["I2pBlockedReason", i2pBlockedKey],
     ["I2pListUpdateFailure", i2pUpdateFailureKey],
+    ["I2pBrowsingUnrouted", i2pBrowsingUnroutedKey],
+    ["I2pBrowsingBindFault", i2pBrowsingBindFaultKey],
+    ["I2pBrowsingBind", i2pBrowsingBindKey],
+    ["I2pBrowsingListener", i2pBrowsingListenerKey],
   ] as const) {
     const served = schema
       .match(new RegExp(`^enum ${name} \\{([^}]*)\\}`, "m"))?.[1]
@@ -740,4 +758,99 @@ test("each reason settings are not sent is told apart", () => {
   // A saved number past the range does not hold up another edit.
   const wide = { ...saved, memoryMib: 8192 };
   assert.equal(i2pUnsavable(wide, { ...wide, ipv6: true }, fits), null);
+});
+
+test("a site's link, its b32 name and the proxy file's address are built as a browser takes them", () => {
+  assert.equal(i2pSiteHref("site.i2p"), "http://site.i2p/");
+  const b32 = `abcdefgh${"x".repeat(36)}23456723`;
+  assert.equal(i2pB32Name(b32), `${b32}.b32.i2p`);
+  assert.equal(i2pB32Short(b32), "abcdefgh…23456723.b32.i2p");
+  assert.equal(i2pB32Short("short"), "short.b32.i2p");
+  assert.equal(
+    i2pProxyConfigUrl("http://weaver.test:9090/"),
+    "http://weaver.test:9090/i2p/proxy.pac",
+  );
+  assert.equal(
+    i2pProxyConfigUrl("https://host.test/weaver/"),
+    "https://host.test/weaver/i2p/proxy.pac",
+  );
+});
+
+test("the browsing status names the port, then each thing that is wrong", () => {
+  const words = (status: Parameters<typeof i2pBrowsingStatusKeys>[0]) =>
+    i2pBrowsingStatusKeys(status).map((key) => nextEn[key]);
+  assert.deepEqual(
+    words({ listener: "LISTENING", bindFault: null, unrouted: null }),
+    ["Listening"],
+  );
+  assert.deepEqual(
+    words({ listener: "FAILED", bindFault: "PORT_IN_USE", unrouted: null }),
+    ["Not listening", nextEn["next.i2p.browsing.portInUse"]],
+  );
+  assert.deepEqual(
+    words({ listener: "OFF", bindFault: null, unrouted: "NO_PATH" }),
+    [nextEn["next.common.off"], nextEn["next.i2p.route.noPath"]],
+  );
+});
+
+const browsing: I2pBrowsingSettings = {
+  enabled: false,
+  port: 4444,
+  bind: "LOOPBACK",
+};
+
+test("only the browsing settings that changed are sent", () => {
+  assert.deepEqual(i2pBrowsingPatch(browsing, browsing), {});
+  assert.deepEqual(i2pBrowsingPatch(browsing, { ...browsing, enabled: true }), {
+    enabled: true,
+  });
+  assert.deepEqual(
+    i2pBrowsingPatch(browsing, {
+      enabled: false,
+      port: 8080,
+      bind: "ALL_INTERFACES",
+    }),
+    { port: 8080, bind: "ALL_INTERFACES" },
+  );
+  assert.deepEqual(I2P_BROWSING_BINDS, ["LOOPBACK", "ALL_INTERFACES"]);
+  assert.deepEqual([0, 1, 65535, 65536, 1.5].map(i2pBrowsingPortFits), [
+    false,
+    true,
+    true,
+    false,
+    false,
+  ]);
+});
+
+test("a browsing edit made during a save is kept and sent after it", async () => {
+  const sent: Partial<I2pBrowsingSettings>[] = [];
+  let held = browsing;
+  const saver = new I2pBrowsingSaver(browsing, {
+    write: (input) => {
+      // Made while the first save is still under way.
+      if (sent.length === 0) saver.commit({ port: 8080 });
+      sent.push(input);
+      held = { ...held, ...input };
+      return Promise.resolve({ ok: true });
+    },
+    read: () => Promise.resolve({ ...held }),
+    applied: () => Promise.resolve("done"),
+  });
+  saver.commit({ enabled: true });
+  const idle = new Promise<void>((resolve) => {
+    saver.subscribe(() => {
+      if (!saver.state().saving) resolve();
+    });
+  });
+  await idle;
+  assert.deepEqual(sent, [{ enabled: true }, { port: 8080 }]);
+  assert.deepEqual(saver.state().draft, {
+    enabled: true,
+    port: 8080,
+    bind: "LOOPBACK",
+  });
+  assert.equal(saver.state().done, true);
+
+  saver.commit({ port: 0 });
+  assert.equal(sent.length, 2, "a port that does not fit is not sent");
 });

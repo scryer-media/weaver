@@ -550,7 +550,7 @@ impl RoutingPolicy {
     pub fn unsaved(consumer: Consumer) -> Self {
         Self {
             allow_direct: match consumer {
-                Consumer::CrossSeedSearch => false,
+                Consumer::CrossSeedSearch | Consumer::I2pBrowsing => false,
                 Consumer::Server(_)
                 | Consumer::Post(_)
                 | Consumer::Rss(_)
@@ -611,6 +611,11 @@ pub enum Consumer {
     // searched for names the torrents held here, so nothing of it leaves
     // before the operator says by which way.
     CrossSeedSearch,
+    // What a browser asks of I2P sites through the browsing proxy. Its route
+    // is never saved: it is the built-in I2P router's own path, worked out
+    // each time the configuration is loaded, and there is none while browsing
+    // is off or no saved route names that path.
+    I2pBrowsing,
     // Torrent peers and trackers.
     Torrent(TorrentScope),
     // A saved SMB share.
@@ -628,6 +633,7 @@ impl Consumer {
             Self::Outbound => "outbound".into(),
             Self::SignIn => "sign-in".into(),
             Self::CrossSeedSearch => "cross_seed_search".into(),
+            Self::I2pBrowsing => "i2p_browsing".into(),
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
             Self::Torrent(TorrentScope::TrackerRule(id)) => format!("torrent:tracker:{id}"),
@@ -658,10 +664,10 @@ impl Consumer {
 
     // Whether the consumer's route may reach an I2P proxy. An I2P router
     // reaches only I2P, so only what may have a destination there does:
-    // torrents, feeds and searches.
+    // torrents, feeds, searches and the browsing proxy.
     fn may_reach_i2p(self) -> bool {
         match self {
-            Self::Torrent(_) | Self::Rss(_) | Self::CrossSeedSearch => true,
+            Self::Torrent(_) | Self::Rss(_) | Self::CrossSeedSearch | Self::I2pBrowsing => true,
             Self::Server(_)
             | Self::Post(_)
             | Self::Outbound
@@ -671,7 +677,7 @@ impl Consumer {
         }
     }
 
-    // Only a torrent, feed or search route reaches an I2P proxy, and one
+    // Only a torrent, feed, search or browsing route reaches an I2P proxy, and one
     // that does reaches nothing else: every rung ends in I2P, and nothing
     // goes direct, so nothing is reached both inside I2P and from a clearnet
     // address. A pool is I2P by its kind and its members, and a pool holding
@@ -827,6 +833,9 @@ impl Consumer {
         }
         if key == "cross_seed_search" {
             return Some(Self::CrossSeedSearch);
+        }
+        if key == "i2p_browsing" {
+            return Some(Self::I2pBrowsing);
         }
         if key == "share-discovery" {
             return Some(Self::ShareDiscovery);

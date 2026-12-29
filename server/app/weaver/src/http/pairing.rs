@@ -78,12 +78,24 @@ fn refused(code: PairingErrorCode, error: String, retry_after_seconds: Option<i6
     response
 }
 
+const OTHER_DEVICES_OFF: &str = "other devices are not allowed to use this Weaver";
+
 fn other_devices_off() -> Response {
     refused(
         PairingErrorCode::OtherDevicesOff,
-        "other devices are not allowed to use this Weaver".to_owned(),
+        OTHER_DEVICES_OFF.to_owned(),
         None,
     )
+}
+
+// The body of that refusal, for a listener beside this server.
+pub(super) fn other_devices_off_json() -> Vec<u8> {
+    weaver_json::to_vec(&Refusal {
+        code: PairingErrorCode::OtherDevicesOff.as_str(),
+        error: OTHER_DEVICES_OFF.to_owned(),
+        retry_after_seconds: None,
+    })
+    .unwrap_or_default()
 }
 
 // Turns another device away while the app takes none. What an API key or a

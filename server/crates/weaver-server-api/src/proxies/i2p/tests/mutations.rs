@@ -16,7 +16,10 @@ struct Admin {
 }
 
 fn admin() -> Admin {
-    let mut db = Database::open_in_memory().unwrap();
+    admin_of(Database::open_in_memory().unwrap())
+}
+
+fn admin_of(mut db: Database) -> Admin {
     db.set_encryption_key(EncryptionKey::generate());
     let runtime = ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
     let handle = SchedulerHandle::new(
@@ -30,6 +33,7 @@ fn admin() -> Admin {
         EmptySubscription,
     )
     .data(handle)
+    .data(db.clone())
     .data(weaver_server_core::update_check::UpdateCheckService::new(
         db.clone(),
         runtime.clone(),
@@ -501,5 +505,195 @@ async fn a_reset_is_pending_while_it_runs_and_reports_a_failed_clear() {
     let recovered = pending(&schema).await;
     assert_eq!(recovered["changePending"], false);
     assert_ne!(recovered["state"], "BLOCKED");
+    runtime.stop_all().await;
+}
+
+const BROWSING: &str = "{i2pBrowsing {enabled port bind username listener bindFault unrouted}}";
+
+async fn data(
+    schema: &Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
+    document: &str,
+    field: &str,
+) -> serde_json::Value {
+    let read = schema.execute(document).await;
+    assert!(read.errors.is_empty(), "{document}: {:?}", read.errors);
+    serde_json::to_value(&read.data).unwrap()[field].clone()
+}
+
+#[tokio::test]
+async fn browsing_is_turned_on_with_a_login_that_is_shown_once() {
+    use weaver_server_core::auth::verify_api_key_hash;
+
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let fresh = data(&schema, BROWSING, "i2pBrowsing").await;
+    assert_eq!(
+        fresh,
+        serde_json::json!({
+            "enabled": false, "port": 4444, "bind": "LOOPBACK", "username": null,
+            "listener": "OFF", "bindFault": null, "unrouted": "NO_PATH",
+        })
+    );
+    let save = |input: &str| {
+        let document = format!(
+            "mutation {{saveI2pBrowsing(input:{{{input}}}) {{login {{username password}}}}}}"
+        );
+        let (schema, runtime) = (&schema, &runtime);
+        async move {
+            let saved = data(schema, &document, "saveI2pBrowsing").await;
+            settle(runtime).await;
+            saved["login"].clone()
+        }
+    };
+    let store = runtime.network.i2p_browsing_store();
+    let browsing = runtime.network.i2p_browsing().clone();
+    // A port alone makes no login, and asks for no book.
+    assert!(save("port:4567").await.is_null());
+    assert!(store.settings().await.unwrap().login.is_none());
+    assert!(!browsing.book_updating());
+
+    let made = save("enabled:true,bind:ALL_INTERFACES").await;
+    let (username, password) = (
+        made["username"].as_str().unwrap(),
+        made["password"].as_str().unwrap(),
+    );
+    assert_eq!(password.len(), 24);
+    let kept = store.settings().await.unwrap().login.unwrap();
+    assert_eq!(kept.username, username);
+    assert!(verify_api_key_hash(password, &kept.password_hash));
+    assert!(browsing.book_updating());
+    let now = data(&schema, BROWSING, "i2pBrowsing").await;
+    assert_eq!(now["enabled"], true);
+    assert_eq!(now["port"], 4567);
+    assert_eq!(now["bind"], "ALL_INTERFACES");
+    assert_eq!(now["username"], username);
+
+    // Off and on again asks for a book, and keeps the login.
+    browsing.answered_book(*browsing.book_wanted().borrow());
+    assert!(save("enabled:false").await.is_null());
+    assert!(!browsing.book_updating());
+    assert!(save("enabled:true").await.is_null());
+    assert!(browsing.book_updating());
+    assert!(store.settings().await.unwrap().login == Some(kept));
+
+    let next = "mutation {newI2pBrowsingPassword {username password}}";
+    let next = data(&schema, next, "newI2pBrowsingPassword").await;
+    settle(&runtime).await;
+    assert_eq!(next["username"], username);
+    let kept = store.settings().await.unwrap().login.unwrap();
+    assert!(!verify_api_key_hash(password, &kept.password_hash));
+    let next = next["password"].as_str().unwrap();
+    assert!(verify_api_key_hash(next, &kept.password_hash));
+
+    for port in ["0", "-1", "65536"] {
+        let document =
+            format!("mutation {{saveI2pBrowsing(input:{{port:{port}}}) {{login {{username}}}}}}");
+        let refused = schema.execute(document).await;
+        assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()), "{port}");
+    }
+    assert_eq!(store.settings().await.unwrap().port.get(), 4567);
+    runtime.stop_all().await;
+}
+
+const UPDATE: &str = "mutation {updateI2pAddressBook}";
+
+fn book(after: &str) -> String {
+    format!(
+        "{{i2pAddressBook(filter:\"site\",first:2{after}) \
+         {{items {{name b32}} nextAfter release fetchedAt updating updateFailure}}}}"
+    )
+}
+
+#[tokio::test]
+async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
+    use weaver_server_db::persistence::i2p::{
+        BookEntry, BookRelease, BrowsingSettings, UnixSeconds,
+    };
+
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let refused = schema.execute(UPDATE).await;
+    assert_eq!(code(&refused), Some(&"CONFLICT".into()));
+    assert_eq!(reason(&refused), Some(&"I2P_BROWSING_OFF".into()));
+    assert!(!runtime.network.i2p_browsing().book_updating());
+
+    let store = runtime.network.i2p_browsing_store();
+    let settings = BrowsingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    store.save_settings(&settings).await.unwrap();
+    let held = BookRelease {
+        release: 7.try_into().unwrap(),
+        fetched_at: UnixSeconds(1_800_000_000),
+    };
+    let entries = ["other.i2p", "site1.i2p", "site2.i2p", "site3.i2p"].map(|name| BookEntry {
+        name: name.into(),
+        b32: "a".repeat(52),
+    });
+    store.replace_book(held, entries.into()).await.unwrap();
+    let name = |name: &str| serde_json::json!({"name": name, "b32": "a".repeat(52)});
+    let first = data(&schema, &book(""), "i2pAddressBook").await;
+    assert_eq!(
+        first,
+        serde_json::json!({
+            "items": [name("site1.i2p"), name("site2.i2p")], "nextAfter": "site2.i2p",
+            "release": 7, "fetchedAt": "2027-01-15T08:00:00+00:00",
+            "updating": false, "updateFailure": null,
+        })
+    );
+    let last = data(&schema, &book(",after:\"site2.i2p\""), "i2pAddressBook").await;
+    assert_eq!(last["items"], serde_json::json!([name("site3.i2p")]));
+    assert!(last["nextAfter"].is_null());
+    let long = format!(
+        "{{i2pAddressBook(filter:\"{}\") {{release}}}}",
+        "a".repeat(256)
+    );
+    let refused = schema.execute(long).await;
+    assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
+
+    assert_eq!(data(&schema, UPDATE, "updateI2pAddressBook").await, true);
+    let browsing = runtime.network.i2p_browsing();
+    browsing.note_book(Some(
+        weaver_server_core::proxies::i2p_list::Failure::UnknownVersion,
+    ));
+    let asked = data(&schema, &book(""), "i2pAddressBook").await;
+    assert_eq!(asked["updating"], true);
+    assert_eq!(asked["updateFailure"], "UNKNOWN_VERSION");
+    runtime.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_build_without_browsing_changes_nothing_and_answers_as_off() {
+    use weaver_server_core::settings::model::I2pBrowsing;
+    use weaver_server_db::persistence::i2p::BrowsingSettings;
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_i2p_browsing(I2pBrowsing::LeftOut);
+    let Admin {
+        schema, runtime, ..
+    } = admin_of(db);
+    // Stored by a build that had it.
+    let settings = BrowsingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    let store = runtime.network.i2p_browsing_store();
+    store.save_settings(&settings).await.unwrap();
+    for document in [
+        "mutation {saveI2pBrowsing(input:{enabled:false}) {login {username}}}",
+        "mutation {newI2pBrowsingPassword {username}}",
+        UPDATE,
+    ] {
+        let refused = schema.execute(document).await;
+        assert_eq!(code(&refused), Some(&"NOT_IN_BUILD".into()), "{document}");
+    }
+    assert!(store.settings().await.unwrap() == settings);
+    let off = data(&schema, BROWSING, "i2pBrowsing").await;
+    assert_eq!(off["enabled"], false);
+    let page = data(&schema, &book(""), "i2pAddressBook").await;
+    assert_eq!(page["items"], serde_json::json!([]));
     runtime.stop_all().await;
 }

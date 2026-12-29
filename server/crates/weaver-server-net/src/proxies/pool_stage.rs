@@ -40,6 +40,20 @@ pub struct PoolMemberStatus {
     // What the member's connections carry now, over the last few seconds.
     pub bytes_per_second: u64,
 }
+impl PoolMemberStatus {
+    /// Take in what the same member carries for another run of its pool. The
+    /// member is blocked only when it is in every run.
+    pub fn add(&mut self, other: Self) {
+        self.open = self.open.saturating_add(other.open);
+        self.opening = self.opening.saturating_add(other.opening);
+        self.bytes_per_second = self.bytes_per_second.saturating_add(other.bytes_per_second);
+        self.session_handshake = self.session_handshake.or(other.session_handshake);
+        self.warmed |= other.warmed;
+        if other.blocked.is_none() {
+            self.blocked = None;
+        }
+    }
+}
 
 // A member's rate, read off the bytes its connections carried whenever the
 // pool is looked at. Readings are kept at least a second apart and the rate

@@ -470,9 +470,16 @@ impl NetworkRuntime {
                         .iter()
                         .flatten()
                         .map(|id| {
-                            self.hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
-                                .map(|hop| (*id, hop))
-                                .map_err(|error| (hop_fault(error), Some(*id)))
+                            self.hop(
+                                &config,
+                                *id,
+                                stage.clone(),
+                                bottom.clone(),
+                                &carriers,
+                                SessionTenant::Torrents,
+                            )
+                            .map(|hop| (*id, hop))
+                            .map_err(|error| (hop_fault(error), Some(*id)))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     let top: Arc<dyn Dialer> = PoolStage::new(pool, members, self.handle.clone());
@@ -505,7 +512,14 @@ impl NetworkRuntime {
                 let stages = beneath.clone().and_then(|stage| match subject {
                     None => Ok((stage, None)),
                     Some(id) => self
-                        .hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
+                        .hop(
+                            &config,
+                            *id,
+                            stage.clone(),
+                            bottom.clone(),
+                            &carriers,
+                            SessionTenant::Torrents,
+                        )
                         .map(|top| (stage, Some(top)))
                         .map_err(|error| (hop_fault(error), Some(*id))),
                 });
@@ -554,7 +568,14 @@ impl NetworkRuntime {
                 return Err((ProxyFault::ProxyUnavailable, Some(*id)));
             }
             stage = self
-                .hop(config, *id, stage, bottom.clone(), &carriers[..index])
+                .hop(
+                    config,
+                    *id,
+                    stage,
+                    bottom.clone(),
+                    &carriers[..index],
+                    SessionTenant::Torrents,
+                )
                 .map_err(|error| (hop_fault(error), Some(*id)))?;
         }
         Ok(stage)

@@ -4,7 +4,7 @@
 use std::io;
 
 use weaver_tunnel::i2p::session::{Fault, NameFault as I2pName, Unreached};
-use weaver_tunnel::pipe::{Capacity, ResolutionFailed, Skip};
+use weaver_tunnel::pipe::{Capacity, ResolutionFailed, Skip, TimedOut};
 
 use super::*;
 

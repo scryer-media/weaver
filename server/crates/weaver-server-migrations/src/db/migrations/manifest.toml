@@ -3295,3 +3295,20 @@ kind = "sql"
 file = "migrations/0207_rss_feed_faults/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 208
+description = "Browsing I2P sites: its settings, and the address book of site names"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0208_i2p_browsing/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0208_i2p_browsing/postgres.sql"
+engine = "postgres"
+scope = "all"

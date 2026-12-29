@@ -3,8 +3,10 @@
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Extension};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -68,8 +70,33 @@ struct LoginFailureWindow {
 
 impl LoginRateLimiter {
     pub(super) fn too_many_failures(&self, username: &str, client_id: &str) -> bool {
+        self.over_limit(&Self::limiter_keys(username, client_id))
+    }
+
+    pub(super) fn record_failure(&self, username: &str, client_id: &str) {
+        self.count_failure(Self::limiter_keys(username, client_id));
+    }
+
+    pub(super) fn record_success(&self, username: &str, client_id: &str) {
+        self.forget(&Self::limiter_keys(username, client_id));
+    }
+
+    // The same for a login that is metered by its address alone, because
+    // everyone gives the one username.
+    pub(super) fn too_many_from(&self, client_id: &str) -> bool {
+        self.over_limit(&[Self::client_key(client_id)])
+    }
+
+    pub(super) fn record_failure_from(&self, client_id: &str) {
+        self.count_failure([Self::client_key(client_id)]);
+    }
+
+    pub(super) fn record_success_from(&self, client_id: &str) {
+        self.forget(&[Self::client_key(client_id)]);
+    }
+
+    fn over_limit(&self, keys: &[String]) -> bool {
         let now = Instant::now();
-        let keys = Self::limiter_keys(username, client_id);
         let mut attempts = self.inner.lock().unwrap();
         Self::prune_expired(&mut attempts, now);
         keys.iter().any(|key| {
@@ -80,9 +107,8 @@ impl LoginRateLimiter {
             && keys.iter().any(|key| !attempts.contains_key(key)))
     }
 
-    pub(super) fn record_failure(&self, username: &str, client_id: &str) {
+    fn count_failure(&self, keys: impl IntoIterator<Item = String>) {
         let now = Instant::now();
-        let keys = Self::limiter_keys(username, client_id);
         let mut attempts = self.inner.lock().unwrap();
         Self::prune_expired(&mut attempts, now);
         for key in keys {
@@ -100,11 +126,10 @@ impl LoginRateLimiter {
         }
     }
 
-    pub(super) fn record_success(&self, username: &str, client_id: &str) {
-        let keys = Self::limiter_keys(username, client_id);
+    fn forget(&self, keys: &[String]) {
         let mut attempts = self.inner.lock().unwrap();
         for key in keys {
-            attempts.remove(&key);
+            attempts.remove(key);
         }
     }
 
@@ -114,12 +139,47 @@ impl LoginRateLimiter {
     }
 
     fn limiter_keys(username: &str, client_id: &str) -> [String; 2] {
-        [Self::account_key(username), format!("client:{client_id}")]
+        [Self::account_key(username), Self::client_key(client_id)]
+    }
+
+    fn client_key(client_id: &str) -> String {
+        format!("client:{client_id}")
     }
 
     fn account_key(username: &str) -> String {
         format!("account:{}", username.trim().to_ascii_lowercase())
     }
+}
+
+// What a request signs in with by HTTP Basic, as it was sent.
+pub(super) struct BasicLogin {
+    pub(super) username: String,
+    pub(super) password: String,
+}
+
+// A Basic credential that cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnreadableBasic;
+
+// The Basic login `value` gives, or none when it is of another scheme.
+pub(super) fn basic_login(value: &HeaderValue) -> Result<Option<BasicLogin>, UnreadableBasic> {
+    let value = value.to_str().map_err(|_| UnreadableBasic)?;
+    // Auth schemes are case-insensitive (RFC 9110 11.1).
+    let Some((scheme, encoded)) = value.trim_start().split_once(char::is_whitespace) else {
+        return Ok(None);
+    };
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return Ok(None);
+    }
+    let decoded = BASE64_STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| UnreadableBasic)?;
+    let decoded = String::from_utf8(decoded).map_err(|_| UnreadableBasic)?;
+    let (username, password) = decoded.split_once(':').ok_or(UnreadableBasic)?;
+    Ok(Some(BasicLogin {
+        username: username.to_owned(),
+        password: password.to_owned(),
+    }))
 }
 
 // The address login attempts are metered against.

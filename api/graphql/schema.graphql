@@ -3124,6 +3124,38 @@ type HttpUploadResult {
 	failure: SpeedTestFailure
 }
 
+type I2pAddressBookName {
+	name: String!
+	"""
+	What the site's `.b32.i2p` name has before that ending.
+	"""
+	b32: String!
+}
+
+"""
+A page of the address book, and which book it is of.
+"""
+type I2pAddressBookPage {
+	items: [I2pAddressBookName!]!
+	"""
+	The `after` of the next page. Null on the last.
+	"""
+	nextAfter: String
+	"""
+	The release held. Null while there is none.
+	"""
+	release: Int
+	fetchedAt: DateTime
+	"""
+	Whether an update that was asked for has not ended yet.
+	"""
+	updating: Boolean!
+	"""
+	Why the last update gave no book. Null once one succeeds.
+	"""
+	updateFailure: I2pListUpdateFailure
+}
+
 enum I2pBlockedReason {
 	NEEDS_SOURCES
 	NEEDS_DNS
@@ -3134,6 +3166,102 @@ enum I2pBlockedReason {
 	STORAGE
 	RANDOM_UNAVAILABLE
 	LOCAL_RECORD
+}
+
+"""
+Browsing I2P sites through a proxy port of Weaver's own.
+"""
+type I2pBrowsing {
+	enabled: Boolean!
+	port: Int!
+	bind: I2pBrowsingBind!
+	"""
+	What a browser on another host signs in as. Null until browsing is
+	first enabled.
+	"""
+	username: String
+	listener: I2pBrowsingListener!
+	"""
+	Why the port could not be listened on, with `FAILED`.
+	"""
+	bindFault: I2pBrowsingBindFault
+	"""
+	Why there is no route to browse on. Null while there is one.
+	"""
+	unrouted: I2pBrowsingUnrouted
+}
+
+"""
+The interfaces the browser proxy listens on.
+"""
+enum I2pBrowsingBind {
+	"""
+	This host alone.
+	"""
+	LOOPBACK
+	ALL_INTERFACES
+}
+
+enum I2pBrowsingBindFault {
+	PORT_IN_USE
+	"""
+	The system does not let Weaver listen on the port.
+	"""
+	NOT_PERMITTED
+	OTHER
+}
+
+"""
+A setting left out stays as it is.
+"""
+input I2pBrowsingInput {
+	enabled: Boolean
+	"""
+	1 to 65535.
+	"""
+	port: Int
+	bind: I2pBrowsingBind
+}
+
+enum I2pBrowsingListener {
+	"""
+	Browsing is off, or has no route.
+	"""
+	OFF
+	LISTENING
+	"""
+	The port could not be listened on. It is tried again.
+	"""
+	FAILED
+}
+
+"""
+The login of a browser on another host.
+"""
+type I2pBrowsingLogin {
+	username: String!
+	"""
+	Shown this once: only its hash is kept.
+	"""
+	password: String!
+}
+
+type I2pBrowsingSaved {
+	"""
+	The login made with browsing first enabled. Null on any other save.
+	"""
+	login: I2pBrowsingLogin
+}
+
+enum I2pBrowsingUnrouted {
+	"""
+	No saved route ends in an enabled built-in I2P proxy.
+	"""
+	NO_PATH
+	"""
+	Saved routes reach built-in I2P proxies by different paths.
+	"""
+	PATHS_DIFFER
 }
 
 """
@@ -3223,6 +3351,10 @@ enum I2pListUpdateFailure {
 	What was signed is not a starter list.
 	"""
 	MALFORMED
+	"""
+	It is of a version this Weaver does not read.
+	"""
+	UNKNOWN_VERSION
 	"""
 	The published release is older than the one in use.
 	"""
@@ -4663,6 +4795,24 @@ type MutationRoot {
 	removeI2pOwnList: Boolean!
 	setI2pName(input: I2pNameInput!): Boolean!
 	removeI2pName(name: String!): Boolean!
+	"""
+	Whether I2P sites can be browsed through a proxy port, and where that
+	listens. The first save that enables it makes the login of browsers on
+	other hosts, and is the only answer with that password. Enabling it
+	fetches the address book, disabling it empties that.
+	"""
+	saveI2pBrowsing(input: I2pBrowsingInput!): I2pBrowsingSaved!
+	"""
+	Replace the password browsers on other hosts give. The one before
+	stops working, and connections made with it end.
+	"""
+	newI2pBrowsingPassword: I2pBrowsingLogin!
+	"""
+	Look for a newer address book now, on the outbound route.
+	`i2pAddressBook` tells when that has ended, and how. Refused with
+	CONFLICT while browsing is off.
+	"""
+	updateI2pAddressBook: Boolean!
 	clearI2pHistory: Boolean!
 	clearI2pRouters: Boolean!
 	resetI2pIdentity: Boolean!
@@ -5862,6 +6012,7 @@ enum NetworkConsumerKind {
 	RSS
 	OUTBOUND
 	CROSS_SEED_SEARCH
+	I2P_BROWSING
 	TORRENT_DEFAULT
 	TORRENT_CATEGORY
 	TORRENT_TRACKER
@@ -7204,6 +7355,17 @@ type QueryRoot {
 	"""
 	i2pStarterList: I2pStarterList!
 	i2pNames(after: String, limit: Int! = 32): I2pNamesPage!
+	"""
+	Browsing I2P sites as saved, and what its proxy port is doing. A build
+	without it answers as one that has it off.
+	"""
+	i2pBrowsing: I2pBrowsing!
+	"""
+	The I2P sites whose name has `filter` in it, or all of them, in order
+	of name: the `first` (50 when not given, at most 200) past `after`.
+	Empty while browsing is off.
+	"""
+	i2pAddressBook(filter: String, first: Int, after: String): I2pAddressBookPage!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!
@@ -13868,6 +14030,12 @@ type TorrentSettings {
 	stored are still listed.
 	"""
 	rssInBuild: Boolean!
+	"""
+	Whether this build can browse I2P sites. One without it runs no
+	browser proxy, fetches no address book and refuses every change to
+	either (`NOT_IN_BUILD`).
+	"""
+	i2pBrowsingInBuild: Boolean!
 	"""
 	An http, https or file URL, or a path. A named secret that an http or
 	https URL links is shown as `{secret:NAME}`, never as its value.

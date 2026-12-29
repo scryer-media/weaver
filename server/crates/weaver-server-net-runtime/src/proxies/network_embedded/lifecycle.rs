@@ -3,7 +3,7 @@
 
 //! Inspect, update and retire the live router under the registry's edit lock.
 
-use super::super::NetworkRuntime;
+use super::super::{I2pBrowsingState, NetworkRuntime};
 #[cfg(feature = "test-support")]
 use super::router;
 use super::router::events::{Events, Role};
@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak, atomic::Ordering};
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{Diagnostics, Reason, State};
 use weaver_server_db::persistence::i2p::StoreFault;
-use weaver_server_db::persistence::i2p::{ListChange, Settings, SqlRouterStore};
+use weaver_server_db::persistence::i2p::{BrowsingStore, ListChange, Settings, SqlRouterStore};
 
 #[derive(Clone, Copy)]
 enum Reset {
@@ -291,6 +291,16 @@ impl NetworkRuntime {
     /// The owner of the starter list in effect.
     pub fn i2p_lists(&self) -> &I2pLists {
         &self.embedded.lists
+    }
+
+    /// What runs of browsing I2P sites, and what it is asked to do.
+    pub fn i2p_browsing(&self) -> &Arc<I2pBrowsingState> {
+        &self.embedded.browsing
+    }
+
+    /// The browsing settings and the address book.
+    pub fn i2p_browsing_store(&self) -> BrowsingStore {
+        BrowsingStore::new(self.db.datastore())
     }
 
     /// Give the running router a saved change of its lists or names. Call

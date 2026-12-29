@@ -58,10 +58,20 @@ fn shape(value: TunnelShape) -> Shape {
 /// its edits being single inserts and removals.
 pub type NamesLock = parking_lot::Mutex<Names>;
 
+/// Where a name the router's table has not is looked for. It is asked within
+/// the dial that names it, whose deadline bounds it, and it answers none for
+/// a name it does not know or could not look up.
+#[async_trait]
+pub trait NameLookup: Send + Sync {
+    /// The hash `name`, in its canonical form, stands for.
+    async fn hash_of(&self, name: &str) -> Option<DestHash>;
+}
+
 #[derive(Clone)]
 pub struct BuiltInLeg {
     router: RouterHandle,
     names: Arc<NamesLock>,
+    beyond: Option<Arc<dyn NameLookup>>,
     options: Options,
     state: watch::Sender<SessionState>,
     life: Arc<Mutex<Life>>,
@@ -305,6 +315,21 @@ impl BuiltInLeg {
         })
     }
 
+    // As `named`, a name the table has not looked for beyond it.
+    async fn found<'a>(&self, peer: Peer<'a>) -> Result<Named<'a>, DialError> {
+        let peer = peer.checked()?;
+        if let (Peer::Name(name), Some(beyond)) = (peer, &self.beyond) {
+            let held = self.names.lock().resolve(name);
+            if held == Err(names::Error::UnknownName)
+                && let Ok(name) = names::normalize(name)
+                && let Some(hash) = beyond.hash_of(&name).await
+            {
+                return Ok(Named::Hash(hash));
+            }
+        }
+        self.named(peer)
+    }
+
     /// A leg whose names are its own to lock.
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(router: RouterHandle, options: I2pSessionOptions) -> Result<Self, TunnelError> {
@@ -320,6 +345,7 @@ impl BuiltInLeg {
         Self {
             router,
             names,
+            beyond: None,
             options: Options {
                 inbound: shape(options.inbound),
                 outbound: shape(options.outbound),
@@ -328,6 +354,13 @@ impl BuiltInLeg {
             life: Arc::new(Mutex::new(Life::default())),
             shutdown: watch::Sender::new(false),
         }
+    }
+
+    /// Look for a name of a stream that the table has not in `beyond`. A
+    /// datagram's name is the table's alone: its send does not wait.
+    pub fn with_lookup(mut self, beyond: Arc<dyn NameLookup>) -> Self {
+        self.beyond = Some(beyond);
+        self
     }
 
     async fn current(&self) -> Result<(AddressHandle, Arc<()>), Gone> {
@@ -451,7 +484,8 @@ impl TunnelProvider for BuiltInLeg {
     // asked for a session.
     async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
         let peer = match self
-            .named(Peer::of_host(host))
+            .found(Peer::of_host(host))
+            .await
             .map_err(super::leg::opened_by_host)?
         {
             Named::Hash(hash) => Peer::Hash(hash),
@@ -486,7 +520,7 @@ impl I2pLeg for BuiltInLeg {
         caller: Caller,
         first: FirstBytes<'_>,
     ) -> Result<Dialed, DialError> {
-        let peer = self.named(peer)?;
+        let peer = self.found(peer).await?;
         // Without a live address there is no session to open on, whether
         // none was made, the leg ended it or the router did.
         let (address, users) = self.current().await.map_err(Gone::no_session)?;

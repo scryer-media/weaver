@@ -7,7 +7,7 @@ use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
 use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
-use weaver_server_core::settings::model::{CrossSeeding, RssFeeds, SearchSources};
+use weaver_server_core::settings::model::{CrossSeeding, I2pBrowsing, RssFeeds, SearchSources};
 use weaver_server_core::settings::{Leaf, Level};
 
 use crate::jobs::types::{DuplicateActionGql, ProtocolGql};
@@ -2125,6 +2125,22 @@ impl TorrentSettings {
             match ctx.data::<weaver_server_core::Database>()?.rss_feeds() {
                 RssFeeds::Built => true,
                 RssFeeds::LeftOut => false,
+            },
+        )
+    }
+
+    /// Whether this build can browse I2P sites. One without it runs no
+    /// browser proxy, fetches no address book and refuses every change to
+    /// either (`NOT_IN_BUILD`).
+    #[graphql(name = "i2pBrowsingInBuild")]
+    async fn i2p_browsing_in_build(
+        &self,
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<bool> {
+        Ok(
+            match ctx.data::<weaver_server_core::Database>()?.i2p_browsing() {
+                I2pBrowsing::Built => true,
+                I2pBrowsing::LeftOut => false,
             },
         )
     }

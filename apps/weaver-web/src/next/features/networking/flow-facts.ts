@@ -363,7 +363,7 @@ export function hopState<Status extends string>(
   return position < failingAt ? "UP" : "UNREACHED";
 }
 
-/** What a consumer carries: HTTP (Default outbound, the feeds, the sign-in provider, the search for cross-seeds), Usenet (the servers), Usenet posting (a server's posting), SMB (the shares, the search for them) or torrents. */
+/** What a consumer carries: HTTP (Default outbound, the feeds, the sign-in provider, the search for cross-seeds, browsing I2P sites), Usenet (the servers), Usenet posting (a server's posting), SMB (the shares, the search for them) or torrents. */
 export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "SMB" | "TORRENT";
 
 export function consumerType(kind: ConsumerKind): ConsumerType {
@@ -376,6 +376,7 @@ export function consumerType(kind: ConsumerKind): ConsumerType {
     case "OUTBOUND":
     case "SIGN_IN":
     case "CROSS_SEED_SEARCH":
+    case "I2P_BROWSING":
       return "HTTP";
     case "SHARE":
     case "SHARE_DISCOVERY":

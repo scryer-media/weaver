@@ -409,6 +409,7 @@ async fn while_not_allowed_another_device_gets_the_refusal_and_nothing_else() {
         ("GET", "/assets/app.js", String::new()),
         ("GET", "/api/auth/status", String::new()),
         ("GET", "/api/auth/csrf", String::new()),
+        ("GET", "/i2p/proxy.pac", String::new()),
         ("POST", "/api/pair", json!({"code": "ABCDEF"}).to_string()),
         (
             "POST",

@@ -26,8 +26,6 @@ use axum::extract::{ConnectInfo, Extension, FromRequest, Multipart, Query, Reque
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use weaver_json::{Map, Value, json};
 
 use weaver_server_core::auth::{
@@ -540,14 +538,8 @@ fn sent_key(headers: &HeaderMap) -> Option<String> {
 }
 
 fn basic_password(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, encoded) = value.trim_start().split_once(char::is_whitespace)?;
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return None;
-    }
-    let decoded = String::from_utf8(BASE64_STANDARD.decode(encoded.trim()).ok()?).ok()?;
-    let (_, password) = decoded.split_once(':')?;
-    Some(password.trim().to_owned()).filter(|password| !password.is_empty())
+    let login = super::auth::basic_login(headers.get(header::AUTHORIZATION)?).ok()??;
+    Some(login.password.trim().to_owned()).filter(|password| !password.is_empty())
 }
 
 // A request's parameters: the query string, then the form body over it,

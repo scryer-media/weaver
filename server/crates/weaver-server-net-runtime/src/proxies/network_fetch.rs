@@ -327,11 +327,95 @@ impl tokio::io::AsyncWrite for FetchStream {
         std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
+// Slack past the route's own budget before a dial is given up. The route
+// books a leg that ran out of time against that leg, so its deadline comes
+// first.
+const ROUTE_BUDGET_BACKSTOP: Duration = Duration::from_secs(1);
+
+// Why a consumer that keeps the whole stream got none.
+pub(crate) enum OpenFault {
+    // It has no route now.
+    Route,
+    Dial(DialError),
+}
+
+// Such a stream. What it reads is paced and counted as every read on its
+// egress is; what it sends is counted in the egress's upload total.
+pub(crate) struct RoutedStream {
+    inner: Box<dyn TunnelStream>,
+    network: Arc<NetworkRuntime>,
+    egress: u32,
+}
+impl tokio::io::AsyncRead for RoutedStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+impl tokio::io::AsyncWrite for RoutedStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let result = std::pin::Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(sent)) = &result {
+            self.network.record_sent_bytes(self.egress, *sent as u64);
+        }
+        result
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 impl NetworkRuntime {
+    // Opens a connection to `target` on `consumer`'s saved route, which holds
+    // `connections` of them at once, and nowhere else: a route that is down,
+    // or gone, gives no stream.
+    pub(crate) async fn open_stream(
+        self: &Arc<Self>,
+        consumer: Consumer,
+        connections: u16,
+        connect_timeout: Duration,
+        target: &Target,
+    ) -> Result<RoutedStream, OpenFault> {
+        let route = self
+            .route(consumer, connections, connect_timeout)
+            .map_err(|_| OpenFault::Route)?;
+        let dialed = tokio::time::timeout(
+            route.weighted.budget() + ROUTE_BUDGET_BACKSTOP,
+            route.weighted.dial(target),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(DialError::Timeout {
+                stage: weaver_tunnel::pipe::TimedOut::NetworkRoute,
+            })
+        })
+        .map_err(OpenFault::Dial)?;
+        let egress = dialed.path.egress;
+        Ok(RoutedStream {
+            inner: self.paced_stream(dialed),
+            network: Arc::clone(self),
+            egress,
+        })
+    }
     // A connection a route's dialer opened, for a consumer that keeps the
     // whole stream: its reads are paced and counted on the egress it leaves
     // from, and its place on its leg is given back when it is dropped.
-    pub(crate) fn paced_stream(&self, dialed: Dialed) -> Box<dyn TunnelStream> {
+    fn paced_stream(&self, dialed: Dialed) -> Box<dyn TunnelStream> {
         if let Some(setup) = dialed.setup {
             setup.complete(true);
         }
@@ -367,6 +451,7 @@ impl NetworkRuntime {
             Consumer::Outbound
             | Consumer::SignIn
             | Consumer::CrossSeedSearch
+            | Consumer::I2pBrowsing
             | Consumer::ShareDiscovery => Purpose::Outbound,
             Consumer::Server(_) | Consumer::Post(_) => {
                 return Err(RouteError::NoFetches(FetchlessRoute::Server));
@@ -393,6 +478,7 @@ impl NetworkRuntime {
             Consumer::Outbound
             | Consumer::SignIn
             | Consumer::CrossSeedSearch
+            | Consumer::I2pBrowsing
             | Consumer::Server(_)
             | Consumer::Post(_)
             | Consumer::Share(_)
@@ -424,6 +510,7 @@ impl NetworkRuntime {
         let config = self.configuration.read().expect("network configuration");
         let legs = route.legs.read().expect("route legs");
         let health = route.weighted.allocations();
+        let tenant = SessionTenant::of(consumer);
         let mut attempts = Vec::new();
         for (position, leg) in legs.iter().enumerate() {
             if only.is_some_and(|only| only != position) {
@@ -465,7 +552,7 @@ impl NetworkRuntime {
                         .pools
                         .lock()
                         .expect("network pools")
-                        .get(&(id, bottom.id()))
+                        .get(&PoolKey::of(&config, id, bottom.id(), tenant))
                         .filter(|pool| pool.blocked().is_some())
                         .cloned()
                 {
@@ -504,13 +591,14 @@ impl NetworkRuntime {
                 }
                 let stages = match rung {
                     Rung::Proxy { id } => vec![(
-                        self.hop(&config, id, bottom.clone(), bottom.clone(), &[])?,
+                        self.hop(&config, id, bottom.clone(), bottom.clone(), &[], tenant)?,
                         id,
                     )],
                     Rung::Chain { ids } => {
                         let mut stage: Arc<dyn Dialer> = bottom.clone();
                         for (i, id) in ids.iter().enumerate() {
-                            stage = self.hop(&config, *id, stage, bottom.clone(), &ids[..i])?;
+                            stage =
+                                self.hop(&config, *id, stage, bottom.clone(), &ids[..i], tenant)?;
                         }
                         vec![(stage, *ids.last().ok_or(MissingPart::ChainHop)?)]
                     }
@@ -519,9 +607,9 @@ impl NetworkRuntime {
                             continue;
                         }
                         // A fetch leases any member: it dials the pool whole.
-                        self.pool(&config, id, bottom.clone(), true)?;
+                        self.pool(&config, id, bottom.clone(), true, tenant)?;
                         let pools = self.pools.lock().expect("network pools");
-                        let key = (id, bottom.id());
+                        let key = PoolKey::of(&config, id, bottom.id(), tenant);
                         let Some(pool) = pools.get(&key) else {
                             continue;
                         };

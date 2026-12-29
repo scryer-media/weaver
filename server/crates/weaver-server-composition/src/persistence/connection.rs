@@ -1730,6 +1730,13 @@ impl Database {
         self.connection.set_rss_feeds(rss_feeds);
     }
 
+    pub fn set_i2p_browsing(
+        &mut self,
+        i2p_browsing: weaver_server_db::persistence::i2p_browsing::I2pBrowsing,
+    ) {
+        self.connection.set_i2p_browsing(i2p_browsing);
+    }
+
     pub fn set_search_sources(
         &mut self,
         search_sources: weaver_server_db::persistence::search_sources::SearchSources,

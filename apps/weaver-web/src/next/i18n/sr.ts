@@ -11,6 +11,7 @@ export const nextSr: LocaleDictionary = {
   "next.nav.monitoring": "Надзор",
   "next.nav.logs": "Дневници",
   "next.nav.crossSeeds": "Крос-сидови",
+  "next.nav.i2pBrowsing": "Прегледање I2P сајтова",
   "next.nav.analyzer": "Анализатор",
   "next.nav.linkDevice": "Повежи уређај",
   "next.settings.browserSetup": "Подеси у прегледачу",
@@ -2339,6 +2340,7 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.fetch.status": "Неочекиван одговор",
   "next.i2p.fetch.signature": "Није потврђен",
   "next.i2p.fetch.older": "Старији од списка у употреби",
+  "next.i2p.fetch.unknownVersion": "Верзија није подржана",
   "next.i2p.fetch.malformed": "Није читљив",
   "next.i2p.listFault.version": "Ова верзија формата списка није подржана.",
   "next.i2p.listFault.incomplete": "Списак нема изворе или потписнике.",
@@ -2355,6 +2357,25 @@ export const nextSr: LocaleDictionary = {
     "Друга измена I2P рутера се још примењује. Покушајте поново када се заврши.",
   "next.i2p.conflict.stopping":
     "I2P рутер се гаси. Покушајте поново након поновног покретања Weaver-а.",
+  "next.i2p.conflict.browsingOff":
+    "Прегледање I2P сајтова је искључено. Укључите га и покушајте поново.",
+  "next.i2p.browsing.portInUse": "Други програм користи овај порт.",
+  "next.i2p.browsing.notPermitted":
+    "Систем не дозвољава да Weaver користи овај порт.",
+  "next.i2p.browsing.portFailed":
+    "Weaver није могао да ослушкује на овом порту.",
+  "next.i2p.browsing.title": "Прегледање",
+  "next.i2p.browsing.reach": "Доступност",
+  "next.i2p.browsing.thisDevice": "Само овај уређај",
+  "next.i2p.browsing.otherDevices": "Други уређаји",
+  "next.i2p.browsing.listening": "Ослушкује",
+  "next.i2p.browsing.notListening": "Не ослушкује",
+  "next.i2p.browsing.passwordSet": "Постављена",
+  "next.i2p.browsing.newPasswordConfirm": "Тренутна лозинка престаје да важи.",
+  "next.i2p.browsing.configFile": "Датотека подешавања проксија",
+  "next.i2p.browsing.addressBook": "Адресар",
+  "next.i2p.browsing.update": "Ажурирај",
+  "next.i2p.browsing.empty": "Нема имена у адресару.",
   "next.i2p.route.noPath":
     "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",
   "next.i2p.route.pathsDiffer":

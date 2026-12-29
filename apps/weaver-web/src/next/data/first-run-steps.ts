@@ -76,6 +76,7 @@ function routeOffered(kind: ConsumerKind, offered: RoutesFor): boolean {
     case "SERVER_POSTING":
     case "SIGN_IN":
     case "CROSS_SEED_SEARCH":
+    case "I2P_BROWSING":
     case "SHARE":
     case "SHARE_DISCOVERY":
     case "TORRENT_CATEGORY":

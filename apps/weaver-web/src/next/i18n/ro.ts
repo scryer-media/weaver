@@ -11,6 +11,7 @@ export const nextRo: LocaleDictionary = {
   "next.nav.monitoring": "Monitorizare",
   "next.nav.logs": "Jurnale",
   "next.nav.crossSeeds": "Cross-seeduri",
+  "next.nav.i2pBrowsing": "Navigare I2P",
   "next.nav.analyzer": "Analizor",
   "next.nav.linkDevice": "Asociază un dispozitiv",
   "next.settings.browserSetup": "Configurează într-un browser",
@@ -2410,6 +2411,7 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.fetch.status": "Răspuns neașteptat",
   "next.i2p.fetch.signature": "Neverificată",
   "next.i2p.fetch.older": "Mai veche decât lista folosită",
+  "next.i2p.fetch.unknownVersion": "Versiune neacceptată",
   "next.i2p.fetch.malformed": "Ilizibilă",
   "next.i2p.listFault.version":
     "Această versiune a formatului listei nu este acceptată.",
@@ -2428,6 +2430,24 @@ export const nextRo: LocaleDictionary = {
     "O altă modificare a routerului I2P este încă în curs. Încearcă din nou după ce se termină.",
   "next.i2p.conflict.stopping":
     "Routerul I2P se oprește. Încearcă din nou după repornirea Weaver.",
+  "next.i2p.conflict.browsingOff":
+    "Navigarea I2P este dezactivată. Activeaz-o și încearcă din nou.",
+  "next.i2p.browsing.portInUse": "Alt program folosește acest port.",
+  "next.i2p.browsing.notPermitted":
+    "Sistemul nu permite ca Weaver să folosească acest port.",
+  "next.i2p.browsing.portFailed": "Weaver nu a putut asculta pe acest port.",
+  "next.i2p.browsing.title": "Navigare",
+  "next.i2p.browsing.reach": "Acces",
+  "next.i2p.browsing.thisDevice": "Doar acest dispozitiv",
+  "next.i2p.browsing.otherDevices": "Alte dispozitive",
+  "next.i2p.browsing.listening": "Ascultă",
+  "next.i2p.browsing.notListening": "Nu ascultă",
+  "next.i2p.browsing.passwordSet": "Setată",
+  "next.i2p.browsing.newPasswordConfirm": "Parola actuală nu va mai funcționa.",
+  "next.i2p.browsing.configFile": "Fișier de configurare proxy",
+  "next.i2p.browsing.addressBook": "Agendă de adrese",
+  "next.i2p.browsing.update": "Actualizează",
+  "next.i2p.browsing.empty": "Niciun nume în agenda de adrese.",
   "next.i2p.route.noPath":
     "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
   "next.i2p.route.pathsDiffer":

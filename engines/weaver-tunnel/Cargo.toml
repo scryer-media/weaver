@@ -38,8 +38,10 @@ webpki-roots = { workspace = true }
 # keychain only; it dials nothing.
 rustls-native-certs = { workspace = true }
 # HTTP/2 or HTTP/1.1 on that stream, and HTTP/1.1 to a host on I2P on the
-# stream its leg opens: no pooled client, no connector, no resolver.
-hyper = { version = "1", default-features = false, features = ["client", "http1", "http2"] }
+# stream its leg opens: no pooled client, no connector, no resolver. The
+# server side reads a browser's requests to sites on I2P, on a connection the
+# routing layer accepted.
+hyper = { version = "1", default-features = false, features = ["client", "http1", "http2", "server"] }
 # The HTTP/2 errors hyper passes on, read to tell a connection gone from a
 # query the server reset or a response this side refused.
 h2 = "0.4"

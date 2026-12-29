@@ -340,6 +340,7 @@ export const VERSION_QUERY = gql`
         crossSeedInBuild
         searchInBuild
         rssInBuild
+        i2pBrowsingInBuild
       }
     }
   }

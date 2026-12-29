@@ -19,6 +19,7 @@ export const nextEn: LocaleDictionary = {
   "next.nav.monitoring": "Monitoring",
   "next.nav.logs": "Logs",
   "next.nav.crossSeeds": "Cross-seeds",
+  "next.nav.i2pBrowsing": "I2P Browsing",
   "next.nav.analyzer": "Analyzer",
   "next.nav.linkDevice": "Link a device",
   "next.settings.browserSetup": "Set up in a browser",
@@ -2272,6 +2273,7 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.fetch.status": "Unexpected answer",
   "next.i2p.fetch.signature": "Not verified",
   "next.i2p.fetch.older": "Older than the list in use",
+  "next.i2p.fetch.unknownVersion": "Unsupported version",
   "next.i2p.fetch.malformed": "Unreadable",
   "next.i2p.listFault.version": "This list format version is not supported.",
   "next.i2p.listFault.incomplete": "The list has no sources or no signers.",
@@ -2289,6 +2291,24 @@ export const nextEn: LocaleDictionary = {
     "Another I2P router change is still applying. Try again when it finishes.",
   "next.i2p.conflict.stopping":
     "The I2P router is shutting down. Try again after Weaver restarts.",
+  "next.i2p.conflict.browsingOff":
+    "I2P browsing is off. Turn it on and try again.",
+  "next.i2p.browsing.portInUse": "Another program is using this port.",
+  "next.i2p.browsing.notPermitted":
+    "The system does not allow Weaver to use this port.",
+  "next.i2p.browsing.portFailed": "Weaver could not listen on this port.",
+  "next.i2p.browsing.title": "Browsing",
+  "next.i2p.browsing.reach": "Reach",
+  "next.i2p.browsing.thisDevice": "This device only",
+  "next.i2p.browsing.otherDevices": "Other devices",
+  "next.i2p.browsing.listening": "Listening",
+  "next.i2p.browsing.notListening": "Not listening",
+  "next.i2p.browsing.passwordSet": "Set",
+  "next.i2p.browsing.newPasswordConfirm": "The current password stops working.",
+  "next.i2p.browsing.configFile": "Proxy config file",
+  "next.i2p.browsing.addressBook": "Address book",
+  "next.i2p.browsing.update": "Update",
+  "next.i2p.browsing.empty": "No names in the address book.",
   "next.i2p.route.noPath":
     "No saved route ends in an enabled built-in I2P proxy.",
   "next.i2p.route.pathsDiffer":

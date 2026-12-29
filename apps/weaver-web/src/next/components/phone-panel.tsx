@@ -23,12 +23,14 @@ export function PhoneSearch({
   value,
   onChange,
   onDone,
+  testId,
 }: {
   label: string;
   placeholder: string;
   value: string;
   onChange: (next: string) => void;
   onDone: () => void;
+  testId?: string;
 }) {
   return (
     <TextField
@@ -37,6 +39,7 @@ export function PhoneSearch({
       mono={false}
       value={value}
       onChange={onChange}
+      testId={testId}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           onDone();

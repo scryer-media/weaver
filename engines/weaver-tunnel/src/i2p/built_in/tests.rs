@@ -73,6 +73,63 @@ async fn shutdown_invalidates_listener_and_non_i2p_dials_never_open_the_router()
     assert!(listener.accept().await.is_err());
 }
 
+// Knows one name, and records each it was asked for.
+struct Beyond {
+    known: DestHash,
+    asked: parking_lot::Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl NameLookup for Beyond {
+    async fn hash_of(&self, name: &str) -> Option<DestHash> {
+        self.asked.lock().push(name.to_owned());
+        (name == "book.i2p").then_some(self.known)
+    }
+}
+
+// The table answers first; what it has not is asked for beyond it, in the
+// form names are kept in; and a name neither has starts no session.
+#[tokio::test]
+async fn a_name_the_table_has_not_is_looked_for_beyond_it() {
+    let harness = Harness::new();
+    let peer = harness.leg(I2pSessionOptions::default());
+    peer.route.prepare().await.unwrap();
+    let SessionState::Up(at) = peer.leg.session_state().borrow().clone() else {
+        panic!("the peer has no session")
+    };
+    harness.add_name("table.i2p", at.destination.clone());
+    let known = at.destination.hash();
+    let beyond = Arc::new(Beyond {
+        known,
+        asked: Default::default(),
+    });
+    let leg = BuiltInLeg::with_names(
+        harness.network.handle(),
+        I2pSessionOptions::default(),
+        harness.names.clone(),
+    )
+    .with_lookup(beyond.clone());
+    let sessions = harness.sessions_asked().len();
+    let Err(DialError::I2p(Fault::Name(NameFault::Unknown))) = leg
+        .open(Peer::Name("no.i2p"), 80, Caller::SHARED, FirstBytes::NONE)
+        .await
+    else {
+        panic!("an unknown name was dialled")
+    };
+    assert_eq!(harness.sessions_asked().len(), sessions);
+    leg.prepare().await.unwrap();
+    let listening = peer.leg.listen().await.unwrap();
+    for name in ["table.i2p", "Book.I2P"] {
+        harness.accepting(known).await;
+        let (opened, taken) = tokio::join!(
+            leg.open(Peer::Name(name), 80, Caller::SHARED, FirstBytes::NONE),
+            listening.accept(),
+        );
+        assert!(opened.is_ok() && taken.is_ok(), "{name}");
+    }
+    assert_eq!(*beyond.asked.lock(), ["no.i2p", "book.i2p"]);
+}
+
 struct Harness {
     network: Network,
     names: Arc<NamesLock>,

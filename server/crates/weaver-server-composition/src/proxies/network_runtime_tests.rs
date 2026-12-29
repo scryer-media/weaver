@@ -85,7 +85,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
         .iter()
         .map(|route| route.legs.read().unwrap()[0].stage.clone())
         .collect();
-    let pool = runtime.pools.lock().unwrap()[&(7, 0)].clone();
+    let pool = runtime.pools.lock().unwrap()[&POOL_ON_SYSTEM].clone();
     let mut next = initial;
     next.pools.get_mut(&7).unwrap().enabled = false;
     next.consumers.remove(&Consumer::Server(2).key());
@@ -163,9 +163,16 @@ fn first_stage(route: &LiveNetworkRoute) -> Arc<Revocable> {
     route.legs.read().unwrap()[0].stage.clone()
 }
 
+// Pool 7 on the System egress.
+const POOL_ON_SYSTEM: PoolKey = PoolKey {
+    pool: 7,
+    egress: SYSTEM_EGRESS_ID,
+    tenant: SessionTenant::Torrents,
+};
+
 // Pool 7 running on the System egress.
 fn running_pool(runtime: &NetworkRuntime) -> Arc<PoolStage> {
-    runtime.pools.lock().unwrap()[&(7, 0)].clone()
+    runtime.pools.lock().unwrap()[&POOL_ON_SYSTEM].clone()
 }
 
 fn member_ids(pool: &PoolStage) -> Vec<u32> {
@@ -556,13 +563,27 @@ async fn probe_of_a_saved_profile_shares_the_live_session() {
     runtime.apply_configuration(config.clone()).unwrap();
     let bottom = NetworkRuntime::bottom(&config, SYSTEM_EGRESS_ID, Duration::from_secs(1)).unwrap();
     let live = runtime
-        .hop(&config, 1, bottom.clone(), bottom.clone(), &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom.clone(),
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
 
     // The probe reuses the session that already holds the budget.
     let isolated = runtime.isolated_probe_runtime();
     let probed = isolated
-        .hop(&config, 1, bottom.clone(), bottom.clone(), &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom.clone(),
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
     assert!(Arc::ptr_eq(&live, &probed));
     isolated.shutdown().await;
@@ -574,7 +595,14 @@ async fn probe_of_a_saved_profile_shares_the_live_session() {
     // An edited profile is a different session and is built afresh.
     config.profiles.get_mut(&1).unwrap().revision += 1;
     let edited = isolated
-        .hop(&config, 1, bottom.clone(), bottom, &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom,
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
     assert!(!Arc::ptr_eq(&live, &edited));
     runtime.shutdown().await;
@@ -703,6 +731,7 @@ fn session_key(revision: u64) -> SessionKey {
         binding: Default::default(),
         proxies: vec![(1, Some(revision))],
         built_in_epoch: None,
+        tenant: SessionTenant::Torrents,
     }
 }
 
@@ -726,6 +755,7 @@ fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc
             binding: bottom.binding().clone(),
             proxies: vec![(*id, Some(profile.revision))],
             built_in_epoch: None,
+            tenant: SessionTenant::Torrents,
         };
         config.profiles.insert(*id, profile);
         runtime.sessions.lock().unwrap().insert(key, member);
@@ -1248,7 +1278,14 @@ async fn a_route_seen_up_and_then_down_raises_route_down_once() {
     let bottom =
         NetworkRuntime::bottom(&config, SYSTEM_EGRESS_ID, Duration::from_secs(30)).unwrap();
     let hop = runtime
-        .hop(&config, 1, bottom.clone(), bottom, &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom,
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
     let target = Target {
         host: "127.0.0.1".into(),
@@ -1716,9 +1753,16 @@ async fn a_wireguard_chain_rides_one_tunnel_inside_another() {
     config.profiles.insert(3, proxy_with_id(3));
     let bottom = NetworkRuntime::bottom(&config, SYSTEM_EGRESS_ID, Duration::from_secs(1)).unwrap();
     let socks = runtime
-        .hop(&config, 3, bottom.clone(), bottom.clone(), &[])
+        .hop(
+            &config,
+            3,
+            bottom.clone(),
+            bottom.clone(),
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
-    let error = match runtime.hop(&config, 2, socks, bottom, &[3]) {
+    let error = match runtime.hop(&config, 2, socks, bottom, &[3], SessionTenant::Torrents) {
         Ok(_) => panic!("WireGuard over SOCKS5 must be refused"),
         Err(error) => error,
     };
@@ -2159,7 +2203,14 @@ async fn a_three_hop_wireguard_chain_sizes_each_tunnel_from_its_carrier() {
     for (index, expected) in [1280, 1216, 1152].into_iter().enumerate() {
         assert_eq!(config.profiles[&ids[index]].mtu, 1280);
         carrier = runtime
-            .hop(&config, ids[index], carrier, bottom.clone(), &ids[..index])
+            .hop(
+                &config,
+                ids[index],
+                carrier,
+                bottom.clone(),
+                &ids[..index],
+                SessionTenant::Torrents,
+            )
             .unwrap();
         assert_eq!(tunnel_mtu(carrier.clone()).await, Some(expected));
     }
@@ -2237,6 +2288,7 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
                     inner.unwrap_or(bottom.clone()),
                     bottom,
                     prefix,
+                    SessionTenant::Torrents,
                 )
                 .unwrap()
         };
@@ -2675,7 +2727,16 @@ fn probe_target() -> Target {
 // A live session with the identity, up.
 async fn live_session(runtime: &NetworkRuntime, config: &Configuration) -> Arc<dyn Dialer> {
     let bottom = NetworkRuntime::bottom(config, SYSTEM_EGRESS_ID, Duration::from_secs(1)).unwrap();
-    let live = runtime.hop(config, 1, bottom.clone(), bottom, &[]).unwrap();
+    let live = runtime
+        .hop(
+            config,
+            1,
+            bottom.clone(),
+            bottom,
+            &[],
+            SessionTenant::Torrents,
+        )
+        .unwrap();
     live.prepare().await.unwrap();
     live
 }

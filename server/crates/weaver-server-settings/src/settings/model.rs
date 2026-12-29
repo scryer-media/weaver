@@ -14,6 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 pub use weaver_server_db::persistence::cross_seeding::{CrossSeeding, CrossSeedingLeftOut};
+pub use weaver_server_db::persistence::i2p_browsing::{I2pBrowsing, I2pBrowsingLeftOut};
 pub use weaver_server_db::persistence::rss_feeds::{RssFeeds, RssFeedsLeftOut};
 pub use weaver_server_db::persistence::search_sources::{
     SearchSources, SearchSourcesLeftOut, SearchingLeftOut,

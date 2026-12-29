@@ -165,6 +165,12 @@ pub fn hash_api_key(raw_key: &str) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+// Whether `raw_key` is the one `hash_api_key` gave `hash` for, compared in
+// constant time.
+pub fn verify_api_key_hash(raw_key: &str, hash: &[u8; 32]) -> bool {
+    constant_time_eq(&hash_api_key(raw_key), hash)
+}
+
 pub fn create_jwt(username: &str, secret: &[u8], ttl_secs: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

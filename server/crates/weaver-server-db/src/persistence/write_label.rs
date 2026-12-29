@@ -104,6 +104,8 @@ WriteLabel {
     FinishTorrentUnpack => "finish_torrent_unpack",
     Flush => "flush",
     ForgetDuplicateIdentity => "forget_duplicate_identity",
+    I2pBrowsingReplaceBook => "i2p_browsing_replace_book",
+    I2pBrowsingSaveSettings => "i2p_browsing_save_settings",
     I2pClearDirectory => "i2p_clear_directory",
     I2pCommitIdentity => "i2p_commit_identity",
     I2pDhtForgetRoutes => "i2p_dht_forget_routes",

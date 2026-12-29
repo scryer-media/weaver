@@ -9,6 +9,7 @@ pub mod encryption;
 pub mod error;
 pub mod executor;
 pub mod i2p;
+pub mod i2p_browsing;
 pub mod maintenance;
 pub mod refusal_code;
 pub mod rss_feeds;
