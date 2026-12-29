@@ -136,6 +136,19 @@ async fn a_torrent_a_site_answers_with_is_added_by_the_session_alone() {
         serde_json::json!({"accepted": false, "status": "DUPLICATE"})
     );
     assert_eq!((count(&schema).await, held(&schema).await.len()), (1, 0));
+
+    // One added in a category is in it, for whatever reads the category.
+    bench.get("/get?id=2", TORRENT, &torrent("two.mkv")).await;
+    let offered = held(&schema).await;
+    let id = offered[0]["id"].as_str().unwrap();
+    let add = format!(
+        "mutation {{ add: addI2pSiteHeld(id: \"{id}\", category: \"films\") {{ torrent {{ name category }} }} }}"
+    );
+    let added = session(&schema, &add).await["add"].clone();
+    assert_eq!(
+        added["torrent"],
+        serde_json::json!({"name": "two.mkv", "category": "films"})
+    );
     torrents.stop().await;
 }
 

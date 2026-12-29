@@ -4885,10 +4885,10 @@ type MutationRoot {
 	openI2pSite(host: String!): I2pSitePass!
 	"""
 	Add a torrent `i2pSiteHeld` lists, as `submitTorrent` adds one given
-	nothing but its source. Refused with NOT_FOUND once it is held no
-	longer, and for one held for another session.
+	its source and `category` alone. Refused with NOT_FOUND once it is
+	held no longer, and for one held for another session.
 	"""
-	addI2pSiteHeld(id: String!): SubmitTorrentResult!
+	addI2pSiteHeld(id: String!, category: String): SubmitTorrentResult!
 	"""
 	Hold a torrent `i2pSiteHeld` lists no longer. Refused with NOT_FOUND
 	as `addI2pSiteHeld` is.

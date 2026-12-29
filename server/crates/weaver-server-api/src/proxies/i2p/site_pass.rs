@@ -445,13 +445,17 @@ fn not_held() -> graphql_turbo::Error {
     not_found("This torrent is not held any longer.")
 }
 
-pub(super) async fn add_held(ctx: &Context<'_>, id: &str) -> Result<SubmitTorrentResultGql> {
+pub(super) async fn add_held(
+    ctx: &Context<'_>,
+    id: &str,
+    category: Option<String>,
+) -> Result<SubmitTorrentResultGql> {
     let identity = browser(ctx)?;
     let passes = ctx.data::<I2pSitePasses>()?;
     let source = passes.held_source(identity, id).ok_or_else(not_held)?;
     let request = AddRequest {
         source: AddSource::clone(&source),
-        category: None,
+        category,
         policy_override: None,
         paused: false,
         forced: false,

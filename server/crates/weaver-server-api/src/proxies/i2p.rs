@@ -607,11 +607,16 @@ impl I2pMutation {
     }
 
     /// Add a torrent `i2pSiteHeld` lists, as `submitTorrent` adds one given
-    /// nothing but its source. Refused with NOT_FOUND once it is held no
-    /// longer, and for one held for another session.
+    /// its source and `category` alone. Refused with NOT_FOUND once it is
+    /// held no longer, and for one held for another session.
     #[graphql(name = "addI2pSiteHeld", guard = "ControlGuard")]
-    async fn add_site_held(&self, ctx: &Context<'_>, id: String) -> Result<SubmitTorrentResultGql> {
-        site_pass::add_held(ctx, &id).await
+    async fn add_site_held(
+        &self,
+        ctx: &Context<'_>,
+        id: String,
+        category: Option<String>,
+    ) -> Result<SubmitTorrentResultGql> {
+        site_pass::add_held(ctx, &id, category).await
     }
 
     /// Hold a torrent `i2pSiteHeld` lists no longer. Refused with NOT_FOUND

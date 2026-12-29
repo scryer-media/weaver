@@ -234,8 +234,8 @@ export const I2P_SITE_HELD_QUERY = gql`
 `;
 
 export const I2P_SITE_HELD_ADD_MUTATION = gql`
-  mutation AddI2pSiteHeld($id: String!) {
-    addI2pSiteHeld(id: $id) {
+  mutation AddI2pSiteHeld($id: String!, $category: String) {
+    addI2pSiteHeld(id: $id, category: $category) {
       status
     }
   }

@@ -2,12 +2,13 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useClient, useMutation } from "urql";
+import { useClient, useMutation, useQuery } from "urql";
 import {
   I2P_SITE_HELD_ADD_MUTATION,
   I2P_SITE_HELD_DROP_MUTATION,
   I2P_SITE_HELD_QUERY,
 } from "@/graphql/i2p";
+import { CATEGORIES_QUERY } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import {
   i2pHeldFailure,
@@ -17,6 +18,8 @@ import {
 } from "@/lib/i2p";
 import { refusalMessage, type FailedRequest } from "@/lib/refusal";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Select } from "../components/controls";
+import { FormRow } from "../components/rows";
 import { formatSize } from "../data/format";
 import { testIds } from "../testids";
 
@@ -99,8 +102,20 @@ export function I2pHeldDialog({
         status: "ACCEPTED" | "IDEMPOTENT_REPLAY" | "DUPLICATE";
       };
     },
-    { id: string }
+    { id: string; category: string | null }
   >(I2P_SITE_HELD_ADD_MUTATION);
+  const [{ data: listed }] = useQuery<{ categories: { name: string }[] }>({
+    query: CATEGORIES_QUERY,
+  });
+  // No name is the empty one, so this stands for having none.
+  const [category, setCategory] = useState("");
+  const categories = [
+    { value: "", label: t("next.torrent.noCategory") },
+    ...(listed?.categories ?? []).map(({ name }) => ({
+      value: name,
+      label: name,
+    })),
+  ];
   const [, drop] = useMutation<{ dropI2pSiteHeld: boolean }, { id: string }>(
     I2P_SITE_HELD_DROP_MUTATION,
   );
@@ -108,7 +123,10 @@ export function I2pHeldDialog({
   const failure = error === undefined ? null : i2pHeldFailure(error);
   const over = duplicate || failure === "GONE";
   const confirm = async () => {
-    const answer = await add({ id: held.id });
+    const answer = await add({
+      id: held.id,
+      category: category === "" ? null : category,
+    });
     const status = answer.data?.addI2pSiteHeld.status;
     if (status !== undefined && status !== "DUPLICATE") onAnswered(held.id);
   };
@@ -141,6 +159,14 @@ export function I2pHeldDialog({
               {formatSize(held.sizeBytes)}
             </div>
           )}
+          <FormRow label={t("table.category")}>
+            <Select
+              label={t("table.category")}
+              value={category}
+              options={categories}
+              onChange={setCategory}
+            />
+          </FormRow>
           {duplicate ? (
             <div role="status">{t("next.firstRun.import.alreadyAdded")}</div>
           ) : null}
