@@ -51,7 +51,7 @@ export const nextIt: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Provider",
+  "next.rail.providers": "Provider Usenet",
   "next.rail.noneEnabled": "nessuno abilitato",
   "next.rail.noneConfigured": "nessuno configurato",
   "next.rail.idle": "inattivo",
@@ -2390,15 +2390,25 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Usa il proxy",
   "next.i2p.browsing.notUsingProxy": "Non usa il proxy",
   "next.i2p.browsing.notChecked": "Non controllato",
-  "next.i2p.browsing.copyConfig": "Copia indirizzo di configurazione del proxy",
   "next.i2p.browsing.openSettings": "Apri impostazioni proxy",
-  "next.i2p.browsing.setUp": "Configura",
   "next.i2p.browsing.empty": "Nessun nome nella rubrica.",
   "next.i2p.browsing.openNewTab": "Apri in una nuova scheda",
   "next.i2p.browsing.forward": "Avanti",
   "next.i2p.browsing.newTab": "Nuova scheda",
   "next.i2p.browsing.heldGone": "Questo torrent non è più disponibile.",
   "next.i2p.browsing.siteFailed": "Weaver non ha potuto aprire questo sito.",
+  "next.i2p.browsing.siteTimedOut":
+    "Il sito ha impiegato troppo tempo a rispondere.",
+  "next.i2p.browsing.siteUnreachable": "Impossibile raggiungere il sito.",
+  "next.i2p.browsing.siteUnknown": "Nessun sito è noto con questo nome.",
+  "next.i2p.browsing.routeDown": "Il percorso I2P non funziona.",
+  "next.i2p.browsing.siteUnreadable":
+    "Impossibile leggere la risposta del sito.",
+  "next.i2p.browsing.browsingBusy":
+    "La navigazione I2P è occupata. Riprova tra poco.",
+  "next.i2p.browsing.torrentTooLarge": "Il file torrent è troppo grande.",
+  "next.i2p.browsing.torrentUnreadable": "Impossibile leggere il torrent.",
+  "next.i2p.browsing.favoritesOnly": "Preferiti",
   "next.i2p.browsing.favorite": "Preferito",
   "next.i2p.browsing.addFavorite": "Aggiungi ai preferiti",
   "next.i2p.browsing.removeFavorite": "Rimuovi dai preferiti",
@@ -2409,8 +2419,10 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Come il sito",
   "next.i2p.browsing.colorsRewritten": "In base al tema",
   "next.i2p.browsing.colorsDarkReader": "In base al tema (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Gli script possono essere disattivati per 1024 siti al massimo.",
+  "next.i2p.browsing.scriptsAsk":
+    "Attiva gli script se ti fidi di questo sito. Molti siti potrebbero non caricarsi correttamente con gli script disattivati.",
+  "next.i2p.browsing.loadScripts": "Carica script",
+  "next.i2p.browsing.noScripts": "Senza script",
   "next.i2p.route.noPath":
     "Nessun percorso salvato termina in un proxy attivo con I2P integrato.",
   "next.i2p.route.pathsDiffer":

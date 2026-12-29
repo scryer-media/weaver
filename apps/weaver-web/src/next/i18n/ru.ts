@@ -51,7 +51,7 @@ export const nextRu: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Провайдеры",
+  "next.rail.providers": "Провайдеры Usenet",
   "next.rail.noneEnabled": "ни один не включён",
   "next.rail.noneConfigured": "не настроены",
   "next.rail.idle": "простой",
@@ -2425,15 +2425,23 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Использует прокси",
   "next.i2p.browsing.notUsingProxy": "Не использует прокси",
   "next.i2p.browsing.notChecked": "Не проверено",
-  "next.i2p.browsing.copyConfig": "Копировать адрес настройки прокси",
   "next.i2p.browsing.openSettings": "Открыть настройки прокси",
-  "next.i2p.browsing.setUp": "Настроить",
   "next.i2p.browsing.empty": "В адресной книге нет имён.",
   "next.i2p.browsing.openNewTab": "Открыть в новой вкладке",
   "next.i2p.browsing.forward": "Вперёд",
   "next.i2p.browsing.newTab": "Новая вкладка",
   "next.i2p.browsing.heldGone": "Этот торрент больше не доступен.",
   "next.i2p.browsing.siteFailed": "Weaver не удалось открыть этот сайт.",
+  "next.i2p.browsing.siteTimedOut": "Сайт слишком долго не отвечал.",
+  "next.i2p.browsing.siteUnreachable": "Не удалось подключиться к сайту.",
+  "next.i2p.browsing.siteUnknown": "Сайт с таким именем неизвестен.",
+  "next.i2p.browsing.routeDown": "Маршрут I2P не работает.",
+  "next.i2p.browsing.siteUnreadable": "Не удалось прочитать ответ сайта.",
+  "next.i2p.browsing.browsingBusy":
+    "Просмотр I2P занят. Повторите попытку чуть позже.",
+  "next.i2p.browsing.torrentTooLarge": "Торрент-файл слишком большой.",
+  "next.i2p.browsing.torrentUnreadable": "Не удалось прочитать торрент.",
+  "next.i2p.browsing.favoritesOnly": "Избранное",
   "next.i2p.browsing.favorite": "Избранное",
   "next.i2p.browsing.addFavorite": "Добавить в избранное",
   "next.i2p.browsing.removeFavorite": "Удалить из избранного",
@@ -2444,8 +2452,10 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Как на сайте",
   "next.i2p.browsing.colorsRewritten": "По теме",
   "next.i2p.browsing.colorsDarkReader": "По теме (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Скрипты можно отключить не более чем для 1024 сайтов.",
+  "next.i2p.browsing.scriptsAsk":
+    "Включите скрипты, если доверяете этому сайту. Многие сайты могут загружаться неправильно, если скрипты отключены.",
+  "next.i2p.browsing.loadScripts": "Загрузить скрипты",
+  "next.i2p.browsing.noScripts": "Без скриптов",
   "next.i2p.route.noPath":
     "Ни один сохранённый маршрут не заканчивается включённым прокси со встроенным I2P.",
   "next.i2p.route.pathsDiffer":

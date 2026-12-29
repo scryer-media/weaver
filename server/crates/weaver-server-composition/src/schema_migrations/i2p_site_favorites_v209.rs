@@ -7,8 +7,8 @@ use super::i2p_source_kinds_v201::upgraded_from;
 use crate::persistence::sql_runtime::StoreDatastore;
 use std::num::NonZeroU32;
 use weaver_server_db::persistence::i2p::{
-    BookEntry, BookRelease, BrowsingSettings, BrowsingStore, MAX_SITE_FAVORITES, SetFavorite,
-    SiteSource, UnixSeconds,
+    BookEntry, BookRelease, BookSites, BrowsingSettings, BrowsingStore, MAX_SITE_FAVORITES,
+    SetFavorite, SiteSource, UnixSeconds,
 };
 
 const AT: UnixSeconds = UnixSeconds(1_800_000_000);
@@ -32,11 +32,20 @@ async fn hold(store: &BrowsingStore, release: u32, names: &[&str]) {
 /// Every name in the order it is listed, read `limit` at a time, with whether
 /// each is a favourite.
 async fn listed(store: &BrowsingStore, filter: Option<&str>, limit: usize) -> Vec<(String, bool)> {
+    listed_of(store, BookSites::All, filter, limit).await
+}
+
+async fn listed_of(
+    store: &BrowsingStore,
+    sites: BookSites,
+    filter: Option<&str>,
+    limit: usize,
+) -> Vec<(String, bool)> {
     let mut all: Vec<(String, bool)> = Vec::new();
     loop {
         let after = all.last().map(|(name, _)| name.clone());
         let page = store
-            .book_page(filter, after.as_deref(), limit)
+            .book_page(sites, filter, after.as_deref(), limit)
             .await
             .unwrap();
         assert!(page.rows.len() <= limit);
@@ -99,7 +108,7 @@ pub(crate) async fn favorites_come_first_and_outlast_the_book(db: &StoreDatastor
     for limit in 1..=5 {
         assert_eq!(listed(&s, None, limit).await, next, "{limit}");
     }
-    let page = s.book_page(None, None, 10).await.unwrap();
+    let page = s.book_page(BookSites::All, None, None, 10).await.unwrap();
     let own = page.rows.iter().filter(|s| s.source == SiteSource::Own);
     assert_eq!(
         own.map(|s| (&*s.name, &s.b32)).collect::<Vec<_>>(),
@@ -132,6 +141,8 @@ pub(crate) async fn favorites_come_first_and_outlast_the_book(db: &StoreDatastor
     );
     for limit in 1..=10 {
         assert_eq!(listed(&s, None, limit).await, with, "{limit}");
+        let alone = listed_of(&s, BookSites::Favorites, None, limit).await;
+        assert_eq!(alone, with[..5], "{limit}");
     }
     let filtered = order(
         &[&b32, "c.site.i2p", "d.own-site.i2p", "e.site.i2p"],
@@ -139,8 +150,15 @@ pub(crate) async fn favorites_come_first_and_outlast_the_book(db: &StoreDatastor
     );
     for limit in 1..=6 {
         assert_eq!(listed(&s, Some("site"), limit).await, filtered, "{limit}");
+        let alone = listed_of(&s, BookSites::Favorites, Some("site"), limit).await;
+        assert_eq!(alone, filtered[..4], "{limit}");
     }
-    let first = s.book_page(None, None, 1).await.unwrap().rows.remove(0);
+    let first = s
+        .book_page(BookSites::All, None, None, 1)
+        .await
+        .unwrap()
+        .rows
+        .remove(0);
     assert_eq!((first.b32, first.source), (Some(hash), SiteSource::Own));
     for name in ["d.own-site.i2p", &b32, &named] {
         let set = s.set_favorite(name, false, AT).await;

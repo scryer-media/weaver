@@ -50,7 +50,7 @@ export const nextFi: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Palveluntarjoajat",
+  "next.rail.providers": "Usenet-palveluntarjoajat",
   "next.rail.noneEnabled": "ei yhtään käytössä",
   "next.rail.noneConfigured": "ei yhtään määritetty",
   "next.rail.idle": "joutilas",
@@ -2370,15 +2370,23 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Käyttää välityspalvelinta",
   "next.i2p.browsing.notUsingProxy": "Ei käytä välityspalvelinta",
   "next.i2p.browsing.notChecked": "Ei tarkistettu",
-  "next.i2p.browsing.copyConfig": "Kopioi välityspalvelimen asetusten osoite",
   "next.i2p.browsing.openSettings": "Avaa välityspalvelimen asetukset",
-  "next.i2p.browsing.setUp": "Määritä",
   "next.i2p.browsing.empty": "Osoitekirjassa ei ole nimiä.",
   "next.i2p.browsing.openNewTab": "Avaa uudessa välilehdessä",
   "next.i2p.browsing.forward": "Eteenpäin",
   "next.i2p.browsing.newTab": "Uusi välilehti",
   "next.i2p.browsing.heldGone": "Tämä torrent ei ole enää saatavilla.",
   "next.i2p.browsing.siteFailed": "Weaver ei voinut avata tätä sivustoa.",
+  "next.i2p.browsing.siteTimedOut": "Sivuston vastaus kesti liian kauan.",
+  "next.i2p.browsing.siteUnreachable": "Sivustoon ei saatu yhteyttä.",
+  "next.i2p.browsing.siteUnknown": "Tällä nimellä ei tunneta sivustoa.",
+  "next.i2p.browsing.routeDown": "I2P-reitti ei toimi.",
+  "next.i2p.browsing.siteUnreadable": "Sivuston vastausta ei voitu lukea.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P-selaus on varattu. Yritä hetken kuluttua uudelleen.",
+  "next.i2p.browsing.torrentTooLarge": "Torrent-tiedosto on liian suuri.",
+  "next.i2p.browsing.torrentUnreadable": "Torrentia ei voitu lukea.",
+  "next.i2p.browsing.favoritesOnly": "Suosikit",
   "next.i2p.browsing.favorite": "Suosikki",
   "next.i2p.browsing.addFavorite": "Lisää suosikkeihin",
   "next.i2p.browsing.removeFavorite": "Poista suosikeista",
@@ -2389,8 +2397,10 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Kuten sivustolla",
   "next.i2p.browsing.colorsRewritten": "Teeman mukaan",
   "next.i2p.browsing.colorsDarkReader": "Teeman mukaan (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Skriptit voivat olla pois käytöstä enintään 1024 sivustolla.",
+  "next.i2p.browsing.scriptsAsk":
+    "Ota skriptit käyttöön, jos luotat tähän sivustoon. Monet sivustot eivät välttämättä lataudu oikein ilman skriptejä.",
+  "next.i2p.browsing.loadScripts": "Lataa skriptit",
+  "next.i2p.browsing.noScripts": "Ei skriptejä",
   "next.i2p.route.noPath":
     "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
   "next.i2p.route.pathsDiffer":

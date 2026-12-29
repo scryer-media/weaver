@@ -18,6 +18,7 @@ import { testIds } from "@/next/testids";
 export function ConfirmDialog({
   open,
   title,
+  fullTitle,
   note,
   body,
   confirmLabel,
@@ -32,6 +33,8 @@ export function ConfirmDialog({
 }: {
   open: boolean;
   title: string;
+  /** What `title` is short for. */
+  fullTitle?: string;
   note?: ReactNode;
   body: ReactNode;
   confirmLabel?: string;
@@ -52,6 +55,7 @@ export function ConfirmDialog({
     <Dialog
       open={open}
       title={title}
+      fullTitle={fullTitle}
       note={note}
       width={alternative === undefined ? 440 : 540}
       onDismiss={onDismiss}

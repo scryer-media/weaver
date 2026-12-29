@@ -58,7 +58,18 @@ export function i2pLookNow(): I2pLook {
   return { colors: keptI2pColors(), scheme: i2pSchemeOf(drawnAppearance()) };
 }
 
-/** Whether a page shown in `look` is dark where it names no background. */
-export function i2pDrawnOnDark({ colors, scheme }: I2pLook): boolean {
-  return colors !== "SITES" && scheme === "DARK";
+export type I2pPageBase = "WHITE" | "DARK";
+
+/**
+ * What a page in `look` is drawn on where it names no background: white, as a
+ * site expects, or the base of the scheme that it is brought to.
+ */
+export function i2pPageBase({ colors, scheme }: I2pLook): I2pPageBase {
+  switch (colors) {
+    case "SITES":
+      return "WHITE";
+    case "REWRITTEN":
+    case "DARK_READER":
+      return scheme === "DARK" ? "DARK" : "WHITE";
+  }
 }

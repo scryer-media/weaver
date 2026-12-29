@@ -25,7 +25,7 @@ use tokio::time::Instant;
 use tokio_stream::Stream;
 use weaver_server_core::MAX_TORRENT_FILE_BYTES;
 use weaver_server_core::auth::{hash_api_key, new_site_pass, verify_api_key_hash};
-use weaver_server_core::persistence::i2p::SiteScripts;
+use weaver_server_core::persistence::i2p::{SiteScripts, SiteScriptsChoice};
 use weaver_server_core::proxies::browsing_proxy::site_host;
 use weaver_server_core::security::CallerScope;
 use weaver_server_core::torrents::service::{AddRequest, AddSource, Told};
@@ -270,6 +270,15 @@ impl Live {
     }
 }
 
+// What asking for a pass by what is stored of its site gave.
+enum Given {
+    Pass(String, SiteScripts),
+    // Nothing is chosen for the site's scripts.
+    ScriptsNotChosen,
+    // The system gave none for a new pass.
+    NoRandomness,
+}
+
 /// The passes in effect, in memory alone.
 #[derive(Clone, Default)]
 pub struct I2pSitePasses {
@@ -386,7 +395,8 @@ impl I2pSitePasses {
 
     // As `give`, with the scripts that `read` finds stored. What it found
     // before passes were ended may be what they were ended for, so it is read
-    // again then: none is given that a set site's scripts do not hold for.
+    // again then: none is given that a set site's scripts do not hold for,
+    // nor to a site that nothing is chosen for.
     async fn give_stored<R>(
         &self,
         host: &str,
@@ -394,17 +404,24 @@ impl I2pSitePasses {
         holder: PassHolder,
         look: PageLook,
         read: impl Fn() -> R,
-    ) -> store::I2pResult<Option<(String, SiteScripts)>>
+    ) -> store::I2pResult<Given>
     where
-        R: Future<Output = store::I2pResult<SiteScripts>>,
+        R: Future<Output = store::I2pResult<SiteScriptsChoice>>,
     {
         loop {
             let seen = self.sites_ended.load(Ordering::Relaxed);
-            let scripts = read().await?;
+            let scripts = match read().await? {
+                SiteScriptsChoice::NotChosen => return Ok(Given::ScriptsNotChosen),
+                SiteScriptsChoice::On => SiteScripts::On,
+                SiteScriptsChoice::Off => SiteScripts::Off,
+            };
             let mut live = self.live();
             if self.sites_ended.load(Ordering::Relaxed) == seen {
                 let pass = Self::give_in(&mut live, host, tab, holder, scripts, look);
-                return Ok(pass.map(|pass| (pass, scripts)));
+                return Ok(match pass {
+                    Some(pass) => Given::Pass(pass, scripts),
+                    None => Given::NoRandomness,
+                });
             }
         }
     }
@@ -598,6 +615,12 @@ impl I2pSitePasses {
         own(&self.live(), identity, scope, host, tab).map(|entry| entry.turns.subscribe())
     }
 
+    // Whether there is a pass to `host`.
+    #[cfg(test)]
+    pub(super) fn any(&self, host: &str) -> bool {
+        self.live().iter().any(|entry| entry.host == host)
+    }
+
     // How many follow the frame of `pass`.
     #[cfg(test)]
     pub(super) fn followers(&self, pass: &str) -> usize {
@@ -747,7 +770,17 @@ pub(super) async fn open(
         })
         .await
         .map_err(unavailable)?;
-    let (pass, scripts) = given.ok_or_else(|| browsing::no_randomness(()))?;
+    let (pass, scripts) = match given {
+        Given::Pass(pass, scripts) => (pass, scripts),
+        Given::ScriptsNotChosen => {
+            use graphql_turbo::ErrorExtensions;
+            let message = "Nothing is chosen for the site's scripts.";
+            return Err(graphql_error(RefusalCode::Conflict, message).extend_with(
+                |_, extensions| extensions.set("reason", I2pReason::SiteScriptsNotChosen),
+            ));
+        }
+        Given::NoRandomness => return Err(browsing::no_randomness(())),
+    };
     Ok(I2pSitePass {
         host,
         pass,
@@ -806,8 +839,7 @@ pub(super) async fn set_scripts(ctx: &Context<'_>, host: &str, on: bool) -> Resu
     let set = tokio::spawn(async move {
         let set = store.set_site_scripts(&host, scripts, at).await;
         match set {
-            Ok(store::SetSiteScripts::Full) => {}
-            Ok(store::SetSiteScripts::Saved) => passes.end_site_but(&host, scripts),
+            Ok(()) => passes.end_site_but(&host, scripts),
             // The write may stand even where the answer to it was lost.
             Err(_) => passes.end_site(&host),
         }
@@ -819,21 +851,9 @@ pub(super) async fn set_scripts(ctx: &Context<'_>, host: &str, on: bool) -> Resu
             "Setting the site's scripts was interrupted.",
         )
     })?;
-    match set.map_err(unavailable)? {
-        store::SetSiteScripts::Saved => {
-            tracing::info!(?scripts, "I2P site scripts set");
-            Ok(true)
-        }
-        store::SetSiteScripts::Full => {
-            use graphql_turbo::ErrorExtensions;
-            let message = format!(
-                "At most {} sites have their scripts off.",
-                store::MAX_SITES_SCRIPTS_OFF
-            );
-            Err(invalid_input(message)
-                .extend_with(|_, extensions| extensions.set("reason", I2pReason::ScriptsOffFull)))
-        }
-    }
+    set.map_err(unavailable)?;
+    tracing::info!(?scripts, "I2P site scripts set");
+    Ok(true)
 }
 
 pub(super) fn held(ctx: &Context<'_>, host: &str) -> Result<Vec<I2pSiteHeld>> {

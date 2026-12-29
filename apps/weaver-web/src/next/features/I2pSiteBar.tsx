@@ -44,7 +44,7 @@ export function I2pSiteBar({
   onFavorite,
 }: {
   tab: I2pTab;
-  /** What sites are seen in, or null while no tab is on one. */
+  /** What sites are seen in, or null where that is not to change. */
   colors: I2pSiteColors | null;
   /** The scripts of a site are being turned on or off. */
   setting: boolean;
@@ -113,7 +113,7 @@ export function I2pSiteBar({
         />
       </div>
       <ColorsMenu colors={colors} change={change} />
-      {on === null ? (
+      {site === null || on === null ? (
         <RowIconButton
           icon="external"
           label={t("next.i2p.browsing.openNewTab")}

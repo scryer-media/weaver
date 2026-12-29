@@ -78,6 +78,26 @@ enum I2pBrowsingUnrouted {
     PathsDiffer,
 }
 
+/// What was chosen for a site's scripts.
+#[derive(Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "I2pSiteScriptsChoice")]
+pub(super) enum I2pSiteScriptsChoice {
+    /// Nothing. `openI2pSite` opens the site once something is.
+    NotChosen,
+    On,
+    Off,
+}
+
+impl From<store::SiteScriptsChoice> for I2pSiteScriptsChoice {
+    fn from(choice: store::SiteScriptsChoice) -> Self {
+        match choice {
+            store::SiteScriptsChoice::NotChosen => Self::NotChosen,
+            store::SiteScriptsChoice::On => Self::On,
+            store::SiteScriptsChoice::Off => Self::Off,
+        }
+    }
+}
+
 /// A setting left out stays as it is.
 #[derive(InputObject)]
 #[graphql(name = "I2pBrowsingInput")]
@@ -411,6 +431,15 @@ pub(super) async fn is_favorite(ctx: &Context<'_>, host: &str) -> Result<bool> {
     book.is_favorite(&host).await.map_err(unavailable)
 }
 
+pub(super) async fn scripts_choice(ctx: &Context<'_>, host: &str) -> Result<I2pSiteScriptsChoice> {
+    let runtime = require_browsing(ctx)?;
+    require_on(&runtime).await?;
+    let host = site(host)?;
+    let store = runtime.network.i2p_browsing_store();
+    let choice = store.site_scripts(&host).await.map_err(unavailable)?;
+    Ok(choice.into())
+}
+
 pub(super) async fn set_favorite(ctx: &Context<'_>, name: &str, favorite: bool) -> Result<bool> {
     let runtime = require_browsing(ctx)?;
     let name = site(name)?;
@@ -438,6 +467,7 @@ pub(super) async fn book(
     filter: Option<String>,
     first: Option<u32>,
     after: Option<String>,
+    favorites: bool,
 ) -> Result<I2pAddressBookPage> {
     use I2pAddressBookPageField as Field;
     let filter = filter.map(|filter| filter.trim().to_owned());
@@ -450,6 +480,11 @@ pub(super) async fn book(
         .transpose()?;
     let limit = first.map_or(DEFAULT_PAGE, |first| first as usize);
     let limit = limit.min(store::MAX_BOOK_PAGE);
+    let sites = if favorites {
+        store::BookSites::Favorites
+    } else {
+        store::BookSites::All
+    };
     let runtime = runtime(ctx)?;
     let network = &runtime.network;
     let built = network.i2p_browsing_built();
@@ -457,7 +492,7 @@ pub(super) async fn book(
     let fields = ctx.look_ahead();
     let page =
         if built && limit > 0 && (Field::Items.asked(&fields) || Field::NextAfter.asked(&fields)) {
-            book.book_page(filter.as_deref(), after.as_deref(), limit)
+            book.book_page(sites, filter.as_deref(), after.as_deref(), limit)
                 .await
                 .map_err(unavailable)?
         } else {

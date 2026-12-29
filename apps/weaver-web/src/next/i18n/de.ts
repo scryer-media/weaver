@@ -52,7 +52,7 @@ export const nextDe: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Anbieter",
+  "next.rail.providers": "Usenet-Anbieter",
   "next.rail.noneEnabled": "keiner aktiviert",
   "next.rail.noneConfigured": "keiner konfiguriert",
   "next.rail.idle": "inaktiv",
@@ -2417,15 +2417,27 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Verwendet den Proxy",
   "next.i2p.browsing.notUsingProxy": "Verwendet den Proxy nicht",
   "next.i2p.browsing.notChecked": "Nicht geprüft",
-  "next.i2p.browsing.copyConfig": "Adresse der Proxy-Konfiguration kopieren",
   "next.i2p.browsing.openSettings": "Proxy-Einstellungen öffnen",
-  "next.i2p.browsing.setUp": "Einrichten",
   "next.i2p.browsing.empty": "Keine Namen im Adressbuch.",
   "next.i2p.browsing.openNewTab": "In neuem Tab öffnen",
   "next.i2p.browsing.forward": "Vorwärts",
   "next.i2p.browsing.newTab": "Neuer Tab",
   "next.i2p.browsing.heldGone": "Dieser Torrent ist nicht mehr verfügbar.",
   "next.i2p.browsing.siteFailed": "Weaver konnte diese Website nicht öffnen.",
+  "next.i2p.browsing.siteTimedOut":
+    "Die Website hat zu lange nicht geantwortet.",
+  "next.i2p.browsing.siteUnreachable": "Die Website ist nicht erreichbar.",
+  "next.i2p.browsing.siteUnknown":
+    "Unter diesem Namen ist keine Website bekannt.",
+  "next.i2p.browsing.routeDown": "Die I2P-Route ist ausgefallen.",
+  "next.i2p.browsing.siteUnreadable":
+    "Die Antwort der Website konnte nicht gelesen werden.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P-Surfen ist ausgelastet. Versuche es gleich noch einmal.",
+  "next.i2p.browsing.torrentTooLarge": "Die Torrent-Datei ist zu groß.",
+  "next.i2p.browsing.torrentUnreadable":
+    "Der Torrent konnte nicht gelesen werden.",
+  "next.i2p.browsing.favoritesOnly": "Favoriten",
   "next.i2p.browsing.favorite": "Favorit",
   "next.i2p.browsing.addFavorite": "Favorit hinzufügen",
   "next.i2p.browsing.removeFavorite": "Favorit entfernen",
@@ -2436,8 +2448,10 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Wie die Website",
   "next.i2p.browsing.colorsRewritten": "An Design anpassen",
   "next.i2p.browsing.colorsDarkReader": "An Design anpassen (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Skripte können für höchstens 1024 Websites ausgeschaltet sein.",
+  "next.i2p.browsing.scriptsAsk":
+    "Aktivieren Sie Skripte, wenn Sie dieser Website vertrauen. Viele Websites werden ohne Skripte möglicherweise nicht richtig geladen.",
+  "next.i2p.browsing.loadScripts": "Skripte laden",
+  "next.i2p.browsing.noScripts": "Keine Skripte",
   "next.i2p.route.noPath":
     "Keine gespeicherte Route endet an einem aktivierten Proxy mit integriertem I2P.",
   "next.i2p.route.pathsDiffer":

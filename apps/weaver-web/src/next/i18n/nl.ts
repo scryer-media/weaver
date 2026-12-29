@@ -51,7 +51,7 @@ export const nextNl: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Providers",
+  "next.rail.providers": "Usenet-providers",
   "next.rail.noneEnabled": "geen ingeschakeld",
   "next.rail.noneConfigured": "geen ingesteld",
   "next.rail.idle": "inactief",
@@ -2397,15 +2397,25 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Gebruikt de proxy",
   "next.i2p.browsing.notUsingProxy": "Gebruikt de proxy niet",
   "next.i2p.browsing.notChecked": "Niet gecontroleerd",
-  "next.i2p.browsing.copyConfig": "Adres van proxyconfiguratie kopiëren",
   "next.i2p.browsing.openSettings": "Proxy-instellingen openen",
-  "next.i2p.browsing.setUp": "Instellen",
   "next.i2p.browsing.empty": "Geen namen in het adresboek.",
   "next.i2p.browsing.openNewTab": "Openen in nieuw tabblad",
   "next.i2p.browsing.forward": "Vooruit",
   "next.i2p.browsing.newTab": "Nieuw tabblad",
   "next.i2p.browsing.heldGone": "Deze torrent is niet meer beschikbaar.",
   "next.i2p.browsing.siteFailed": "Weaver kon deze site niet openen.",
+  "next.i2p.browsing.siteTimedOut":
+    "De site deed er te lang over om te antwoorden.",
+  "next.i2p.browsing.siteUnreachable": "De site is niet bereikbaar.",
+  "next.i2p.browsing.siteUnknown": "Er is geen site met deze naam bekend.",
+  "next.i2p.browsing.routeDown": "De I2P-route is buiten werking.",
+  "next.i2p.browsing.siteUnreadable":
+    "Het antwoord van de site kon niet worden gelezen.",
+  "next.i2p.browsing.browsingBusy":
+    "Browsen via I2P is bezet. Probeer het zo opnieuw.",
+  "next.i2p.browsing.torrentTooLarge": "Het torrentbestand is te groot.",
+  "next.i2p.browsing.torrentUnreadable": "De torrent kon niet worden gelezen.",
+  "next.i2p.browsing.favoritesOnly": "Favorieten",
   "next.i2p.browsing.favorite": "Favoriet",
   "next.i2p.browsing.addFavorite": "Toevoegen aan favorieten",
   "next.i2p.browsing.removeFavorite": "Verwijderen uit favorieten",
@@ -2416,8 +2426,10 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Zoals de site",
   "next.i2p.browsing.colorsRewritten": "Volgens thema",
   "next.i2p.browsing.colorsDarkReader": "Volgens thema (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Scripts kunnen voor maximaal 1024 sites uit staan.",
+  "next.i2p.browsing.scriptsAsk":
+    "Schakel scripts in als u deze site vertrouwt. Veel sites worden mogelijk niet goed geladen als scripts uit staan.",
+  "next.i2p.browsing.loadScripts": "Scripts laden",
+  "next.i2p.browsing.noScripts": "Geen scripts",
   "next.i2p.route.noPath":
     "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",
   "next.i2p.route.pathsDiffer":

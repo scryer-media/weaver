@@ -19,7 +19,8 @@ operator, and never retry the same input.
 | `INVALID_INPUT` | `SaveI2pBrowsing`: `port` is not 1 to 65535. `I2pAddressBook`: `filter` is over 255 characters, or `after` is no `.i2p` name | Ask for one within the bound. |
 | `INVALID_INPUT` | `SaveI2pBrowsing`: `extensions.reason` is `I2P_BROWSING_BIND_NOT_OFFERED`: this install does not offer that `bind`, as a container does not offer `LOOPBACK` | Give one of `i2pBrowsing.bindChoices`, or leave `bind` out. |
 | `INVALID_INPUT` | `SetI2pSiteFavorite`: `extensions.reason` is `I2P_FAVORITES_FULL` (256 favourites are held) or `I2P_NAME_INVALID` (not an `.i2p` host) | Remove a favourite first, or give the site's `.i2p` host. |
-| `INVALID_INPUT` | `SetI2pSiteScripts`: `extensions.reason` is `I2P_SCRIPTS_OFF_FULL` (1024 sites have their scripts off) or `I2P_NAME_INVALID` (not an `.i2p` host) | Turn a site's scripts on first, or give the site's `.i2p` host. |
+| `INVALID_INPUT` | `SetI2pSiteScripts`: `extensions.reason` is `I2P_NAME_INVALID` (not an `.i2p` host) | Give the site's `.i2p` host. |
+| `CONFLICT` | `openI2pSite`, by which the web shows a site: `extensions.reason` is `I2P_SITE_SCRIPTS_NOT_CHOSEN` (nothing is chosen for its scripts) | Choose with `SetI2pSiteScripts`, after a yes. |
 | `CONFLICT` | An I2P browsing write: `extensions.reason` is `I2P_BROWSING_OFF` (the address book is fetched only while browsing is on), `I2P_CHANGE_IN_PROGRESS` or `I2P_STOPPING` | Turn browsing on, or try again once the router change under way has ended. |
 | `I2P_STORAGE` | An I2P browsing operation: the database did not answer | Report it. |
 | `WEBHOOK_*` | A webhook write or test | See "Webhooks" below. |

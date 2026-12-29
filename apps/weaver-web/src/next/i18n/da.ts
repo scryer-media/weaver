@@ -50,7 +50,7 @@ export const nextDa: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Udbydere",
+  "next.rail.providers": "Usenet-udbydere",
   "next.rail.noneEnabled": "ingen aktiveret",
   "next.rail.noneConfigured": "ingen konfigureret",
   "next.rail.idle": "inaktiv",
@@ -2332,15 +2332,23 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Bruger proxyen",
   "next.i2p.browsing.notUsingProxy": "Bruger ikke proxyen",
   "next.i2p.browsing.notChecked": "Ikke kontrolleret",
-  "next.i2p.browsing.copyConfig": "Kopiér proxykonfigurationens adresse",
   "next.i2p.browsing.openSettings": "Åbn proxyindstillinger",
-  "next.i2p.browsing.setUp": "Sæt op",
   "next.i2p.browsing.empty": "Ingen navne i adressebogen.",
   "next.i2p.browsing.openNewTab": "Åbn i ny fane",
   "next.i2p.browsing.forward": "Frem",
   "next.i2p.browsing.newTab": "Ny fane",
   "next.i2p.browsing.heldGone": "Denne torrent er ikke længere tilgængelig.",
   "next.i2p.browsing.siteFailed": "Weaver kunne ikke åbne webstedet.",
+  "next.i2p.browsing.siteTimedOut": "Webstedet var for længe om at svare.",
+  "next.i2p.browsing.siteUnreachable": "Webstedet kunne ikke nås.",
+  "next.i2p.browsing.siteUnknown": "Der kendes intet websted med dette navn.",
+  "next.i2p.browsing.routeDown": "I2P-ruten er nede.",
+  "next.i2p.browsing.siteUnreadable": "Webstedets svar kunne ikke læses.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P-browsing er optaget. Prøv igen om lidt.",
+  "next.i2p.browsing.torrentTooLarge": "Torrentfilen er for stor.",
+  "next.i2p.browsing.torrentUnreadable": "Torrenten kunne ikke læses.",
+  "next.i2p.browsing.favoritesOnly": "Favoritter",
   "next.i2p.browsing.favorite": "Favorit",
   "next.i2p.browsing.addFavorite": "Tilføj favorit",
   "next.i2p.browsing.removeFavorite": "Fjern favorit",
@@ -2350,8 +2358,10 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Som webstedet",
   "next.i2p.browsing.colorsRewritten": "Følg temaet",
   "next.i2p.browsing.colorsDarkReader": "Følg temaet (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Scripts kan højst være slået fra for 1024 websteder.",
+  "next.i2p.browsing.scriptsAsk":
+    "Slå scripts til, hvis du har tillid til webstedet. Mange websteder indlæses muligvis ikke korrekt med scripts slået fra.",
+  "next.i2p.browsing.loadScripts": "Indlæs scripts",
+  "next.i2p.browsing.noScripts": "Ingen scripts",
   "next.i2p.route.noPath":
     "Ingen gemt rute ender i en aktiveret proxy med indbygget I2P.",
   "next.i2p.route.pathsDiffer":

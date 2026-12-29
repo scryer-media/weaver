@@ -50,7 +50,7 @@ export const nextSr: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Провајдери",
+  "next.rail.providers": "Usenet провајдери",
   "next.rail.noneEnabled": "ниједан није укључен",
   "next.rail.noneConfigured": "ниједан није подешен",
   "next.rail.idle": "неактивно",
@@ -2381,15 +2381,23 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Користи прокси",
   "next.i2p.browsing.notUsingProxy": "Не користи прокси",
   "next.i2p.browsing.notChecked": "Није проверено",
-  "next.i2p.browsing.copyConfig": "Копирај адресу подешавања проксија",
   "next.i2p.browsing.openSettings": "Отвори подешавања проксија",
-  "next.i2p.browsing.setUp": "Подеси",
   "next.i2p.browsing.empty": "Нема имена у адресару.",
   "next.i2p.browsing.openNewTab": "Отвори у новој картици",
   "next.i2p.browsing.forward": "Напред",
   "next.i2p.browsing.newTab": "Нова картица",
   "next.i2p.browsing.heldGone": "Овај торент више није доступан.",
   "next.i2p.browsing.siteFailed": "Weaver није могао да отвори овај сајт.",
+  "next.i2p.browsing.siteTimedOut": "Сајту је требало предуго да одговори.",
+  "next.i2p.browsing.siteUnreachable": "Сајт није доступан.",
+  "next.i2p.browsing.siteUnknown": "Ниједан сајт није познат под овим именом.",
+  "next.i2p.browsing.routeDown": "I2P рута не ради.",
+  "next.i2p.browsing.siteUnreadable": "Одговор сајта није могао да се прочита.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P прегледање је заузето. Покушајте поново ускоро.",
+  "next.i2p.browsing.torrentTooLarge": "Торент датотека је превелика.",
+  "next.i2p.browsing.torrentUnreadable": "Торент није могао да се прочита.",
+  "next.i2p.browsing.favoritesOnly": "Омиљени",
   "next.i2p.browsing.favorite": "Омиљено",
   "next.i2p.browsing.addFavorite": "Додај у омиљене",
   "next.i2p.browsing.removeFavorite": "Уклони из омиљених",
@@ -2400,8 +2408,10 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Као на сајту",
   "next.i2p.browsing.colorsRewritten": "Према теми",
   "next.i2p.browsing.colorsDarkReader": "Према теми (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Скрипте могу бити искључене за највише 1024 сајта.",
+  "next.i2p.browsing.scriptsAsk":
+    "Укључите скрипте ако верујете овом сајту. Многи сајтови се можда неће правилно учитати када су скрипте искључене.",
+  "next.i2p.browsing.loadScripts": "Учитај скрипте",
+  "next.i2p.browsing.noScripts": "Без скрипти",
   "next.i2p.route.noPath":
     "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",
   "next.i2p.route.pathsDiffer":

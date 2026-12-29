@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 /// The table 0203 takes a row out of.
 const SETTINGS: &str = "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
-const SQLITE: [&str; 7] = [
+const SQLITE: [&str; 8] = [
     SETTINGS,
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/sqlite.sql"
@@ -30,8 +30,11 @@ const SQLITE: [&str; 7] = [
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0210_i2p_site_scripts_off/sqlite.sql"
     ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0211_i2p_site_scripts/sqlite.sql"
+    ),
 ];
-const POSTGRES: [&str; 7] = [
+const POSTGRES: [&str; 8] = [
     SETTINGS,
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/postgres.sql"
@@ -50,6 +53,9 @@ const POSTGRES: [&str; 7] = [
     ),
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0210_i2p_site_scripts_off/postgres.sql"
+    ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0211_i2p_site_scripts/postgres.sql"
     ),
 ];
 

@@ -645,6 +645,27 @@ async fn a_policy_lets_the_library_run_and_nothing_else_more() {
 }
 
 #[tokio::test]
+async fn a_page_that_fails_tells_why_in_no_look_of_its_pass() {
+    let mut bench = bench_with(I2pSitePasses::default(), packed_library).await;
+    let mut told = Vec::new();
+    for (colors, scheme, _) in LOOKS {
+        for scripts in [SiteScripts::On, SiteScripts::Off] {
+            bench.set_look(scripts, colors, scheme);
+            let site = format!("http://{WEAVER}{}/", bench.root());
+            let shown = bench.fails(no_route, "/a", "iframe").await;
+            let policy = shown.headers.get(header::CONTENT_SECURITY_POLICY);
+            assert_eq!(policy.unwrap(), policy_on(&site).as_str());
+            assert!(!shown.body.contains("color-scheme"), "{}", shown.body);
+            assert!(!shown.body.contains(".weaver-colors"), "{}", shown.body);
+            told.push(shown.body);
+        }
+    }
+    told.dedup();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].contains("route_down"), "{}", told[0]);
+}
+
+#[tokio::test]
 async fn a_sites_pages_and_sheets_are_shown_in_the_look_of_its_pass() {
     let mut bench = bench().await;
     let html = "200 OK\r\nContent-Type: text/html";

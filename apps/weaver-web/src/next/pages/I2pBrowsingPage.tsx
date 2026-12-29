@@ -6,44 +6,30 @@ import { Link, Navigate } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
   I2P_ADDRESS_BOOK_QUERY,
-  I2P_BROWSING_CHECK_QUERY,
   I2P_SITE_FAVORITE_MUTATION,
 } from "@/graphql/i2p";
-import { androidApp } from "@/lib/android-bridge";
 import { copyText } from "@/lib/clipboard";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
-  browserPlatform,
   i2pB32Name,
   i2pB32Short,
   i2pChangeFailure,
   i2pFavoriteMarked,
   i2pFavoritesShown,
-  i2pProxyConfigUrl,
   i2pSiteHref,
   i2pSiteRoute,
-  proxySettingsHref,
   type I2pAddressBookName,
   type I2pFavoriteMarks,
 } from "@/lib/i2p";
 import { usePageVisible } from "@/lib/page-visible";
 import { EmptyState } from "../components/chrome";
-import { CopyButton } from "../components/CopyButton";
-import {
-  SecondaryButton,
-  SecondaryLink,
-  TextField,
-} from "../components/controls";
+import { SecondaryButton, TextField } from "../components/controls";
 import { CursorPager } from "../components/CursorPager";
-import { I2pBrowserMark } from "../components/I2pBrowserMark";
 import { Icon } from "../components/icons";
 import { GridHeader, GridRow, RowIconButton } from "../components/rows";
 import { onTv } from "../components/tv-frame";
 import { useDebouncedValue, useVisibleInterval } from "../data/timers";
-import {
-  useI2pBrowserCheck,
-  useI2pBrowsingPresence,
-} from "../data/use-i2p-browsing";
+import { useI2pBrowsingPresence } from "../data/use-i2p-browsing";
 import { I2pBrowser } from "../features/I2pBrowser";
 import { testIds } from "../testids";
 
@@ -70,68 +56,27 @@ export function I2pBrowsingPage() {
   }
 }
 
-/** Whether this browser uses the proxy, with what sets it up when it does not. */
-function ThisBrowser() {
-  const t = useTranslate();
-  const [{ data, error }] = useQuery<{ i2pBrowsing: { checkHost: string } }>({
-    query: I2P_BROWSING_CHECK_QUERY,
-  });
-  const check = useI2pBrowserCheck(data?.i2pBrowsing.checkHost ?? null);
-  // Without the host there is nothing to check with.
-  const shown = check ?? (error === undefined ? null : "UNKNOWN");
-  const systemSettings =
-    androidApp() === null
-      ? proxySettingsHref[browserPlatform(navigator)]
-      : null;
-  return (
-    <div className="flex min-h-[50px] flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-hairline px-4 py-2 sm:px-[22px]">
-      <span className="text-[12.5px] text-wv-muted">
-        {t("next.security.thisBrowser")}
-      </span>
-      <I2pBrowserMark check={shown} />
-      {shown === null || shown === "USING_PROXY" ? null : (
-        <span className="flex flex-wrap items-center gap-3 sm:ml-auto">
-          <CopyButton
-            value={i2pProxyConfigUrl(document.baseURI)}
-            label={t("next.i2p.browsing.copyConfig")}
-            testId={testIds.tableAction("i2p-browsing-copy-config")}
-          />
-          {systemSettings === null ? null : (
-            <SecondaryLink
-              href={systemSettings}
-              testId={testIds.tableAction("i2p-browsing-open-settings")}
-            >
-              {t("next.i2p.browsing.openSettings")}
-            </SecondaryLink>
-          )}
-          <Link
-            to={SETTINGS}
-            data-testid={testIds.tableAction("i2p-browsing-set-up")}
-            className="inline-flex items-center text-[12px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
-          >
-            {t("next.i2p.browsing.setUp")}
-          </Link>
-        </span>
-      )}
-    </div>
-  );
-}
-
 /** The I2P sites of the address book, a page at a time. */
 function AddressBook() {
   const t = useTranslate();
   const visible = usePageVisible();
   const [query, setQuery] = useState("");
   const filter = useDebouncedValue(query.trim(), SEARCH_SETTLE_MS);
-  // Where each page reached so far starts, for the filter it was reached with;
+  const [favorites, setFavorites] = useState(false);
+  // Where each page reached so far starts, for what it was reached with;
   // another filter starts over.
   const [reached, setReached] = useState<{
     filter: string;
+    favorites: boolean;
     starts: (string | null)[];
-  }>({ filter, starts: [null] });
-  const starts = reached.filter === filter ? reached.starts : [null];
+  }>({ filter, favorites, starts: [null] });
+  const starts =
+    reached.filter === filter && reached.favorites === favorites
+      ? reached.starts
+      : [null];
   const turn = (next: (string | null)[]) =>
-    setReached({ filter, starts: next });
+    setReached({ filter, favorites, starts: next });
+  const whole = filter === "" && !favorites;
   const [{ data, error, fetching }, reread] = useQuery<{
     i2pAddressBook: {
       items: I2pAddressBookName[];
@@ -142,6 +87,7 @@ function AddressBook() {
     query: I2P_ADDRESS_BOOK_QUERY,
     variables: {
       filter: filter || null,
+      favorites,
       first: PAGE_SIZE,
       after: starts[starts.length - 1],
     },
@@ -213,6 +159,13 @@ function AddressBook() {
           className="min-w-0 flex-1 sm:max-w-[320px]"
           testId={testIds.field(`${TABLE}-filter`)}
         />
+        <RowIconButton
+          icon="favorite"
+          label={t("next.i2p.browsing.favoritesOnly")}
+          pressed={favorites}
+          testId={testIds.tableAction(`${TABLE}-favorites`)}
+          onClick={() => setFavorites(!favorites)}
+        />
         <SecondaryButton
           testId={testIds.tableAction(`${TABLE}-refresh`)}
           disabled={fetching}
@@ -221,7 +174,6 @@ function AddressBook() {
           {t("action.refresh")}
         </SecondaryButton>
       </div>
-      <ThisBrowser />
       {failure === null ? null : (
         <div
           role="alert"
@@ -236,15 +188,13 @@ function AddressBook() {
           <EmptyState loading title={t("next.common.loading")} />
         ) : null
       ) : page.items.length === 0 && starts.length === 1 ? (
-        updating && filter === "" ? (
+        updating && whole ? (
           <EmptyState loading title={t("next.torrent.tracker.UPDATING")} />
         ) : (
           <EmptyState
             testId={testIds.tableEmpty(TABLE)}
             title={t(
-              filter === ""
-                ? "next.i2p.browsing.empty"
-                : "next.rules.candidates.none",
+              whole ? "next.i2p.browsing.empty" : "next.rules.candidates.none",
             )}
           />
         )

@@ -50,7 +50,7 @@ export const nextUk: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Постачальники",
+  "next.rail.providers": "Постачальники Usenet",
   "next.rail.noneEnabled": "жодного не ввімкнено",
   "next.rail.noneConfigured": "жодного не налаштовано",
   "next.rail.idle": "простій",
@@ -2465,15 +2465,23 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Використовує проксі",
   "next.i2p.browsing.notUsingProxy": "Не використовує проксі",
   "next.i2p.browsing.notChecked": "Не перевірено",
-  "next.i2p.browsing.copyConfig": "Копіювати адресу налаштувань проксі",
   "next.i2p.browsing.openSettings": "Відкрити налаштування проксі",
-  "next.i2p.browsing.setUp": "Налаштувати",
   "next.i2p.browsing.empty": "В адресній книзі немає імен.",
   "next.i2p.browsing.openNewTab": "Відкрити в новій вкладці",
   "next.i2p.browsing.forward": "Вперед",
   "next.i2p.browsing.newTab": "Нова вкладка",
   "next.i2p.browsing.heldGone": "Цей торент більше не доступний.",
   "next.i2p.browsing.siteFailed": "Weaver не вдалося відкрити цей сайт.",
+  "next.i2p.browsing.siteTimedOut": "Сайт надто довго не відповідав.",
+  "next.i2p.browsing.siteUnreachable": "Не вдалося з’єднатися із сайтом.",
+  "next.i2p.browsing.siteUnknown": "Сайт із такою назвою невідомий.",
+  "next.i2p.browsing.routeDown": "Маршрут I2P не працює.",
+  "next.i2p.browsing.siteUnreadable": "Не вдалося прочитати відповідь сайту.",
+  "next.i2p.browsing.browsingBusy":
+    "Перегляд I2P зайнятий. Спробуйте ще раз за мить.",
+  "next.i2p.browsing.torrentTooLarge": "Торрент-файл завеликий.",
+  "next.i2p.browsing.torrentUnreadable": "Не вдалося прочитати торрент.",
+  "next.i2p.browsing.favoritesOnly": "Вибране",
   "next.i2p.browsing.favorite": "Вибране",
   "next.i2p.browsing.addFavorite": "Додати до вибраного",
   "next.i2p.browsing.removeFavorite": "Вилучити з вибраного",
@@ -2484,8 +2492,10 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Як на сайті",
   "next.i2p.browsing.colorsRewritten": "За темою",
   "next.i2p.browsing.colorsDarkReader": "За темою (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Скрипти можна вимкнути щонайбільше для 1024 сайтів.",
+  "next.i2p.browsing.scriptsAsk":
+    "Увімкніть скрипти, якщо довіряєте цьому сайту. Багато сайтів можуть завантажуватися неправильно, якщо скрипти вимкнено.",
+  "next.i2p.browsing.loadScripts": "Завантажити скрипти",
+  "next.i2p.browsing.noScripts": "Без скриптів",
   "next.i2p.route.noPath":
     "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",
   "next.i2p.route.pathsDiffer":

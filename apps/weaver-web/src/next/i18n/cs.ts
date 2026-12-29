@@ -51,7 +51,7 @@ export const nextCs: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Poskytovatelé",
+  "next.rail.providers": "Poskytovatelé Usenetu",
   "next.rail.noneEnabled": "žádný není zapnutý",
   "next.rail.noneConfigured": "žádný není nastaven",
   "next.rail.idle": "nečinný",
@@ -2372,15 +2372,23 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Používá proxy",
   "next.i2p.browsing.notUsingProxy": "Nepoužívá proxy",
   "next.i2p.browsing.notChecked": "Nezkontrolováno",
-  "next.i2p.browsing.copyConfig": "Kopírovat adresu konfigurace proxy",
   "next.i2p.browsing.openSettings": "Otevřít nastavení proxy",
-  "next.i2p.browsing.setUp": "Nastavit",
   "next.i2p.browsing.empty": "V adresáři nejsou žádné názvy.",
   "next.i2p.browsing.openNewTab": "Otevřít na nové kartě",
   "next.i2p.browsing.forward": "Vpřed",
   "next.i2p.browsing.newTab": "Nová karta",
   "next.i2p.browsing.heldGone": "Tento torrent už není k dispozici.",
   "next.i2p.browsing.siteFailed": "Weaver nemohl tento web otevřít.",
+  "next.i2p.browsing.siteTimedOut": "Webu trvalo odpovědět příliš dlouho.",
+  "next.i2p.browsing.siteUnreachable": "Web není dostupný.",
+  "next.i2p.browsing.siteUnknown": "Pod tímto názvem není znám žádný web.",
+  "next.i2p.browsing.routeDown": "Trasa I2P nefunguje.",
+  "next.i2p.browsing.siteUnreadable": "Odpověď webu nešlo přečíst.",
+  "next.i2p.browsing.browsingBusy":
+    "Procházení I2P je zaneprázdněné. Zkuste to za chvíli znovu.",
+  "next.i2p.browsing.torrentTooLarge": "Soubor torrentu je příliš velký.",
+  "next.i2p.browsing.torrentUnreadable": "Torrent nešlo přečíst.",
+  "next.i2p.browsing.favoritesOnly": "Oblíbené",
   "next.i2p.browsing.favorite": "Oblíbené",
   "next.i2p.browsing.addFavorite": "Přidat k oblíbeným",
   "next.i2p.browsing.removeFavorite": "Odebrat z oblíbených",
@@ -2390,8 +2398,10 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Podle webu",
   "next.i2p.browsing.colorsRewritten": "Podle motivu",
   "next.i2p.browsing.colorsDarkReader": "Podle motivu (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Skripty lze vypnout nejvýše u 1024 webů.",
+  "next.i2p.browsing.scriptsAsk":
+    "Povolte skripty, pokud tomuto webu důvěřujete. Mnoho webů se bez skriptů nemusí načíst správně.",
+  "next.i2p.browsing.loadScripts": "Načíst skripty",
+  "next.i2p.browsing.noScripts": "Bez skriptů",
   "next.i2p.route.noPath":
     "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
   "next.i2p.route.pathsDiffer":

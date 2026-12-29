@@ -50,7 +50,7 @@ export const nextRo: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Furnizori",
+  "next.rail.providers": "Furnizori Usenet",
   "next.rail.noneEnabled": "niciunul activat",
   "next.rail.noneConfigured": "niciunul configurat",
   "next.rail.idle": "inactiv",
@@ -2453,15 +2453,25 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Folosește proxy-ul",
   "next.i2p.browsing.notUsingProxy": "Nu folosește proxy-ul",
   "next.i2p.browsing.notChecked": "Neverificat",
-  "next.i2p.browsing.copyConfig": "Copiază adresa configurării proxy",
   "next.i2p.browsing.openSettings": "Deschide setările proxy",
-  "next.i2p.browsing.setUp": "Configurează",
   "next.i2p.browsing.empty": "Niciun nume în agenda de adrese.",
   "next.i2p.browsing.openNewTab": "Deschide într-o filă nouă",
   "next.i2p.browsing.forward": "Înainte",
   "next.i2p.browsing.newTab": "Filă nouă",
   "next.i2p.browsing.heldGone": "Acest torrent nu mai este disponibil.",
   "next.i2p.browsing.siteFailed": "Weaver nu a putut deschide acest site.",
+  "next.i2p.browsing.siteTimedOut": "Site-ul a răspuns prea târziu.",
+  "next.i2p.browsing.siteUnreachable": "Site-ul nu a putut fi accesat.",
+  "next.i2p.browsing.siteUnknown":
+    "Niciun site nu este cunoscut cu acest nume.",
+  "next.i2p.browsing.routeDown": "Ruta I2P nu funcționează.",
+  "next.i2p.browsing.siteUnreadable":
+    "Răspunsul site-ului nu a putut fi citit.",
+  "next.i2p.browsing.browsingBusy":
+    "Navigarea I2P este ocupată. Încercați din nou peste puțin timp.",
+  "next.i2p.browsing.torrentTooLarge": "Fișierul torrent este prea mare.",
+  "next.i2p.browsing.torrentUnreadable": "Torrentul nu a putut fi citit.",
+  "next.i2p.browsing.favoritesOnly": "Favorite",
   "next.i2p.browsing.favorite": "Favorit",
   "next.i2p.browsing.addFavorite": "Adaugă la favorite",
   "next.i2p.browsing.removeFavorite": "Elimină din favorite",
@@ -2472,8 +2482,10 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Ca pe site",
   "next.i2p.browsing.colorsRewritten": "Conform temei",
   "next.i2p.browsing.colorsDarkReader": "Conform temei (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Scripturile pot fi dezactivate pentru cel mult 1024 de site-uri.",
+  "next.i2p.browsing.scriptsAsk":
+    "Activați scripturile dacă aveți încredere în acest site. Este posibil ca multe site-uri să nu se încarce corect cu scripturile dezactivate.",
+  "next.i2p.browsing.loadScripts": "Încarcă scripturile",
+  "next.i2p.browsing.noScripts": "Fără scripturi",
   "next.i2p.route.noPath":
     "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
   "next.i2p.route.pathsDiffer":

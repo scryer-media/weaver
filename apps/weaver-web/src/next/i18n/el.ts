@@ -50,7 +50,7 @@ export const nextEl: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Πάροχοι",
+  "next.rail.providers": "Πάροχοι Usenet",
   "next.rail.noneEnabled": "κανένας ενεργός",
   "next.rail.noneConfigured": "κανένας ρυθμισμένος",
   "next.rail.idle": "αδρανής",
@@ -2440,9 +2440,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Χρησιμοποιεί τον proxy",
   "next.i2p.browsing.notUsingProxy": "Δεν χρησιμοποιεί τον proxy",
   "next.i2p.browsing.notChecked": "Δεν ελέγχθηκε",
-  "next.i2p.browsing.copyConfig": "Αντιγραφή διεύθυνσης ρυθμίσεων proxy",
   "next.i2p.browsing.openSettings": "Άνοιγμα ρυθμίσεων proxy",
-  "next.i2p.browsing.setUp": "Ρύθμιση",
   "next.i2p.browsing.empty": "Δεν υπάρχουν ονόματα στο βιβλίο διευθύνσεων.",
   "next.i2p.browsing.openNewTab": "Άνοιγμα σε νέα καρτέλα",
   "next.i2p.browsing.forward": "Εμπρός",
@@ -2450,6 +2448,20 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.heldGone": "Αυτό το torrent δεν είναι πλέον διαθέσιμο.",
   "next.i2p.browsing.siteFailed":
     "Το Weaver δεν μπόρεσε να ανοίξει αυτόν τον ιστότοπο.",
+  "next.i2p.browsing.siteTimedOut": "Ο ιστότοπος άργησε πολύ να απαντήσει.",
+  "next.i2p.browsing.siteUnreachable":
+    "Δεν ήταν δυνατή η σύνδεση με τον ιστότοπο.",
+  "next.i2p.browsing.siteUnknown":
+    "Δεν είναι γνωστός ιστότοπος με αυτό το όνομα.",
+  "next.i2p.browsing.routeDown": "Η διαδρομή I2P δεν λειτουργεί.",
+  "next.i2p.browsing.siteUnreadable":
+    "Δεν ήταν δυνατή η ανάγνωση της απάντησης του ιστότοπου.",
+  "next.i2p.browsing.browsingBusy":
+    "Η περιήγηση I2P είναι απασχολημένη. Δοκιμάστε ξανά σε λίγο.",
+  "next.i2p.browsing.torrentTooLarge": "Το αρχείο torrent είναι πολύ μεγάλο.",
+  "next.i2p.browsing.torrentUnreadable":
+    "Δεν ήταν δυνατή η ανάγνωση του torrent.",
+  "next.i2p.browsing.favoritesOnly": "Αγαπημένα",
   "next.i2p.browsing.favorite": "Αγαπημένο",
   "next.i2p.browsing.addFavorite": "Προσθήκη στα αγαπημένα",
   "next.i2p.browsing.removeFavorite": "Αφαίρεση από τα αγαπημένα",
@@ -2460,8 +2472,10 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "Όπως ο ιστότοπος",
   "next.i2p.browsing.colorsRewritten": "Σύμφωνα με το θέμα",
   "next.i2p.browsing.colorsDarkReader": "Σύμφωνα με το θέμα (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "Τα σενάρια μπορούν να είναι ανενεργά σε έως 1024 ιστότοπους.",
+  "next.i2p.browsing.scriptsAsk":
+    "Ενεργοποιήστε τα σενάρια αν εμπιστεύεστε αυτόν τον ιστότοπο. Πολλοί ιστότοποι ενδέχεται να μη φορτώνουν σωστά με απενεργοποιημένα τα σενάρια.",
+  "next.i2p.browsing.loadScripts": "Φόρτωση σεναρίων",
+  "next.i2p.browsing.noScripts": "Χωρίς σενάρια",
   "next.i2p.route.noPath":
     "Καμία αποθηκευμένη διαδρομή δεν καταλήγει σε ενεργό διακομιστή μεσολάβησης με ενσωματωμένο I2P.",
   "next.i2p.route.pathsDiffer":

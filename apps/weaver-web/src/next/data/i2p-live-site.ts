@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { i2pSiteFrameUrl, i2pSiteRoute } from "../../lib/i2p.ts";
+import {
+  i2pSiteFrameUrl,
+  i2pSiteRoute,
+  needsI2pScriptsChoice,
+  type I2pScriptsChoice,
+  type I2pSiteFailure,
+} from "../../lib/i2p.ts";
 import type { FailedRequest } from "../../lib/refusal.ts";
 import {
   I2P_COLORS_DEFAULT,
@@ -60,6 +66,12 @@ export interface I2pLiveSite {
   error: FailedRequest | null;
   /** The path its frame started at. Another needs another frame. */
   from: string;
+  /** Why the page it went to has nothing to show; null while it has. */
+  failed: {
+    reason: I2pSiteFailure;
+    /** The page that told so is in. The next is another. */
+    loaded: boolean;
+  } | null;
   /** Its frame had a page in. */
   loaded: boolean;
   /** Its frame set out for a page that is not in yet. */
@@ -79,18 +91,35 @@ export interface I2pLiveSite {
   icon: string | null;
   /** The address of an icon that could not be shown. */
   iconFailed: string | null;
+  /** What the history of its tab was before it was opened. */
+  before: I2pPages;
 }
 
-export interface I2pTab {
-  id: number;
-  /** Which of the session's frames it is to the daemon. */
-  slot: number;
-  /** Where it was, the oldest first. */
+/** The site that a tab is to open once its scripts are chosen. */
+export interface I2pAsking extends I2pSitePlace {
+  /** Tells one asking of the daemon what was chosen from the next. */
+  turn: number;
+  /** The daemon is being asked, or has nothing and the operator is. */
+  choice: "READING" | "NOT_CHOSEN";
+  /** What the history of its tab is once the site is opened. */
+  pages: I2pPages;
+}
+
+export interface I2pPages {
+  /** Where a tab was, the oldest first. */
   entries: readonly I2pEntry[];
   /** Which of them it is on. */
   index: number;
-  /** The site of that entry; null on the address book. */
+}
+
+export interface I2pTab extends I2pPages {
+  id: number;
+  /** Which of the session's frames it is to the daemon. */
+  slot: number;
+  /** The site of the entry it is on; null on the address book. */
   site: I2pLiveSite | null;
+  /** The site it waits to open. It is on none meanwhile. */
+  asking: I2pAsking | null;
 }
 
 /** The I2P browser. It has no tab before it is first shown. */
@@ -102,7 +131,7 @@ export interface I2pLive {
   route: string | null;
   /** The last tab's id. */
   ids: number;
-  /** How many times the daemon was asked to open a site. */
+  /** How many times the daemon was asked of a site, or to open one. */
   turns: number;
   /** What every site is opened in. */
   look: I2pLook;
@@ -140,9 +169,15 @@ export type I2pLiveChange =
   | { kind: "ACTIVATE"; tab: number }
   | { kind: "CLOSE"; tab: number }
   | { kind: "CLOSE_ALL" }
-  /** Open `host` under other passes, in each tab that is on it. */
+  /**
+   * The scripts of `host` were set: open it under other passes, in each tab
+   * that is on it or waits to be.
+   */
   | { kind: "REOPEN"; host: string }
-  /** Open every site under other passes, in other colours. */
+  /**
+   * Open every site under other passes, in other colours. One whose page
+   * failed is tried again.
+   */
   | { kind: "COLORS"; colors: I2pSiteColors }
   | { kind: "SCHEME"; scheme: I2pColorScheme }
   /** The operator's moves in the active tab. */
@@ -150,10 +185,16 @@ export type I2pLiveChange =
   | { kind: "FORWARD" }
   | { kind: "RELOAD" }
   | ({ kind: "GO"; tab: number } & I2pSitePlace)
+  /** The daemon's answer to the asking of `turn`. Null if there was none. */
+  | { kind: "CHOICE"; turn: number; choice: I2pScriptsChoice | null }
+  /** The operator chose nothing for the site that `tab` waits to open. */
+  | { kind: "CANCEL"; tab: number }
   /** Its frame shows a page of Weaver's own, which leads nowhere. */
   | { kind: "RETURN"; tab: number }
   /** And that page told that a torrent may be held for it. */
   | { kind: "HELD"; tab: number }
+  /** Its frame shows one that told why the site's page does not. */
+  | { kind: "FAILED"; tab: number; reason: I2pSiteFailure }
   /** What came of asking the daemon to open the site of `turn`. */
   | {
       kind: "ANSWERED";
@@ -210,7 +251,17 @@ export function i2pLive(now: I2pLive, change: I2pLiveChange): I2pLive {
     case "CLOSE_ALL":
       return { ...now, tabs: [], active: null };
     case "REOPEN":
-      return reopened(now, ({ host }) => host === change.host);
+      return now.tabs.reduce(
+        (live, { id }) =>
+          changed(live, id, (tab, turn) => {
+            const { site, asking } = tab;
+            if (asking?.host === change.host) return begun(tab, asking, turn);
+            return site?.host === change.host
+              ? { ...tab, site: reopened(site, turn) }
+              : tab;
+          }),
+        now,
+      );
     case "COLORS":
       return now.look.colors === change.colors
         ? now
@@ -229,11 +280,34 @@ export function i2pLive(now: I2pLive, change: I2pLiveChange): I2pLive {
     case "RELOAD":
       // The pass may have ended: another starts another frame.
       return changed(now, now.active, (tab, turn) => {
+        if (tab.asking !== null) return tab;
         const { site } = stepped(tab, tab.index, turn, false);
         return site === null ? tab : { ...tab, site: asked(site, turn) };
       });
     case "GO":
       return changed(now, change.tab, (tab, turn) => gone(tab, change, turn));
+    case "CHOICE": {
+      const tab = now.tabs.find(({ asking }) => asking?.turn === change.turn);
+      return changed(now, tab?.id ?? null, (tab, turn) => {
+        const { asking } = tab;
+        if (asking === null) return tab;
+        switch (change.choice) {
+          case "NOT_CHOSEN":
+            return { ...tab, asking: { ...asking, choice: "NOT_CHOSEN" } };
+          case "ON":
+          case "OFF":
+          // The daemon opens none that nothing is chosen for, and says so.
+          case null:
+            return begun(tab, asking, turn);
+        }
+      });
+    }
+    case "CANCEL":
+      return changed(now, change.tab, (tab) =>
+        tab.asking === null
+          ? tab
+          : { ...tab, ...followed(tab, { kind: "BOOK" }), asking: null },
+      );
     case "RETURN":
       return changed(now, change.tab, returned);
     case "HELD":
@@ -242,10 +316,21 @@ export function i2pLive(now: I2pLive, change: I2pLiveChange): I2pLive {
         change.tab,
         (site) => ({ ...site, loading: false, holds: site.holds + 1 }),
       );
+    case "FAILED":
+      return changedSite(now, change.tab, (site) =>
+        // What came in while a move waits is not what it leads to.
+        i2pSiteWaits(site)
+          ? site
+          : {
+              ...site,
+              failed: { reason: change.reason, loaded: false },
+              loading: false,
+            },
+      );
     case "ANSWERED": {
       const tab = now.tabs.find(({ site }) => site?.turn === change.turn);
-      return changed(now, tab?.id ?? null, (tab) =>
-        answered(tab, change.answer),
+      return changed(now, tab?.id ?? null, (tab, turn) =>
+        answered(tab, change.answer, turn),
       );
     }
     case "TRANSITION":
@@ -268,7 +353,11 @@ export function i2pLive(now: I2pLive, change: I2pLiveChange): I2pLive {
         site.opened?.pass === change.pass
           ? {
               ...site,
-              loaded: true,
+              loaded: site.loaded || !i2pSiteWaits(site),
+              failed:
+                site.failed === null || site.failed.loaded
+                  ? null
+                  : { ...site.failed, loaded: true },
               // What came in while a move waits is not what it leads to.
               loading: i2pSiteWaits(site),
               loads: site.loads + 1,
@@ -304,7 +393,8 @@ function changed(
   return {
     ...now,
     tabs: now.tabs.map((other) => (other === tab ? next : other)),
-    turns: next.site?.turn === turn ? turn : now.turns,
+    turns:
+      next.site?.turn === turn || next.asking?.turn === turn ? turn : now.turns,
   };
 }
 
@@ -320,19 +410,17 @@ function changedSite(
   });
 }
 
-/** With each site that `is` one to open again asked for anew, where it was. */
-function reopened(now: I2pLive, is: (site: I2pLiveSite) => boolean): I2pLive {
-  return now.tabs.reduce(
-    (live, { id }) =>
-      changedSite(live, id, (site, turn) =>
-        is(site) ? asked({ ...site, opened: null }, turn) : site,
-      ),
-    now,
-  );
+/** `site` to be opened under another pass, where it was. */
+function reopened(site: I2pLiveSite, turn: number): I2pLiveSite {
+  return asked({ ...site, opened: null }, turn);
 }
 
+/** With every site opened again in `look`. One that is asked about waits on. */
 function seenIn(now: I2pLive, look: I2pLook): I2pLive {
-  return reopened({ ...now, look }, () => true);
+  return now.tabs.reduce<I2pLive>(
+    (live, { id }) => changedSite(live, id, reopened),
+    { ...now, look },
+  );
 }
 
 /** With one more tab, which is active: on `to`, or on the address book. */
@@ -344,14 +432,18 @@ function added(now: I2pLive, to: I2pSitePlace | null): I2pLive {
   const tab: I2pTab = {
     id,
     slot,
-    entries: [to === null ? { kind: "BOOK" } : siteEntry(to)],
+    entries: [{ kind: "BOOK" }],
     index: 0,
     site: null,
+    asking: null,
   };
   return changed(
     { ...now, tabs: [...now.tabs, tab], active: id, ids: id },
     id,
-    (tab, turn) => (to === null ? tab : opening(tab, turn)),
+    (tab, turn) =>
+      to === null
+        ? tab
+        : opening(tab, { entries: [siteEntry(to)], index: 0 }, turn),
   );
 }
 
@@ -369,19 +461,39 @@ function siteEntry({ host, path }: I2pSitePlace): I2pEntry {
   return { kind: "SITE", host, path };
 }
 
-/** `tab` with the site of the entry it is on newly opened, if that is one. */
-function opening(tab: I2pTab, turn: number): I2pTab {
-  const entry = tab.entries[tab.index];
-  if (entry?.kind !== "SITE") return { ...tab, site: null };
+/**
+ * `tab` on its way to the entry `pages` is on. A site is not opened before the
+ * daemon has what is chosen for its scripts, and is no entry until then.
+ */
+function opening(tab: I2pTab, pages: I2pPages, turn: number): I2pTab {
+  const entry = pages.entries[pages.index];
+  if (entry?.kind !== "SITE") {
+    return { ...tab, ...pages, site: null, asking: null };
+  }
   const { host, path } = entry;
   return {
     ...tab,
+    site: null,
+    asking: { host, path, turn, choice: "READING", pages },
+  };
+}
+
+/** `tab` with the site it waited for newly opened. */
+function begun(
+  tab: I2pTab,
+  { host, path, pages }: I2pAsking,
+  turn: number,
+): I2pTab {
+  return {
+    ...tab,
+    ...pages,
+    asking: null,
     site: {
       host,
       turn,
       going: {
         kind: "ENTRY",
-        index: tab.index,
+        index: pages.index,
         path,
         starts: true,
         waits: false,
@@ -390,6 +502,7 @@ function opening(tab: I2pTab, turn: number): I2pTab {
       returned: null,
       opened: null,
       error: null,
+      failed: null,
       from: path,
       loaded: false,
       loading: true,
@@ -400,18 +513,19 @@ function opening(tab: I2pTab, turn: number): I2pTab {
       holds: 0,
       icon: null,
       iconFailed: null,
+      before: { entries: tab.entries, index: tab.index },
     },
   };
 }
 
 /** `site`, with the daemon asked to open it again. */
 function asked(site: I2pLiveSite, turn: number): I2pLiveSite {
-  const { opened, loaded } = site;
   return {
     ...sentOn(site),
     turn,
     error: null,
-    loaded: loaded && opened !== null,
+    failed: null,
+    loaded: site.opened !== null && i2pSiteShows(site),
     loading: true,
   };
 }
@@ -428,9 +542,9 @@ function i2pSiteWaits({ going }: I2pLiveSite): boolean {
   return going?.kind === "ENTRY" && going.waits;
 }
 
-/** Whether a move of `tab` waits for the daemon. None other starts then. */
-function i2pTabWaits({ site }: I2pTab): boolean {
-  return site !== null && i2pSiteWaits(site);
+/** Whether `tab` or a move of it waits. None other starts then. */
+function i2pTabWaits({ site, asking }: I2pTab): boolean {
+  return asking !== null || (site !== null && i2pSiteWaits(site));
 }
 
 /** The entry that `tab` is on, or is on its way to. */
@@ -439,7 +553,15 @@ function heading({ site, index }: I2pTab): number {
 }
 
 function sent(site: I2pLiveSite, going: I2pGoing): I2pLiveSite {
-  return { ...site, going, returned: null, loading: true, unread: false };
+  return {
+    ...site,
+    going,
+    returned: null,
+    failed: null,
+    loaded: i2pSiteShows(site),
+    loading: true,
+    unread: false,
+  };
 }
 
 /**
@@ -456,7 +578,7 @@ function stepped(
   const entry = tab.entries[index];
   if (entry === undefined) return tab;
   if (entry.kind === "BOOK" || site?.host !== entry.host) {
-    return opening({ ...tab, index }, turn);
+    return opening(tab, { entries: tab.entries, index }, turn);
   }
   const { path } = entry;
   return {
@@ -475,7 +597,7 @@ function stepped(
 function gone(tab: I2pTab, to: I2pSitePlace, turn: number): I2pTab {
   const { site } = tab;
   if (site?.host !== to.host) {
-    return opening({ ...tab, ...pushed(tab, to) }, turn);
+    return opening(tab, pushed(tab, to), turn);
   }
   const { path } = to;
   return path === i2pTabPlace(tab)?.path
@@ -509,6 +631,29 @@ function returned(tab: I2pTab): I2pTab {
 }
 
 /**
+ * `tab` waiting for what is chosen for the scripts of `site`, which the daemon
+ * did not open for want of it: to open where it was, or was going.
+ */
+function unchosen(tab: I2pTab, site: I2pLiveSite, turn: number): I2pTab {
+  const { host, going, arrived, before } = site;
+  const on = { entries: tab.entries, index: tab.index };
+  const pages =
+    going?.kind === "ENTRY"
+      ? entered(tab, going.index, { host, path: going.path })
+      : going?.kind === "ADDRESS"
+        ? pushed(tab, { host, path: going.path })
+        : on;
+  const path = i2pTabPlace({ ...tab, ...pages })?.path ?? "/";
+  return {
+    ...tab,
+    // Without a page of it in, it is none of where the tab was.
+    ...(arrived ? on : before),
+    site: null,
+    asking: { host, path, turn, choice: "NOT_CHOSEN", pages },
+  };
+}
+
+/**
  * The same pass leaves the frame as it is, and so does no answer. Another is
  * another frame, on the page this one was on.
  */
@@ -516,11 +661,13 @@ function answered(
   tab: I2pTab,
   answer:
     { ok: true; opened: I2pSiteOpened } | { ok: false; error: FailedRequest },
+  turn: number,
 ): I2pTab {
   const { site, index } = tab;
   const on = i2pTabPlace(tab);
   if (site === null || on === null) return tab;
   if (!answer.ok) {
+    if (needsI2pScriptsChoice(answer.error)) return unchosen(tab, site, turn);
     return {
       ...tab,
       site: {
@@ -551,6 +698,7 @@ function answered(
       error: null,
       going,
       from: going.path,
+      failed: null,
       loaded: false,
       loading: true,
       unread: false,
@@ -586,9 +734,9 @@ function reported(
       ...site,
       going: null,
       unread: false,
-      arrived: site.arrived || page !== null,
+      arrived: site.arrived || (page !== null && site.failed === null),
       returned: page === null ? site.returned : null,
-      icon: page === null ? site.icon : icon,
+      icon: page === null || site.failed !== null ? site.icon : icon,
       counted: transitions ?? site.counted,
       loading:
         site.loading || (transitions !== null && site.told > transitions),
@@ -616,10 +764,12 @@ function reported(
   }
 }
 
-type Pages = Pick<I2pTab, "entries" | "index">;
-
 /** On the entry at `index`, which is `to`. */
-function entered({ entries }: Pages, index: number, to: I2pSitePlace): Pages {
+function entered(
+  { entries }: I2pPages,
+  index: number,
+  to: I2pSitePlace,
+): I2pPages {
   return {
     entries: entries.map((entry, at) => (at === index ? siteEntry(to) : entry)),
     index,
@@ -627,15 +777,19 @@ function entered({ entries }: Pages, index: number, to: I2pSitePlace): Pages {
 }
 
 /** On `to`, after the entry that `tab` is on and before none. */
-function pushed(tab: Pages, to: I2pSitePlace): Pages {
-  const on = tab.entries[tab.index];
-  if (on?.kind === "SITE" && on.host === to.host && on.path === to.path) {
-    return { entries: tab.entries, index: tab.index };
-  }
-  const entries = [...tab.entries.slice(0, tab.index + 1), siteEntry(to)].slice(
-    -I2P_PAGES_MAX,
-  );
-  return { entries, index: entries.length - 1 };
+function pushed(tab: I2pPages, to: I2pSitePlace): I2pPages {
+  return followed(tab, siteEntry(to));
+}
+
+function followed({ entries, index }: I2pPages, by: I2pEntry): I2pPages {
+  const on = entries[index];
+  const there =
+    by.kind === "BOOK"
+      ? on?.kind === "BOOK"
+      : on?.kind === "SITE" && on.host === by.host && on.path === by.path;
+  if (there) return { entries, index };
+  const next = [...entries.slice(0, index + 1), by].slice(-I2P_PAGES_MAX);
+  return { entries: next, index: next.length - 1 };
 }
 
 export function i2pActiveTab({ tabs, active }: I2pLive): I2pTab | null {
@@ -644,6 +798,7 @@ export function i2pActiveTab({ tabs, active }: I2pLive): I2pTab | null {
 
 /** The page that `tab` is on, or is to open at; null on the address book. */
 export function i2pTabPlace(tab: I2pTab | null): I2pSitePlace | null {
+  if (tab?.asking) return tab.asking;
   const entry = tab?.entries[tab.index];
   switch (entry?.kind) {
     case "SITE":
@@ -671,6 +826,39 @@ export function i2pTabMoves(tab: I2pTab): { back: boolean; forward: boolean } {
     back: !waits && index > 0,
     forward: !waits && index + 1 < tab.entries.length,
   };
+}
+
+/**
+ * What the sites are seen in, as `tab` lets the operator change it. Null while
+ * it asks about a site's scripts, and while no tab is on a site.
+ */
+export function i2pTabColors(
+  { tabs, look }: I2pLive,
+  tab: I2pTab,
+): I2pSiteColors | null {
+  return tab.asking === null && tabs.some(({ site }) => site !== null)
+    ? look.colors
+    : null;
+}
+
+/** Whether `tab` waits for a page, or for the daemon to say what is chosen. */
+export function i2pTabLoads({ site, asking }: I2pTab): boolean {
+  return site?.loading === true || asking?.choice === "READING";
+}
+
+/** Whether the frame of `site` has a page of it to show. */
+export function i2pSiteShows({
+  loaded,
+  failed,
+  arrived,
+  returned,
+}: I2pLiveSite): boolean {
+  return loaded && failed === null && (arrived || returned === null);
+}
+
+/** Whether `tab` waits for a page of its site with none to show meanwhile. */
+export function i2pTabStarts({ site }: I2pTab): boolean {
+  return site !== null && site.loading && !site.loaded && site.failed === null;
 }
 
 /** The page that the daemon is asked to show as it kept it, before `site` moves. */

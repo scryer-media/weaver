@@ -51,7 +51,7 @@ export const nextJa: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "プロバイダー",
+  "next.rail.providers": "Usenet プロバイダー",
   "next.rail.noneEnabled": "有効なものはありません",
   "next.rail.noneConfigured": "未設定",
   "next.rail.idle": "アイドル",
@@ -2366,15 +2366,23 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "プロキシを使用中",
   "next.i2p.browsing.notUsingProxy": "プロキシを使用していません",
   "next.i2p.browsing.notChecked": "未確認",
-  "next.i2p.browsing.copyConfig": "プロキシ設定のアドレスをコピー",
   "next.i2p.browsing.openSettings": "プロキシ設定を開く",
-  "next.i2p.browsing.setUp": "設定する",
   "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
   "next.i2p.browsing.openNewTab": "新しいタブで開く",
   "next.i2p.browsing.forward": "進む",
   "next.i2p.browsing.newTab": "新しいタブ",
   "next.i2p.browsing.heldGone": "このトレントは利用できなくなりました。",
   "next.i2p.browsing.siteFailed": "Weaverはこのサイトを開けませんでした。",
+  "next.i2p.browsing.siteTimedOut": "サイトの応答に時間がかかりすぎました。",
+  "next.i2p.browsing.siteUnreachable": "サイトに接続できませんでした。",
+  "next.i2p.browsing.siteUnknown": "この名前のサイトは見つかりません。",
+  "next.i2p.browsing.routeDown": "I2P ルートが停止しています。",
+  "next.i2p.browsing.siteUnreadable": "サイトの応答を読み取れませんでした。",
+  "next.i2p.browsing.browsingBusy":
+    "I2P ブラウジングが混み合っています。しばらくしてからもう一度お試しください。",
+  "next.i2p.browsing.torrentTooLarge": "torrentファイルが大きすぎます。",
+  "next.i2p.browsing.torrentUnreadable": "torrentを読み取れませんでした。",
+  "next.i2p.browsing.favoritesOnly": "お気に入り",
   "next.i2p.browsing.favorite": "お気に入り",
   "next.i2p.browsing.addFavorite": "お気に入りに追加",
   "next.i2p.browsing.removeFavorite": "お気に入りから削除",
@@ -2385,8 +2393,10 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.colorsSites": "サイトのまま",
   "next.i2p.browsing.colorsRewritten": "テーマに合わせる",
   "next.i2p.browsing.colorsDarkReader": "テーマに合わせる (Dark Reader)",
-  "next.i2p.browsing.scriptsOffFull":
-    "スクリプトをオフにできるサイトは 1024 件までです。",
+  "next.i2p.browsing.scriptsAsk":
+    "このサイトを信頼する場合は、スクリプトを有効にしてください。スクリプトを無効にすると、多くのサイトが正しく読み込まれない可能性があります。",
+  "next.i2p.browsing.loadScripts": "スクリプトを読み込む",
+  "next.i2p.browsing.noScripts": "スクリプトなし",
   "next.i2p.route.noPath":
     "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
   "next.i2p.route.pathsDiffer":

@@ -3718,6 +3718,18 @@ type I2pSitePass {
 	scripts: Boolean!
 }
 
+"""
+What was chosen for a site's scripts.
+"""
+enum I2pSiteScriptsChoice {
+	"""
+	Nothing. `openI2pSite` opens the site once something is.
+	"""
+	NOT_CHOSEN
+	ON
+	OFF
+}
+
 type I2pSourceIssue {
 	"""
 	One-based position in the accepted list.
@@ -4948,7 +4960,8 @@ type MutationRoot {
 	the longest. Its pages are shown in `colors`, brought to `scheme` where
 	those are not the site's own: asked for with others, the pass ends and
 	another is given. For a signed-in browser alone, and refused with
-	CONFLICT while browsing is off.
+	CONFLICT while browsing is off, or while nothing is chosen for the
+	site's scripts: the reason is then I2P_SITE_SCRIPTS_NOT_CHOSEN.
 	"""
 	openI2pSite(host: String!, tab: Int! = 0, colors: I2pSiteColors! = SITES, scheme: I2pColorScheme! = DARK): I2pSitePass!
 	"""
@@ -4986,11 +4999,11 @@ type MutationRoot {
 	"""
 	setI2pSiteFavorite(name: String!, favorite: Boolean!): Boolean!
 	"""
-	Whether the I2P site at `host` runs its scripts where `openI2pSite`
-	shows it. A site does until this turns them off, in the address book
-	or not. Every pass to it ends, and with it each torrent held for it:
-	`openI2pSite` gives one that follows. Refused with INVALID_INPUT past
-	1024 sites with scripts off, which ends none.
+	Choose whether the I2P site at `host`, in the address book or not, runs
+	its scripts where `openI2pSite` shows it. Until then that opens none.
+	Every pass to it ends, and with it each torrent held for it:
+	`openI2pSite` gives one that follows. The choice for the last 4096
+	sites set is held.
 	"""
 	setI2pSiteScripts(host: String!, scripts: Boolean!): Boolean!
 	clearI2pHistory: Boolean!
@@ -7543,15 +7556,21 @@ type QueryRoot {
 	"""
 	The I2P sites whose name has `filter` in it, or all of them: the
 	favourites, in the address book or not, and then the rest of the book,
-	each part in order of name. The `first` (50 when not given, at most
-	200) past `after`. Empty while browsing is off.
+	each part in order of name. With `favorites` the favourites alone. The
+	`first` (50 when not given, at most 200) past `after`. Empty while
+	browsing is off.
 	"""
-	i2pAddressBook(filter: String, first: Int, after: String): I2pAddressBookPage!
+	i2pAddressBook(filter: String, first: Int, after: String, favorites: Boolean! = false): I2pAddressBookPage!
 	"""
 	Whether the I2P site at `host` is a favourite. Refused with CONFLICT
 	while browsing is off.
 	"""
 	i2pSiteFavorite(host: String!): Boolean!
+	"""
+	What was chosen for the scripts of the I2P site at `host`, which
+	`setI2pSiteScripts` sets. Refused with CONFLICT while browsing is off.
+	"""
+	i2pSiteScriptsChoice(host: String!): I2pSiteScriptsChoice!
 	"""
 	The torrents a page of the site at `host`, shown in a frame of the
 	web, led the caller to, the oldest first. Each is held for 2 minutes

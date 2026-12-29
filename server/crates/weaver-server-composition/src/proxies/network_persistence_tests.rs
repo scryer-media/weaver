@@ -955,7 +955,7 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
         "i2p_list_settings",
         "i2p_browsing_settings",
         "i2p_site_favorites",
-        "i2p_site_scripts_off",
+        "i2p_site_scripts",
     ] {
         assert!(archive.tables.contains_key(name), "{name}");
     }

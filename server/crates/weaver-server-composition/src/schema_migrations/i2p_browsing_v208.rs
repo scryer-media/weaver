@@ -8,7 +8,7 @@ use super::i2p_source_kinds_v201::upgraded_from;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
 use std::num::NonZeroU32;
 use weaver_server_db::persistence::i2p::{
-    BookEntry, BookRelease, BrowsingLogin, BrowsingSettings, BrowsingStore, UnixSeconds,
+    BookEntry, BookRelease, BookSites, BrowsingLogin, BrowsingSettings, BrowsingStore, UnixSeconds,
 };
 
 /// An upgraded instance has browsing off and no book, and holds each of them
@@ -40,7 +40,10 @@ pub(crate) async fn browsing_starts_off_and_is_held(db: &StoreDatastore) {
     assert!(store.replace_book(held, entries).await.unwrap());
     assert_eq!(store.book_release().await.unwrap(), Some(held));
     // An underscore of the filter is one of the name's.
-    let page = store.book_page(Some("a_b"), None, 10).await.unwrap();
+    let page = store
+        .book_page(BookSites::All, Some("a_b"), None, 10)
+        .await
+        .unwrap();
     let listed: Vec<_> = page.rows.into_iter().map(|s| (s.name, s.b32)).collect();
     assert_eq!(listed, [("a_b.i2p".to_owned(), Some("a".repeat(52)))]);
     assert!(store.book_b32("acb.i2p").await.unwrap().is_some());
