@@ -7,6 +7,8 @@ import {
   catchingInEffect,
   catchingWanted,
   decideClick,
+  decideDownload,
+  type Download,
   type Click,
 } from "../src/catching.ts";
 
@@ -72,4 +74,52 @@ test("clicks are caught with a link, unless switched off", () => {
   assert.equal(catchingInEffect(true, false), false);
   assert.equal(catchingInEffect(false, null), false);
   assert.equal(catchingInEffect(false, true), false);
+});
+
+test("a download from an I2P site that is a torrent or NZB goes to Weaver", () => {
+  const at = "http://files.i2p/index.php?action=Download&id=7";
+  const of = (download: Partial<Download>, inEffect = true) =>
+    decideDownload(
+      { url: at, mime: null, filename: null, ...download },
+      inEffect,
+    );
+  assert.deepEqual(of({ mime: "application/x-bittorrent" }), {
+    kind: "act",
+    url: at,
+    name: "",
+  });
+  assert.deepEqual(
+    of({ mime: "Application/X-BitTorrent; charset=binary", filename: "a b" }),
+    { kind: "act", url: at, name: "a b" },
+  );
+  assert.deepEqual(
+    of({ mime: "application/octet-stream", filename: "/tmp/dl/A.Torrent" }),
+    { kind: "act", url: at, name: "A.Torrent" },
+  );
+  assert.equal(of({ filename: "C:\\dl\\a.nzb.gz" }).kind, "act");
+  const ignored = (download: Partial<Download>, inEffect = true) => {
+    const decision = of(download, inEffect);
+    return decision.kind === "ignore" ? decision.reason : null;
+  };
+  assert.equal(
+    ignored({ mime: "application/x-bittorrent" }, false),
+    "notInEffect",
+  );
+  assert.equal(
+    ignored({ mime: "text/html", filename: "a.html" }),
+    "notADownloadKind",
+  );
+  assert.equal(ignored({}), "notADownloadKind");
+  for (const url of [
+    "https://site.test/a.torrent",
+    "http://i2p/a.torrent",
+    "blob:http://files.i2p/1",
+    "not an address",
+  ]) {
+    assert.equal(
+      ignored({ url, mime: "application/x-bittorrent" }),
+      "notI2p",
+      url,
+    );
+  }
 });

@@ -16,6 +16,8 @@ const PERMISSIONS = [
   "notifications",
   "activeTab",
   "scripting",
+  // A torrent a site hands over is taken from the browser's downloads.
+  "downloads",
 ];
 
 const ICONS = {
