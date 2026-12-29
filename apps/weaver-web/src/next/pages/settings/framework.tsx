@@ -1265,11 +1265,13 @@ export function useSettingsPanelActive(): boolean {
  * How wide what a panel draws may get, in the middle of the page. Every part
  * of a page is as wide as its widest: up to 960px, up to 1200px where any is
  * marked `data-wv-wide`, and all of it where any is marked `data-wv-full`. It
- * goes on whatever holds the parts, so a panel says nothing of it. The TV app
- * lays its panels out itself.
+ * goes on whatever holds the parts, so a panel says nothing of it. Where what
+ * scrolls them is marked `data-wv-sheet`, the column is a sheet of its own
+ * ground with an edge down each side, which falls outside what is seen once
+ * the column fills it. The TV app lays its panels out itself.
  */
 const PANEL_COLUMN =
-  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[960px] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[960px] [&:has([data-wv-wide])>*]:max-w-[1200px] [&:has([data-wv-wide])>.contents>*]:max-w-[1200px] [&:has([data-wv-full])>*]:max-w-none [&:has([data-wv-full])>.contents>*]:max-w-none";
+  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[960px] [[data-wv-sheet]_&>*]:bg-wv-list [[data-wv-sheet]_&>*]:shadow-[-1px_0_0_var(--color-wv-hairline),1px_0_0_var(--color-wv-hairline)] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[960px] [[data-wv-sheet]_&>.contents]:shadow-none [[data-wv-sheet]_&>.contents>*]:bg-wv-list [[data-wv-sheet]_&>.contents>*]:shadow-[-1px_0_0_var(--color-wv-hairline),1px_0_0_var(--color-wv-hairline)] [&:has([data-wv-wide])>*]:max-w-[1200px] [&:has([data-wv-wide])>.contents>*]:max-w-[1200px] [&:has([data-wv-full])>*]:max-w-none [&:has([data-wv-full])>.contents>*]:max-w-none";
 
 /**
  * One panel's place in the settings area.

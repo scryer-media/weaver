@@ -480,10 +480,14 @@ export function SettingsScreen({
       }
     >
       <div
+        data-wv-sheet={touch ? undefined : ""}
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-y-auto",
           // A tablet keeps a panel's column to 720px.
-          touch ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]" : "bg-wv-list",
+          touch
+            ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]"
+            : // The column goes on to the foot of the page, between its gutters.
+              "bg-wv-rail after:mx-auto after:w-full after:max-w-[960px] after:flex-1 after:bg-wv-list after:shadow-[-1px_0_0_var(--color-wv-hairline),1px_0_0_var(--color-wv-hairline)] after:content-[''] [&:has([data-wv-wide])]:after:max-w-[1200px] [&:has([data-wv-full])]:after:max-w-none",
         )}
       >
         {page}
