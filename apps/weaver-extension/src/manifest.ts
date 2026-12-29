@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import type { Target } from "./api.ts";
+import { I2P_ORIGINS } from "./hosts.ts";
+
+/** The manifest of each browser's build. */
+
+/** What sending and linking need, and what the proxy needs, in both. */
+const PERMISSIONS = [
+  "proxy",
+  "storage",
+  "webRequest",
+  "identity",
+  "contextMenus",
+  "notifications",
+  "activeTab",
+  "scripting",
+];
+
+const ICONS = {
+  16: "icons/16.png",
+  32: "icons/32.png",
+  48: "icons/48.png",
+  128: "icons/128.png",
+};
+
+export function manifest(target: Target, version: string) {
+  const shared = {
+    manifest_version: 3,
+    name: "Weaver",
+    description: "__MSG_extDescription__",
+    version,
+    default_locale: "en",
+    icons: ICONS,
+    action: {
+      default_title: "Weaver",
+      default_popup: "popup.html",
+      default_icon: ICONS,
+    },
+    options_ui: { page: "options.html", open_in_tab: true },
+    omnibox: { keyword: "weaver" },
+    host_permissions: I2P_ORIGINS,
+    optional_host_permissions: ["http://*/*", "https://*/*"],
+    // Said in full: Firefox's own turns http into https, and many a Weaver on
+    // a home network has only http.
+    content_security_policy: {
+      extension_pages: "script-src 'self'; object-src 'self'",
+    },
+  };
+  switch (target) {
+    case "chrome":
+      return {
+        ...shared,
+        minimum_chrome_version: "120",
+        permissions: [...PERMISSIONS, "webRequestAuthProvider"],
+        background: { service_worker: "background.js" },
+      };
+    case "firefox":
+      return {
+        ...shared,
+        browser_specific_settings: {
+          gecko: {
+            id: "weaver-extension@scryer.media",
+            strict_min_version: "128.0",
+          },
+        },
+        permissions: [...PERMISSIONS, "webRequestBlocking"],
+        background: { scripts: ["background.js"] },
+      };
+  }
+}

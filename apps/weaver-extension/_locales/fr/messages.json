@@ -1,0 +1,185 @@
+{
+  "active": {
+    "message": "Actif"
+  },
+  "addPaused": {
+    "message": "Ajouter en pause"
+  },
+  "added": {
+    "message": "Ajouté"
+  },
+  "address": {
+    "message": "Adresse de Weaver"
+  },
+  "addressMismatch": {
+    "message": "Weaver utilise une autre adresse"
+  },
+  "alreadyAdded": {
+    "message": "Déjà ajouté"
+  },
+  "askFirst": {
+    "message": "Demander avant l’envoi"
+  },
+  "back": {
+    "message": "Retour"
+  },
+  "browsing": {
+    "message": "Navigation I2P"
+  },
+  "browsingOff": {
+    "message": "Désactivé dans Weaver"
+  },
+  "cancel": {
+    "message": "Annuler"
+  },
+  "cancelled": {
+    "message": "Annulé"
+  },
+  "category": {
+    "message": "Catégorie"
+  },
+  "controlledElsewhere": {
+    "message": "Le proxy est contrôlé ailleurs"
+  },
+  "extDescription": {
+    "message": "Sites I2P et téléchargements via votre Weaver"
+  },
+  "fetchFailed": {
+    "message": "Récupération impossible"
+  },
+  "host": {
+    "message": "Hôte"
+  },
+  "invalid": {
+    "message": "Non valide"
+  },
+  "link": {
+    "message": "Associer"
+  },
+  "linkEnded": {
+    "message": "Weaver a mis fin à l’association"
+  },
+  "linked": {
+    "message": "Associée"
+  },
+  "linksOnPage": {
+    "message": "Liens de cette page"
+  },
+  "loading": {
+    "message": "Chargement"
+  },
+  "loginRefused": {
+    "message": "Connexion refusée"
+  },
+  "newPassword": {
+    "message": "Nouveau mot de passe"
+  },
+  "newPasswordConfirm": {
+    "message": "Le mot de passe actuel cesse de fonctionner."
+  },
+  "noAnswer": {
+    "message": "Injoignable"
+  },
+  "noLinks": {
+    "message": "Aucun lien"
+  },
+  "none": {
+    "message": "Aucune"
+  },
+  "notADownload": {
+    "message": "Ni un torrent ni un NZB"
+  },
+  "notALink": {
+    "message": "Pas un lien de téléchargement"
+  },
+  "notConfigured": {
+    "message": "Non configuré"
+  },
+  "notLinked": {
+    "message": "Non associé à un Weaver"
+  },
+  "notListening": {
+    "message": "Pas à l’écoute"
+  },
+  "notWeaver": {
+    "message": "Aucun Weaver à cette adresse"
+  },
+  "off": {
+    "message": "Non"
+  },
+  "on": {
+    "message": "Oui"
+  },
+  "options": {
+    "message": "Paramètres"
+  },
+  "password": {
+    "message": "Mot de passe"
+  },
+  "pauseAll": {
+    "message": "Mettre Weaver en pause"
+  },
+  "permissionDenied": {
+    "message": "Accès au site non autorisé"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "Mis en file"
+  },
+  "recent": {
+    "message": "Récents"
+  },
+  "redirectedAway": {
+    "message": "Redirigé vers un autre site"
+  },
+  "refused": {
+    "message": "Refusée"
+  },
+  "required": {
+    "message": "Obligatoire"
+  },
+  "resumeAll": {
+    "message": "Tout reprendre"
+  },
+  "save": {
+    "message": "Enregistrer"
+  },
+  "saved": {
+    "message": "Enregistré"
+  },
+  "send": {
+    "message": "Envoyer"
+  },
+  "sendAll": {
+    "message": "Tout envoyer"
+  },
+  "sendTab": {
+    "message": "Envoyer cet onglet"
+  },
+  "sendToWeaver": {
+    "message": "Envoyer à Weaver"
+  },
+  "siteRefused": {
+    "message": "Refusé par le site"
+  },
+  "speed": {
+    "message": "Vitesse"
+  },
+  "timedOut": {
+    "message": "Délai dépassé"
+  },
+  "tooLarge": {
+    "message": "Trop grand"
+  },
+  "unlink": {
+    "message": "Dissocier"
+  },
+  "unlinkedHereOnly": {
+    "message": "Dissocié ici seulement"
+  },
+  "username": {
+    "message": "Nom d'utilisateur"
+  }
+}

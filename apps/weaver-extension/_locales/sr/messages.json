@@ -1,0 +1,185 @@
+{
+  "active": {
+    "message": "Активно"
+  },
+  "addPaused": {
+    "message": "Додај паузирано"
+  },
+  "added": {
+    "message": "Додато"
+  },
+  "address": {
+    "message": "Адреса Weaver-а"
+  },
+  "addressMismatch": {
+    "message": "Weaver користи другу адресу"
+  },
+  "alreadyAdded": {
+    "message": "Већ је додато"
+  },
+  "askFirst": {
+    "message": "Питај пре слања"
+  },
+  "back": {
+    "message": "Назад"
+  },
+  "browsing": {
+    "message": "Прегледање I2P сајтова"
+  },
+  "browsingOff": {
+    "message": "Искључено у Weaver-у"
+  },
+  "cancel": {
+    "message": "Откажи"
+  },
+  "cancelled": {
+    "message": "Отказано"
+  },
+  "category": {
+    "message": "Категорија"
+  },
+  "controlledElsewhere": {
+    "message": "Проксијем се управља са другог места"
+  },
+  "extDescription": {
+    "message": "I2P сајтови и преузимања преко вашег Weaver-а"
+  },
+  "fetchFailed": {
+    "message": "Није могуће преузети"
+  },
+  "host": {
+    "message": "Хост"
+  },
+  "invalid": {
+    "message": "Није исправно"
+  },
+  "link": {
+    "message": "Повежи"
+  },
+  "linkEnded": {
+    "message": "Weaver је прекинуо везу"
+  },
+  "linked": {
+    "message": "Повезано"
+  },
+  "linksOnPage": {
+    "message": "Везе на овој страници"
+  },
+  "loading": {
+    "message": "Учитавање"
+  },
+  "loginRefused": {
+    "message": "Пријава одбијена"
+  },
+  "newPassword": {
+    "message": "Нова лозинка"
+  },
+  "newPasswordConfirm": {
+    "message": "Тренутна лозинка престаје да важи."
+  },
+  "noAnswer": {
+    "message": "Недоступан"
+  },
+  "noLinks": {
+    "message": "Нема веза"
+  },
+  "none": {
+    "message": "Ниједна"
+  },
+  "notADownload": {
+    "message": "Није торент ни NZB"
+  },
+  "notALink": {
+    "message": "Није веза за преузимање"
+  },
+  "notConfigured": {
+    "message": "Није подешено"
+  },
+  "notLinked": {
+    "message": "Није повезано са Weaver-ом"
+  },
+  "notListening": {
+    "message": "Не ослушкује"
+  },
+  "notWeaver": {
+    "message": "На овој адреси нема Weaver-а"
+  },
+  "off": {
+    "message": "Искључено"
+  },
+  "on": {
+    "message": "Укључено"
+  },
+  "options": {
+    "message": "Подешавања"
+  },
+  "password": {
+    "message": "Лозинка"
+  },
+  "pauseAll": {
+    "message": "Паузирај Weaver"
+  },
+  "permissionDenied": {
+    "message": "Приступ сајту није дозвољен"
+  },
+  "port": {
+    "message": "Порт"
+  },
+  "queued": {
+    "message": "У реду чекања"
+  },
+  "recent": {
+    "message": "Недавно"
+  },
+  "redirectedAway": {
+    "message": "Преусмерено на други сајт"
+  },
+  "refused": {
+    "message": "Одбијено"
+  },
+  "required": {
+    "message": "Обавезно"
+  },
+  "resumeAll": {
+    "message": "Настави све"
+  },
+  "save": {
+    "message": "Сачувај"
+  },
+  "saved": {
+    "message": "Сачувано"
+  },
+  "send": {
+    "message": "Пошаљи"
+  },
+  "sendAll": {
+    "message": "Пошаљи све"
+  },
+  "sendTab": {
+    "message": "Пошаљи ову картицу"
+  },
+  "sendToWeaver": {
+    "message": "Пошаљи у Weaver"
+  },
+  "siteRefused": {
+    "message": "Сајт је одбио"
+  },
+  "speed": {
+    "message": "Брзина"
+  },
+  "timedOut": {
+    "message": "Истекло време"
+  },
+  "tooLarge": {
+    "message": "Превелико"
+  },
+  "unlink": {
+    "message": "Прекини везу"
+  },
+  "unlinkedHereOnly": {
+    "message": "Веза уклоњена само овде"
+  },
+  "username": {
+    "message": "Корисничко име"
+  }
+}
