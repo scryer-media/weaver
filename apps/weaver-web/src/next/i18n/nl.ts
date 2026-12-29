@@ -2400,6 +2400,9 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Proxy-instellingen openen",
   "next.i2p.browsing.setUp": "Instellen",
   "next.i2p.browsing.empty": "Geen namen in het adresboek.",
+  "next.i2p.browsing.openHere": "Hier openen",
+  "next.i2p.browsing.openNewTab": "Openen in nieuw tabblad",
+  "next.i2p.browsing.siteFailed": "Weaver kon deze site niet openen.",
   "next.i2p.route.noPath":
     "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",
   "next.i2p.route.pathsDiffer":

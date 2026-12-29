@@ -9,6 +9,7 @@
 pub(crate) mod browsing;
 pub(crate) mod names;
 mod settings;
+pub(crate) mod site_pass;
 mod starter_list;
 mod status;
 #[cfg(test)]
@@ -24,6 +25,7 @@ use browsing::{
 use graphql_turbo::{Context, Object, Result};
 use names::{I2pNameInput, I2pNamesPage};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
+use site_pass::I2pSitePass;
 use starter_list::{I2pListSettingsInput, I2pStarterList};
 use status::I2pRouterStatus;
 use std::{
@@ -582,6 +584,14 @@ impl I2pMutation {
     #[graphql(name = "newI2pBrowsingPassword", guard = "AdminGuard")]
     async fn new_browsing_password(&self, ctx: &Context<'_>) -> Result<I2pBrowsingLogin> {
         browsing::new_password(ctx).await
+    }
+
+    /// A pass that shows an I2P site in a frame of the web. Asked for again,
+    /// it is the same one while that lasts. For a signed-in browser alone,
+    /// and refused with CONFLICT while browsing is off.
+    #[graphql(name = "openI2pSite", guard = "AdminGuard")]
+    async fn open_site(&self, ctx: &Context<'_>, host: String) -> Result<I2pSitePass> {
+        site_pass::open(ctx, &host).await
     }
 
     /// Look for a newer address book now, on the outbound route.

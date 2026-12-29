@@ -2192,6 +2192,9 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "打开代理设置",
   "next.i2p.browsing.setUp": "设置",
   "next.i2p.browsing.empty": "地址簿中没有名称。",
+  "next.i2p.browsing.openHere": "在此打开",
+  "next.i2p.browsing.openNewTab": "在新标签页中打开",
+  "next.i2p.browsing.siteFailed": "Weaver 无法打开此站点。",
   "next.i2p.route.noPath": "没有已保存的路由以已启用的内置 I2P 代理结尾。",
   "next.i2p.route.pathsDiffer": "所有使用内置 I2P 的代理必须经由同一路径到达。",
   "next.i2p.route.discoveryNeedsDirectPath":

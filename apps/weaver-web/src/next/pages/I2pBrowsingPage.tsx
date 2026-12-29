@@ -18,6 +18,7 @@ import {
   i2pChangeFailure,
   i2pProxyConfigUrl,
   i2pSiteHref,
+  i2pSiteRoute,
   proxySettingsHref,
   type I2pAddressBookName,
 } from "@/lib/i2p";
@@ -273,6 +274,13 @@ function AddressBook() {
                         }}
                       />
                     )}
+                    <Link
+                      to={i2pSiteRoute(name)}
+                      data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
+                      className="ml-auto flex-none whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+                    >
+                      {t("next.i2p.browsing.openHere")}
+                    </Link>
                   </span>
                 </GridRow>
               );

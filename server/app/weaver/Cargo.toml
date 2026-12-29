@@ -81,6 +81,11 @@ getrandom = { workspace = true }
 blake3 = { workspace = true }
 reqwest = { workspace = true }
 quick-xml = { workspace = true, default-features = false }
+# Rewrites the pages of I2P sites as they stream, so that they load and link
+# through Weaver alone, in the encoding each page names.
+lol_html = { workspace = true }
+encoding_rs = { workspace = true }
+url = { workspace = true }
 # The diagnostics filter: one automaton over its stand-in table, and the
 # SHA-256 fingerprint a provider's pinned TLS certificate is written as.
 aho-corasick = { workspace = true }

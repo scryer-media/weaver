@@ -8,7 +8,7 @@ use axum::http::Request;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::num::NonZeroU16;
 use tower::ServiceExt;
-use weaver_server_core::persistence::i2p::{BrowsingBind, BrowsingSettings};
+use weaver_server_core::persistence::i2p::BrowsingBind;
 use weaver_server_core::security::DeviceSession;
 use weaver_server_core::settings::model::I2pBrowsing;
 

@@ -501,6 +501,56 @@ export function i2pProxyConfigUrl(baseUri: string): string {
   return new URL("i2p/proxy.pac", baseUri).href;
 }
 
+const I2P_NAME = /^(?:[a-z0-9_-]{1,63}\.)+i2p$/;
+const I2P_NAME_MAX = 253;
+
+/** `value` as an I2P site's host, or null if it is none, as the daemon tells one. */
+export function i2pSiteName(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > I2P_NAME_MAX) return null;
+  const name = value.toLowerCase();
+  return I2P_NAME.test(name) ? name : null;
+}
+
+/**
+ * Where a site's page is shown through Weaver under `pass`. A path that leads
+ * out of the site is its front page.
+ */
+export function i2pSiteFrameUrl(
+  baseUri: string,
+  pass: string,
+  host: string,
+  path: string,
+): string {
+  const root = new URL(`i2p/site/${pass}/${host}/`, baseUri).href;
+  const page = `${root}${path.replace(/^\//, "")}`;
+  return URL.canParse(page) && new URL(page).href.startsWith(root)
+    ? new URL(page).href
+    : root;
+}
+
+/** Another site that a page shown here leads to. */
+export interface I2pSiteLeave {
+  host: string;
+  path: string;
+}
+
+/** What a page shown here says it leads to, or null if it says anything else. */
+export function i2pSiteLeave(message: unknown): I2pSiteLeave | null {
+  if (typeof message !== "object" || message === null) return null;
+  if (!("host" in message) || !("path" in message)) return null;
+  const host = i2pSiteName(message.host);
+  const { path } = message;
+  return host !== null && typeof path === "string" && path.startsWith("/")
+    ? { host, path }
+    : null;
+}
+
+/** The page here that shows `path` of the site at `host`. */
+export function i2pSiteRoute(host: string, path = "/"): string {
+  const query = path === "/" ? "" : `?${new URLSearchParams({ path })}`;
+  return `/i2p-browsing/site/${host}${query}`;
+}
+
 /** Whether this browser sends what it asks of I2P to the browser proxy. */
 export type I2pBrowserCheck = "USING_PROXY" | "NOT_USING_PROXY" | "UNKNOWN";
 

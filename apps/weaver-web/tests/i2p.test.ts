@@ -27,6 +27,10 @@ import {
   I2pBrowsingSaver,
   i2pB32Name,
   i2pB32Short,
+  i2pSiteFrameUrl,
+  i2pSiteLeave,
+  i2pSiteName,
+  i2pSiteRoute,
   i2pBrowsingBindFaultKey,
   i2pBrowsingBindKey,
   i2pBrowsingListenerKey,
@@ -977,5 +981,59 @@ test("a first enable starts on what is offered first", () => {
       [0, 9],
     ),
     { egressId: 2, proxyIds: [5], dnsProfileId: 9 },
+  );
+});
+
+test("only an I2P host is shown here", () => {
+  assert.equal(i2pSiteName("Tracker.example.I2P"), "tracker.example.i2p");
+  assert.equal(i2pSiteName(`${"a".repeat(52)}.b32.i2p`)?.length, 60);
+  for (const value of [
+    "",
+    "i2p",
+    ".i2p",
+    "example.com",
+    "site.i2p.com",
+    "site.i2p/path",
+    "a b.i2p",
+    "site.i2p:80",
+    `${"a.".repeat(130)}i2p`,
+    null,
+    7,
+  ]) {
+    assert.equal(i2pSiteName(value), null, String(value));
+  }
+});
+
+test("a site's page is framed beneath its own address", () => {
+  const base = "http://weaver.lan/base/i2p-browsing/";
+  const root = "http://weaver.lan/base/i2p-browsing/i2p/site/pass/site.i2p/";
+  const url = (path: string) => i2pSiteFrameUrl(base, "pass", "site.i2p", path);
+  assert.equal(url("/"), root);
+  assert.equal(url("/a/b?c=1&d#e"), `${root}a/b?c=1&d#e`);
+  // Nothing in a path leads to the rest of Weaver, or off it.
+  assert.equal(url("/../../../../graphql"), root);
+  assert.equal(url("/%2e%2e/other.i2p/"), root);
+  assert.equal(url("//example.com/"), `${root}/example.com/`);
+});
+
+test("a page shown here leads only to another I2P site", () => {
+  assert.deepEqual(i2pSiteLeave({ host: "Other.i2p", path: "/a?b" }), {
+    host: "other.i2p",
+    path: "/a?b",
+  });
+  for (const said of [
+    null,
+    "other.i2p",
+    { host: "other.i2p" },
+    { host: "example.com", path: "/" },
+    { host: "other.i2p", path: "a" },
+    { host: "other.i2p", path: 1 },
+  ]) {
+    assert.equal(i2pSiteLeave(said), null, JSON.stringify(said));
+  }
+  assert.equal(i2pSiteRoute("other.i2p"), "/i2p-browsing/site/other.i2p");
+  assert.equal(
+    i2pSiteRoute("other.i2p", "/a?b=1&c"),
+    "/i2p-browsing/site/other.i2p?path=%2Fa%3Fb%3D1%26c",
   );
 });

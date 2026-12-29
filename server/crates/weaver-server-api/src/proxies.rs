@@ -554,6 +554,7 @@ fn refresh_profile<'a>(
 }
 
 pub(crate) mod i2p;
+pub use i2p::site_pass::{I2pSitePasses, MAX_SITE_PASSES, PassHolder, SITE_PASS_IDLE};
 
 #[derive(Default, graphql_turbo::MergedObject)]
 pub(crate) struct ProxiesQuery(ProfilesQuery, i2p::I2pQuery);

@@ -53,6 +53,10 @@ struct Bench {
     sites: Arc<Given>,
 }
 
+fn reach(sites: Arc<dyn Sites>) -> Reach {
+    Reach::new(sites, Slots::default())
+}
+
 fn bench(says: Admission) -> Bench {
     let gate = Arc::new(Admits {
         says,
@@ -60,7 +64,7 @@ fn bench(says: Admission) -> Bench {
     });
     let sites = Arc::new(Given::default());
     Bench {
-        proxy: Proxy::new(gate.clone(), sites.clone()),
+        proxy: Proxy::new(gate.clone(), reach(sites.clone())),
         gate,
         sites,
     }
@@ -223,7 +227,7 @@ impl Gate for ByPeer {
 #[tokio::test]
 async fn the_check_host_is_answered_to_whom_the_gate_grants_alone() {
     let sites = Arc::new(Given::default());
-    let proxy = Proxy::new(Arc::new(ByPeer), sites.clone());
+    let proxy = Proxy::new(Arc::new(ByPeer), reach(sites.clone()));
     for (peer, login, code) in [
         (BROWSER, "", "204"),
         ("192.0.2.7:50000", "", "407"),
@@ -466,7 +470,7 @@ async fn a_page_is_fetched_from_a_site_through_the_router() {
     route.prepare().await.unwrap();
 
     let gate = bench(Admission::Granted).gate;
-    let proxy = Proxy::new(gate, Arc::new(OverSam(route)));
+    let proxy = Proxy::new(gate, reach(Arc::new(OverSam(route))));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut browser = TcpStream::connect(listener.local_addr().unwrap())
         .await

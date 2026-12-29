@@ -40,6 +40,7 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
         "mutation {saveI2pBrowsing(input:{enabled:true}) {login {username password}}}",
         "mutation {newI2pBrowsingPassword {username password}}",
         "mutation {updateI2pAddressBook}",
+        r#"mutation {openI2pSite(host:"x.i2p") {host pass}}"#,
         "mutation {clearI2pRouters}",
         "mutation {clearI2pHistory}",
         "mutation {resetI2pIdentity}",

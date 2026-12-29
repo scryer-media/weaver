@@ -10,6 +10,7 @@ mod facade_shared;
 mod graphql;
 mod health;
 mod i2p_browsing;
+mod i2p_site;
 mod jobs;
 mod json_response;
 mod mcp;
@@ -267,12 +268,16 @@ fn cors_layer(
         .collect::<Result<Vec<_>, _>>()?;
     let credential_origins = origins.clone();
     let rpc_paths = [format!("{base_url}/jsonrpc"), format!("{base_url}/xmlrpc")];
+    let i2p_sites = format!("{base_url}{}", i2p_site::SITES);
 
     Ok(CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |origin, request| {
             origins.contains(origin)
                 || (rpc_paths.iter().any(|path| path == request.uri.path())
                     && browser_extension_origin(origin))
+                // The page of an I2P site has an origin of no name, and what
+                // it asks here is let in by the pass in its address alone.
+                || (origin == "null" && request.uri.path().starts_with(&i2p_sites))
         }))
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([

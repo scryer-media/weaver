@@ -26,11 +26,12 @@ use async_trait::async_trait;
 use hyper::body::{Bytes, Frame, Incoming, SizeHint};
 pub use hyper::header::HeaderValue;
 use hyper::header::{self, HeaderMap, HeaderName};
+use hyper::http::request::Parts;
 use hyper::http::uri::{Authority, Scheme as UriScheme};
-use hyper::{Method, Request, Response, StatusCode, Uri};
+use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Sleep;
 use weaver_i2p_router::AcceptError;
 
@@ -44,7 +45,8 @@ use crate::metrics::{self, BrowsingBytes};
 use crate::pipe::DialError;
 use crate::{TunnelStream, metrics::record_browsing_refusal};
 
-/// The most connections of browsers served at once.
+/// The most connections of browsers served at once, and requests asked
+/// through [`Reach::fetch`] with them.
 pub const CONNECTIONS: usize = 128;
 /// How many past them are told so at once.
 const TURNED_AWAY: usize = 32;
@@ -144,7 +146,7 @@ impl Refusal {
         Self::BadAnswer,
     ];
 
-    const fn status(self) -> StatusCode {
+    pub const fn status(self) -> StatusCode {
         match self {
             Self::OtherDevice | Self::Connect | Self::NotProxied | Self::Scheme | Self::OffI2p => {
                 StatusCode::FORBIDDEN
@@ -158,8 +160,8 @@ impl Refusal {
         }
     }
 
-    // What the browser shows in the site's place.
-    const fn text(self) -> &'static str {
+    /// What the browser shows in the site's place.
+    pub const fn text(self) -> &'static str {
         match self {
             Self::OtherDevice => "Other devices are not allowed to use this proxy.\n",
             Self::Login => "Sign in with the I2P browsing username and password.\n",
@@ -244,11 +246,93 @@ impl From<HttpFault> for Refusal {
     }
 }
 
+/// Room for [`CONNECTIONS`] at once, shared by all that browse.
+#[derive(Clone)]
+pub struct Slots(Arc<Semaphore>);
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(CONNECTIONS)))
+    }
+}
+
+/// The one way a site is asked, whoever browses it.
+#[derive(Clone)]
+pub struct Reach {
+    sites: Arc<dyn Sites>,
+    slots: Slots,
+}
+
+impl Reach {
+    pub fn new(sites: Arc<dyn Sites>, slots: Slots) -> Self {
+        Self { sites, slots }
+    }
+
+    /// Ask a site as the proxy does for a browser. The request names its
+    /// whole URL, and who may make it is the caller's to have checked. It
+    /// takes one of the slots until the answer's body is dropped.
+    pub async fn fetch<B>(&self, request: Request<B>) -> Result<Response<SiteBody>, Refusal>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let fetched = async {
+            let slot = Arc::clone(&self.slots.0)
+                .try_acquire_owned()
+                .map_err(|_| Refusal::Full)?;
+            let (head, body) = request.into_parts();
+            match Asked::of(&head.method, &head.uri)? {
+                Asked::Site(site) => self.ask(head, site, body, Some(slot)).await,
+                Asked::Check(_) => Err(Refusal::OffI2p),
+            }
+        }
+        .await;
+        if let Err(refusal) = &fetched {
+            record_browsing_refusal(*refusal);
+        }
+        fetched
+    }
+
+    async fn ask<B>(
+        &self,
+        mut head: Parts,
+        site: Site,
+        body: B,
+        slot: Option<OwnedSemaphorePermit>,
+    ) -> Result<Response<SiteBody>, Refusal>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        clean_request(&mut head.headers, &site)?;
+        let stream = self
+            .sites
+            .open(&site.host, site.port.unwrap_or(http::PORT))
+            .await?;
+        metrics::record_browsing_request();
+        let mut request = Request::new(Sent(body));
+        *request.method_mut() = head.method;
+        *request.uri_mut() = site.path;
+        *request.headers_mut() = head.headers;
+        let (answer, connection) = exchange(Stalls::both(stream), request, true)
+            .await
+            .map_err(|error| unanswered(&error))?;
+        let mut answer = answer.map(|body| SiteBody {
+            body,
+            _connection: connection,
+            _slot: slot,
+        });
+        *answer.version_mut() = Version::default();
+        answer.extensions_mut().clear();
+        drop_hop_by_hop(answer.headers_mut());
+        Ok(answer)
+    }
+}
+
 /// The proxy its connections share.
 pub struct Proxy {
     gate: Arc<dyn Gate>,
-    sites: Arc<dyn Sites>,
-    slots: Arc<Semaphore>,
+    reach: Reach,
 }
 
 // A connection counted open until it is dropped.
@@ -272,7 +356,7 @@ impl Front for Proxy {
     const HELD: usize = CONNECTIONS + TURNED_AWAY;
 
     fn slots(&self) -> &Arc<Semaphore> {
-        &self.slots
+        &self.reach.slots.0
     }
 
     async fn carry(self: Arc<Self>, stream: TcpStream, peer: SocketAddr) {
@@ -316,12 +400,8 @@ impl Front for Proxy {
 }
 
 impl Proxy {
-    pub fn new(gate: Arc<dyn Gate>, sites: Arc<dyn Sites>) -> Arc<Self> {
-        Arc::new(Self {
-            gate,
-            sites,
-            slots: Arc::new(Semaphore::new(CONNECTIONS)),
-        })
+    pub fn new(gate: Arc<dyn Gate>, reach: Reach) -> Arc<Self> {
+        Arc::new(Self { gate, reach })
     }
 
     /// Serve browsers on `listener` until `shutdown` is notified or the
@@ -383,34 +463,14 @@ impl Proxy {
                 });
             }
         }
-        let (mut head, body) = request.into_parts();
+        let (head, body) = request.into_parts();
         let site = match Asked::of(&head.method, &head.uri)? {
             Asked::Site(site) => site,
             Asked::Check(check) => return Ok(checked(check)),
         };
-        clean_request(&mut head.headers, &site)?;
-        let stream = self
-            .sites
-            .open(&site.host, site.port.unwrap_or(http::PORT))
-            .await
-            .map_err(Refusal::from)?;
-        metrics::record_browsing_request();
-        let mut request = Request::new(Body::Browser(body));
-        *request.method_mut() = head.method;
-        *request.uri_mut() = site.path;
-        *request.headers_mut() = head.headers;
-        let (answer, connection) = exchange(Stalls::both(stream), request, true)
-            .await
-            .map_err(|error| unanswered(&error))?;
-        let (head, body) = answer.into_parts();
-        let mut answer = Response::new(Body::Site {
-            body,
-            _connection: connection,
-        });
-        *answer.status_mut() = head.status;
-        *answer.headers_mut() = head.headers;
-        drop_hop_by_hop(answer.headers_mut());
-        Ok(answer)
+        // Its connection has a slot already.
+        let answer = self.reach.ask(head, site, body, None).await?;
+        Ok(answer.map(Body::Site))
     }
 }
 
@@ -642,16 +702,77 @@ fn drop_named(headers: &mut HeaderMap, drops: impl Fn(&str) -> bool) {
     }
 }
 
-// A message's body, passed on as it comes and counted.
+fn counted<E>(
+    polled: Poll<Option<Result<Frame<Bytes>, E>>>,
+    way: BrowsingBytes,
+) -> Poll<Option<Result<Frame<Bytes>, E>>> {
+    if let Poll::Ready(Some(Ok(frame))) = &polled
+        && let Some(data) = frame.data_ref()
+    {
+        metrics::record_browsing_bytes(way, data.len() as u64);
+    }
+    polled
+}
+
+// What a site is sent, passed on as it comes and counted.
+struct Sent<B>(B);
+
+impl<B: hyper::body::Body<Data = Bytes> + Unpin> hyper::body::Body for Sent<B> {
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
+        counted(Pin::new(&mut self.0).poll_frame(cx), BrowsingBytes::Sent)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.0.size_hint()
+    }
+}
+
+/// What a site answers, passed on as it comes and counted. Its connection
+/// is kept as long as the body is read.
+pub struct SiteBody {
+    body: Incoming,
+    _connection: Connection,
+    _slot: Option<OwnedSemaphorePermit>,
+}
+
+impl hyper::body::Body for SiteBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        counted(
+            Pin::new(&mut self.body).poll_frame(cx),
+            BrowsingBytes::Received,
+        )
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+// The body of an answer to a browser.
 enum Body {
     // The proxy's own words.
     Text(Option<Bytes>),
-    Browser(Incoming),
-    // Its connection is kept as long as the body is read.
-    Site {
-        body: Incoming,
-        _connection: Connection,
-    },
+    Site(SiteBody),
 }
 
 impl hyper::body::Body for Body {
@@ -662,24 +783,16 @@ impl hyper::body::Body for Body {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let (body, way) = match self.get_mut() {
-            Self::Text(text) => return Poll::Ready(text.take().map(|text| Ok(Frame::data(text)))),
-            Self::Browser(body) => (body, BrowsingBytes::Sent),
-            Self::Site { body, .. } => (body, BrowsingBytes::Received),
-        };
-        let frame = std::task::ready!(Pin::new(body).poll_frame(cx));
-        if let Some(Ok(frame)) = &frame
-            && let Some(data) = frame.data_ref()
-        {
-            metrics::record_browsing_bytes(way, data.len() as u64);
+        match self.get_mut() {
+            Self::Text(text) => Poll::Ready(text.take().map(|text| Ok(Frame::data(text)))),
+            Self::Site(body) => Pin::new(body).poll_frame(cx),
         }
-        Poll::Ready(frame)
     }
 
     fn is_end_stream(&self) -> bool {
         match self {
             Self::Text(text) => text.is_none(),
-            Self::Browser(body) | Self::Site { body, .. } => body.is_end_stream(),
+            Self::Site(body) => body.is_end_stream(),
         }
     }
 
@@ -688,7 +801,7 @@ impl hyper::body::Body for Body {
             Self::Text(text) => {
                 SizeHint::with_exact(text.as_ref().map_or(0, |text| text.len() as u64))
             }
-            Self::Browser(body) | Self::Site { body, .. } => body.size_hint(),
+            Self::Site(body) => body.size_hint(),
         }
     }
 }

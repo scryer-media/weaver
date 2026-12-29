@@ -2456,6 +2456,9 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Deschide setările proxy",
   "next.i2p.browsing.setUp": "Configurează",
   "next.i2p.browsing.empty": "Niciun nume în agenda de adrese.",
+  "next.i2p.browsing.openHere": "Deschide aici",
+  "next.i2p.browsing.openNewTab": "Deschide într-o filă nouă",
+  "next.i2p.browsing.siteFailed": "Weaver nu a putut deschide acest site.",
   "next.i2p.route.noPath":
     "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
   "next.i2p.route.pathsDiffer":

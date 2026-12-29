@@ -2428,6 +2428,9 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Открыть настройки прокси",
   "next.i2p.browsing.setUp": "Настроить",
   "next.i2p.browsing.empty": "В адресной книге нет имён.",
+  "next.i2p.browsing.openHere": "Открыть здесь",
+  "next.i2p.browsing.openNewTab": "Открыть в новой вкладке",
+  "next.i2p.browsing.siteFailed": "Weaver не удалось открыть этот сайт.",
   "next.i2p.route.noPath":
     "Ни один сохранённый маршрут не заканчивается включённым прокси со встроенным I2P.",
   "next.i2p.route.pathsDiffer":

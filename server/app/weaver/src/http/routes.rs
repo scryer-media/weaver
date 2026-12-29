@@ -302,6 +302,9 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             "/i2p/proxy.pac",
             get(super::i2p_browsing::proxy_pac_handler),
         )
+        .merge(super::i2p_site::routes(super::i2p_site::I2pSites::of(
+            handle.clone(),
+        )))
         .route("/graphql", post(super::graphql::graphql_handler))
         .route("/mcp", post(super::mcp::mcp_handler))
         .route(
@@ -383,6 +386,13 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
             schema
                 .data::<weaver_server_core::auth::pairing::PairingService>()
                 .cloned(),
+        ))
+        // The settings give the passes that the framed I2P sites are let in by.
+        .layer(Extension(
+            schema
+                .data::<weaver_server_api::proxies::I2pSitePasses>()
+                .cloned()
+                .unwrap_or_default(),
         ))
         // The ceremonies under way are shared with the settings that add
         // passkeys.

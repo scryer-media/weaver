@@ -3593,6 +3593,22 @@ type I2pRouterStatus {
 	counters: I2pRouterCounters
 }
 
+"""
+Leave to show one I2P site in a frame of the web.
+"""
+type I2pSitePass {
+	"""
+	The site's host as its address has it.
+	"""
+	host: String!
+	"""
+	What the frame's address carries, at `/i2p/site/{pass}/{host}/`. It
+	ends with the session that asked for it, after 12 hours unused, and
+	when browsing is turned off.
+	"""
+	pass: String!
+}
+
 type I2pSourceIssue {
 	"""
 	One-based position in the accepted list.
@@ -4816,6 +4832,12 @@ type MutationRoot {
 	stops working, and connections made with it end.
 	"""
 	newI2pBrowsingPassword: I2pBrowsingLogin!
+	"""
+	A pass that shows an I2P site in a frame of the web. Asked for again,
+	it is the same one while that lasts. For a signed-in browser alone,
+	and refused with CONFLICT while browsing is off.
+	"""
+	openI2pSite(host: String!): I2pSitePass!
 	"""
 	Look for a newer address book now, on the outbound route.
 	`i2pAddressBook` tells when that has ended, and how. Refused with

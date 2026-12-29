@@ -209,7 +209,7 @@ impl I2pBrowsingInput {
     }
 }
 
-fn no_randomness<E>(_: E) -> graphql_turbo::Error {
+pub(super) fn no_randomness<E>(_: E) -> graphql_turbo::Error {
     graphql_error(
         RefusalCode::Internal,
         "The system gave no randomness for a password.",
@@ -231,12 +231,23 @@ fn made(username: Option<String>) -> Result<(store::BrowsingLogin, I2pBrowsingLo
 }
 
 // Refuses, in a build without browsing, what changes or fetches any of it.
-fn require_browsing(ctx: &Context<'_>) -> Result<Arc<ProxyRuntime>> {
+pub(super) fn require_browsing(ctx: &Context<'_>) -> Result<Arc<ProxyRuntime>> {
     ctx.data::<weaver_server_core::Database>()?
         .i2p_browsing()
         .required()
         .map_err(left_out)?;
     runtime(ctx)
+}
+
+// Refuses what needs browsing turned on while it is off.
+pub(super) async fn require_on(runtime: &ProxyRuntime) -> Result<()> {
+    let settings = runtime.network.i2p_browsing_store().settings().await;
+    if !settings.map_err(unavailable)?.enabled {
+        use graphql_turbo::ErrorExtensions;
+        return Err(graphql_error(RefusalCode::Conflict, "I2P browsing is off.")
+            .extend_with(|_, extensions| extensions.set("reason", I2pReason::BrowsingOff)));
+    }
+    Ok(())
 }
 
 pub(super) async fn read(ctx: &Context<'_>) -> Result<I2pBrowsing> {
@@ -266,6 +277,7 @@ pub(super) async fn read(ctx: &Context<'_>) -> Result<I2pBrowsing> {
 }
 
 pub(super) async fn save(ctx: &Context<'_>, input: I2pBrowsingInput) -> Result<I2pBrowsingSaved> {
+    let passes = ctx.data::<site_pass::I2pSitePasses>()?.clone();
     mutate_for(require_browsing(ctx)?, move |runtime| async move {
         let saved = runtime.network.i2p_browsing_store().settings().await;
         let saved = saved.map_err(unavailable)?;
@@ -279,7 +291,11 @@ pub(super) async fn save(ctx: &Context<'_>, input: I2pBrowsingInput) -> Result<I
         if next == saved {
             return Ok(Saved(Ok(I2pBrowsingSaved { login: None }), None));
         }
+        let on = next.enabled;
         let Saved(done, work) = store_settings(&runtime, saved.enabled, next).await;
+        if !on {
+            passes.end_all();
+        }
         if done.is_ok() && login.is_some() {
             tracing::info!("I2P browsing login created");
         }
@@ -354,14 +370,8 @@ async fn store_settings(
 
 pub(super) async fn update_book(ctx: &Context<'_>) -> Result<bool> {
     let runtime = require_browsing(ctx)?;
-    let network = &runtime.network;
-    let settings = network.i2p_browsing_store().settings().await;
-    if !settings.map_err(unavailable)?.enabled {
-        use graphql_turbo::ErrorExtensions;
-        return Err(graphql_error(RefusalCode::Conflict, "I2P browsing is off.")
-            .extend_with(|_, extensions| extensions.set("reason", I2pReason::BrowsingOff)));
-    }
-    network.i2p_browsing().want_book();
+    require_on(&runtime).await?;
+    runtime.network.i2p_browsing().want_book();
     Ok(true)
 }
 

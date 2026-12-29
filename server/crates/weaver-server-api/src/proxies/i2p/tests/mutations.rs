@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{CallerScope, EmptySubscription, ProxiesMutation, ProxiesQuery, Schema};
+use crate::proxies::I2pSitePasses;
 use std::sync::Arc;
 use weaver_server_core::{
     Database, SchedulerHandle, jobs::handle::SharedPipelineState,
@@ -39,6 +40,7 @@ fn admin_of(mut db: Database) -> Admin {
         runtime.clone(),
     ))
     .data(CallerScope::Admin)
+    .data(I2pSitePasses::default())
     .finish()
     .unwrap();
     Admin {
@@ -733,6 +735,7 @@ async fn a_build_without_browsing_changes_nothing_and_answers_as_off() {
         "mutation {saveI2pBrowsing(input:{enabled:false}) {login {username}}}",
         "mutation {newI2pBrowsingPassword {username}}",
         UPDATE,
+        r#"mutation {openI2pSite(host:"x.i2p") {pass}}"#,
     ] {
         let refused = schema.execute(document).await;
         assert_eq!(code(&refused), Some(&"NOT_IN_BUILD".into()), "{document}");
@@ -742,5 +745,83 @@ async fn a_build_without_browsing_changes_nothing_and_answers_as_off() {
     assert_eq!(off["enabled"], false);
     let page = data(&schema, &book(""), "i2pAddressBook").await;
     assert_eq!(page["items"], serde_json::json!([]));
+    runtime.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
+    use crate::auth::CallerIdentity;
+    use crate::auth::types::NetworkRequestSecurityContext;
+
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let ask = |identity: CallerIdentity, host: &str| {
+        let request = graphql_turbo::Request::new(format!(
+            "mutation {{openI2pSite(host:\"{host}\") {{host pass}}}}"
+        ))
+        .data(identity)
+        .data(NetworkRequestSecurityContext {
+            peer: None,
+            headers: Default::default(),
+        });
+        let schema = &schema;
+        async move { schema.execute(request).await }
+    };
+    let opened = |response: graphql_turbo::Response| {
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        serde_json::to_value(response.data).unwrap()["openI2pSite"].clone()
+    };
+    let browser = || CallerIdentity::Jwt([1; 32]);
+
+    let off = ask(browser(), "site.i2p").await;
+    assert_eq!(code(&off), Some(&"CONFLICT".into()));
+    assert_eq!(reason(&off), Some(&"I2P_BROWSING_OFF".into()));
+
+    let turn = |on: bool| {
+        let document =
+            format!("mutation {{saveI2pBrowsing(input:{{enabled:{on}}}) {{login {{username}}}}}}");
+        let (schema, runtime) = (&schema, &runtime);
+        async move {
+            data(schema, &document, "saveI2pBrowsing").await;
+            settle(runtime).await;
+        }
+    };
+    turn(true).await;
+    let first = opened(ask(browser(), "Site.I2P.").await);
+    assert_eq!(first["host"], "site.i2p");
+    assert_eq!(opened(ask(browser(), "site.i2p").await), first);
+    let other = opened(ask(CallerIdentity::Jwt([2; 32]), "site.i2p").await);
+    assert_ne!(other["pass"], first["pass"]);
+
+    for host in [
+        "example.org",
+        "i2p",
+        "a.i2p/x",
+        "a..i2p",
+        "a b.i2p",
+        "a.i2p:80",
+        "",
+    ] {
+        let refused = ask(browser(), host).await;
+        assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()), "{host}");
+        assert_eq!(reason(&refused), Some(&"I2P_NAME_INVALID".into()), "{host}");
+    }
+    for machine in [
+        CallerIdentity::ApiKey([1; 32]),
+        CallerIdentity::ScriptRun("run".into()),
+        CallerIdentity::OauthGrant(1),
+    ] {
+        let refused = ask(machine, "site.i2p").await;
+        assert_eq!(code(&refused), Some(&"FORBIDDEN".into()));
+    }
+
+    // Turned off, browsing ends every pass.
+    turn(false).await;
+    turn(true).await;
+    assert_ne!(
+        opened(ask(browser(), "site.i2p").await)["pass"],
+        first["pass"]
+    );
     runtime.stop_all().await;
 }

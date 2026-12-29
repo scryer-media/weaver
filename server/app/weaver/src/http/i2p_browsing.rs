@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use weaver_server_core::Database;
 use weaver_server_core::auth::{hash_api_key, verify_api_key_hash};
-use weaver_server_core::persistence::i2p::{BrowsingLogin, BrowsingStore};
+use weaver_server_core::persistence::i2p::{BrowsingLogin, BrowsingSettings, BrowsingStore};
 use weaver_server_core::proxies::browsing_proxy::{
     Admission, BrowsingGate, CHECK_HOST, Gate, HeaderValue,
 };
@@ -106,20 +106,14 @@ pub(super) async fn proxy_pac_handler(
     Extension(db): Extension<Database>,
     headers: HeaderMap,
 ) -> Response {
-    if db.i2p_browsing().required().is_err() {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let settings = match BrowsingStore::new(db.datastore()).settings().await {
+    let settings = match browsing_on(&db).await {
         Ok(settings) => settings,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(status) => return status.into_response(),
     };
-    if !settings.enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let host = super::routes::host_header_authority(&headers)
         .ok()
         .flatten()
-        .and_then(|authority| pac_host(authority.host()));
+        .and_then(|authority| plain_host(authority.host()));
     let Some(host) = host else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -133,9 +127,23 @@ pub(super) async fn proxy_pac_handler(
         .into_response()
 }
 
-// `host` as a proxy's in the file, or none if it has a character that no
-// host has: it is written into a script.
-fn pac_host(host: &str) -> Option<String> {
+// The settings of browsing while it is on. What is served with it is not found
+// while it is off, or in a build without it.
+pub(super) async fn browsing_on(db: &Database) -> Result<BrowsingSettings, StatusCode> {
+    if db.i2p_browsing().required().is_err() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let settings = BrowsingStore::new(db.datastore()).settings().await;
+    let settings = settings.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    settings
+        .enabled
+        .then_some(settings)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+// `host` as an address has it, or none if it has a character that no host
+// has: it is written into a script and a policy.
+pub(super) fn plain_host(host: &str) -> Option<String> {
     if let Ok(address) = host.parse::<std::net::Ipv6Addr>() {
         return Some(format!("[{address}]"));
     }

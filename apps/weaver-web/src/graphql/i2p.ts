@@ -210,6 +210,16 @@ export const I2P_ADDRESS_BOOK_QUERY = gql`
   }
 `;
 
+/** Leave to show one I2P site in a frame here. */
+export const I2P_SITE_OPEN_MUTATION = gql`
+  mutation OpenI2pSite($host: String!) {
+    openI2pSite(host: $host) {
+      host
+      pass
+    }
+  }
+`;
+
 export const I2P_ADDRESS_BOOK_UPDATE_MUTATION = gql`
   mutation UpdateI2pAddressBook {
     updateI2pAddressBook

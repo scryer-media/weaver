@@ -2420,6 +2420,9 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Proxy-Einstellungen öffnen",
   "next.i2p.browsing.setUp": "Einrichten",
   "next.i2p.browsing.empty": "Keine Namen im Adressbuch.",
+  "next.i2p.browsing.openHere": "Hier öffnen",
+  "next.i2p.browsing.openNewTab": "In neuem Tab öffnen",
+  "next.i2p.browsing.siteFailed": "Weaver konnte diese Website nicht öffnen.",
   "next.i2p.route.noPath":
     "Keine gespeicherte Route endet an einem aktivierten Proxy mit integriertem I2P.",
   "next.i2p.route.pathsDiffer":
