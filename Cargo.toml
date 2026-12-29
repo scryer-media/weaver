@@ -82,7 +82,7 @@ http = { version = "1", default-features = false }
 # Its JSON engine follows `weaver-json`: each crate that depends on it turns on
 # `sonic-rs` on 64-bit x86 and ARM, and `serde_json` elsewhere. Without
 # `tempfile`, uploaded files are held in memory.
-graphql-turbo = { version = "2.0.0", default-features = false, features = ["chrono", "multipart", "resolvers"] }
+graphql-turbo = { version = "2.0.0", default-features = false, features = ["chrono", "multipart", "resolvers", "tokio"] }
 crc-turbo = { version = "1.13.1", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 # Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
