@@ -293,6 +293,8 @@ fn bind_failed(error: &DialError) -> I2pDhtBindFailed {
         | DialError::Hop { .. }
         | DialError::Destination(_)
         | DialError::Refused(_)
+        | DialError::I2pNameOffI2p { .. }
+        | DialError::NotAnI2pName { .. }
         | DialError::Timeout { .. }
         | DialError::Fatal(_) => I2pDhtBindFailed::Route,
     }

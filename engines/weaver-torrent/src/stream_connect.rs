@@ -346,7 +346,9 @@ impl Failed for weaver_tunnel::pipe::DialError {
             },
             DialError::Refused(_) => Failure::Refused,
             DialError::Timeout { .. } => Failure::TimedOut,
-            DialError::Destination(_) => Failure::Unreachable,
+            DialError::Destination(_)
+            | DialError::I2pNameOffI2p { .. }
+            | DialError::NotAnI2pName { .. } => Failure::Unreachable,
             DialError::Skipped(_)
             | DialError::AtCapacity(_)
             | DialError::SessionBudget

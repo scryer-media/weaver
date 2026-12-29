@@ -64,7 +64,8 @@ pub enum NetworkRefusal {
     RouteChainTransport,
     // An I2P proxy is the last hop of its chain: nothing is carried on it.
     RouteI2pLastHop,
-    // Only a torrent route reaches an I2P proxy; this one reaches one.
+    // Only a torrent, feed or search route reaches an I2P proxy; this one
+    // is none, and reaches one.
     RouteI2pTorrentOnly(Consumer),
     // A route that reaches I2P reaches nothing else: no clearnet rung, no
     // direct leg or fallback.
@@ -603,7 +604,7 @@ impl std::fmt::Display for NetworkRefusal {
             Self::RouteI2pTorrentOnly(holder) => {
                 return write!(
                     f,
-                    "only a torrent route may reach an I2P proxy, and {} is not one",
+                    "only a torrent, feed or search route may reach an I2P proxy, and {} is none",
                     RouteHolder(*holder)
                 );
             }

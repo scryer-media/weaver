@@ -307,7 +307,10 @@ fn not_carried(failure: &FetchFailure) -> Tried {
                 | FetchFailureKind::Refused
                 | FetchFailureKind::Connection
                 | FetchFailureKind::Url
-                | FetchFailureKind::Redirect => DeliveryCause::NoRoute,
+                | FetchFailureKind::Redirect
+                | FetchFailureKind::I2pHostOffI2p
+                | FetchFailureKind::OtherHostOnI2p
+                | FetchFailureKind::HttpsOnI2p => DeliveryCause::NoRoute,
             };
             // A route that ended under a request may have delivered it.
             return if failure.asked {
@@ -330,6 +333,9 @@ fn not_carried(failure: &FetchFailure) -> Tried {
         FetchFailureKind::Url | FetchFailureKind::Redirect => {
             Tried::failed(DeliveryCause::BadAddress)
         }
+        FetchFailureKind::I2pHostOffI2p => Tried::failed(DeliveryCause::I2pHostOffI2p),
+        FetchFailureKind::OtherHostOnI2p => Tried::failed(DeliveryCause::OtherHostOnI2p),
+        FetchFailureKind::HttpsOnI2p => Tried::failed(DeliveryCause::HttpsOnI2p),
     }
 }
 

@@ -251,6 +251,14 @@ pub enum SearchFault {
     Connection,
     /// Its request, or an address it redirects to, is not one to make.
     Url,
+    /// It, or an address it redirects to, is an I2P host, and the route
+    /// does not end at an I2P proxy.
+    I2pHostOffI2p,
+    /// The route ends at an I2P proxy, and it, or an address it redirects
+    /// to, is no I2P host.
+    OtherHostOnI2p,
+    /// It, or an address it redirects to, is an I2P host asked over https.
+    HttpsOnI2p,
     /// The secret is wrong, or may not do this.
     Unauthorized,
     /// It answered with an HTTP error, of this status when it is known.
@@ -269,7 +277,7 @@ pub enum SearchFault {
 }
 
 impl SearchFault {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::SecretSealed,
         Self::SecretMissing,
         Self::RateLimited,
@@ -281,6 +289,9 @@ impl SearchFault {
         Self::TimedOut,
         Self::Connection,
         Self::Url,
+        Self::I2pHostOffI2p,
+        Self::OtherHostOnI2p,
+        Self::HttpsOnI2p,
         Self::Unauthorized,
         Self::Status(None),
         Self::TooLarge,
@@ -304,6 +315,9 @@ impl SearchFault {
             Self::TimedOut => "timed_out",
             Self::Connection => "connection",
             Self::Url => "url",
+            Self::I2pHostOffI2p => "i2p_host_off_i2p",
+            Self::OtherHostOnI2p => "other_host_on_i2p",
+            Self::HttpsOnI2p => "https_on_i2p",
             Self::Unauthorized => "unauthorized",
             Self::Status(_) => "status",
             Self::TooLarge => "too_large",
@@ -338,6 +352,9 @@ impl SearchFault {
             | Self::TimedOut
             | Self::Connection
             | Self::Url
+            | Self::I2pHostOffI2p
+            | Self::OtherHostOnI2p
+            | Self::HttpsOnI2p
             | Self::Unauthorized
             | Self::TooLarge
             | Self::TooMany

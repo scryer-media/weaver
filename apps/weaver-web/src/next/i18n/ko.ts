@@ -2259,7 +2259,7 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "I2P 프록시는 체인의 마지막 프록시로만 쓸 수 있습니다.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "I2P 프록시는 토렌트 경로만 사용할 수 있습니다.",
+    "I2P 프록시는 토렌트, RSS 피드, 크로스 시드 검색 경로만 사용할 수 있습니다.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P를 사용하는 경로는 직접 경로 없이 I2P 프록시만 사용할 수 있습니다.",
   "next.i2p.fetch.unreachable": "연결할 수 없음",
@@ -3039,6 +3039,9 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS 실패",
   "next.crossSeed.status.CONNECTION_FAILED": "연결 실패",
   "next.crossSeed.status.BAD_URL": "잘못된 URL",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P가 아닌 경로의 I2P 주소",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "I2P 경로의 I2P가 아닌 주소",
+  "next.crossSeed.status.HTTPS_ON_I2P": "I2P 주소에는 https가 아닌 http 필요",
   "next.crossSeed.status.TOO_LARGE": "응답이 너무 큼",
   "next.crossSeed.empty": "크로스 시드 활동이 없습니다.",
   "next.crossSeed.decision.ADDED": "추가됨",

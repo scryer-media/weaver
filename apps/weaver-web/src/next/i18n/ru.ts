@@ -2375,7 +2375,7 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "Прокси I2P может быть только последним прокси цепочки.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "Прокси I2P может использовать только торрент-маршрут.",
+    "Прокси I2P могут использовать только маршруты торрентов, RSS-лент и поиска кросс-сидов.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Маршрут с I2P может использовать только прокси I2P, без прямого пути.",
   "next.i2p.fetch.unreachable": "Недоступен",
@@ -3189,6 +3189,9 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "Ошибка TLS",
   "next.crossSeed.status.CONNECTION_FAILED": "Не удалось подключиться",
   "next.crossSeed.status.BAD_URL": "Неверный URL",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "Адрес I2P на маршруте без I2P",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "Адрес вне I2P на маршруте I2P",
+  "next.crossSeed.status.HTTPS_ON_I2P": "Для адреса I2P нужен http, а не https",
   "next.crossSeed.status.TOO_LARGE": "Ответ слишком велик",
   "next.crossSeed.empty": "Кросс-сидов ещё не было.",
   "next.crossSeed.decision.ADDED": "Добавлен",

@@ -64,6 +64,19 @@ pub enum UrlRefused {
     Scheme,
     NoHost,
     Port,
+    // An I2P host over https: I2P reaches it encrypted, and no authority
+    // certifies an I2P name.
+    HttpsOnI2p,
+}
+
+impl UrlRefused {
+    // The kind of a fetch that failed of it.
+    fn kind(self) -> FetchFailureKind {
+        match self {
+            Self::Scheme | Self::NoHost | Self::Port => FetchFailureKind::Url,
+            Self::HttpsOnI2p => FetchFailureKind::HttpsOnI2p,
+        }
+    }
 }
 
 impl std::fmt::Display for UrlRefused {
@@ -72,6 +85,7 @@ impl std::fmt::Display for UrlRefused {
             Self::Scheme => "URL must use http or https",
             Self::NoHost => "URL must include a host",
             Self::Port => "invalid URL port",
+            Self::HttpsOnI2p => "an I2P host is reached over http, not https",
         })
     }
 }
@@ -85,6 +99,21 @@ pub struct Admitted {
     pub addresses: Vec<IpAddr>,
 }
 
+// The host a URL names, when a fetch may go to it.
+fn admitted_host(url: &reqwest::Url) -> Result<&str, UrlRefused> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(UrlRefused::Scheme);
+    }
+    let host = url
+        .host_str()
+        .ok_or(UrlRefused::NoHost)?
+        .trim_matches(['[', ']']);
+    if url.scheme() == "https" && weaver_tunnel::i2p::is_i2p_name(host) {
+        return Err(UrlRefused::HttpsOnI2p);
+    }
+    Ok(host)
+}
+
 // Resolves the URL's host the way `path` will reach it, refuses a private
 // address unless allowed, and pins what it checked on the path. An address
 // named in the URL is always checked, whoever resolves names.
@@ -93,14 +122,7 @@ pub async fn admit(
     url: &reqwest::Url,
     allow_private_network: bool,
 ) -> Result<Admitted, AdmitError> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(AdmitError::Url(UrlRefused::Scheme));
-    }
-    let host = url
-        .host_str()
-        .ok_or(AdmitError::Url(UrlRefused::NoHost))?
-        .trim_matches(['[', ']'])
-        .to_owned();
+    let host = admitted_host(url).map_err(AdmitError::Url)?.to_owned();
     let port = url
         .port_or_known_default()
         .ok_or(AdmitError::Url(UrlRefused::Port))?;
@@ -374,7 +396,10 @@ where
         };
         asked |= attempt.carried();
         let failure = match checked.take_failure() {
-            Some(error) => Some((error, FetchFailureKind::Resolve)),
+            Some(error) => {
+                let kind = FetchFailure::of_lookup(&error);
+                Some((error, kind))
+            }
             None => attempt.take_transport_error().map(|error| {
                 let kind = FetchFailure::of_dial(&error);
                 (error, kind)
@@ -384,7 +409,7 @@ where
             (Err(_), Some((error, kind))) => {
                 attempt.report(Some(&error));
                 at = at.or(FailedAt::of(&error));
-                if matches!(error.as_ref(), DialError::Fatal(_)) {
+                if ends_the_walk(&error) {
                     return Err(FetchFailure::new(kind, FetchCause::Dial(Held::from(error)))
                         .at(at)
                         .asked_if(asked));
@@ -442,6 +467,10 @@ pub async fn routed_send(
     consumer: Consumer,
     request: &RoutedRequest,
 ) -> Result<RoutedReply, FetchFailure> {
+    // The bridge is handed the host and port alone, so the URL is judged here.
+    if let Err(refused) = admitted_host(&request.url) {
+        return Err(FetchFailure::new(refused.kind(), FetchCause::Url(refused)).asked_if(false));
+    }
     let client = || {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -774,6 +803,13 @@ pub enum FetchFailureKind {
     Url,
     // A redirect the fetch does not follow, or one too many.
     Redirect,
+    // An I2P host, asked for or sent on to, on a route that does not end at
+    // an I2P proxy.
+    I2pHostOffI2p,
+    // Any other host, asked for or sent on to, on a route that does.
+    OtherHostOnI2p,
+    // An I2P host over https.
+    HttpsOnI2p,
 }
 
 impl FetchFailure {
@@ -822,21 +858,43 @@ impl FetchFailure {
             | FetchFailureKind::RoutesChanging
             | FetchFailureKind::Resolve
             | FetchFailureKind::TimedOut
-            | FetchFailureKind::Refused => !self.asked,
+            | FetchFailureKind::Refused
+            | FetchFailureKind::I2pHostOffI2p
+            | FetchFailureKind::OtherHostOnI2p => !self.asked,
             FetchFailureKind::AddressRefused
             | FetchFailureKind::Tls
             | FetchFailureKind::Connection
             | FetchFailureKind::Url
-            | FetchFailureKind::Redirect => false,
+            | FetchFailureKind::Redirect
+            | FetchFailureKind::HttpsOnI2p => false,
         }
     }
 
-    // The kind a failed dial or lookup of the path stands for.
+    // The kind a failed lookup of the path stands for: the name's, unless
+    // the path takes no such name.
+    fn of_lookup(error: &DialError) -> FetchFailureKind {
+        match Self::of_dial(error) {
+            kind @ (FetchFailureKind::I2pHostOffI2p | FetchFailureKind::OtherHostOnI2p) => kind,
+            _ => FetchFailureKind::Resolve,
+        }
+    }
+
+    // The kind a failed dial of the path stands for.
     fn of_dial(error: &DialError) -> FetchFailureKind {
         match error {
             DialError::Timeout { .. } => FetchFailureKind::TimedOut,
             DialError::Refused(_) => FetchFailureKind::Refused,
-            _ => FetchFailureKind::NoRoute,
+            DialError::I2pNameOffI2p { .. } => FetchFailureKind::I2pHostOffI2p,
+            DialError::NotAnI2pName { .. } => FetchFailureKind::OtherHostOnI2p,
+            DialError::Skipped(_)
+            | DialError::AtCapacity(_)
+            | DialError::SessionBudget
+            | DialError::Bind(_)
+            | DialError::Egress(_)
+            | DialError::Hop { .. }
+            | DialError::Destination(_)
+            | DialError::I2p(_)
+            | DialError::Fatal(_) => FetchFailureKind::NoRoute,
         }
     }
 
@@ -1012,12 +1070,6 @@ where
     // Whether an attempt connected, or went on from an answer to another
     // hop: either may have asked something of the destination.
     let asked = AtomicBool::new(false);
-    let request = |builder: reqwest::RequestBuilder, current: &reqwest::Url, hop: usize| {
-        if hop > 0 {
-            asked.store(true, Ordering::Relaxed);
-        }
-        request(builder, current, hop)
-    };
     for attempt in attempts {
         // A leg the route stopped running carries nothing more.
         if !attempt.leg_current()
@@ -1036,7 +1088,7 @@ where
                 asked.fetch_or(attempt.carried(), Ordering::Relaxed);
                 continue;
             }
-            result = attempt_on(&path, url, options, first, &request) => result,
+            result = attempt_on(&path, url, options, first, &request, &asked) => result,
         };
         asked.fetch_or(attempt.carried(), Ordering::Relaxed);
         let verdict = judge(
@@ -1278,6 +1330,16 @@ pub enum Report {
     Failed(Arc<DialError>, FetchFailureKind),
 }
 
+// Whether no other path of the route can better `error`. A route's paths all
+// end at an I2P proxy or none does, so a host one refuses for that is refused
+// by each.
+fn ends_the_walk(error: &DialError) -> bool {
+    matches!(
+        error,
+        DialError::Fatal(_) | DialError::I2pNameOffI2p { .. } | DialError::NotAnI2pName { .. }
+    )
+}
+
 pub struct Verdict {
     pub report: Report,
     // The fetch's result, when the outcome ends the walk.
@@ -1294,7 +1356,7 @@ pub fn judge(
     label: &'static str,
 ) -> Verdict {
     let failed_as = |error: Arc<DialError>, kind: FetchFailureKind| Verdict {
-        end: matches!(error.as_ref(), DialError::Fatal(_)).then(|| {
+        end: ends_the_walk(&error).then(|| {
             let cause = FetchCause::Dial(Held::from(error.clone()));
             Err(FetchFailure::new(kind, cause).at(FailedAt::of(&error)))
         }),
@@ -1324,7 +1386,10 @@ pub fn judge(
             end: Some(Err(failure)),
         },
         Err(AttemptError::Routed(error)) => failed(error),
-        Err(AttemptError::Unresolved(error)) => failed_as(error, FetchFailureKind::Resolve),
+        Err(AttemptError::Unresolved(error)) => {
+            let kind = FetchFailure::of_lookup(&error);
+            failed_as(error, kind)
+        }
         // The path carried the connection, and the destination failed the
         // request on it, as when a body breaks off: no evidence about the
         // path, so the next path is tried.
@@ -1387,15 +1452,17 @@ pub async fn fetch_on<F>(
 where
     F: Fn(reqwest::RequestBuilder, &reqwest::Url, usize) -> reqwest::RequestBuilder + Sync,
 {
-    attempt_on(path, url, options, None, request).await
+    attempt_on(path, url, options, None, request, &AtomicBool::new(false)).await
 }
 
+// `asked` is set once an answer leads to another hop, however that hop ends.
 async fn attempt_on<F>(
     path: &Arc<dyn FetchPath>,
     url: &reqwest::Url,
     options: &FetchOptions,
     first: Option<&FirstRequest>,
     request: &F,
+    asked: &AtomicBool,
 ) -> Result<reqwest::Response, AttemptError>
 where
     F: Fn(reqwest::RequestBuilder, &reqwest::Url, usize) -> reqwest::RequestBuilder + Sync,
@@ -1404,7 +1471,7 @@ where
     let at = std::sync::Mutex::new(scheme_host_port(url));
     tokio::time::timeout(
         options.timeout,
-        hops(path, url, options, first, request, &at),
+        hops(path, url, options, first, request, asked, &at),
     )
     .await
     .unwrap_or_else(|_| {
@@ -1420,6 +1487,7 @@ async fn hops<F>(
     options: &FetchOptions,
     first: Option<&FirstRequest>,
     request: &F,
+    went_on: &AtomicBool,
     at: &std::sync::Mutex<String>,
 ) -> Result<reqwest::Response, AttemptError>
 where
@@ -1429,6 +1497,9 @@ where
     let bridge = start_bridge(path.clone()).map_err(|_| AttemptError::Route)?;
     let mut current = url.clone();
     for hop in 0..=options.redirects {
+        if hop > 0 {
+            went_on.store(true, Ordering::Relaxed);
+        }
         *at.lock().expect("fetch hop") = scheme_host_port(&current);
         if options.https_only && current.scheme() != "https" {
             return Err(AttemptError::Destination(FetchFailure::new(
@@ -1450,7 +1521,7 @@ where
             .await
             .map_err(|error| match error {
                 AdmitError::Url(refused) => AttemptError::Destination(FetchFailure::new(
-                    FetchFailureKind::Url,
+                    refused.kind(),
                     FetchCause::Url(refused),
                 )),
                 AdmitError::Resolve(error) => AttemptError::Unresolved(Arc::new(error)),

@@ -2332,7 +2332,7 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "I2P прокси може бити само последњи прокси ланца.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "Само торент рута може да користи I2P прокси.",
+    "Само руте за торенте, RSS фидове и претрагу крос-сидова могу да користе I2P прокси.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Ruta koja koristi I2P može da koristi samo I2P proksije, bez direktne putanje.",
   "next.i2p.fetch.unreachable": "Недоступан",
@@ -3132,6 +3132,9 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS није успео",
   "next.crossSeed.status.CONNECTION_FAILED": "Веза није успела",
   "next.crossSeed.status.BAD_URL": "URL није исправан",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P адреса на рути без I2P-а",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "Адреса ван I2P-а на I2P рути",
+  "next.crossSeed.status.HTTPS_ON_I2P": "I2P адреса захтева http, не https",
   "next.crossSeed.status.TOO_LARGE": "Одговор је превелик",
   "next.crossSeed.empty": "Нема активности крос-сидова.",
   "next.crossSeed.decision.ADDED": "Додато",

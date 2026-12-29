@@ -2163,7 +2163,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "I2P 代理伺服器只能是串接中的最後一個代理伺服器。",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "只有 Torrent 路由可以使用 I2P 代理伺服器。",
+    "只有 Torrent、RSS 訂閱來源和輔種搜尋的路由可以使用 I2P 代理伺服器。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
   "next.i2p.fetch.unreachable": "無法連線",
@@ -2902,6 +2902,9 @@ export const nextZhTw: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS 失敗",
   "next.crossSeed.status.CONNECTION_FAILED": "連線失敗",
   "next.crossSeed.status.BAD_URL": "URL 無效",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P 位址所用路由不經過 I2P",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "I2P 路由上的非 I2P 位址",
+  "next.crossSeed.status.HTTPS_ON_I2P": "I2P 位址須使用 http，而非 https",
   "next.crossSeed.status.TOO_LARGE": "回應過大",
   "next.crossSeed.empty": "沒有輔種活動。",
   "next.crossSeed.decision.ADDED": "已新增",

@@ -2403,7 +2403,7 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "Un proxy I2P poate fi doar ultimul proxy al unui lanț.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "Doar o rută de torrente poate folosi un proxy I2P.",
+    "Doar rutele pentru torrente, fluxuri RSS și căutarea cross-seed pot folosi un proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "O rută care folosește I2P poate folosi doar proxy-uri I2P, fără cale directă.",
   "next.i2p.fetch.unreachable": "Inaccesibilă",
@@ -3218,6 +3218,10 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS a eșuat",
   "next.crossSeed.status.CONNECTION_FAILED": "Conexiunea a eșuat",
   "next.crossSeed.status.BAD_URL": "URL nevalid",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "Adresă I2P pe o rută fără I2P",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P":
+    "Adresă din afara I2P pe o rută I2P",
+  "next.crossSeed.status.HTTPS_ON_I2P": "Adresa I2P necesită http, nu https",
   "next.crossSeed.status.TOO_LARGE": "Răspuns prea mare",
   "next.crossSeed.empty": "Nicio activitate cross-seed.",
   "next.crossSeed.decision.ADDED": "Adăugat",

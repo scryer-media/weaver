@@ -971,10 +971,11 @@ fn an_i2p_proxy_is_only_the_last_hop_of_a_chain() {
     }
 }
 
-// Only a torrent route reaches an I2P proxy, alone, at the end of a chain or
-// as a pool member; every other consumer's route is refused, naming it.
+// Only a torrent, feed or search route reaches an I2P proxy, alone, at the
+// end of a chain or as a pool member; every other consumer's route is
+// refused, naming it.
 #[test]
-fn only_a_torrent_route_reaches_an_i2p_proxy() {
+fn only_a_torrent_feed_or_search_route_reaches_an_i2p_proxy() {
     let profiles = HashMap::from([
         (1, profile(1, ProxyKind::I2p)),
         (2, profile(2, ProxyKind::Socks5)),
@@ -1009,7 +1010,6 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
     let others = [
         Consumer::Server(3),
         Consumer::Post(3),
-        Consumer::Rss(4),
         Consumer::Outbound,
         Consumer::SignIn,
         Consumer::Share(5),
@@ -1024,15 +1024,17 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
                 "{rung:?} {consumer:?}"
             );
         }
-        for scope in [
-            TorrentScope::Default,
-            TorrentScope::Category(2),
-            TorrentScope::TrackerRule(5),
+        for consumer in [
+            Consumer::Torrent(TorrentScope::Default),
+            Consumer::Torrent(TorrentScope::Category(2)),
+            Consumer::Torrent(TorrentScope::TrackerRule(5)),
+            Consumer::Rss(4),
+            Consumer::CrossSeedSearch,
         ] {
             assert_eq!(
-                Consumer::Torrent(scope).validate_route_proxies(&route, &profiles, &pools),
+                consumer.validate_route_proxies(&route, &profiles, &pools),
                 Ok(()),
-                "{rung:?} {scope:?}"
+                "{rung:?} {consumer:?}"
             );
         }
     }
@@ -1052,8 +1054,7 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
     );
 }
 
-// A torrent route that reaches I2P reaches nothing else: every rung ends in
-// I2P, no leg goes direct, and no pool holds a clearnet proxy beside an I2P
+// A route that reaches I2P reaches nothing else: every rung ends in I2P, no leg goes direct, and no pool holds a clearnet proxy beside an I2P
 // one.
 #[test]
 fn a_route_that_reaches_i2p_reaches_nothing_else() {
@@ -1086,8 +1087,18 @@ fn a_route_that_reaches_i2p_reaches_nothing_else() {
         }],
         failover: Failover::Redistribute,
     };
-    let torrent = Consumer::Torrent(TorrentScope::Default);
-    let check = |route: &Route| torrent.validate_route_proxies(route, &profiles, &pools);
+    let check = |route: &Route| {
+        let [torrent, others @ ..] = [
+            Consumer::Torrent(TorrentScope::Default),
+            Consumer::Rss(4),
+            Consumer::CrossSeedSearch,
+        ]
+        .map(|consumer| consumer.validate_route_proxies(route, &profiles, &pools));
+        for other in others {
+            assert_eq!(other, torrent, "{route:?}");
+        }
+        torrent
+    };
     for route in [
         ladder(vec![Rung::Proxy { id: 1 }, Rung::Pool { id: 7 }], false),
         ladder(

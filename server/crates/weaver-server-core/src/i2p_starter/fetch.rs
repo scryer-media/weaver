@@ -27,7 +27,11 @@ fn unanswered(kind: FetchFailureKind) -> Failure {
     match kind {
         // Every URL asked first is a fixed https one, so a URL refused here
         // is one the host redirected to.
-        FetchFailureKind::Url | FetchFailureKind::Redirect => Failure::Status,
+        FetchFailureKind::Url
+        | FetchFailureKind::Redirect
+        | FetchFailureKind::I2pHostOffI2p
+        | FetchFailureKind::OtherHostOnI2p
+        | FetchFailureKind::HttpsOnI2p => Failure::Status,
         FetchFailureKind::NoRoute
         | FetchFailureKind::RoutesChanging
         | FetchFailureKind::Resolve
@@ -166,7 +170,13 @@ mod tests {
 
     #[test]
     fn a_refused_redirect_is_an_answer_and_a_failed_route_is_not() {
-        for kind in [FetchFailureKind::Url, FetchFailureKind::Redirect] {
+        for kind in [
+            FetchFailureKind::Url,
+            FetchFailureKind::Redirect,
+            FetchFailureKind::I2pHostOffI2p,
+            FetchFailureKind::OtherHostOnI2p,
+            FetchFailureKind::HttpsOnI2p,
+        ] {
             assert_eq!(unanswered(kind), Failure::Status);
         }
         for kind in [

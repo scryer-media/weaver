@@ -328,7 +328,10 @@ impl Path {
                 FetchFailureKind::TimedOut => connect_error(ConnectFault::TimedOut),
                 FetchFailureKind::Refused => connect_error(ConnectFault::Refused),
                 FetchFailureKind::Connection => connect_error(ConnectFault::Connection),
-                FetchFailureKind::Url => Error::UnknownSource,
+                FetchFailureKind::Url
+                | FetchFailureKind::I2pHostOffI2p
+                | FetchFailureKind::OtherHostOnI2p
+                | FetchFailureKind::HttpsOnI2p => Error::UnknownSource,
                 FetchFailureKind::Redirect => Error::Redirected,
             },
             AttemptError::Route => Error::RouteDown,

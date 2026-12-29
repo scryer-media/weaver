@@ -24,7 +24,6 @@ mod contract_tests;
 mod tests;
 
 pub use built_in::{BuiltInFault, BuiltInLeg, NamesLock, RouterUnavailable};
-pub(crate) use codec::strip_suffix_ignore_case;
 pub use codec::{
     B32Host, DestHash, Destination, DestinationError, base32_decode_hash, base32_encode,
     base64_decode, base64_encode, hash_of_b32_host, is_i2p_name, sha256,

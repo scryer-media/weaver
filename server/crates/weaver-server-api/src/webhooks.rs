@@ -190,6 +190,15 @@ pub enum WebhookFailureGql {
     ConnectionFailed,
     /// The address, with the event's facts in it, is not one.
     BadAddress,
+    /// The address is an I2P host, and the route does not end at an I2P proxy.
+    #[graphql(name = "I2P_HOST_OFF_I2P")]
+    I2pHostOffI2p,
+    /// The route ends at an I2P proxy, and the address is no I2P host.
+    #[graphql(name = "OTHER_HOST_ON_I2P")]
+    OtherHostOnI2p,
+    /// The address is an I2P host asked over https.
+    #[graphql(name = "HTTPS_ON_I2P")]
+    HttpsOnI2p,
     /// The address or the body, with the event's facts in it, is too long.
     MessageTooLong,
     /// A stored secret does not open with this instance's key.
@@ -215,6 +224,9 @@ mirrored!(WebhookFailureGql, DeliveryCause {
     TimedOut => TimedOut,
     ConnectionFailed => Connection,
     BadAddress => BadAddress,
+    I2pHostOffI2p => I2pHostOffI2p,
+    OtherHostOnI2p => OtherHostOnI2p,
+    HttpsOnI2p => HttpsOnI2p,
     MessageTooLong => MessageTooLong,
     SecretSealed => SecretUnreadable,
     SecretUnusable => SecretUnusable,

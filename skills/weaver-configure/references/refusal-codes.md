@@ -100,6 +100,9 @@ are in it alone.
 | `NAME_UNRESOLVED`, `CONNECTION_FAILED`, `TIMED_OUT`, `TLS_FAILED` | It could not be reached on the route | Check the host, port and scheme with the operator. |
 | `ADDRESS_REFUSED` | Its address is one Weaver does not ask | Report it. |
 | `BAD_URL` | Its URL, or one it redirects to, cannot be asked | Check the URL. |
+| `I2P_HOST_OFF_I2P` | It, or an address it redirects to, is an I2P host, and the route does not end at an I2P proxy | The operator puts **Cross-seed search** on an I2P proxy, or disables the source. |
+| `OTHER_HOST_ON_I2P` | The route ends at an I2P proxy, which reaches only I2P hosts | The operator takes **Cross-seed search** off the I2P proxy, or disables the source. |
+| `HTTPS_ON_I2P` | It, or an address it redirects to, is an I2P host over https | Use `http://`. |
 | `HTTP_ERROR` | It answered `httpStatus` | Check the request; else report it. |
 | `NOT_A_FEED`, `TOO_LARGE` | What answered is no feed, or is too long to read | Check the request with the operator. |
 | `REFUSED` | It refused the request | Report it. |
@@ -158,6 +161,9 @@ its route: give the webhook another route first.
 | `NAME_UNRESOLVED`, `CONNECTION_FAILED`, `TIMED_OUT`, `TLS_FAILED` | It could not be reached on the route | Check the host, port and scheme with the operator. |
 | `ADDRESS_REFUSED` | Its address is one Weaver does not ask | Report it. |
 | `BAD_ADDRESS` | With the event's facts in it, the address is not one | Check with `PreviewWebhookTemplate`. |
+| `I2P_HOST_OFF_I2P` | The address is an I2P host, and the route does not end at an I2P proxy | Give the webhook a route that does. |
+| `OTHER_HOST_ON_I2P` | The route ends at an I2P proxy, which reaches only I2P hosts | Give the webhook another route. |
+| `HTTPS_ON_I2P` | The address is an I2P host over https | Use `http://`. |
 | `MESSAGE_TOO_LONG` | With the facts in it, the address or body is too long | Shorten the template. |
 | `SECRET_SEALED` | A stored or linked secret does not open with this instance's key, or a linked one is gone | Set the address and secrets again. |
 | `SECRET_UNUSABLE` | A linked secret holds what no header takes, or is no signing key | The operator sets its value again. |

@@ -656,13 +656,27 @@ impl Consumer {
         TorrentRouteFault::validate(route).map_err(NetworkRefusal::TorrentRouteExit)
     }
 
-    // Only a torrent route reaches an I2P proxy: an I2P router reaches only
-    // I2P, where nothing but torrents is fetched. A route that reaches one
-    // reaches nothing else: every rung ends in I2P, and nothing goes direct,
-    // so no peer is reached both inside I2P and from a clearnet address. A
-    // pool is I2P by its kind and its members, and a pool holding both is
-    // mixed itself. A missing proxy or pool is refused by the route's own
-    // reference check.
+    // Whether the consumer's route may reach an I2P proxy. An I2P router
+    // reaches only I2P, so only what may have a destination there does:
+    // torrents, feeds and searches.
+    fn may_reach_i2p(self) -> bool {
+        match self {
+            Self::Torrent(_) | Self::Rss(_) | Self::CrossSeedSearch => true,
+            Self::Server(_)
+            | Self::Post(_)
+            | Self::Outbound
+            | Self::SignIn
+            | Self::Share(_)
+            | Self::ShareDiscovery => false,
+        }
+    }
+
+    // Only a torrent, feed or search route reaches an I2P proxy, and one
+    // that does reaches nothing else: every rung ends in I2P, and nothing
+    // goes direct, so nothing is reached both inside I2P and from a clearnet
+    // address. A pool is I2P by its kind and its members, and a pool holding
+    // both is mixed itself. A missing proxy or pool is refused by the route's
+    // own reference check.
     pub fn validate_route_proxies(
         self,
         route: &super::Route,
@@ -710,7 +724,7 @@ impl Consumer {
         if !reaches {
             return Ok(());
         }
-        if !matches!(self, Self::Torrent(_)) {
+        if !self.may_reach_i2p() {
             return Err(NetworkRefusal::RouteI2pTorrentOnly(self));
         }
         if ends && elsewhere {

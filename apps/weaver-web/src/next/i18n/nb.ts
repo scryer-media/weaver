@@ -2296,7 +2296,7 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "En I2P-proxy kan bare være den siste proxyen i en kjede.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "Bare en torrentrute kan bruke en I2P-proxy.",
+    "Bare ruter for torrenter, RSS-feeder og cross-seed-søk kan bruke en I2P-proxy.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "En rute som bruker I2P, kan bare bruke I2P-proxyer, uten direkte vei.",
   "next.i2p.fetch.unreachable": "Kan ikke nås",
@@ -3099,6 +3099,10 @@ export const nextNb: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS mislyktes",
   "next.crossSeed.status.CONNECTION_FAILED": "Tilkoblingen mislyktes",
   "next.crossSeed.status.BAD_URL": "Ugyldig URL",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P-adresse på en rute uten I2P",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P":
+    "Ikke en I2P-adresse, på en I2P-rute",
+  "next.crossSeed.status.HTTPS_ON_I2P": "I2P-adressen krever http, ikke https",
   "next.crossSeed.status.TOO_LARGE": "Svaret er for stort",
   "next.crossSeed.empty": "Ingen cross-seed-aktivitet.",
   "next.crossSeed.decision.ADDED": "Lagt til",

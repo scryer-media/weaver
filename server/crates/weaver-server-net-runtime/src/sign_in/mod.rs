@@ -140,7 +140,10 @@ fn transport_error(failure: &FetchFailure) -> TransportError {
         | FetchFailureKind::Refused
         | FetchFailureKind::Connection
         | FetchFailureKind::Url
-        | FetchFailureKind::Redirect => TransportError::Unreachable,
+        | FetchFailureKind::Redirect
+        | FetchFailureKind::I2pHostOffI2p
+        | FetchFailureKind::OtherHostOnI2p
+        | FetchFailureKind::HttpsOnI2p => TransportError::Unreachable,
     }
 }
 

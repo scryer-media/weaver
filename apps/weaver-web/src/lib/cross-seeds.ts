@@ -206,6 +206,9 @@ export type CrossSeedSearchSourceStatus =
   | "TIMED_OUT"
   | "CONNECTION_FAILED"
   | "BAD_URL"
+  | "I2P_HOST_OFF_I2P"
+  | "OTHER_HOST_ON_I2P"
+  | "HTTPS_ON_I2P"
   | "UNAUTHORIZED"
   | "HTTP_ERROR"
   | "TOO_LARGE"
@@ -240,6 +243,9 @@ const SOURCE_STATUS_LABELS: Record<
   TIMED_OUT: "next.scriptRuns.status.timedOut",
   CONNECTION_FAILED: "next.crossSeed.status.CONNECTION_FAILED",
   BAD_URL: "next.crossSeed.status.BAD_URL",
+  I2P_HOST_OFF_I2P: "next.crossSeed.status.I2P_HOST_OFF_I2P",
+  OTHER_HOST_ON_I2P: "next.crossSeed.status.OTHER_HOST_ON_I2P",
+  HTTPS_ON_I2P: "next.crossSeed.status.HTTPS_ON_I2P",
   UNAUTHORIZED: "next.crossSeed.status.UNAUTHORIZED",
   TOO_LARGE: "next.crossSeed.status.TOO_LARGE",
   NOT_A_FEED: "next.crossSeed.status.NOT_A_FEED",

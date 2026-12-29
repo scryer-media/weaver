@@ -333,7 +333,7 @@ async fn job(
         path: Default::default(),
         endpoint: None,
         timeout: Duration::from_secs(90),
-        naming: Naming::ProxyOnly { suffix: ".i2p" },
+        naming: Naming::I2pOnly,
         tunnel_dns: Vec::new(),
         resolver: None,
         forwarding: Default::default(),

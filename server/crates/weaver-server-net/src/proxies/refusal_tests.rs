@@ -621,7 +621,7 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
         (
             R::RouteI2pTorrentOnly(Consumer::Server(3)),
             "ROUTE_I2P_TORRENT_ONLY",
-            "only a torrent route may reach an I2P proxy, and server 3 is not one",
+            "only a torrent, feed or search route may reach an I2P proxy, and server 3 is none",
         ),
         (
             R::RouteI2pNotMixed,
@@ -933,6 +933,9 @@ fn only_the_sentences_that_name_values_carry_them() {
                 params,
                 serde_json::json!({ "proxies": [3, 4], "routes": ["server:1"] })
             ),
+            "PROXY_DNS_URL_SECRET_UNKNOWN" | "PROXY_DNS_URL_SECRET_INVALID" => {
+                assert_eq!(params, serde_json::json!({ "name": "Resolver" }))
+            }
             "ROUTE_I2P_TORRENT_ONLY" => {
                 assert_eq!(params, serde_json::json!({ "consumer": "server:3" }))
             }
