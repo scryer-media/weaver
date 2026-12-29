@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useClient, useQuery } from "urql";
+import { useClient, useQuery, type Client } from "urql";
 import { PROXY_PROFILES_QUERY } from "@/graphql/proxies";
 import {
   I2P_CLEAR_HISTORY_MUTATION,
@@ -100,6 +100,18 @@ function RouterStatus({ status }: { status: I2pStatus }) {
       ))}
     </div>
   );
+}
+
+/** The settings as the daemon holds them now, or null when they cannot be read. */
+async function readSettings(client: Client): Promise<I2pSettings | null> {
+  const { data, error } = await client
+    .query<{ i2pRouterSettings: I2pSettings }>(
+      I2P_SETTINGS_QUERY,
+      {},
+      { requestPolicy: "network-only" },
+    )
+    .toPromise();
+  return error ? null : (data?.i2pRouterSettings ?? null);
 }
 
 const CHANGE_POLL_MS = 1000;
@@ -292,21 +304,28 @@ export function I2pPanel() {
     refreshStatus,
     supported === false ? null : STATUS_REFRESH_MS,
   );
+  // The router binds its port as it starts and lets go of it as it stops, so
+  // the port is read again each time its state changes.
+  const [boundPort, setBoundPort] = useState<number | null>(null);
+  const state = status.data?.i2pRouterStatus.state;
+  useEffect(() => {
+    if (!supported || state === undefined) return;
+    let current = true;
+    void readSettings(client).then((settings) => {
+      if (current && settings) setBoundPort(settings.boundPort);
+    });
+    return () => {
+      current = false;
+    };
+  }, [client, state, supported]);
   const track = useChangeFollower(refreshStatus);
   const enable = useEnableRouter(() => {
     rereadProfiles({ requestPolicy: "network-only" });
     void track();
     // Enabling chose the router's DNS, so settings already shown are read again.
-    void client
-      .query<{ i2pRouterSettings: I2pSettings }>(
-        I2P_SETTINGS_QUERY,
-        {},
-        { requestPolicy: "network-only" },
-      )
-      .toPromise()
-      .then(({ data }) => {
-        if (data?.i2pRouterSettings) setInitial(data.i2pRouterSettings);
-      });
+    void readSettings(client).then((settings) => {
+      if (settings) setInitial(settings);
+    });
   });
   const statusBlock: SettingsCustomModel = {
     kind: "custom",
@@ -350,6 +369,7 @@ export function I2pPanel() {
       <RouterForm
         profiles={profiles}
         initial={initial}
+        boundPort={boundPort}
         track={track}
         statusBlock={statusBlock}
       />
@@ -417,11 +437,13 @@ function unsavableText(t: Translate, reason: I2pUnsavable): string {
 function RouterForm({
   profiles,
   initial,
+  boundPort,
   track,
   statusBlock,
 }: {
   profiles: ProxyProfile[];
   initial: I2pSettings;
+  boundPort: number | null;
   track: () => Promise<I2pChangeOutcome>;
   statusBlock: SettingsBlock;
 }) {
@@ -439,16 +461,7 @@ function RouterForm({
             ? { ok: false, error }
             : { ok: true };
         },
-        read: async () => {
-          const { data, error } = await client
-            .query<{ i2pRouterSettings: I2pSettings }>(
-              I2P_SETTINGS_QUERY,
-              {},
-              { requestPolicy: "network-only" },
-            )
-            .toPromise();
-          return error ? null : (data?.i2pRouterSettings ?? null);
-        },
+        read: () => readSettings(client),
         applied: track,
       }),
   );
@@ -630,14 +643,17 @@ function RouterForm({
   const addresses: FieldSpec[] = [
     toggle("ipv4", "IPv4", draft.ipv4, (ipv4) => edit({ ipv4 })),
     toggle("ipv6", "IPv6", draft.ipv6, (ipv6) => edit({ ipv6 })),
-    // Empty is a port the router picks.
+    // Empty is a port the router picks, and shows the one it has bound.
     {
       id: "listenPort",
       label: t("next.i2p.transportPort"),
       control: {
         kind: "number",
         value: draft.listenPort,
-        ghost: t("next.posting.pieceSizeAuto"),
+        ghost:
+          boundPort === null
+            ? t("next.posting.pieceSizeAuto")
+            : String(boundPort),
         ...ranges.listenPort,
         onChange: (listenPort) => edit({ listenPort }),
         onClear: () => edit({ listenPort: null }),

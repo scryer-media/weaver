@@ -97,6 +97,9 @@ pub(super) struct I2pRouterSettings {
     #[graphql(name = "ipv6")]
     ipv6: bool,
     listen_port: Option<u16>,
+    /// The port the running router has bound. Null while it has none, or
+    /// has bound a different one for each address family.
+    bound_port: Option<u16>,
     /// Only the endpoint explicitly configured by the operator.
     public_endpoint: Option<String>,
     reachability: I2pReachability,
@@ -105,7 +108,11 @@ pub(super) struct I2pRouterSettings {
 }
 
 impl I2pRouterSettings {
-    pub(super) fn new(value: Settings, profile: weaver_i2p_router::driver::Settings) -> Self {
+    pub(super) fn new(
+        value: Settings,
+        profile: weaver_i2p_router::driver::Settings,
+        bound_port: Option<u16>,
+    ) -> Self {
         let router = value.router;
         Self {
             profile: I2pProfileLimits {
@@ -132,6 +139,7 @@ impl I2pRouterSettings {
             ipv4: router.ipv4,
             ipv6: router.ipv6,
             listen_port: value.listen_port,
+            bound_port,
             public_endpoint: value.public_endpoint.map(|(_, addr)| addr.to_string()),
             reachability: match value.reachability {
                 Reachability::Auto => I2pReachability::Auto,
@@ -308,6 +316,33 @@ mod tests {
                 .public_endpoint,
             None
         );
+    }
+
+    #[tokio::test]
+    async fn the_bound_port_is_served_beside_the_saved_one() {
+        struct Query(Option<u16>);
+        #[graphql_turbo::Object]
+        impl Query {
+            async fn settings(&self) -> I2pRouterSettings {
+                let saved = Settings::default();
+                I2pRouterSettings::new(saved, saved.router, self.0)
+            }
+        }
+        for bound in [Some(41234), None] {
+            let schema = graphql_turbo::Schema::build(
+                Query(bound),
+                graphql_turbo::EmptyMutation,
+                graphql_turbo::EmptySubscription,
+            )
+            .finish()
+            .unwrap();
+            let read = schema.execute("{settings {listenPort boundPort}}").await;
+            assert!(read.errors.is_empty(), "{:?}", read.errors);
+            assert_eq!(
+                serde_json::to_value(&read.data).unwrap()["settings"],
+                serde_json::json!({"listenPort": null, "boundPort": bound})
+            );
+        }
     }
 
     #[test]

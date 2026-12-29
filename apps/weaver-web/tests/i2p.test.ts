@@ -167,6 +167,7 @@ const saved: I2pSettings = {
   ipv4: true,
   ipv6: false,
   listenPort: 7654,
+  boundPort: null,
   publicEndpoint: "192.0.2.1:7654",
   reachability: "AUTO",
   relay: null,

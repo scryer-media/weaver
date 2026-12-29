@@ -313,6 +313,13 @@ async fn save_own_list(ctx: &Context<'_>, list: Option<List>) -> Result<bool> {
     .await
 }
 
+// What the running router is asked for beside the saved settings.
+crate::selected_field::selected_fields! {
+    I2pRouterSettingsField of "I2pRouterSettings" {
+        BoundPort => "boundPort",
+    }
+}
+
 // What the router's status is read for beside the router itself.
 crate::selected_field::selected_fields! {
     I2pRouterStatusField of "I2pRouterStatus" {
@@ -355,7 +362,13 @@ impl I2pQuery {
         } else {
             saved.router.memory_mib
         };
-        Ok(I2pRouterSettings::new(effective, profile))
+        let bound_port = if I2pRouterSettingsField::BoundPort.asked(&ctx.look_ahead()) {
+            let (_, running) = runtime.network.i2p_diagnostics();
+            running.and_then(|router| router.bound_port)
+        } else {
+            None
+        };
+        Ok(I2pRouterSettings::new(effective, profile, bound_port))
     }
 
     #[graphql(name = "i2pRouterStatus", guard = "AdminGuard")]

@@ -374,6 +374,7 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     assert_eq!(hub.link(id).unwrap().peer(), server.hash());
     let live = server.diagnostics(Owner::Router);
     assert_eq!((live.tcp_links, live.udp_links), (1, 1));
+    assert_eq!(live.bound_port, Some(addr(2).port()));
 
     // Cut the route inside a worker while a TCP frame, an accepted
     // socket and a UDP datagram still belong to its prior generation.
@@ -397,6 +398,7 @@ async fn edit_cuts_both_authenticated_transports_and_discards_late_completion() 
     let stale = server.diagnostics(Owner::Router);
     assert_eq!(stale.state, driver::State::RouteDown);
     assert_eq!((stale.tcp_links, stale.udp_links), (0, 0));
+    assert_eq!(stale.bound_port, None);
     sim.advance(Duration::from_secs(1));
     assert_eq!(left.queued().udp, 0);
     let entropy = Entropy::draw(&mut b);

@@ -59,7 +59,7 @@ mod tests {
     use crate::posting::servers::PostingServerField;
     use crate::posting::types::{UploadJobField, UploadJobPageField, UploadTorrentTextField};
     use crate::proxies::i2p::names::I2pNameField;
-    use crate::proxies::i2p::{I2pRouterDetailField, I2pRouterStatusField};
+    use crate::proxies::i2p::{I2pRouterDetailField, I2pRouterSettingsField, I2pRouterStatusField};
     use crate::schema::history_query::{HistoryPageField, JobDetailField};
     use crate::schema::jobs_query::{
         JobOutputTotalsField, QueueItemField, QueuePageField, QueueSnapshotField,
@@ -115,6 +115,7 @@ mod tests {
             HistoryPageField,
             I2pNameField,
             I2pRouterDetailField,
+            I2pRouterSettingsField,
             I2pRouterStatusField,
             JobDetailField,
             JobOutputTotalsField,

@@ -264,6 +264,8 @@ pub fn tunnel_fault(error: &TunnelError) -> RouteFault {
 }
 
 trait Bound: Send + Sync {
+    /// The local port, None for a socket with no local endpoint.
+    fn port(&self) -> Option<u16>;
     fn close(&self);
 }
 
@@ -435,6 +437,17 @@ impl RouterNet for Sockets {
         self.discovering()
     }
 
+    fn bound_port(&self) -> Option<u16> {
+        let bound = self.bound.lock().expect("router bindings");
+        let mut ports = bound
+            .iter()
+            .flatten()
+            .filter_map(Weak::upgrade)
+            .filter_map(|socket| socket.port());
+        let first = ports.next()?;
+        ports.all(|port| port == first).then_some(first)
+    }
+
     fn retain_port(&self, port: u16) {
         if port >= 1024
             && let Some(direct) = &self.direct_port
@@ -515,6 +528,7 @@ impl RouterNet for Sockets {
                 return Err(RouteFault::Unbound);
             }
             let held = Arc::new(Listening {
+                port: socket.local_addr().port(),
                 socket: Mutex::new(Some(Arc::new(Charged { socket, charge }))),
                 account: self.account.clone(),
                 family: Family::of(&address),
@@ -534,6 +548,7 @@ impl RouterNet for Sockets {
 type ChargedListener = Charged<Box<dyn InboundListener>>;
 
 struct Listening {
+    port: u16,
     socket: Mutex<Option<Arc<ChargedListener>>>,
     account: RouterAccount,
     family: Family,
@@ -541,6 +556,9 @@ struct Listening {
 }
 
 impl Bound for Listening {
+    fn port(&self) -> Option<u16> {
+        Some(self.port)
+    }
     fn close(&self) {
         self.socket.lock().expect("router listener").take();
     }

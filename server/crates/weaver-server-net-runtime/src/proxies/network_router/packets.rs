@@ -65,7 +65,7 @@ impl Sockets {
         let port = self.bind_port(&caps);
         let slot = 1 + usize::from(family == Family::V6);
         let local = unspecified(family, port);
-        let (carrier, charge) = if let Some(carrier) = self.leg.clone().datagrams() {
+        let (carrier, bound, charge) = if let Some(carrier) = self.leg.clone().datagrams() {
             let bind = async {
                 let held = self.prepared.lock().expect("pending router datagrams")[slot - 1].take();
                 if let Some(socket) = held {
@@ -96,7 +96,8 @@ impl Sockets {
             {
                 return Err(RouteFault::Unbound);
             }
-            (Carrier::Tunnel(socket), charge)
+            let bound = socket.local_addr().map(|addr| addr.port());
+            (Carrier::Tunnel(socket), bound, charge)
         } else {
             // Only an explicitly configured host leg may return LocalUdp.
             // A failed tunnel bind never reaches this branch.
@@ -115,9 +116,9 @@ impl Sockets {
                 return Err(RouteFault::Unbound);
             }
             let socket = tokio::net::UdpSocket::from_std(socket).map_err(|_| RouteFault::Egress)?;
-            (Carrier::Local(socket, gate), charge)
+            (Carrier::Local(socket, gate), Some(actual.port()), charge)
         };
-        let state = Arc::new(Binding(Mutex::new(Some(State {
+        let open = Mutex::new(Some(State {
             family,
             relayed: self.socks_hops != 0,
             max: usize::from(max),
@@ -128,7 +129,8 @@ impl Sockets {
             reader: None,
             writer: None,
             _charge: charge,
-        }))));
+        }));
+        let state = Arc::new(Binding(open, bound));
         self.register(slot, state.clone())?;
         self.routed(Box::new(Packets(state)) as Box<dyn Datagrams>)
             .map(Some)
@@ -159,10 +161,14 @@ struct State {
     _charge: RouterSocket,
 }
 
-struct Binding(Mutex<Option<State>>);
+// The socket until it is closed, and the local port it was bound to.
+struct Binding(Mutex<Option<State>>, Option<u16>);
 struct Packets(Arc<Binding>);
 
 impl Bound for Binding {
+    fn port(&self) -> Option<u16> {
+        self.1
+    }
     fn close(&self) {
         let old = self.0.lock().expect("router binding").take();
         if let Some(state) = old {

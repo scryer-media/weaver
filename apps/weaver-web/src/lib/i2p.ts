@@ -159,6 +159,8 @@ export interface I2pSettings {
   ipv4: boolean;
   ipv6: boolean;
   listenPort: number | null;
+  /** The port the running router has bound; null while it has none. */
+  boundPort: number | null;
   publicEndpoint: string | null;
   reachability: "AUTO" | "PUBLISHED" | "FIREWALLED";
   relay: I2pRelay | null;

@@ -156,6 +156,8 @@ pub struct Diagnostics {
     /// No inbound transport requested. A relay awaiting a peer test is
     /// neither verified inbound nor configured for outbound-only use.
     pub outbound_only: bool,
+    /// The one local port the router's sockets are bound to now.
+    pub bound_port: Option<u16>,
     pub known_routers: usize,
     /// The known routers published within the age the network treats
     /// as current.
@@ -262,6 +264,11 @@ impl Active<'_> {
             settings: self.owner.settings,
             inbound: valid && self.reachable && self.listener.is_some() && !self.relay.draining(),
             outbound_only: self.tier.is_none(),
+            bound_port: if valid {
+                self.owner.net.bound_port()
+            } else {
+                None
+            },
             known_routers: self.known(),
             current_routers: self.current(),
             floodfills: self.directory.floodfills(),

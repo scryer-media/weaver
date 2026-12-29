@@ -383,6 +383,12 @@ impl SimNet {
 }
 
 impl RouterNet for SimNet {
+    fn bound_port(&self) -> Option<u16> {
+        let world = self.sim.world();
+        let node = &world.nodes[&self.addr];
+        (node.listener.is_some() || node.udp.is_some()).then(|| self.addr.port())
+    }
+
     fn capabilities(&self) -> watch::Receiver<Capabilities> {
         self.sim.world().nodes[&self.addr].caps.subscribe()
     }

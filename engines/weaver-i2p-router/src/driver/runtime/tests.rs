@@ -531,6 +531,7 @@ async fn revocation_and_clean_stop_cancel_bootstrap_and_fence_address_handles() 
         } else {
             control.shutdown().await.unwrap();
             assert_eq!(status.borrow().state, State::Off);
+            assert_eq!(status.borrow().bound_port, None);
         }
         port.cancelled.notified().await;
         assert!(matches!(
