@@ -254,7 +254,7 @@ function decisionLabel(t: Translate, decision: RssDecision): string {
 function feedState(
   t: Translate,
   feed: RssFeed,
-): { color: string; text: string } {
+): { color: string; text: string; fault?: RssFeedFault } {
   if (!feed.enabled) {
     return { color: WV.inert, text: t("next.rss.paused") };
   }
@@ -263,6 +263,7 @@ function feedState(
     return {
       color: feed.consecutiveFailures > 2 ? WV.error : WV.warn,
       text: failure,
+      fault: feed.lastFault ?? undefined,
     };
   }
   return {
@@ -575,7 +576,12 @@ export function RssPanel() {
             name: feed.name,
             status: (
               <RecordStatus color={state.color}>
-                <span data-testid={settingsIds.rssFeedState}>{state.text}</span>
+                <span
+                  data-testid={settingsIds.rssFeedState}
+                  data-fault={state.fault}
+                >
+                  {state.text}
+                </span>
               </RecordStatus>
             ),
             lines: [
@@ -609,14 +615,13 @@ export function RssPanel() {
             <Cell key="interval" mono className="text-wv-secondary">
               {feed.pollIntervalSecs}s
             </Cell>,
-            <Cell
-              key="state"
-              mono
-              className="text-wv-muted"
-              title={state.text}
-              testId={settingsIds.rssFeedState}
-            >
-              {state.text}
+            <Cell key="state" mono className="text-wv-muted" title={state.text}>
+              <span
+                data-testid={settingsIds.rssFeedState}
+                data-fault={state.fault}
+              >
+                {state.text}
+              </span>
             </Cell>,
             <span key="sync" onClick={(event) => event.stopPropagation()}>
               <SecondaryButton
