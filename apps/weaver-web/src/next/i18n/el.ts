@@ -2434,6 +2434,12 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Αρχείο ρυθμίσεων proxy",
   "next.i2p.browsing.addressBook": "Βιβλίο διευθύνσεων",
   "next.i2p.browsing.update": "Ενημέρωση",
+  "next.i2p.browsing.usingProxy": "Χρησιμοποιεί τον proxy",
+  "next.i2p.browsing.notUsingProxy": "Δεν χρησιμοποιεί τον proxy",
+  "next.i2p.browsing.notChecked": "Δεν ελέγχθηκε",
+  "next.i2p.browsing.copyConfig": "Αντιγραφή διεύθυνσης ρυθμίσεων proxy",
+  "next.i2p.browsing.openSettings": "Άνοιγμα ρυθμίσεων proxy",
+  "next.i2p.browsing.setUp": "Ρύθμιση",
   "next.i2p.browsing.empty": "Δεν υπάρχουν ονόματα στο βιβλίο διευθύνσεων.",
   "next.i2p.route.noPath":
     "Καμία αποθηκευμένη διαδρομή δεν καταλήγει σε ενεργό διακομιστή μεσολάβησης με ενσωματωμένο I2P.",

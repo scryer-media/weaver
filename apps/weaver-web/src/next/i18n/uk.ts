@@ -2459,6 +2459,12 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Файл налаштувань проксі",
   "next.i2p.browsing.addressBook": "Адресна книга",
   "next.i2p.browsing.update": "Оновити",
+  "next.i2p.browsing.usingProxy": "Використовує проксі",
+  "next.i2p.browsing.notUsingProxy": "Не використовує проксі",
+  "next.i2p.browsing.notChecked": "Не перевірено",
+  "next.i2p.browsing.copyConfig": "Копіювати адресу налаштувань проксі",
+  "next.i2p.browsing.openSettings": "Відкрити налаштування проксі",
+  "next.i2p.browsing.setUp": "Налаштувати",
   "next.i2p.browsing.empty": "В адресній книзі немає імен.",
   "next.i2p.route.noPath":
     "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",

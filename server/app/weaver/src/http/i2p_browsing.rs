@@ -13,7 +13,9 @@ use axum::response::{IntoResponse, Response};
 use weaver_server_core::Database;
 use weaver_server_core::auth::{hash_api_key, verify_api_key_hash};
 use weaver_server_core::persistence::i2p::{BrowsingLogin, BrowsingStore};
-use weaver_server_core::proxies::browsing_proxy::{Admission, BrowsingGate, Gate, HeaderValue};
+use weaver_server_core::proxies::browsing_proxy::{
+    Admission, BrowsingGate, CHECK_HOST, Gate, HeaderValue,
+};
 use weaver_server_core::security::RuntimeSecurityConfig;
 
 use super::auth::{BasicLogin, LoginRateLimiter, basic_login};
@@ -144,7 +146,7 @@ fn pac_host(host: &str) -> Option<String> {
 fn proxy_pac(host: &str, port: u16) -> String {
     format!(
         "function FindProxyForURL(url, host) {{\n\
-         \x20 if (/\\.i2p\\.?$/i.test(host)) {{\n\
+         \x20 if (/\\.i2p\\.?$/i.test(host) || host === \"{CHECK_HOST}\") {{\n\
          \x20   return \"PROXY {host}:{port}\";\n\
          \x20 }}\n\
          \x20 return \"DIRECT\";\n\

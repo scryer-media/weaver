@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
 use std::num::NonZeroU16;
 use weaver_server_core::auth::{hash_api_key, new_browsing_password, new_browsing_username};
+use weaver_server_core::proxies::browsing_proxy::CHECK_HOST;
 use weaver_server_core::proxies::network_runtime::{
     BrowsingBindFault, BrowsingListener, BrowsingUnrouted,
 };
@@ -33,6 +34,9 @@ pub(super) struct I2pBrowsing {
     bind_fault: Option<I2pBrowsingBindFault>,
     /// Why there is no route to browse on. Null while there is one.
     unrouted: Option<I2pBrowsingUnrouted>,
+    /// The host a page asks over `http` to find whether its browser uses the
+    /// proxy, which answers it with 204. It is found nowhere else.
+    check_host: &'static str,
 }
 
 /// The interfaces the browser proxy listens on.
@@ -240,6 +244,7 @@ pub(super) async fn read(ctx: &Context<'_>) -> Result<I2pBrowsing> {
         listener,
         bind_fault,
         unrouted: network.i2p_browsing_routed().err().map(Into::into),
+        check_host: CHECK_HOST,
     })
 }
 

@@ -34,6 +34,10 @@ import {
   i2pBrowsingPortFits,
   i2pBrowsingStatusKeys,
   i2pBrowsingUnroutedKey,
+  browserPlatform,
+  i2pBrowserCheck,
+  i2pBrowserCheckKey,
+  proxySettingsHref,
   i2pProxyConfigUrl,
   i2pSiteHref,
   i2pConflictKey,
@@ -853,4 +857,73 @@ test("a browsing edit made during a save is kept and sent after it", async () =>
 
   saver.commit({ port: 0 });
   assert.equal(sent.length, 2, "a port that does not fit is not sent");
+});
+
+test("the browser check tells its three outcomes apart", async () => {
+  const asked: [string, RequestInit][] = [];
+  const answering = (status: number) => (url: string, init: RequestInit) => {
+    asked.push([url, init]);
+    return Promise.resolve({ status });
+  };
+  const host = "weaver-i2p-check.invalid";
+  assert.equal(
+    await i2pBrowserCheck(host, "http:", answering(204)),
+    "USING_PROXY",
+  );
+  assert.deepEqual(asked, [
+    ["http://weaver-i2p-check.invalid/", { mode: "cors", cache: "no-store" }],
+  ]);
+  assert.equal(
+    await i2pBrowserCheck(host, "http:", () =>
+      Promise.reject(new TypeError("Failed to fetch")),
+    ),
+    "NOT_USING_PROXY",
+  );
+  // Another answer is not the proxy's.
+  assert.equal(
+    await i2pBrowserCheck(host, "http:", answering(200)),
+    "NOT_USING_PROXY",
+  );
+  asked.length = 0;
+  assert.equal(
+    await i2pBrowserCheck(host, "https:", answering(204)),
+    "UNKNOWN",
+  );
+  assert.deepEqual(asked, [], "a page over https asks nothing");
+  assert.deepEqual(
+    Object.values(i2pBrowserCheckKey).map((key) => nextEn[key]),
+    ["Using the proxy", "Not using the proxy", "Not checked"],
+  );
+});
+
+test("the system's proxy settings are linked to where a link opens them", () => {
+  const windows = "ms-settings:network-proxy";
+  const mac = "x-apple.systempreferences:com.apple.Network-Settings.extension";
+  for (const [hinted, platform, maxTouchPoints, href] of [
+    ["Windows", "Win32", 0, windows],
+    ["Windows", "Win32", 10, windows],
+    [undefined, "Win32", 0, windows],
+    ["macOS", "MacIntel", 0, mac],
+    [undefined, "MacIntel", 0, mac],
+    // An iPad.
+    [undefined, "MacIntel", 5, null],
+    [undefined, "iPhone", 5, null],
+    ["Linux", "Linux x86_64", 0, null],
+    [undefined, "Linux x86_64", 0, null],
+    ["Android", "Linux armv8l", 5, null],
+    ["Chrome OS", "Linux x86_64", 0, null],
+    ["Unknown", "Win32", 0, null],
+    [undefined, "", 0, null],
+  ] as const) {
+    const hints = {
+      userAgentData: hinted === undefined ? undefined : { platform: hinted },
+      platform,
+      maxTouchPoints,
+    };
+    assert.equal(
+      proxySettingsHref[browserPlatform(hints)],
+      href,
+      `${hinted} ${platform} ${maxTouchPoints}`,
+    );
+  }
 });

@@ -2,28 +2,44 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useState } from "react";
-import { Navigate } from "react-router";
+import { Link, Navigate } from "react-router";
 import { useQuery } from "urql";
-import { I2P_ADDRESS_BOOK_QUERY } from "@/graphql/i2p";
+import {
+  I2P_ADDRESS_BOOK_QUERY,
+  I2P_BROWSING_CHECK_QUERY,
+} from "@/graphql/i2p";
+import { androidApp } from "@/lib/android-bridge";
 import { copyText } from "@/lib/clipboard";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
+  browserPlatform,
   i2pB32Name,
   i2pB32Short,
   i2pChangeFailure,
+  i2pProxyConfigUrl,
   i2pSiteHref,
+  proxySettingsHref,
   type I2pAddressBookName,
 } from "@/lib/i2p";
 import { usePageVisible } from "@/lib/page-visible";
 import { EmptyState } from "../components/chrome";
-import { SecondaryButton, TextField } from "../components/controls";
+import { CopyButton } from "../components/CopyButton";
+import {
+  SecondaryButton,
+  SecondaryLink,
+  TextField,
+} from "../components/controls";
 import { CursorPager } from "../components/CursorPager";
+import { I2pBrowserMark } from "../components/I2pBrowserMark";
 import { Icon } from "../components/icons";
 import { PhonePanel, PhoneSearch } from "../components/phone-panel";
 import { GridHeader, GridRow, RowIconButton } from "../components/rows";
 import { onTv } from "../components/tv-frame";
 import { useDebouncedValue, useVisibleInterval } from "../data/timers";
-import { useI2pBrowsingPresence } from "../data/use-i2p-browsing";
+import {
+  useI2pBrowserCheck,
+  useI2pBrowsingPresence,
+} from "../data/use-i2p-browsing";
 import { NextShell } from "../shell/NextShell";
 import { AttentionBlock, UptimeBlock } from "../shell/rail-blocks";
 import { testIds } from "../testids";
@@ -37,17 +53,65 @@ const SEARCH_SETTLE_MS = 300;
 /** How often a page is read again while the address book is being updated. */
 const UPDATING_REFRESH_MS = 2000;
 const TABLE = "i2p-address-book";
+const SETTINGS = "/settings/torrents/i2p";
 
 /** The I2P sites of the address book, a page at a time. */
 export function I2pBrowsingPage() {
   const presence = useI2pBrowsingPresence();
   switch (presence) {
     case "OFF":
-      return <Navigate to="/settings/torrents/i2p" replace />;
+      return <Navigate to={SETTINGS} replace />;
     case "ON":
     case "UNKNOWN":
       return <AddressBook />;
   }
+}
+
+/** Whether this browser uses the proxy, with what sets it up when it does not. */
+function ThisBrowser() {
+  const t = useTranslate();
+  const [{ data, error }] = useQuery<{ i2pBrowsing: { checkHost: string } }>({
+    query: I2P_BROWSING_CHECK_QUERY,
+  });
+  const check = useI2pBrowserCheck(data?.i2pBrowsing.checkHost ?? null);
+  // Without the host there is nothing to check with.
+  const shown = check ?? (error === undefined ? null : "UNKNOWN");
+  const systemSettings =
+    androidApp() === null
+      ? proxySettingsHref[browserPlatform(navigator)]
+      : null;
+  return (
+    <div className="flex min-h-[50px] flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-hairline px-4 py-2 sm:px-[22px]">
+      <span className="text-[12.5px] text-wv-muted">
+        {t("next.security.thisBrowser")}
+      </span>
+      <I2pBrowserMark check={shown} />
+      {shown === null || shown === "USING_PROXY" ? null : (
+        <span className="flex flex-wrap items-center gap-3 sm:ml-auto">
+          <CopyButton
+            value={i2pProxyConfigUrl(document.baseURI)}
+            label={t("next.i2p.browsing.copyConfig")}
+            testId={testIds.tableAction("i2p-browsing-copy-config")}
+          />
+          {systemSettings === null ? null : (
+            <SecondaryLink
+              href={systemSettings}
+              testId={testIds.tableAction("i2p-browsing-open-settings")}
+            >
+              {t("next.i2p.browsing.openSettings")}
+            </SecondaryLink>
+          )}
+          <Link
+            to={SETTINGS}
+            data-testid={testIds.tableAction("i2p-browsing-set-up")}
+            className="inline-flex items-center text-[12px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+          >
+            {t("next.i2p.browsing.setUp")}
+          </Link>
+        </span>
+      )}
+    </div>
+  );
 }
 
 function AddressBook() {
@@ -131,6 +195,7 @@ function AddressBook() {
       railFooter={<UptimeBlock />}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-wv-list">
+        <ThisBrowser />
         {error === undefined ? null : (
           <div
             role="alert"

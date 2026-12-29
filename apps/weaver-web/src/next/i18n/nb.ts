@@ -2342,6 +2342,12 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Proxykonfigurasjonsfil",
   "next.i2p.browsing.addressBook": "Adressebok",
   "next.i2p.browsing.update": "Oppdater",
+  "next.i2p.browsing.usingProxy": "Bruker proxyen",
+  "next.i2p.browsing.notUsingProxy": "Bruker ikke proxyen",
+  "next.i2p.browsing.notChecked": "Ikke sjekket",
+  "next.i2p.browsing.copyConfig": "Kopier adressen til proxykonfigurasjonen",
+  "next.i2p.browsing.openSettings": "Åpne proxyinnstillinger",
+  "next.i2p.browsing.setUp": "Sett opp",
   "next.i2p.browsing.empty": "Ingen navn i adresseboken.",
   "next.i2p.route.noPath":
     "Ingen lagret rute ender i en aktivert proxy med innebygd I2P.",

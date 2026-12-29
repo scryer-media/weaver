@@ -2326,6 +2326,12 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Proxykonfigurationsfil",
   "next.i2p.browsing.addressBook": "Adressebog",
   "next.i2p.browsing.update": "Opdater",
+  "next.i2p.browsing.usingProxy": "Bruger proxyen",
+  "next.i2p.browsing.notUsingProxy": "Bruger ikke proxyen",
+  "next.i2p.browsing.notChecked": "Ikke kontrolleret",
+  "next.i2p.browsing.copyConfig": "Kopiér proxykonfigurationens adresse",
+  "next.i2p.browsing.openSettings": "Åbn proxyindstillinger",
+  "next.i2p.browsing.setUp": "Sæt op",
   "next.i2p.browsing.empty": "Ingen navne i adressebogen.",
   "next.i2p.route.noPath":
     "Ingen gemt rute ender i en aktiveret proxy med indbygget I2P.",

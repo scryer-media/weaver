@@ -2447,6 +2447,12 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Fișier de configurare proxy",
   "next.i2p.browsing.addressBook": "Agendă de adrese",
   "next.i2p.browsing.update": "Actualizează",
+  "next.i2p.browsing.usingProxy": "Folosește proxy-ul",
+  "next.i2p.browsing.notUsingProxy": "Nu folosește proxy-ul",
+  "next.i2p.browsing.notChecked": "Neverificat",
+  "next.i2p.browsing.copyConfig": "Copiază adresa configurării proxy",
+  "next.i2p.browsing.openSettings": "Deschide setările proxy",
+  "next.i2p.browsing.setUp": "Configurează",
   "next.i2p.browsing.empty": "Niciun nume în agenda de adrese.",
   "next.i2p.route.noPath":
     "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",

@@ -162,7 +162,8 @@ async fn the_proxy_file_is_there_while_browsing_is_on_and_names_only_the_port() 
         assert_eq!(
             file,
             format!(
-                "function FindProxyForURL(url, host) {{\n  if (/\\.i2p\\.?$/i.test(host)) {{\n    \
+                "function FindProxyForURL(url, host) {{\n  if (/\\.i2p\\.?$/i.test(host) || \
+                 host === \"weaver-i2p-check.invalid\") {{\n    \
                  return \"PROXY {proxy}\";\n  }}\n  return \"DIRECT\";\n}}\n"
             )
         );

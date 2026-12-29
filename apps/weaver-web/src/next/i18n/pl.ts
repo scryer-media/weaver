@@ -2476,6 +2476,12 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Plik konfiguracyjny proxy",
   "next.i2p.browsing.addressBook": "Książka adresowa",
   "next.i2p.browsing.update": "Aktualizuj",
+  "next.i2p.browsing.usingProxy": "Używa proxy",
+  "next.i2p.browsing.notUsingProxy": "Nie używa proxy",
+  "next.i2p.browsing.notChecked": "Nie sprawdzono",
+  "next.i2p.browsing.copyConfig": "Kopiuj adres konfiguracji proxy",
+  "next.i2p.browsing.openSettings": "Otwórz ustawienia proxy",
+  "next.i2p.browsing.setUp": "Skonfiguruj",
   "next.i2p.browsing.empty": "Brak nazw w książce adresowej.",
   "next.i2p.route.noPath":
     "Żadna zapisana trasa nie kończy się włączonym proxy z wbudowanym I2P.",
