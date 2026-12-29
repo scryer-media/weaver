@@ -867,8 +867,8 @@ async fn a_failed_feed_fetch_logs_one_warning_per_poll() {
             .as_deref()
             .is_some_and(|error| error.contains("HTTP 404"))
     );
-    // The site answered: no cause of the route's stands beside the words.
-    assert_eq!(row.last_fault, None);
+    // The site answered, with a status that is no success.
+    assert_eq!(row.last_fault, Some(FeedFetchFault::HttpStatus));
     assert_eq!(row.consecutive_failures, 1);
     assert_eq!(db.get_rss_feed(2).unwrap().unwrap().last_error, None);
     server_task.abort();

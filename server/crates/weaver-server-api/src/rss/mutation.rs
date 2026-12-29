@@ -687,12 +687,15 @@ mod tests {
             ),
         ];
         for (error, code) in cases {
-            // Only a feed the route could not reach has a cause to give.
-            let reason = matches!(
-                error,
-                RssServiceError::Http(crate::rss::FeedUnfetched::NoRoute)
-            )
-            .then(|| enum_value(RssFeedFaultGql::NoRoute));
+            // A feed not fetched or not read gives its cause.
+            let reason = match &error {
+                RssServiceError::Http(_) => Some(RssFeedFaultGql::NoRoute),
+                RssServiceError::Parse(_) => Some(RssFeedFaultGql::ScriptFailed),
+                RssServiceError::FeedNotFound(_)
+                | RssServiceError::RoutesChanging
+                | RssServiceError::NotInBuild(_) => None,
+            }
+            .map(enum_value);
             let message = error.to_string();
             let refused = rss_service_error(error);
             assert_eq!(refused.message, message);
