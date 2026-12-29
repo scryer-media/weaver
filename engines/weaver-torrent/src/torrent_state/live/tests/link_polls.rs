@@ -498,6 +498,65 @@ async fn delivered_blocks_set_no_timer() {
     );
 }
 
+// The requests of a download count as no answers: nothing waits to be
+// written but our Interested, however many blocks bring requests about.
+#[tokio::test]
+async fn delivered_blocks_and_their_requests_leave_the_backlog_empty() {
+    let h = Harness::for_link("no_backlog_per_block").await;
+    let (checked, _slot, mut theirs) = h.metered_incoming("192.0.2.1:6881");
+    let addr = checked.peer;
+    let (tx, rx) = PeerTx::channel();
+    h.live
+        .peers
+        .add_incoming(
+            addr,
+            client_id(sock("192.0.2.1:6881")),
+            tx.clone(),
+            ConnectionKind::Tcp,
+            6881,
+        )
+        .unwrap();
+    let handler = h.handler_of(addr, tx.clone(), true);
+    let _held = h.hold(addr, &tx);
+    let connection = connection_of(&h, &handler, addr);
+    let mut task = link(&handler, rx, checked, &connection);
+    let waker = Arc::new(TaskWaker::default());
+    let mut seen = usize::MAX;
+    let mut wire = Wire::new();
+    tokio::time::pause();
+
+    run(&mut task, &waker, &mut seen).await;
+    let mut hello = bitfield_frame();
+    hello.extend([0, 0, 0, 1, 1]);
+    theirs.write_all(&hello).await.unwrap();
+    let mut asked: VecDeque<(u32, u32)> = VecDeque::new();
+    while asked.is_empty() {
+        run(&mut task, &waker, &mut seen).await;
+        asked.extend(requests_in(&frames_sent(&mut theirs, &mut wire)));
+        tokio::task::yield_now().await;
+    }
+    let mut requests = asked.len();
+    let mut delivered = 0;
+    while delivered < 24 {
+        let block = asked.pop_front().expect("a request to answer");
+        if block.1 / CHUNK_SIZE == CHUNKS_PER_PIECE - 1 {
+            continue;
+        }
+        theirs.write_all(&h.piece_frame(block)).await.unwrap();
+        run(&mut task, &waker, &mut seen).await;
+        let sent = requests_in(&frames_sent(&mut theirs, &mut wire));
+        requests += sent.len();
+        asked.extend(sent);
+        assert_eq!(tx.answers().held(), 0, "after {delivered} blocks");
+        delivered += 1;
+        tokio::task::yield_now().await;
+    }
+    assert!(requests > delivered, "{requests}");
+    // Not one request was counted, however briefly.
+    let most = tx.answers().most();
+    assert!(most < 17, "{most} bytes waited");
+}
+
 // libtorrent `peer_connection::second_tick` ends a connection whose peer
 // sent nothing for `timeout()`: a read that waits past the read timeout
 // ends the connection, with the timeout of a read, on the tick after its

@@ -24,7 +24,7 @@ use crate::{
     type_aliases::PeerHandle,
 };
 
-use super::peer::{InflightRequest, RejectedRequest};
+use super::peer::RejectedRequest;
 
 use crate::torrent_state::utils::{TimedExistence, timeit};
 
@@ -633,7 +633,7 @@ impl PeerHandler {
             .live_mut("on_rejected", |live| {
                 let rejected = live.request_rejected(&chunk);
                 let released = match rejected {
-                    RejectedRequest::Outstanding => self
+                    RejectedRequest::Outstanding { .. } => self
                         .state
                         .lock_write("on_rejected")
                         .get_pieces_mut()?
@@ -651,7 +651,10 @@ impl PeerHandler {
             self.state.new_pieces_notify.notify_waiters();
         }
         match rejected {
-            RejectedRequest::Outstanding => Ok(()),
+            RejectedRequest::Outstanding { taken } => {
+                self.tx.requests_taken_back(taken);
+                Ok(())
+            }
             RejectedRequest::Withdrawn => {
                 trace!(
                     ?request,
@@ -667,10 +670,10 @@ impl PeerHandler {
 
     /// Every request outstanding to this peer stops being in flight, and every
     /// piece it owns goes back to the queue with the chunks it already
-    /// delivered, for any peer to take. One step under this peer's lock, as a
-    /// request is checked and added: the requester either finds the piece gone
-    /// or has its request taken here. Returns the requests taken.
-    fn return_requests(&self) -> crate::Result<Vec<InflightRequest>> {
+    /// delivered, for any peer to take: the peer choked us. One step under this
+    /// peer's lock, as a request is checked and added: the requester either
+    /// finds the piece gone or has its request taken here.
+    fn return_requests(&self) -> crate::Result<()> {
         let returned = self
             .live_mut("return_requests", |live| {
                 let released = self
@@ -682,13 +685,14 @@ impl PeerHandler {
             })
             .transpose()?;
         let Some((released, taken)) = returned else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         if released > 0 {
             self.state.spill_requeued();
             self.state.new_pieces_notify.notify_waiters();
         }
-        Ok(taken)
+        self.tx.requests_taken_back(taken.len());
+        Ok(())
     }
 
     pub(super) fn on_i_am_unchoked(&self) {

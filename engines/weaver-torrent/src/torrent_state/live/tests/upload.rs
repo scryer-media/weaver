@@ -472,6 +472,10 @@ async fn a_piece_we_may_not_finish_while_choked_goes_back_and_an_allowed_fast_on
     );
     assert_eq!(h.queued_pieces(), vec![taken]);
     assert_eq!(h.inflight_count(&peer), 1);
+    // The request taken back, 17 bytes, counted as an answer until the
+    // writer's queue was read past it.
+    let answers = peer.tx.answers();
+    assert_eq!(answers.most() - answers.held(), 17);
 }
 
 #[tokio::test]

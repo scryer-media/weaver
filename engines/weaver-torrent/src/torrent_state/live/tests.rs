@@ -401,7 +401,8 @@ impl std::ops::Deref for Harness {
 type Task<'a> = Pin<Box<dyn Future<Output = crate::Result<()>> + 'a>>;
 
 /// The next message `task` queues for the peer, polling it until it does. An
-/// Interested is skipped: the requester sends one before it requests.
+/// Interested is skipped: the requester sends one before it requests. So is
+/// what is queued behind requests the peer took back, which writes nothing.
 async fn next_message(task: &mut Task<'_>, rx: &mut PeerRx) -> Message<'static> {
     loop {
         let sent = tokio::select! {
@@ -410,7 +411,7 @@ async fn next_message(task: &mut Task<'_>, rx: &mut PeerRx) -> Message<'static> 
             res = task.as_mut() => panic!("the peer task ended: {res:?}"),
         };
         match sent {
-            WriterRequest::Answer(Answer::Interested) => {}
+            WriterRequest::Answer(Answer::Interested) | WriterRequest::TakenBack { .. } => {}
             WriterRequest::Answer(Answer::NotInterested) => return Message::NotInterested,
             WriterRequest::Message(msg) => return msg,
             other => panic!("unexpected writer request {other:?}"),

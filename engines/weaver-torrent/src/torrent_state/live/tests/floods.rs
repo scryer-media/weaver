@@ -2,7 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! A peer that asks for answers and reads none is read from only until they
-//! hold the backlog limit, and again once it reads them.
+//! hold the backlog limit, and again once it reads them. So is one that
+//! takes our requests back over and over, for new ones to be sent.
 
 use super::*;
 use crate::peer_connection::PeerConnection;
@@ -126,4 +127,135 @@ async fn an_introduction_left_in_a_closed_queue_counts_no_more() {
     // Nor does one that finds the queue closed.
     assert!(!target.answer(asker.introduction(sock(ASKER))));
     assert_eq!(asker.answers().held(), 0);
+}
+
+// A request as it goes on the wire.
+const REQUEST: usize = 17;
+
+/// Every piece of the torrent's two, as the peer's bitfield.
+const HAS_BOTH: [u8; 6] = [0, 0, 0, 2, 5, 0xc0];
+
+/// The peer's connection with its requester, as its task runs them.
+async fn requesting(
+    handler: &PeerHandler,
+    connection: PeerConnection<&PeerHandler>,
+    rx: PeerRx,
+    checked: CheckedIncomingConnection,
+) -> crate::Result<()> {
+    tokio::select! {
+        biased;
+        ended = connection.manage_peer_resumed(rx, checked, None) => ended.map(drop),
+        ended = handler.task_peer_chunk_requester() => ended,
+    }
+}
+
+/// The blocks asked of `peer` and awaited.
+fn asked_of(h: &Harness, peer: &PeerHandler) -> Vec<(u32, u32)> {
+    h.peers
+        .with_live(peer.addr, |live| {
+            live.inflight_requests()
+                .map(|request| (request.piece_index.get(), request.offset))
+                .collect()
+        })
+        .unwrap()
+}
+
+async fn until(holds: impl Fn() -> bool) {
+    while !holds() {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Each Choke of a plain peer takes back every request, and each Unchoke has
+// us send as many anew: the peer that reads none of them is read no further
+// once those taken back and waiting to be written hold the limit, and is read
+// again as it reads them.
+#[tokio::test]
+async fn a_peer_choking_over_and_over_waits_for_its_requests_to_be_read() {
+    use tokio::io::AsyncWriteExt;
+    const ROUNDS: usize = 12_000;
+    const WINDOW: usize = CHUNKS_PER_PIECE as usize;
+    let h = Harness::new("flood_choke").await;
+    tokio::time::pause();
+    let (peer, rx) = h.new_peer(ASKER);
+    let (mut checked, _slot, theirs) = h.incoming(ASKER);
+    // The extension protocol alone, not the fast extension.
+    checked.handshake.reserved = 1 << 20;
+    let rounds = std::cell::Cell::new(0);
+    let mut flood = Flood::asking(
+        requesting(&peer, connection_of(&h, &peer), rx, checked),
+        peer.tx.answers(),
+        theirs,
+        async |mut writing| {
+            writing.write_all(&HAS_BOTH).await?;
+            let choke = frames_of(&Message::Choke, 1);
+            let unchoke = frames_of(&Message::Unchoke, 1);
+            for round in 1..=ROUNDS {
+                writing.write_all(&unchoke).await?;
+                until(|| h.inflight_count(&peer) == WINDOW).await;
+                writing.write_all(&choke).await?;
+                until(|| h.inflight_count(&peer) == 0).await;
+                rounds.set(round);
+            }
+            Ok(())
+        },
+    );
+    flood.until_shut(WINDOW * REQUEST).await;
+    assert!(rounds.get() < ROUNDS);
+    assert!(!peer.speaks_fast());
+
+    flood.read_until(|| rounds.get() == ROUNDS).await;
+}
+
+// A Reject of a fast peer takes back every request for its piece, and has us
+// ask for the other piece; an Unchoke lets us ask for both again. The peer
+// that reads none of the requests is read no further once those taken back
+// and waiting to be written hold the limit, and is read again as it reads
+// them.
+#[tokio::test]
+async fn a_peer_rejecting_over_and_over_waits_for_its_requests_to_be_read() {
+    use tokio::io::AsyncWriteExt;
+    const ROUNDS: usize = 6_000;
+    const WINDOW: usize = CHUNKS_PER_PIECE as usize;
+    let h = Harness::new("flood_reject").await;
+    tokio::time::pause();
+    let (peer, rx) = h.new_peer(ASKER);
+    let (checked, _slot, theirs) = h.incoming(ASKER);
+    let rounds = std::cell::Cell::new(0);
+    let mut flood = Flood::asking(
+        requesting(&peer, connection_of(&h, &peer), rx, checked),
+        peer.tx.answers(),
+        theirs,
+        async |mut writing| {
+            writing.write_all(&HAS_BOTH).await?;
+            let unchoke = frames_of(&Message::Unchoke, 1);
+            for round in 1..=ROUNDS {
+                writing.write_all(&unchoke).await?;
+                until(|| h.inflight_count(&peer) == WINDOW).await;
+                let first = asked_of(&h, &peer)[0].0;
+                let other = 1 - first;
+                // Always the first block of the piece: its other requests,
+                // taken back with it, are never answered.
+                writing
+                    .write_all(&frames_of(&Message::Reject(request(first, 0)), 1))
+                    .await?;
+                until(|| {
+                    let asked = asked_of(&h, &peer);
+                    asked.len() == WINDOW && asked.iter().all(|(piece, _)| *piece == other)
+                })
+                .await;
+                writing
+                    .write_all(&frames_of(&Message::Reject(request(other, 0)), 1))
+                    .await?;
+                until(|| h.inflight_count(&peer) == 0).await;
+                rounds.set(round);
+            }
+            Ok(())
+        },
+    );
+    flood.until_shut(WINDOW * REQUEST).await;
+    assert!(rounds.get() < ROUNDS);
+    assert!(peer.speaks_fast());
+
+    flood.read_until(|| rounds.get() == ROUNDS).await;
 }
