@@ -1,7 +1,8 @@
 # Read. Browsing I2P sites through Weaver: whether it is on, and its proxy port.
 # listener: OFF (browsing is off, or `unrouted` says why it has no route),
 # LISTENING or FAILED (bindFault: PORT_IN_USE, NOT_PERMITTED or OTHER; tried
-# again every 30 seconds). bind: LOOPBACK or ALL_INTERFACES. username: what a
+# again every 30 seconds). bind: LOOPBACK or ALL_INTERFACES. bindChoices: what
+# bind can be here; a container has ALL_INTERFACES alone. username: what a
 # browser on another host signs in as; the password is never returned here.
 # checkHost: a browser that uses the proxy gets 204 from http://<checkHost>/.
 # i2pBrowsingInBuild: false when this build cannot browse at all. Scope: ADMIN.
@@ -11,6 +12,7 @@ query I2pBrowsing {
     enabled
     port
     bind
+    bindChoices
     username
     listener
     bindFault

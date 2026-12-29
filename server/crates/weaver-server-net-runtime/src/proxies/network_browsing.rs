@@ -8,7 +8,9 @@
 use super::*;
 use crate::proxies::i2p_list::Failure;
 use tokio::sync::watch;
-use weaver_server_db::persistence::i2p::BrowsingStore;
+use weaver_server_db::persistence::i2p::{
+    BrowsingBind, BrowsingSettings, BrowsingStore, I2pResult,
+};
 use weaver_server_net::proxies::network::only_through;
 
 /// Why browsing has no route.
@@ -187,6 +189,28 @@ impl NetworkRuntime {
     /// Whether this build has browsing in it.
     pub fn i2p_browsing_built(&self) -> bool {
         self.db.i2p_browsing().required().is_ok()
+    }
+
+    /// The interfaces this install offers to listen on, in order.
+    pub fn i2p_browsing_binds(&self) -> &'static [BrowsingBind] {
+        BrowsingBind::offered(self.db.deployment())
+    }
+
+    /// The interfaces listened on where `stored` is saved.
+    pub fn i2p_browsing_bind(&self, stored: BrowsingBind) -> BrowsingBind {
+        stored.in_effect(self.db.deployment())
+    }
+
+    /// The settings browsing runs on: those saved, on interfaces this install
+    /// offers. A build without browsing has it off.
+    pub async fn i2p_browsing_settings(&self) -> I2pResult<BrowsingSettings> {
+        let mut settings = if self.i2p_browsing_built() {
+            self.i2p_browsing_store().settings().await?
+        } else {
+            BrowsingSettings::default()
+        };
+        settings.bind = self.i2p_browsing_bind(settings.bind);
+        Ok(settings)
     }
 
     /// Whether browsing has a route as configured, or would once enabled.

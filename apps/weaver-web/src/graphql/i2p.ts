@@ -150,6 +150,7 @@ export const I2P_BROWSING_QUERY = gql`
       enabled
       port
       bind
+      bindChoices
       username
       listener
       bindFault

@@ -509,7 +509,7 @@ async fn a_reset_is_pending_while_it_runs_and_reports_a_failed_clear() {
 }
 
 const BROWSING: &str =
-    "{i2pBrowsing {enabled port bind username listener bindFault unrouted checkHost}}";
+    "{i2pBrowsing {enabled port bind bindChoices username listener bindFault unrouted checkHost}}";
 
 async fn data(
     schema: &Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
@@ -532,7 +532,8 @@ async fn browsing_is_turned_on_with_a_login_that_is_shown_once() {
     assert_eq!(
         fresh,
         serde_json::json!({
-            "enabled": false, "port": 4444, "bind": "LOOPBACK", "username": null,
+            "enabled": false, "port": 4444, "bind": "LOOPBACK",
+            "bindChoices": ["LOOPBACK", "ALL_INTERFACES"], "username": null,
             "listener": "OFF", "bindFault": null, "unrouted": "NO_PATH",
             "checkHost": "weaver-i2p-check.invalid",
         })
@@ -595,6 +596,50 @@ async fn browsing_is_turned_on_with_a_login_that_is_shown_once() {
         assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()), "{port}");
     }
     assert_eq!(store.settings().await.unwrap().port.get(), 4567);
+    runtime.stop_all().await;
+}
+
+// A container's loopback is no browser's: it is neither offered nor taken, and
+// a stored one is read as what is listened on, and stays stored.
+#[tokio::test]
+async fn a_container_offers_and_takes_all_interfaces_alone() {
+    use weaver_server_core::runtime::environment::DeploymentEnvironment;
+    use weaver_server_db::persistence::i2p::BrowsingBind;
+
+    let mut db = Database::open_in_memory().unwrap();
+    db.set_deployment(DeploymentEnvironment::Docker);
+    let Admin {
+        schema, runtime, ..
+    } = admin_of(db);
+    let store = runtime.network.i2p_browsing_store();
+    let read = "{i2pBrowsing {bind bindChoices}}";
+    let all = serde_json::json!({"bind": "ALL_INTERFACES", "bindChoices": ["ALL_INTERFACES"]});
+    assert_eq!(data(&schema, read, "i2pBrowsing").await, all);
+    // The listener runs on these.
+    let effective = runtime.network.i2p_browsing_settings().await.unwrap();
+    assert_eq!(effective.bind, BrowsingBind::AllInterfaces);
+
+    let save = |input: &str| {
+        format!("mutation {{saveI2pBrowsing(input:{{{input}}}) {{login {{username}}}}}}")
+    };
+    let refused = schema.execute(save("port:4567,bind:LOOPBACK")).await;
+    assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
+    assert_eq!(
+        reason(&refused),
+        Some(&"I2P_BROWSING_BIND_NOT_OFFERED".into())
+    );
+    assert_eq!(store.settings().await.unwrap().port.get(), 4444);
+
+    for (input, stored) in [
+        ("port:4567", BrowsingBind::Loopback),
+        ("bind:ALL_INTERFACES", BrowsingBind::AllInterfaces),
+    ] {
+        data(&schema, &save(input), "saveI2pBrowsing").await;
+        settle(&runtime).await;
+        let kept = store.settings().await.unwrap();
+        assert_eq!((kept.port.get(), kept.bind), (4567, stored));
+        assert_eq!(data(&schema, read, "i2pBrowsing").await, all);
+    }
     runtime.stop_all().await;
 }
 

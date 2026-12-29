@@ -2327,6 +2327,8 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver kunde inte lyssna på den här porten.",
   "next.i2p.browsing.title": "Surfning",
   "next.i2p.browsing.reach": "Räckvidd",
+  "next.i2p.browsing.reachNotOffered":
+    "Den här installationen erbjuder inte den här räckvidden.",
   "next.i2p.browsing.thisDevice": "Endast den här enheten",
   "next.i2p.browsing.otherDevices": "Andra enheter",
   "next.i2p.browsing.listening": "Lyssnar",

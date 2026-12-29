@@ -13,19 +13,20 @@ import {
 } from "@/graphql/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
-  I2P_BROWSING_BINDS,
   I2P_BROWSING_DEFAULT_PORT,
   I2P_BROWSING_PORTS,
   I2pBrowsingSaver,
   i2pBrowsingBindKey,
   i2pBrowsingPatch,
   i2pBrowsingPortFits,
+  i2pBrowsingReaches,
   i2pBrowsingStatusKeys,
   i2pChangeFailure,
   i2pProxyConfigUrl,
   i2pUpdateFailureKey,
   type I2pAddressBookState,
   type I2pBrowsing,
+  type I2pBrowsingBind,
   type I2pBrowsingLogin,
   type I2pBrowsingSettings,
 } from "@/lib/i2p";
@@ -100,8 +101,10 @@ export function useI2pBrowsingSection(): {
   const [login, setLogin] = useState<I2pBrowsingLogin | null>(null);
   // Made from the first read alone, so a later one never moves an edit.
   const [saver, setSaver] = useState<I2pBrowsingSaver | null>(null);
+  const [reaches, setReaches] = useState<readonly I2pBrowsingBind[]>([]);
   if (saver === null && read.data) {
-    const { enabled, port, bind } = read.data.i2pBrowsing;
+    const { enabled, port, bind, bindChoices } = read.data.i2pBrowsing;
+    setReaches(i2pBrowsingReaches(bindChoices));
     setSaver(
       new I2pBrowsingSaver(
         { enabled, port, bind },
@@ -243,37 +246,39 @@ export function useI2pBrowsingSection(): {
         onClear: () => saver.commit({ port: I2P_BROWSING_DEFAULT_PORT }),
       },
     },
-    {
+  ];
+  if (reaches.length > 0) {
+    fields.push({
       id: "i2p-browsing-reach",
       label: t("next.i2p.browsing.reach"),
       control: {
         kind: "select",
         value: draft.bind,
-        options: I2P_BROWSING_BINDS.map((bind) => ({
+        options: reaches.map((bind) => ({
           value: bind,
           label: t(i2pBrowsingBindKey[bind]),
         })),
         onChange: (value) => {
-          const bind = I2P_BROWSING_BINDS.find((choice) => choice === value);
+          const bind = reaches.find((choice) => choice === value);
           if (bind !== undefined) saver.commit({ bind });
         },
       },
+    });
+  }
+  fields.push({
+    id: "i2p-browsing-status",
+    label: t("next.i2p.status"),
+    control: {
+      kind: "static",
+      value: read.error
+        ? t("next.networking.loadFailed")
+        : now === undefined
+          ? t("next.common.loading")
+          : i2pBrowsingStatusKeys(now)
+              .map((key) => t(key))
+              .join(" · "),
     },
-    {
-      id: "i2p-browsing-status",
-      label: t("next.i2p.status"),
-      control: {
-        kind: "static",
-        value: read.error
-          ? t("next.networking.loadFailed")
-          : now === undefined
-            ? t("next.common.loading")
-            : i2pBrowsingStatusKeys(now)
-                .map((key) => t(key))
-                .join(" · "),
-      },
-    },
-  ];
+  });
   if (username !== null) {
     fields.push(
       {

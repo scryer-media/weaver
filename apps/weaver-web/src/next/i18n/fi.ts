@@ -2354,6 +2354,8 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver ei voinut kuunnella tätä porttia.",
   "next.i2p.browsing.title": "Selaus",
   "next.i2p.browsing.reach": "Tavoitettavuus",
+  "next.i2p.browsing.reachNotOffered":
+    "Tämä asennus ei tarjoa tätä tavoitettavuutta.",
   "next.i2p.browsing.thisDevice": "Vain tämä laite",
   "next.i2p.browsing.otherDevices": "Muut laitteet",
   "next.i2p.browsing.listening": "Kuuntelee",

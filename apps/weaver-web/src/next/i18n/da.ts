@@ -2316,6 +2316,8 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver kunne ikke lytte på denne port.",
   "next.i2p.browsing.title": "Browsing",
   "next.i2p.browsing.reach": "Rækkevidde",
+  "next.i2p.browsing.reachNotOffered":
+    "Denne installation tilbyder ikke denne rækkevidde.",
   "next.i2p.browsing.thisDevice": "Kun denne enhed",
   "next.i2p.browsing.otherDevices": "Andre enheder",
   "next.i2p.browsing.listening": "Lytter",

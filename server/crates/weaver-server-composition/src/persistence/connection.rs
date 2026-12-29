@@ -1737,6 +1737,13 @@ impl Database {
         self.connection.set_i2p_browsing(i2p_browsing);
     }
 
+    pub fn set_deployment(
+        &mut self,
+        deployment: weaver_server_base::runtime::environment::DeploymentEnvironment,
+    ) {
+        self.connection.set_deployment(deployment);
+    }
+
     pub fn set_search_sources(
         &mut self,
         search_sources: weaver_server_db::persistence::search_sources::SearchSources,

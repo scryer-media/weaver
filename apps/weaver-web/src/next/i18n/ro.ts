@@ -2438,6 +2438,8 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver nu a putut asculta pe acest port.",
   "next.i2p.browsing.title": "Navigare",
   "next.i2p.browsing.reach": "Acces",
+  "next.i2p.browsing.reachNotOffered":
+    "Această instalare nu oferă acest tip de acces.",
   "next.i2p.browsing.thisDevice": "Doar acest dispozitiv",
   "next.i2p.browsing.otherDevices": "Alte dispozitive",
   "next.i2p.browsing.listening": "Ascultă",

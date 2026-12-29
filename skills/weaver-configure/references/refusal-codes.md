@@ -17,6 +17,7 @@ operator, and never retry the same input.
 | `NOT_IN_BUILD` | A write or test of a search source, `SetCrossSeedExclusions`, or `SetCrossSeedSearch` or `SetCrossSeedUsenetJobs` with `enabled` true: this build has no cross-seeding, or, for a source and `SetCrossSeedSearch`, no search sources | Nothing saved. Report it; no setting brings it back. |
 | `NOT_IN_BUILD` | `SaveI2pBrowsing`, `NewI2pBrowsingPassword`, `UpdateI2pAddressBook`: this build cannot browse I2P sites | Nothing changed. Report it; no setting brings it back. |
 | `INVALID_INPUT` | `SaveI2pBrowsing`: `port` is not 1 to 65535. `I2pAddressBook`: `filter` is over 255 characters, or `after` is no `.i2p` name | Ask for one within the bound. |
+| `INVALID_INPUT` | `SaveI2pBrowsing`: `extensions.reason` is `I2P_BROWSING_BIND_NOT_OFFERED`: this install does not offer that `bind`, as a container does not offer `LOOPBACK` | Give one of `i2pBrowsing.bindChoices`, or leave `bind` out. |
 | `CONFLICT` | An I2P browsing write: `extensions.reason` is `I2P_BROWSING_OFF` (the address book is fetched only while browsing is on), `I2P_CHANGE_IN_PROGRESS` or `I2P_STOPPING` | Turn browsing on, or try again once the router change under way has ended. |
 | `I2P_STORAGE` | An I2P browsing operation: the database did not answer | Report it. |
 | `WEBHOOK_*` | A webhook write or test | See "Webhooks" below. |

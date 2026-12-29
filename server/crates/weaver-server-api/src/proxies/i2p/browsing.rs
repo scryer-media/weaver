@@ -26,6 +26,8 @@ pub(super) struct I2pBrowsing {
     enabled: bool,
     port: u16,
     bind: I2pBrowsingBind,
+    /// What `bind` can be on this install, its own choice first.
+    bind_choices: Vec<I2pBrowsingBind>,
     /// What a browser on another host signs in as. Null until browsing is
     /// first enabled.
     username: Option<String>,
@@ -174,7 +176,11 @@ impl From<BrowsingUnrouted> for I2pBrowsingUnrouted {
 }
 
 impl I2pBrowsingInput {
-    fn over(self, saved: &store::BrowsingSettings) -> Result<store::BrowsingSettings> {
+    fn over(
+        self,
+        saved: &store::BrowsingSettings,
+        offered: &[store::BrowsingBind],
+    ) -> Result<store::BrowsingSettings> {
         let port = match self.port {
             None => saved.port,
             Some(port) => u16::try_from(port)
@@ -182,10 +188,22 @@ impl I2pBrowsingInput {
                 .and_then(NonZeroU16::new)
                 .ok_or_else(|| invalid_input("The port is 1 to 65535."))?,
         };
+        let bind = match self.bind.map(Into::into) {
+            None => saved.bind,
+            Some(bind) if offered.contains(&bind) => bind,
+            Some(_) => {
+                use graphql_turbo::ErrorExtensions;
+                return Err(
+                    invalid_input("This install does not offer that `bind`.").extend_with(
+                        |_, extensions| extensions.set("reason", I2pReason::BrowsingBindNotOffered),
+                    ),
+                );
+            }
+        };
         Ok(store::BrowsingSettings {
             enabled: self.enabled.unwrap_or(saved.enabled),
             port,
-            bind: self.bind.map_or(saved.bind, Into::into),
+            bind,
             login: saved.login.clone(),
         })
     }
@@ -224,13 +242,7 @@ fn require_browsing(ctx: &Context<'_>) -> Result<Arc<ProxyRuntime>> {
 pub(super) async fn read(ctx: &Context<'_>) -> Result<I2pBrowsing> {
     let runtime = runtime(ctx)?;
     let network = &runtime.network;
-    // A build without browsing answers as one that has it off.
-    let settings = if network.i2p_browsing_built() {
-        let store = network.i2p_browsing_store();
-        store.settings().await.map_err(unavailable)?
-    } else {
-        store::BrowsingSettings::default()
-    };
+    let settings = network.i2p_browsing_settings().await.map_err(unavailable)?;
     let (listener, bind_fault) = match *network.i2p_browsing().listener().borrow() {
         BrowsingListener::Off => (I2pBrowsingListener::Off, None),
         BrowsingListener::Listening => (I2pBrowsingListener::Listening, None),
@@ -240,6 +252,11 @@ pub(super) async fn read(ctx: &Context<'_>) -> Result<I2pBrowsing> {
         enabled: settings.enabled,
         port: settings.port.get(),
         bind: settings.bind.into(),
+        bind_choices: network
+            .i2p_browsing_binds()
+            .iter()
+            .map(|bind| (*bind).into())
+            .collect(),
         username: settings.login.map(|login| login.username),
         listener,
         bind_fault,
@@ -252,7 +269,7 @@ pub(super) async fn save(ctx: &Context<'_>, input: I2pBrowsingInput) -> Result<I
     mutate_for(require_browsing(ctx)?, move |runtime| async move {
         let saved = runtime.network.i2p_browsing_store().settings().await;
         let saved = saved.map_err(unavailable)?;
-        let mut next = input.over(&saved)?;
+        let mut next = input.over(&saved, runtime.network.i2p_browsing_binds())?;
         let mut login = None;
         if next.enabled && next.login.is_none() {
             let (kept, shown) = made(None)?;
@@ -311,7 +328,7 @@ async fn store_settings(
         tracing::info!(
             enabled = next.enabled,
             port = next.port,
-            bind = ?next.bind,
+            bind = ?runtime.network.i2p_browsing_bind(next.bind),
             "I2P browsing settings saved"
         );
         if rerouted {

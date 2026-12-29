@@ -2183,6 +2183,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver 無法監聽此連接埠。",
   "next.i2p.browsing.title": "瀏覽",
   "next.i2p.browsing.reach": "存取範圍",
+  "next.i2p.browsing.reachNotOffered": "此安裝不提供該存取範圍。",
   "next.i2p.browsing.thisDevice": "僅此裝置",
   "next.i2p.browsing.otherDevices": "其他裝置",
   "next.i2p.browsing.listening": "正在監聽",

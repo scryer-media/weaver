@@ -2350,6 +2350,8 @@ export const nextJa: LocaleDictionary = {
     "Weaver はこのポートで待ち受けできませんでした。",
   "next.i2p.browsing.title": "ブラウジング",
   "next.i2p.browsing.reach": "公開範囲",
+  "next.i2p.browsing.reachNotOffered":
+    "このインストールでは、この公開範囲は選べません。",
   "next.i2p.browsing.thisDevice": "このデバイスのみ",
   "next.i2p.browsing.otherDevices": "他のデバイス",
   "next.i2p.browsing.listening": "待ち受け中",

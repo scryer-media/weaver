@@ -2366,6 +2366,8 @@ export const nextSr: LocaleDictionary = {
     "Weaver није могао да ослушкује на овом порту.",
   "next.i2p.browsing.title": "Прегледање",
   "next.i2p.browsing.reach": "Доступност",
+  "next.i2p.browsing.reachNotOffered":
+    "Ова инсталација не нуди ову доступност.",
   "next.i2p.browsing.thisDevice": "Само овај уређај",
   "next.i2p.browsing.otherDevices": "Други уређаји",
   "next.i2p.browsing.listening": "Ослушкује",

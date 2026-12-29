@@ -3,6 +3,7 @@
 
 use super::*;
 use std::num::{NonZeroU16, NonZeroU32};
+use weaver_server_base::runtime::environment::DeploymentEnvironment;
 
 async fn browsing() -> (SqlRouterStore, BrowsingStore) {
     let router = store().await;
@@ -34,6 +35,23 @@ fn entry(name: &str) -> BookEntry {
 async fn names(s: &BrowsingStore, filter: Option<&str>) -> Vec<String> {
     let page = s.book_page(filter, None, MAX_BOOK_PAGE).await.unwrap();
     page.rows.into_iter().map(|entry| entry.name).collect()
+}
+
+#[test]
+fn a_container_offers_no_loopback_and_listens_on_what_it_offers() {
+    use BrowsingBind::{AllInterfaces, Loopback};
+    use DeploymentEnvironment::{Container, Docker, Native};
+
+    assert_eq!(BrowsingBind::offered(Native), [Loopback, AllInterfaces]);
+    for bind in [Loopback, AllInterfaces] {
+        assert_eq!(bind.in_effect(Native), bind);
+    }
+    for deployment in [Docker, Container] {
+        assert_eq!(BrowsingBind::offered(deployment), [AllInterfaces]);
+        for bind in [Loopback, AllInterfaces] {
+            assert_eq!(bind.in_effect(deployment), AllInterfaces);
+        }
+    }
 }
 
 #[tokio::test]

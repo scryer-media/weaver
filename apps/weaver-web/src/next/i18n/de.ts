@@ -2401,6 +2401,8 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver konnte diesen Port nicht öffnen.",
   "next.i2p.browsing.title": "Surfen",
   "next.i2p.browsing.reach": "Erreichbarkeit",
+  "next.i2p.browsing.reachNotOffered":
+    "Diese Installation bietet diese Erreichbarkeit nicht an.",
   "next.i2p.browsing.thisDevice": "Nur dieses Gerät",
   "next.i2p.browsing.otherDevices": "Andere Geräte",
   "next.i2p.browsing.listening": "Lauscht",

@@ -12,6 +12,7 @@ use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicUsize;
 use weaver_server_base::operations::instrumentation::DbRuntimeMetricsSnapshot;
+use weaver_server_base::runtime::environment::DeploymentEnvironment;
 use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 
 use crate::persistence::cross_seeding::CrossSeeding;
@@ -36,6 +37,9 @@ pub struct Database {
     rss_feeds: RssFeeds,
     i2p_browsing: I2pBrowsing,
     search_sources: SearchSources,
+    // How the instance is packaged, found once at start-up. A database never
+    // told is on a native install.
+    deployment: DeploymentEnvironment,
     _ephemeral_dir: Option<Arc<tempfile::TempDir>>,
     // How many times the datastore was taken for a statement, read or write.
     #[cfg(any(test, feature = "test-support"))]
@@ -65,6 +69,7 @@ impl Database {
             rss_feeds: RssFeeds::default(),
             i2p_browsing: I2pBrowsing::default(),
             search_sources: SearchSources::default(),
+            deployment: DeploymentEnvironment::Native,
             _ephemeral_dir: None,
         })
     }
@@ -269,6 +274,16 @@ impl Database {
 
     pub fn i2p_browsing(&self) -> I2pBrowsing {
         self.i2p_browsing
+    }
+
+    // Say how the instance is packaged. What only some packagings can offer
+    // goes by it.
+    pub fn set_deployment(&mut self, deployment: DeploymentEnvironment) {
+        self.deployment = deployment;
+    }
+
+    pub fn deployment(&self) -> DeploymentEnvironment {
+        self.deployment
     }
 
     // Say whether this build has search sources. The settings load goes by

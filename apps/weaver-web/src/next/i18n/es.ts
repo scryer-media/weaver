@@ -2378,6 +2378,8 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver no pudo escuchar en este puerto.",
   "next.i2p.browsing.title": "Navegación",
   "next.i2p.browsing.reach": "Alcance",
+  "next.i2p.browsing.reachNotOffered":
+    "Esta instalación no ofrece este alcance.",
   "next.i2p.browsing.thisDevice": "Solo este dispositivo",
   "next.i2p.browsing.otherDevices": "Otros dispositivos",
   "next.i2p.browsing.listening": "Escuchando",

@@ -2409,6 +2409,8 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver не удалось открыть этот порт.",
   "next.i2p.browsing.title": "Просмотр сайтов",
   "next.i2p.browsing.reach": "Доступ",
+  "next.i2p.browsing.reachNotOffered":
+    "Эта установка не предлагает такой доступ.",
   "next.i2p.browsing.thisDevice": "Только это устройство",
   "next.i2p.browsing.otherDevices": "Другие устройства",
   "next.i2p.browsing.listening": "Прослушивается",
