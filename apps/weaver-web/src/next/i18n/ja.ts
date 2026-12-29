@@ -1144,6 +1144,7 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.list": "I2P 初期リスト",
   "next.i2p.autoUpdate": "リストを自動更新",
   "next.i2p.enableButton": "I2P を有効化",
+  "next.i2p.viewList": "表示",
   "next.i2p.enableBuiltIn": "内蔵リストを有効化",
   "next.i2p.builtInList": "内蔵リスト",
   "next.i2p.updatedList": "更新済みリスト",

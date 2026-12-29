@@ -1207,6 +1207,7 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.list": "Listă inițială I2P",
   "next.i2p.autoUpdate": "Actualizează lista automat",
   "next.i2p.enableButton": "Activează I2P",
+  "next.i2p.viewList": "Vezi",
   "next.i2p.enableBuiltIn": "Activează lista integrată",
   "next.i2p.builtInList": "Listă integrată",
   "next.i2p.updatedList": "Listă actualizată",

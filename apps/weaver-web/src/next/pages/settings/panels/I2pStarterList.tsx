@@ -19,6 +19,7 @@ import {
 } from "@/lib/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
+import { Icon } from "@/next/components/icons";
 import { onTv } from "@/next/components/tv-frame";
 import {
   DangerButton,
@@ -108,6 +109,7 @@ export function I2pStarterList({
           v{list.builtInRelease}
           {list.builtInDisabled && <> · {t("next.common.off")}</>}
         </span>
+        <ListLink release={list.builtInRelease} id="i2p-built-in-view" />
       </FormRow>
       {updated !== null && (
         <FormRow label={t("next.i2p.updatedList")}>
@@ -117,6 +119,7 @@ export function I2pStarterList({
           >
             v{updated}
           </span>
+          <ListLink release={updated} id="i2p-updated-view" />
         </FormRow>
       )}
       {list.autoUpdateOffered && (
@@ -245,5 +248,22 @@ export function I2pStarterList({
         onDismiss={() => setConfirm(false)}
       />
     </div>
+  );
+}
+
+/** The published list of one release, opened in a new tab. */
+function ListLink({ release, id }: { release: number; id: string }) {
+  const t = useTranslate();
+  return (
+    <a
+      href={`https://github.com/scryer-media/i2p-datasets/blob/v${release}/i2p-starter-list.json`}
+      target="_blank"
+      rel="noopener noreferrer"
+      data-testid={testIds.tableAction(id)}
+      className="ml-3 inline-flex items-center gap-[5px] text-[12px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+    >
+      {t("next.i2p.viewList")}
+      <Icon name="external" size={13} className="flex-none" />
+    </a>
   );
 }

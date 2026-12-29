@@ -1163,6 +1163,7 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.list": "Liste de démarrage I2P",
   "next.i2p.autoUpdate": "Mettre à jour la liste automatiquement",
   "next.i2p.enableButton": "Activer I2P",
+  "next.i2p.viewList": "Voir",
   "next.i2p.enableBuiltIn": "Activer la liste intégrée",
   "next.i2p.builtInList": "Liste intégrée",
   "next.i2p.updatedList": "Liste mise à jour",

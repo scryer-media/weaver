@@ -1206,6 +1206,7 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.list": "Начальный список I2P",
   "next.i2p.autoUpdate": "Автоматически обновлять список",
   "next.i2p.enableButton": "Включить I2P",
+  "next.i2p.viewList": "Открыть",
   "next.i2p.enableBuiltIn": "Включить встроенный список",
   "next.i2p.builtInList": "Встроенный список",
   "next.i2p.updatedList": "Обновлённый список",
