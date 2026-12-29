@@ -23,7 +23,7 @@ use weaver_graph::{
     ByteRange, Coverage, Durable, Facts, Kind, MemberId, Object, ObjectId, RestoreError,
 };
 
-use super::{MAX_CARRIERS, Par3, Ruling, Settled, Unnamed, Volume};
+use super::{Front, MAX_CARRIERS, Par3, Ruling, Settled, Unnamed, Volume};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Par3Facts {
@@ -109,7 +109,7 @@ pub(super) fn par3(facts: &Facts) -> Result<Par3, RestoreError> {
         .volumes
         .into_iter()
         .map(|volume| Volume {
-            front: Vec::new(),
+            front: Front::default(),
             arrived: volume.arrived,
             closed: volume.closed,
             named_rows: volume
