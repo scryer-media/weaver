@@ -382,7 +382,7 @@ function WideShell({
                * the controls take a full-width row of their own, or wait in the
                * panel when the screen gives one.
                */
-              <header className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 wv-rail:pl-6">
+              <header className="@container/wv-bar flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-wv-line-strong bg-wv-chrome py-2 pr-4 pl-4 sm:pr-6 sm:pl-12 wv-rail:pl-6">
                 <div className="flex min-w-0 items-baseline gap-[10px] max-sm:h-10 max-sm:w-full max-sm:items-center max-sm:pl-8">
                   <h1 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:min-w-0 max-sm:flex-initial max-sm:truncate">
                     {title}

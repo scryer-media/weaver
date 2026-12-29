@@ -225,6 +225,8 @@ impl PrometheusMetricsExporter {
         // their own under the configured mode.
         let job_counts = self.handle.job_status_counts();
         let jobs = self.handle.metrics_jobs(per_job_series);
+        // Read after the jobs: atomics the download lanes keep themselves.
+        let lane_held_articles = self.handle.lane_held_articles(per_job_series);
         let download_block = self.handle.get_download_block();
         let nntp_pool = self
             .handle
@@ -315,6 +317,7 @@ impl PrometheusMetricsExporter {
 
         let mut input = PrometheusRenderInput::new(&snapshot, &download_block);
         input.jobs = &jobs;
+        input.lane_held_articles = &lane_held_articles;
         input.job_counts = &job_counts;
         input.pipeline_paused = self.handle.is_globally_paused();
         input.server_health = &server_health;

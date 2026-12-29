@@ -710,6 +710,37 @@ fn job_status_labels_cover_every_variant() {
     assert_eq!(produced, expected);
 }
 
+// A job has a series for the articles its lanes hold only while they hold
+// one, so a scrape carries at most as many as there are lanes.
+#[test]
+fn lane_held_articles_render_only_for_jobs_on_a_lane() {
+    let snapshot = populated_metrics_snapshot();
+    let block = DownloadBlockState::default();
+    let jobs = vec![
+        sample_job(1, "Silver Horizon", JobStatus::Downloading),
+        sample_job(2, "Amber Tide", JobStatus::Verifying),
+    ];
+    let mut input = metrics::PrometheusRenderInput::new(&snapshot, &block);
+    input.jobs = &jobs;
+    input.lane_held_articles = &[(JobId(1), 5)];
+    let rendered = metrics::render_prometheus_metrics_input(&input);
+    assert_valid_prometheus_exposition(&rendered);
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line == r#"weaver_job_download_lane_held_articles{job_id="1"} 5"#),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered_label_values(
+            &rendered,
+            "weaver_job_download_lane_held_articles",
+            "job_id"
+        ),
+        vec!["1".to_string()]
+    );
+}
+
 #[test]
 fn per_job_series_knob_controls_job_cardinality() {
     let snapshot = populated_metrics_snapshot();

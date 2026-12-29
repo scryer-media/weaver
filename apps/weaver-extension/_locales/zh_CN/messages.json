@@ -1,0 +1,185 @@
+{
+  "active": {
+    "message": "运行中"
+  },
+  "addPaused": {
+    "message": "添加时暂停"
+  },
+  "added": {
+    "message": "已添加"
+  },
+  "address": {
+    "message": "Weaver 地址"
+  },
+  "addressMismatch": {
+    "message": "Weaver 使用其他地址"
+  },
+  "alreadyAdded": {
+    "message": "已添加过"
+  },
+  "askFirst": {
+    "message": "发送前询问"
+  },
+  "back": {
+    "message": "返回"
+  },
+  "browsing": {
+    "message": "I2P 浏览"
+  },
+  "browsingOff": {
+    "message": "已在 Weaver 中关闭"
+  },
+  "cancel": {
+    "message": "取消"
+  },
+  "cancelled": {
+    "message": "已取消"
+  },
+  "category": {
+    "message": "分类"
+  },
+  "controlledElsewhere": {
+    "message": "代理由其他程序控制"
+  },
+  "extDescription": {
+    "message": "通过你的 Weaver 访问 I2P 网站和下载"
+  },
+  "fetchFailed": {
+    "message": "无法获取"
+  },
+  "host": {
+    "message": "主机"
+  },
+  "invalid": {
+    "message": "无效"
+  },
+  "link": {
+    "message": "关联"
+  },
+  "linkEnded": {
+    "message": "Weaver 已终止关联"
+  },
+  "linked": {
+    "message": "已关联"
+  },
+  "linksOnPage": {
+    "message": "此页面上的链接"
+  },
+  "loading": {
+    "message": "加载中"
+  },
+  "loginRefused": {
+    "message": "登录被拒绝"
+  },
+  "newPassword": {
+    "message": "新密码"
+  },
+  "newPasswordConfirm": {
+    "message": "当前密码将失效。"
+  },
+  "noAnswer": {
+    "message": "无法访问"
+  },
+  "noLinks": {
+    "message": "没有链接"
+  },
+  "none": {
+    "message": "无"
+  },
+  "notADownload": {
+    "message": "不是种子或 NZB"
+  },
+  "notALink": {
+    "message": "不是下载链接"
+  },
+  "notConfigured": {
+    "message": "未配置"
+  },
+  "notLinked": {
+    "message": "未关联 Weaver"
+  },
+  "notListening": {
+    "message": "未监听"
+  },
+  "notWeaver": {
+    "message": "此地址没有 Weaver"
+  },
+  "off": {
+    "message": "关"
+  },
+  "on": {
+    "message": "开"
+  },
+  "options": {
+    "message": "设置"
+  },
+  "password": {
+    "message": "密码"
+  },
+  "pauseAll": {
+    "message": "暂停 Weaver"
+  },
+  "permissionDenied": {
+    "message": "未允许访问该网站"
+  },
+  "port": {
+    "message": "端口"
+  },
+  "queued": {
+    "message": "已加入队列"
+  },
+  "recent": {
+    "message": "最近"
+  },
+  "redirectedAway": {
+    "message": "被重定向到其他网站"
+  },
+  "refused": {
+    "message": "已拒绝"
+  },
+  "required": {
+    "message": "必填"
+  },
+  "resumeAll": {
+    "message": "全部恢复"
+  },
+  "save": {
+    "message": "保存"
+  },
+  "saved": {
+    "message": "已保存"
+  },
+  "send": {
+    "message": "发送"
+  },
+  "sendAll": {
+    "message": "全部发送"
+  },
+  "sendTab": {
+    "message": "发送此标签页"
+  },
+  "sendToWeaver": {
+    "message": "发送到 Weaver"
+  },
+  "siteRefused": {
+    "message": "被网站拒绝"
+  },
+  "speed": {
+    "message": "速度"
+  },
+  "timedOut": {
+    "message": "超时"
+  },
+  "tooLarge": {
+    "message": "过大"
+  },
+  "unlink": {
+    "message": "取消关联"
+  },
+  "unlinkedHereOnly": {
+    "message": "仅在此处取消关联"
+  },
+  "username": {
+    "message": "用户名"
+  }
+}

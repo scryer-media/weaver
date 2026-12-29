@@ -1,0 +1,185 @@
+{
+  "active": {
+    "message": "Aktiv"
+  },
+  "addPaused": {
+    "message": "Tilføj på pause"
+  },
+  "added": {
+    "message": "Tilføjet"
+  },
+  "address": {
+    "message": "Weaver-adresse"
+  },
+  "addressMismatch": {
+    "message": "Weaver bruger en anden adresse"
+  },
+  "alreadyAdded": {
+    "message": "Allerede tilføjet"
+  },
+  "askFirst": {
+    "message": "Spørg før afsendelse"
+  },
+  "back": {
+    "message": "Tilbage"
+  },
+  "browsing": {
+    "message": "I2P-browsing"
+  },
+  "browsingOff": {
+    "message": "Slået fra i Weaver"
+  },
+  "cancel": {
+    "message": "Annuller"
+  },
+  "cancelled": {
+    "message": "Annulleret"
+  },
+  "category": {
+    "message": "Kategori"
+  },
+  "controlledElsewhere": {
+    "message": "Proxyen styres et andet sted fra"
+  },
+  "extDescription": {
+    "message": "I2P-sider og downloads gennem din Weaver"
+  },
+  "fetchFailed": {
+    "message": "Kunne ikke hentes"
+  },
+  "host": {
+    "message": "Vært"
+  },
+  "invalid": {
+    "message": "Ikke gyldigt"
+  },
+  "link": {
+    "message": "Tilknyt"
+  },
+  "linkEnded": {
+    "message": "Weaver afsluttede tilknytningen"
+  },
+  "linked": {
+    "message": "Tilknyttet"
+  },
+  "linksOnPage": {
+    "message": "Links på denne side"
+  },
+  "loading": {
+    "message": "Indlæser"
+  },
+  "loginRefused": {
+    "message": "Login afvist"
+  },
+  "newPassword": {
+    "message": "Ny adgangskode"
+  },
+  "newPasswordConfirm": {
+    "message": "Den nuværende adgangskode holder op med at virke."
+  },
+  "noAnswer": {
+    "message": "Kan ikke nås"
+  },
+  "noLinks": {
+    "message": "Ingen links"
+  },
+  "none": {
+    "message": "Ingen"
+  },
+  "notADownload": {
+    "message": "Ikke en torrent eller NZB"
+  },
+  "notALink": {
+    "message": "Ikke et downloadlink"
+  },
+  "notConfigured": {
+    "message": "Ikke konfigureret"
+  },
+  "notLinked": {
+    "message": "Ikke tilknyttet en Weaver"
+  },
+  "notListening": {
+    "message": "Lytter ikke"
+  },
+  "notWeaver": {
+    "message": "Ingen Weaver på denne adresse"
+  },
+  "off": {
+    "message": "Fra"
+  },
+  "on": {
+    "message": "Til"
+  },
+  "options": {
+    "message": "Indstillinger"
+  },
+  "password": {
+    "message": "Adgangskode"
+  },
+  "pauseAll": {
+    "message": "Sæt Weaver på pause"
+  },
+  "permissionDenied": {
+    "message": "Adgang til siden er ikke tilladt"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "I kø"
+  },
+  "recent": {
+    "message": "Seneste"
+  },
+  "redirectedAway": {
+    "message": "Omdirigeret til en anden side"
+  },
+  "refused": {
+    "message": "Afvist"
+  },
+  "required": {
+    "message": "Påkrævet"
+  },
+  "resumeAll": {
+    "message": "Genoptag alle"
+  },
+  "save": {
+    "message": "Gem"
+  },
+  "saved": {
+    "message": "Gemt"
+  },
+  "send": {
+    "message": "Send"
+  },
+  "sendAll": {
+    "message": "Send alle"
+  },
+  "sendTab": {
+    "message": "Send denne fane"
+  },
+  "sendToWeaver": {
+    "message": "Send til Weaver"
+  },
+  "siteRefused": {
+    "message": "Afvist af siden"
+  },
+  "speed": {
+    "message": "Hastighed"
+  },
+  "timedOut": {
+    "message": "Timeout"
+  },
+  "tooLarge": {
+    "message": "For stor"
+  },
+  "unlink": {
+    "message": "Fjern tilknytning"
+  },
+  "unlinkedHereOnly": {
+    "message": "Kun fjernet her"
+  },
+  "username": {
+    "message": "Brugernavn"
+  }
+}

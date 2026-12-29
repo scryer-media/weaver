@@ -1,0 +1,185 @@
+{
+  "active": {
+    "message": "활성"
+  },
+  "addPaused": {
+    "message": "일시 정지 상태로 추가"
+  },
+  "added": {
+    "message": "추가됨"
+  },
+  "address": {
+    "message": "Weaver 주소"
+  },
+  "addressMismatch": {
+    "message": "Weaver가 다른 주소를 사용함"
+  },
+  "alreadyAdded": {
+    "message": "이미 추가됨"
+  },
+  "askFirst": {
+    "message": "보내기 전에 묻기"
+  },
+  "back": {
+    "message": "뒤로"
+  },
+  "browsing": {
+    "message": "I2P 탐색"
+  },
+  "browsingOff": {
+    "message": "Weaver에서 꺼짐"
+  },
+  "cancel": {
+    "message": "취소"
+  },
+  "cancelled": {
+    "message": "취소됨"
+  },
+  "category": {
+    "message": "카테고리"
+  },
+  "controlledElsewhere": {
+    "message": "프록시가 다른 곳에서 제어됨"
+  },
+  "extDescription": {
+    "message": "내 Weaver를 통한 I2P 사이트 및 다운로드"
+  },
+  "fetchFailed": {
+    "message": "가져올 수 없음"
+  },
+  "host": {
+    "message": "호스트"
+  },
+  "invalid": {
+    "message": "올바르지 않음"
+  },
+  "link": {
+    "message": "연결"
+  },
+  "linkEnded": {
+    "message": "Weaver가 연결을 종료함"
+  },
+  "linked": {
+    "message": "연결됨"
+  },
+  "linksOnPage": {
+    "message": "이 페이지의 링크"
+  },
+  "loading": {
+    "message": "불러오는 중"
+  },
+  "loginRefused": {
+    "message": "로그인 거부됨"
+  },
+  "newPassword": {
+    "message": "새 비밀번호"
+  },
+  "newPasswordConfirm": {
+    "message": "현재 비밀번호는 더 이상 작동하지 않습니다."
+  },
+  "noAnswer": {
+    "message": "연결할 수 없음"
+  },
+  "noLinks": {
+    "message": "링크 없음"
+  },
+  "none": {
+    "message": "없음"
+  },
+  "notADownload": {
+    "message": "토렌트 또는 NZB가 아님"
+  },
+  "notALink": {
+    "message": "다운로드 링크가 아님"
+  },
+  "notConfigured": {
+    "message": "구성되지 않음"
+  },
+  "notLinked": {
+    "message": "Weaver에 연결되지 않음"
+  },
+  "notListening": {
+    "message": "수신하지 않음"
+  },
+  "notWeaver": {
+    "message": "이 주소에 Weaver가 없음"
+  },
+  "off": {
+    "message": "끔"
+  },
+  "on": {
+    "message": "켬"
+  },
+  "options": {
+    "message": "설정"
+  },
+  "password": {
+    "message": "비밀번호"
+  },
+  "pauseAll": {
+    "message": "Weaver 일시정지"
+  },
+  "permissionDenied": {
+    "message": "사이트 접근이 허용되지 않음"
+  },
+  "port": {
+    "message": "포트"
+  },
+  "queued": {
+    "message": "대기열 추가"
+  },
+  "recent": {
+    "message": "최근"
+  },
+  "redirectedAway": {
+    "message": "다른 사이트로 리디렉션됨"
+  },
+  "refused": {
+    "message": "거부됨"
+  },
+  "required": {
+    "message": "필수"
+  },
+  "resumeAll": {
+    "message": "모두 재개"
+  },
+  "save": {
+    "message": "저장"
+  },
+  "saved": {
+    "message": "저장됨"
+  },
+  "send": {
+    "message": "보내기"
+  },
+  "sendAll": {
+    "message": "모두 보내기"
+  },
+  "sendTab": {
+    "message": "이 탭 보내기"
+  },
+  "sendToWeaver": {
+    "message": "Weaver로 보내기"
+  },
+  "siteRefused": {
+    "message": "사이트에서 거부함"
+  },
+  "speed": {
+    "message": "속도"
+  },
+  "timedOut": {
+    "message": "시간 초과"
+  },
+  "tooLarge": {
+    "message": "너무 큽니다"
+  },
+  "unlink": {
+    "message": "연결 해제"
+  },
+  "unlinkedHereOnly": {
+    "message": "여기에서만 연결 해제됨"
+  },
+  "username": {
+    "message": "사용자 이름"
+  }
+}

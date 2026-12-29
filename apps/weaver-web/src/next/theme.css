@@ -37,6 +37,21 @@
   }
 }
 
+/*
+ * A top bar too narrow to hold the settings controls on one row beside a
+ * panel's own: under 55rem of bar, and only while the panel has put controls
+ * of its own there. The search field narrows, Revert and an idle Save keep
+ * their icons alone, and a Save with work to do says "Save". A 1280px window
+ * is above it. `NextShell` names the bar; `SettingsPage` marks the two slots.
+ */
+@custom-variant wv-bar-tight {
+  @container wv-bar (width < 55rem) {
+    :where([data-wv-bar]:has([data-wv-panel-controls]:not(:empty))) & {
+      @slot;
+    }
+  }
+}
+
 /* The rail beside the page, as `ShellLayout.Rail` in shell/shell-layout.ts. */
 @custom-variant wv-rail {
   @media (width >= 64rem) {

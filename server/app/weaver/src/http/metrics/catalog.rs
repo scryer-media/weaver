@@ -258,6 +258,8 @@ metric_families! {
         "Job health in per-mille.");
     JOB_CREATED_AT_SECONDS = ("weaver_job_created_at_seconds", Gauge, ["job_id"],
         "Unix creation timestamp for the job.");
+    JOB_LANE_HELD_ARTICLES = ("weaver_job_download_lane_held_articles", Gauge, ["job_id"],
+        "Articles of the job held by download lanes: taken from the pipeline and not yet requested, or on the wire. An article leaves the count when its result, or the article unfetched, is sent back to the pipeline. No series while no lane holds one.");
 
     // ---- per-server health --------------------------------------------------
     SERVER_INFO = ("weaver_server_info", Gauge,

@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Weaver</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="popup.js" defer></script>
+  </head>
+  <body class="popup">
+    <div id="home">
+      <header>
+        <img src="icons/32.png" alt="" width="20" height="20" />
+        <h1>Weaver</h1>
+        <button id="options" type="button" data-text="options"></button>
+      </header>
+      <section>
+        <label class="row" for="toggle">
+          <span>
+            <span class="label" data-text="browsing"></span>
+            <span id="state" class="state" role="status"></span>
+          </span>
+          <input id="toggle" type="checkbox" role="switch" />
+        </label>
+      </section>
+      <section id="queue" hidden>
+        <dl>
+          <div>
+            <dt data-text="active"></dt>
+            <dd id="active">–</dd>
+          </div>
+          <div>
+            <dt data-text="queued"></dt>
+            <dd id="queued">–</dd>
+          </div>
+          <div>
+            <dt data-text="speed"></dt>
+            <dd id="rate">–</dd>
+          </div>
+        </dl>
+        <p id="queue-fault" class="fault" role="status" hidden></p>
+        <button id="pause" type="button" data-text="pauseAll" hidden></button>
+        <button id="resume" type="button" data-text="resumeAll" hidden></button>
+      </section>
+      <section id="sending" hidden>
+        <button id="send-tab" type="button" data-text="sendTab"></button>
+        <button id="open-links" type="button" data-text="linksOnPage"></button>
+      </section>
+      <section id="results" hidden>
+        <h2 data-text="recent"></h2>
+        <ul id="recent"></ul>
+      </section>
+    </div>
+    <div id="links-view" hidden>
+      <header>
+        <button id="back" type="button" data-text="back"></button>
+        <h1 data-text="linksOnPage"></h1>
+      </header>
+      <section>
+        <p id="links-state" role="status"></p>
+        <ul id="links"></ul>
+        <button
+          id="send-all"
+          class="primary"
+          type="button"
+          data-text="sendAll"
+          hidden
+        ></button>
+      </section>
+    </div>
+  </body>
+</html>
