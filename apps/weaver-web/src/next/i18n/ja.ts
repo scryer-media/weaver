@@ -1839,6 +1839,9 @@ export const nextJa: LocaleDictionary = {
   "next.firstRun.stepDone": "完了",
   "next.firstRun.skipSetup": "セットアップをスキップ",
   "next.firstRun.readMore": "詳しく読む",
+  "next.firstRun.dns.intro":
+    "Weaver は既定でシステムの DNS を使用しますが、高度な DNS 構成にも対応しています。高度な DNS は今設定することも、スキップして後から設定で行うこともできます。",
+  "next.firstRun.dns.configure": "高度な DNS を設定",
   "next.firstRun.linkAccountSection":
     "VPN プロバイダーのアカウントをリンク（任意）",
   "next.firstRun.proxiesSection": "プロキシを設定",

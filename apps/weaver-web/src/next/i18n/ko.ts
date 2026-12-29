@@ -1804,6 +1804,9 @@ export const nextKo: LocaleDictionary = {
   "next.firstRun.stepDone": "완료",
   "next.firstRun.skipSetup": "설정 건너뛰기",
   "next.firstRun.readMore": "자세히 보기",
+  "next.firstRun.dns.intro":
+    "Weaver는 기본적으로 시스템 DNS를 사용하며 고급 DNS 구성도 지원합니다. 지금 고급 DNS를 설정하거나, 건너뛰고 나중에 설정에서 할 수 있습니다.",
+  "next.firstRun.dns.configure": "고급 DNS 구성",
   "next.firstRun.linkAccountSection": "VPN 제공업체 계정 연결(선택 사항)",
   "next.firstRun.proxiesSection": "프록시 구성",
   "next.firstRun.skip": "건너뛰기",

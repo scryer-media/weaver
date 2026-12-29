@@ -1844,6 +1844,9 @@ export const nextFi: LocaleDictionary = {
   "next.firstRun.stepDone": "Valmis",
   "next.firstRun.skipSetup": "Ohita määritys",
   "next.firstRun.readMore": "Lue lisää",
+  "next.firstRun.dns.intro":
+    "Weaver käyttää oletuksena järjestelmäsi DNS:ää ja tukee myös edistyneitä DNS-määrityksiä. Voit määrittää edistyneen DNS:n nyt tai ohittaa tämän ja tehdä sen myöhemmin Asetuksissa.",
+  "next.firstRun.dns.configure": "Määritä edistynyt DNS",
   "next.firstRun.linkAccountSection":
     "Linkitä VPN-palveluntarjoajan tili (valinnainen)",
   "next.firstRun.proxiesSection": "Määritä välityspalvelimet",

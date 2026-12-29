@@ -1920,6 +1920,9 @@ export const nextRo: LocaleDictionary = {
   "next.firstRun.stepDone": "Gata",
   "next.firstRun.skipSetup": "Omite configurarea",
   "next.firstRun.readMore": "Citește mai mult",
+  "next.firstRun.dns.intro":
+    "Weaver folosește implicit DNS-ul sistemului și acceptă și configurații DNS avansate. Poți configura DNS-ul avansat acum sau poți sări peste și să o faci mai târziu în Setări.",
+  "next.firstRun.dns.configure": "Configurează DNS avansat",
   "next.firstRun.linkAccountSection":
     "Asociază un cont de furnizor VPN (opțional)",
   "next.firstRun.proxiesSection": "Configurează proxy-urile",

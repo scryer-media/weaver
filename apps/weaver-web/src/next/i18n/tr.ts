@@ -1828,6 +1828,9 @@ export const nextTr: LocaleDictionary = {
   "next.firstRun.stepDone": "Bitti",
   "next.firstRun.skipSetup": "Kurulumu atla",
   "next.firstRun.readMore": "Devamını oku",
+  "next.firstRun.dns.intro":
+    "Weaver varsayılan olarak sisteminizin DNS'ini kullanır ve gelişmiş DNS kurulumlarını da destekler. Gelişmiş DNS'i şimdi ayarlayabilir veya atlayıp daha sonra Ayarlar'dan yapabilirsiniz.",
+  "next.firstRun.dns.configure": "Gelişmiş DNS'i yapılandır",
   "next.firstRun.linkAccountSection":
     "VPN sağlayıcı hesabı bağla (isteğe bağlı)",
   "next.firstRun.proxiesSection": "Proxy'leri yapılandır",

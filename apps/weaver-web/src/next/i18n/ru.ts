@@ -1904,6 +1904,9 @@ export const nextRu: LocaleDictionary = {
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустить настройку",
   "next.firstRun.readMore": "Подробнее",
+  "next.firstRun.dns.intro":
+    "По умолчанию Weaver использует системный DNS, а также поддерживает расширенные конфигурации DNS. Расширенный DNS можно настроить сейчас или пропустить этот шаг и сделать это позже в Настройках.",
+  "next.firstRun.dns.configure": "Настроить расширенный DNS",
   "next.firstRun.linkAccountSection":
     "Привязать аккаунт VPN-провайдера (необязательно)",
   "next.firstRun.proxiesSection": "Настроить прокси",

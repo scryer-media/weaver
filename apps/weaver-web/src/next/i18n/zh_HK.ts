@@ -1748,6 +1748,9 @@ export const nextZhHk: LocaleDictionary = {
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "略過設定",
   "next.firstRun.readMore": "了解更多",
+  "next.firstRun.dns.intro":
+    "Weaver 預設使用系統 DNS，同時亦支援進階 DNS 設定。你可以現在設定進階 DNS，亦可以略過，稍後在設定中完成。",
+  "next.firstRun.dns.configure": "設定進階 DNS",
   "next.firstRun.linkAccountSection": "連結 VPN 供應商帳戶（選用）",
   "next.firstRun.proxiesSection": "設定代理伺服器",
   "next.firstRun.skip": "略過",

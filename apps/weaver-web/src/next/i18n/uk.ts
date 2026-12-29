@@ -1954,6 +1954,9 @@ export const nextUk: LocaleDictionary = {
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Пропустити налаштування",
   "next.firstRun.readMore": "Докладніше",
+  "next.firstRun.dns.intro":
+    "Типово Weaver використовує системний DNS, а також підтримує розширені конфігурації DNS. Розширений DNS можна налаштувати зараз або пропустити цей крок і зробити це пізніше в Налаштуваннях.",
+  "next.firstRun.dns.configure": "Налаштувати розширений DNS",
   "next.firstRun.linkAccountSection":
     "Прив’язати обліковий запис VPN-провайдера (необов’язково)",
   "next.firstRun.proxiesSection": "Налаштувати проксі",

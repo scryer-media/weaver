@@ -1857,6 +1857,9 @@ export const nextIt: LocaleDictionary = {
   "next.firstRun.stepDone": "Fine",
   "next.firstRun.skipSetup": "Salta configurazione",
   "next.firstRun.readMore": "Scopri di più",
+  "next.firstRun.dns.intro":
+    "Weaver usa per impostazione predefinita il DNS del sistema e supporta anche configurazioni DNS avanzate. Puoi configurare il DNS avanzato ora oppure saltare e farlo più tardi nelle Impostazioni.",
+  "next.firstRun.dns.configure": "Configura DNS avanzato",
   "next.firstRun.linkAccountSection":
     "Collega un account del provider VPN (facoltativo)",
   "next.firstRun.proxiesSection": "Configura i proxy",

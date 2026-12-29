@@ -9,7 +9,7 @@ import { WV } from "../../data/palette";
 /** What a step has saved so far, one row each. */
 export function SavedList({ children }: { children: ReactNode }) {
   return (
-    <ul className="flex flex-col border border-wv-hairline wv-touch:rounded-wv-control">
+    <ul className="flex flex-col self-stretch border border-wv-hairline wv-touch:rounded-wv-control">
       {children}
     </ul>
   );
