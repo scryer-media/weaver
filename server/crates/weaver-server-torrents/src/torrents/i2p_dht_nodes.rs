@@ -20,7 +20,7 @@ use weaver_torrent::{
 
 use crate::persistence::encryption::{EncryptionKey, decrypt_bytes, encrypt_bytes};
 use crate::persistence::sql_runtime::{
-    SqlArg as Arg, SqlResult, SqlRow, SqlRuntime as Sql, SqlTx, StoreDatastore, max_rows_for_tx,
+    SqlArg as Arg, SqlResult, SqlRow, SqlRuntime as Sql, SqlTx, max_rows_for_tx,
 };
 use crate::persistence::{Database, StateError};
 use crate::torrents::sessions::RouteKey;
@@ -65,7 +65,7 @@ impl UnixSeconds {
 
 /// A route's kept table.
 pub struct SqlI2pDhtNodes {
-    db: StoreDatastore,
+    db: Database,
     key: Arc<EncryptionKey>,
     route: RouteKey,
 }
@@ -96,10 +96,10 @@ impl SqlI2pDhtNodes {
     /// The kept table of `route` in `db`, sealed with its instance key.
     pub fn new(db: &Database, route: RouteKey) -> Result<Self, NotKept> {
         let key = db.encryption_key().ok_or(NotKept::NoKey)?;
-        Self::with(db.datastore(), key, route)
+        Self::with(db.clone(), key, route)
     }
 
-    pub fn with(db: StoreDatastore, key: &EncryptionKey, route: RouteKey) -> Result<Self, NotKept> {
+    pub fn with(db: Database, key: &EncryptionKey, route: RouteKey) -> Result<Self, NotKept> {
         if key.is_ephemeral() {
             return Err(NotKept::EphemeralKey);
         }
@@ -154,13 +154,8 @@ impl SqlI2pDhtNodes {
     pub async fn load_at(&self, now: UnixSeconds) -> Result<I2pDhtLoaded, I2pDhtNodeStoreFault> {
         let limit =
             i64::try_from(I2P_DHT_MAX_SAVED_NODES).map_err(|_| I2pDhtNodeStoreFault::Refused)?;
-        let rows = Sql::fetch_all(
-            self.db.read_exec(),
-            LOAD,
-            &[Arg::Text(self.route.as_str().to_owned()), Arg::I64(limit)],
-        )
-        .await
-        .map_err(unavailable)?;
+        let args = vec![Arg::Text(self.route.as_str().to_owned()), Arg::I64(limit)];
+        let rows = read(&self.db, LOAD, args).await.map_err(unavailable)?;
         let mut loaded = I2pDhtLoaded::default();
         for row in &rows {
             match self.open(row, now) {
@@ -212,9 +207,13 @@ impl SqlI2pDhtNodes {
             rows,
             before,
         });
-        Sql::run_in_transaction(&self.db, WriteLabel::I2pDhtSaveNodes, move |tx| {
-            let work = Arc::clone(&work);
-            Box::pin(async move { work.write(tx).await })
+        let store = self.db.datastore();
+        on_database(&self.db, Access::Write, async move {
+            Sql::run_in_transaction(&store, WriteLabel::I2pDhtSaveNodes, move |tx| {
+                let work = Arc::clone(&work);
+                Box::pin(async move { work.write(tx).await })
+            })
+            .await
         })
         .await
         .map_err(unavailable)
@@ -332,18 +331,15 @@ impl Save {
 
 /// Drops the kept tables of every route not in `existing`: a route's rows
 /// leave with it. Reads the routes that keep rows a page at a time.
-pub async fn forget_routes(
-    db: &StoreDatastore,
-    existing: &BTreeSet<RouteKey>,
-) -> Result<(), StateError> {
+pub async fn forget_routes(db: &Database, existing: &BTreeSet<RouteKey>) -> Result<(), StateError> {
     let kept: HashSet<&str> = existing.iter().map(RouteKey::as_str).collect();
     let mut after = String::new();
     loop {
-        let rows = Sql::fetch_all(
-            db.read_exec(),
+        let rows = read(
+            db,
             "SELECT DISTINCT route_key FROM i2p_dht_node WHERE route_key > {}
             ORDER BY route_key LIMIT {}",
-            &[Arg::Text(after.clone()), Arg::I64(ROUTE_PAGE)],
+            vec![Arg::Text(after.clone()), Arg::I64(ROUTE_PAGE)],
         )
         .await?;
         let full = rows.len() == usize::try_from(ROUTE_PAGE).unwrap_or(usize::MAX);
@@ -366,11 +362,11 @@ pub async fn forget_routes(
 
 /// Drops the kept table of `route`, as when it opens with I2P off. Writes
 /// only when the route keeps rows, so an open without I2P takes no write.
-pub async fn forget_route(db: &StoreDatastore, route: &RouteKey) -> Result<(), StateError> {
-    let rows = Sql::fetch_all(
-        db.read_exec(),
+pub async fn forget_route(db: &Database, route: &RouteKey) -> Result<(), StateError> {
+    let rows = read(
+        db,
         "SELECT 1 AS kept FROM i2p_dht_node WHERE route_key = {} LIMIT 1",
-        &[Arg::Text(route.as_str().to_owned())],
+        vec![Arg::Text(route.as_str().to_owned())],
     )
     .await?;
     if rows.is_empty() {
@@ -380,24 +376,59 @@ pub async fn forget_route(db: &StoreDatastore, route: &RouteKey) -> Result<(), S
 }
 
 // Drops every row of `routes`, in one transaction.
-async fn forget_keys(db: &StoreDatastore, routes: Vec<String>) -> Result<(), StateError> {
+async fn forget_keys(db: &Database, routes: Vec<String>) -> Result<(), StateError> {
     let routes = Arc::new(routes);
-    Sql::run_in_transaction(db, WriteLabel::I2pDhtForgetRoutes, move |tx| {
-        let routes = Arc::clone(&routes);
-        Box::pin(async move {
-            for batch in routes.chunks(max_rows_for_tx(tx, 1)) {
-                let binds = std::iter::repeat_n("{}", batch.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let args: Vec<Arg> = batch.iter().cloned().map(Arg::Text).collect();
-                tx.execute(
-                    &format!("DELETE FROM i2p_dht_node WHERE route_key IN ({binds})"),
-                    &args,
-                )
-                .await?;
-            }
-            Ok(())
+    let store = db.datastore();
+    on_database(db, Access::Write, async move {
+        Sql::run_in_transaction(&store, WriteLabel::I2pDhtForgetRoutes, move |tx| {
+            let routes = Arc::clone(&routes);
+            Box::pin(async move {
+                for batch in routes.chunks(max_rows_for_tx(tx, 1)) {
+                    let binds = std::iter::repeat_n("{}", batch.len())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let args: Vec<Arg> = batch.iter().cloned().map(Arg::Text).collect();
+                    tx.execute(
+                        &format!("DELETE FROM i2p_dht_node WHERE route_key IN ({binds})"),
+                        &args,
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
         })
+        .await
+    })
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+}
+
+// Runs `work` on the database runtime, a blocking thread waiting on it: a
+// statement awaited where it is asked for waits on that runtime's workers
+// for a connection only the database runtime drives.
+async fn on_database<T, Fut>(db: &Database, access: Access, work: Fut) -> Result<T, StateError>
+where
+    T: Send + 'static,
+    Fut: Future<Output = Result<T, StateError>> + Send + 'static,
+{
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || match access {
+        Access::Read => db.run_sql_blocking_read(work),
+        Access::Write => db.run_sql_blocking(work),
+    })
+    .await
+    .map_err(StateError::TaskEnded)?
+}
+
+async fn read(db: &Database, sql: &'static str, args: Vec<Arg>) -> SqlResult<Vec<SqlRow>> {
+    let store = db.datastore();
+    on_database(db, Access::Read, async move {
+        Sql::fetch_all(store.read_exec(), sql, &args).await
     })
     .await
 }

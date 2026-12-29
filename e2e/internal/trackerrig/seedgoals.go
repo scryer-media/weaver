@@ -587,6 +587,10 @@ func (g *goalRunner) run() error {
 func (g *goalRunner) ratio() (announceLine, error) {
 	r, res, s := g.r, g.res, g.r.state
 	goal := res.Goal.Ratio
+	l1Mark, err := r.announceMark()
+	if err != nil {
+		return announceLine{}, err
+	}
 	if _, err := g.leech(g.leecher, "leecher", "leecher 1", s.Torrents["leecher"], filepath.Join(r.runDir, "leecher", "downloads", s.Payload)); err != nil {
 		return announceLine{}, err
 	}
@@ -596,15 +600,23 @@ func (g *goalRunner) ratio() (announceLine, error) {
 	}
 	// A client's own count trails the transfer (qBittorrent's by up to its
 	// statistics tick): the read waits for it to hold what leecher 1 took,
-	// or for the client to have stopped, which the check below fails.
+	// for the client to have stopped, or for the client's announces to have
+	// reported it all (uploadAnnounced), after which a count still short
+	// stays short. The check below fails the last two.
 	var st clientStatus
 	if err := r.within(func(ctx context.Context) error {
 		return pollEvery(ctx, g.c.name()+" counts what leecher 1 took", time.Second, func() (bool, error) {
-			var err error
+			// The log before the client's count: the count is then read
+			// after the announces that settle it.
+			lines, err := r.tracker.announces(ctx)
+			if err != nil {
+				return false, err
+			}
+			announced := uploadAnnounced(lines, l1Mark, g.key, s.Keys["leecher"], s.Size)
 			if st, err = g.c.status(ctx); err != nil {
 				return false, err
 			}
-			return st.Stopped || st.Uploaded >= s.Size, fmt.Errorf("uploaded %d of %d", st.Uploaded, s.Size)
+			return st.Stopped || st.Uploaded >= s.Size || announced, fmt.Errorf("uploaded %d of %d", st.Uploaded, s.Size)
 		})
 	}); err != nil {
 		return announceLine{}, err
@@ -635,10 +647,14 @@ func (g *goalRunner) ratio() (announceLine, error) {
 		mdt(plain.Time), plainUp, plain.Left, credited, ratio1, credit.Seeder, credit.Active, credit.Source)
 
 	// Leecher 2, a fresh account, downloads from the client until it stops.
+	mark, err := r.announceMark()
+	if err != nil {
+		return announceLine{}, err
+	}
 	if err := r.within(func(ctx context.Context) error { return g.leecher2.addTorrent(ctx, s.Torrents["leecher2"], false) }); err != nil {
 		return announceLine{}, fmt.Errorf("leecher 2 add: %w", err)
 	}
-	stop, l2, short, err := g.untilStopped(goal, g.leecher2, st.Uploaded)
+	stop, l2, short, err := g.untilStopped(goal, downloader{g.leecher2, s.Keys["leecher2"], mark, st.Uploaded})
 	if err != nil {
 		return announceLine{}, err
 	}
@@ -646,6 +662,9 @@ func (g *goalRunner) ratio() (announceLine, error) {
 		// Leecher 2 finished with the client short of the goal: wipe
 		// leecher 1 and have it download again, once.
 		res.TopUp = fmt.Sprintf("leecher 2 finished with the client at ratio %.4f (uploaded %d, downloaded %d); leecher 1 wiped and downloaded again", l2.clientRatio, l2.clientUploaded, l2.clientDownloaded)
+		if l2.uncounted > 0 {
+			res.TopUp += fmt.Sprintf("; the client's own list never counted %d bytes that its announces reported and leecher 2 took", l2.uncounted)
+		}
 		logf("seedgoals: %s", res.TopUp)
 		if _, _, err := g.leaveSwarm(g.leecher2, "leecher2", "leecher 2"); err != nil {
 			return announceLine{}, err
@@ -670,11 +689,15 @@ func (g *goalRunner) ratio() (announceLine, error) {
 		}); err != nil {
 			return announceLine{}, err
 		}
+		mark, err := r.announceMark()
+		if err != nil {
+			return announceLine{}, err
+		}
 		if err := r.within(func(ctx context.Context) error { return g.leecher.addTorrent(ctx, s.Torrents["leecher"], false) }); err != nil {
 			return announceLine{}, err
 		}
 		var again bool
-		stop, _, again, err = g.untilStopped(goal, g.leecher, l2.clientUploaded)
+		stop, _, again, err = g.untilStopped(goal, downloader{g.leecher, s.Keys["leecher"], mark, l2.clientUploaded})
 		if err != nil {
 			return announceLine{}, err
 		}
@@ -1039,6 +1062,19 @@ type leecherSeen struct {
 	complete                         bool
 	took                             int64
 	clientUploaded, clientDownloaded int64
+	// uncounted is what the client's own list still lacked of the bytes the
+	// downloader took, once the client's announces had reported them all.
+	uncounted int64
+}
+
+// downloader is who untilStopped watches beside the client: its passkey, the
+// tracker log's length before it was added, and what the client's list had
+// counted uploaded by then.
+type downloader struct {
+	client *qbit
+	key    string
+	mark   int
+	base   int64
 }
 
 // waitSeen is what untilStopped last logged of the two it watches.
@@ -1054,11 +1090,49 @@ type waitSeen struct {
 //
 // Both readings must have caught up with the transfer. A client's list
 // shows a torrent complete before it shows the bytes that completed it, so
-// a downloader reading complete with less than the payload taken, or a
-// client that has not yet counted what the downloader took, is a reading
-// still in motion and decides nothing.
-func finishedShort(l leecherSeen, st clientStatus, base, payload int64, goal float64) bool {
-	return l.complete && l.took >= payload && st.Uploaded-base >= l.took && st.Ratio < goal
+// a downloader reading complete with less than the payload taken is a
+// reading still in motion and decides nothing. The client has caught up
+// when its list holds what the downloader took, or when its announces have
+// reported it (uploadAnnounced): a client may never list a few of the bytes
+// it announces.
+func finishedShort(l leecherSeen, st clientStatus, base, payload int64, goal float64, announced bool) bool {
+	return tookAll(l, payload) && (st.Uploaded-base >= l.took || announced) && st.Ratio < goal
+}
+
+func tookAll(l leecherSeen, payload int64) bool { return l.complete && l.took >= payload }
+
+// uploadAnnounced reports that the client has told the tracker of everything
+// the downloader took, and then announced once more. Only plain announces
+// after the downloader's completed count, and the one after leaves the
+// client a whole announce interval to update its own list, so a list read
+// later is final. The bytes are measured against the client's last announce
+// before mark, the log's length when the downloader was added.
+func uploadAnnounced(list []announceLine, mark int, clientKey, downloaderKey string, took int64) bool {
+	var base int64
+	for _, a := range list[:min(max(mark, 0), len(list))] {
+		if a.Action != "announce" || a.Key != clientKey {
+			continue
+		}
+		if up, err := strconv.ParseInt(a.Uploaded, 10, 64); err == nil {
+			base = up
+		}
+	}
+	_, completed, ok := announceFrom(list, mark, func(a announceLine) bool {
+		return a.Key == downloaderKey && a.Event == "completed"
+	})
+	if !ok {
+		return false
+	}
+	plain := func(a announceLine) bool { return a.Key == clientKey && a.Event == "" && a.Left == "0" }
+	_, told, ok := announceFrom(list, completed+1, func(a announceLine) bool {
+		up, err := strconv.ParseInt(a.Uploaded, 10, 64)
+		return plain(a) && err == nil && up-base >= took
+	})
+	if !ok {
+		return false
+	}
+	_, _, ok = announceFrom(list, told+1, plain)
+	return ok
 }
 
 // untilStopped polls the client and a downloader every second until the
@@ -1066,21 +1140,31 @@ func finishedShort(l leecherSeen, st clientStatus, base, payload int64, goal flo
 // (short = true).
 //
 // "Short" waits for the client's own counter to cover what the downloader
-// took (uploaded since base >= the downloader's downloaded): qBittorrent's
-// counters trail a leecher's completion by a few seconds.
-func (g *goalRunner) untilStopped(goal float64, q *qbit, base int64) (stopSeen, leecherSeen, bool, error) {
+// took (uploaded since base >= the downloader's downloaded), since
+// qBittorrent's counters trail a leecher's completion by a few seconds, or
+// for the client's announces to have settled it.
+func (g *goalRunner) untilStopped(goal float64, d downloader) (stopSeen, leecherSeen, bool, error) {
 	r, s := g.r, g.r.state
 	var seen stopSeen
 	var l leecherSeen
-	short := false
+	short, underGoal, announced := false, false, false
 	var last waitSeen
 	err := r.within(func(ctx context.Context) error {
 		return pollEvery(ctx, g.c.name()+" stops at ratio "+fmt.Sprint(goal), time.Second, func() (bool, error) {
+			// The log before the client's list: the list is then read after
+			// the announces that settle it.
+			if underGoal && !announced {
+				lines, err := r.tracker.announces(ctx)
+				if err != nil {
+					return false, err
+				}
+				announced = uploadAnnounced(lines, d.mark, g.key, d.key, l.took)
+			}
 			st, err := g.c.status(ctx)
 			if err != nil {
 				return false, err
 			}
-			list, err := q.torrents(ctx)
+			list, err := d.client.torrents(ctx)
 			if err != nil {
 				return false, err
 			}
@@ -1102,8 +1186,12 @@ func (g *goalRunner) untilStopped(goal float64, q *qbit, base int64) (stopSeen, 
 				return true, nil
 			}
 			seen.before = st
-			if finishedShort(l, st, base, s.Size, goal) {
+			underGoal = tookAll(l, s.Size) && st.Ratio < goal
+			if finishedShort(l, st, d.base, s.Size, goal, announced) {
 				short = true
+				if l.uncounted = max(l.took-(st.Uploaded-d.base), 0); l.uncounted > 0 {
+					logf("seedgoals: %s announced every byte the downloader took; its list lacks %d of them", g.c.name(), l.uncounted)
+				}
 				return true, nil
 			}
 			return false, nil

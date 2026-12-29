@@ -65,8 +65,12 @@ fn metadata(id: &Identity, published: Option<&[u8]>) -> Vec<u8> {
 }
 
 impl SqlRouterStore {
-    pub(super) async fn read_identity(&self) -> Result<Option<Identity>, IdentityError> {
-        let Some(row) = Sql::fetch_optional(self.db.read_exec(), SELECT, &[])
+    pub(super) async fn read_identity(
+        &self,
+        sql: &Lane,
+    ) -> Result<Option<Identity>, IdentityError> {
+        let Some(row) = sql
+            .fetch_optional(SELECT, vec![])
             .await
             .map_err(unavailable)?
         else {
@@ -114,8 +118,8 @@ impl SqlRouterStore {
         Some(id)
     }
 
-    pub(super) async fn write_identity(&self, id: &Identity) -> Result<(), StoreFault> {
-        self.durable_identity_write(SAVE, self.seal(id)?).await
+    pub(super) async fn write_identity(&self, sql: &Lane, id: &Identity) -> Result<(), StoreFault> {
+        self.durable_identity_write(sql, SAVE, self.seal(id)?).await
     }
 
     fn seal(&self, id: &Identity) -> Result<Vec<Arg>, StoreFault> {
@@ -140,14 +144,15 @@ impl SqlRouterStore {
 
     pub(super) async fn durable_identity_write(
         &self,
-        sql: &'static str,
+        sql: &Lane,
+        statement: &'static str,
         args: Vec<Arg>,
     ) -> Result<(), StoreFault> {
         let args = Arc::new(args);
-        Sql::run_durable_transaction(&self.db, WriteLabel::I2pCommitIdentity, move |tx| {
+        sql.durable_transaction(WriteLabel::I2pCommitIdentity, move |tx| {
             let args = args.clone();
             Box::pin(async move {
-                tx.execute(sql, args.as_slice()).await?;
+                tx.execute(statement, args.as_slice()).await?;
                 Ok(())
             })
         })

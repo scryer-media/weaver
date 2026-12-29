@@ -2856,3 +2856,34 @@ fn a_duplicate_candidates_attributes_travel_with_it() {
         held(&[(51, 0, "b", "2"), (51, 1, "a", "1"), (51, 2, "b", "2")])
     );
 }
+
+#[tokio::test]
+async fn status_and_restore_wait_for_the_database_off_the_runtime() {
+    use weaver_server_db::persistence::executor::blocking_call_probe;
+
+    let db = open_temp_db();
+    let (service, _, _) = build_service(db.clone(), sample_config());
+
+    // This runtime has one thread: a wait on it would be recorded here.
+    blocking_call_probe::arm();
+    let status = service.status().await;
+    assert!(blocking_call_probe::take().is_empty());
+    assert!(status.is_ok());
+
+    populate_source_db(&db);
+    blocking_call_probe::arm();
+    let refused = service
+        .restore_backup(
+            Path::new("no-such-archive"),
+            None,
+            RestoreOptions {
+                data_dir: sample_config().data_dir,
+                intermediate_dir: None,
+                complete_dir: None,
+                category_remaps: Vec::new(),
+            },
+        )
+        .await;
+    assert!(blocking_call_probe::take().is_empty());
+    assert!(matches!(refused, Err(BackupServiceError::NotPristine)));
+}

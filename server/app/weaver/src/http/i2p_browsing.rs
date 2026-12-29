@@ -133,7 +133,7 @@ pub(super) async fn browsing_on(db: &Database) -> Result<BrowsingSettings, Statu
     if db.i2p_browsing().required().is_err() {
         return Err(StatusCode::NOT_FOUND);
     }
-    let settings = BrowsingStore::new(db.datastore()).settings().await;
+    let settings = BrowsingStore::dispatched(db).settings().await;
     let settings = settings.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     settings
         .enabled

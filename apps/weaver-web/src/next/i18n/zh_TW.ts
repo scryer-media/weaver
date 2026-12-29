@@ -2903,6 +2903,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "缺少 {{key}} 的機密",
   "next.crossSeed.status.UNAUTHORIZED": "機密遭拒",
   "next.crossSeed.status.NOT_A_FEED": "不是摘要",
+  "next.rss.fault.SCRIPT_FAILED": "訂閱來源指令碼失敗",
   "next.crossSeed.status.REFUSED": "遭搜尋來源拒絕",
   "next.crossSeed.results": "結果：{{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "名稱無效",

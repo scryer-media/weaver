@@ -433,15 +433,28 @@ async fn async_main() {
                 std::process::exit(1);
             }
         };
-    let (mut db, restore_outcome) =
-        match weaver_server_core::operations::apply_pending_restore(db, &restore_locator_dir) {
-            Ok(result) => result,
-            Err(error) => {
-                error!("failed to apply staged restore: {error}");
-                drop(log_guards.take());
-                std::process::exit(1);
-            }
-        };
+    // Its files and its database checks wait on a thread kept for waiting,
+    // not on one the runtime runs tasks on.
+    let applied = {
+        let locator = restore_locator_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            weaver_server_core::operations::apply_pending_restore(db, &locator)
+        })
+        .await
+    };
+    let (mut db, restore_outcome) = match applied {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            error!("failed to apply staged restore: {error}");
+            drop(log_guards.take());
+            std::process::exit(1);
+        }
+        Err(error) => {
+            error!("failed to apply staged restore: {error}");
+            drop(log_guards.take());
+            std::process::exit(1);
+        }
+    };
     // Every command that opens the database may have migrated it, so each one
     // records the version it ran; the next start then backs up only a real upgrade.
     if command.opens_database()

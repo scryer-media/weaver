@@ -148,15 +148,22 @@ impl BackupService {
         let _auto = self.inner.auto_lock.lock().await;
     }
 
-    pub fn status(&self) -> Result<BackupStatus, BackupServiceError> {
+    pub async fn status(&self) -> Result<BackupStatus, BackupServiceError> {
         let busy = self.inner.op_lock.try_lock().is_err();
-        let pristine = self.inner.db.restore_target_is_pristine().map_err(io_err)?;
         let current_data_dir = self
             .inner
             .config
             .try_read()
             .map_or_default(|config| PathBuf::from(&config.data_dir));
-        let pending = pending_restore_status(&current_data_dir);
+        let db = self.inner.db.clone();
+        let (pristine, pending) = tokio::task::spawn_blocking(move || {
+            Ok::<_, BackupServiceError>((
+                db.restore_target_is_pristine().map_err(io_err)?,
+                pending_restore_status(&current_data_dir),
+            ))
+        })
+        .await
+        .map_err(io_err)??;
         let pending_restore = pending.as_ref().map(|pending| pending.restore_id.clone());
         let pending_restore_error = pending.and_then(|pending| pending.error);
         Ok(BackupStatus {
@@ -174,6 +181,19 @@ impl BackupService {
             pending_restore,
             pending_restore_error,
         })
+    }
+
+    async fn require_pristine(&self) -> Result<(), BackupServiceError> {
+        let db = self.inner.db.clone();
+        let pristine = tokio::task::spawn_blocking(move || db.restore_target_is_pristine())
+            .await
+            .map_err(io_err)?
+            .map_err(io_err)?;
+        if pristine {
+            Ok(())
+        } else {
+            Err(BackupServiceError::NotPristine)
+        }
     }
 
     pub async fn create_backup(
@@ -352,9 +372,7 @@ impl BackupService {
     ) -> Result<RestoreReport, BackupServiceError> {
         let _guard = self.inner.op_lock.lock().await;
         let options = normalize_restore_options(options)?;
-        if !self.inner.db.restore_target_is_pristine().map_err(io_err)? {
-            return Err(BackupServiceError::NotPristine);
-        }
+        self.require_pristine().await?;
         let mut loaded = self.load_backup(archive_path, password).await?;
         let current_data_dir = PathBuf::from(&self.inner.config.read().await.data_dir);
         let restore_id = format!("{}-{}", super::manifest::epoch_ms_now(), std::process::id());
@@ -411,9 +429,7 @@ impl BackupService {
                 .map_err(io_err)??;
             }
         }
-        if !self.inner.db.restore_target_is_pristine().map_err(io_err)? {
-            return Err(BackupServiceError::NotPristine);
-        }
+        self.require_pristine().await?;
         let staged_root = loaded.root.clone();
         let mut pending = PendingRestoreMetadata {
             restore_id: restore_id.clone(),

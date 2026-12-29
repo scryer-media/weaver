@@ -17,6 +17,12 @@ export type RssFeedFault =
   | "I2P_HOST_OFF_I2P"
   | "OTHER_HOST_ON_I2P"
   | "HTTPS_ON_I2P"
+  | "NOT_A_FEED"
+  | "HTTP_STATUS"
+  | "UNREAD"
+  | "SECRET_UNAVAILABLE"
+  | "SCRIPT_FAILED"
+  | "STORAGE_FAILED"
   | "UNKNOWN";
 
 export const FEED_FAULT_LABELS: Record<RssFeedFault, string> = {
@@ -31,15 +37,21 @@ export const FEED_FAULT_LABELS: Record<RssFeedFault, string> = {
   I2P_HOST_OFF_I2P: "next.crossSeed.status.I2P_HOST_OFF_I2P",
   OTHER_HOST_ON_I2P: "next.crossSeed.status.OTHER_HOST_ON_I2P",
   HTTPS_ON_I2P: "next.crossSeed.status.HTTPS_ON_I2P",
+  NOT_A_FEED: "next.crossSeed.status.NOT_A_FEED",
+  HTTP_STATUS: "next.crossSeed.status.REFUSED",
+  UNREAD: "next.crossSeed.status.UNREAD",
+  SECRET_UNAVAILABLE: "next.crossSeed.status.SECRET_SEALED",
+  SCRIPT_FAILED: "next.rss.fault.SCRIPT_FAILED",
+  STORAGE_FAILED: "next.i2p.blocked.storage",
   UNKNOWN: "next.networking.state.unknown",
 };
 
-/** What a feed's last poll failed for: its cause by code, else the daemon's words; null when it did not fail. */
+/** What a feed's last poll failed for, by its code; null when it did not fail. */
 export function feedFailureText(
   t: Translate,
-  feed: { lastFault?: RssFeedFault | null; lastError: string | null },
+  feed: { lastFault?: RssFeedFault | null },
 ): string | null {
   return feed.lastFault == null
-    ? feed.lastError || null
+    ? null
     : knownLabel(t, FEED_FAULT_LABELS, feed.lastFault);
 }

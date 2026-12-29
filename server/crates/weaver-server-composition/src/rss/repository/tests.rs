@@ -65,8 +65,8 @@ fn rss_feed_and_rule_roundtrip() {
     assert!(db.list_rss_rules(1).unwrap().is_empty());
 }
 
-// A failed poll keeps the cause beside its words, one with no cause of the
-// route's leaves none, and a poll that is answered clears both.
+// A failed poll keeps the cause beside its words, and a poll that is answered
+// clears both.
 #[test]
 fn a_failed_polls_cause_is_stored_until_a_poll_is_answered() {
     use crate::rss::FeedFetchFault;
@@ -77,16 +77,36 @@ fn a_failed_polls_cause_is_stored_until_a_poll_is_answered() {
         (row.last_error, row.last_fault)
     };
     for fault in FeedFetchFault::ALL {
-        db.record_rss_poll_failure(1, 10, "not fetched", Some(fault))
+        db.record_rss_poll_failure(1, 10, "not fetched", fault)
             .unwrap();
         assert_eq!(stored(), (Some("not fetched".into()), Some(fault)));
     }
-    db.record_rss_poll_failure(1, 11, "HTTP 404", None).unwrap();
-    assert_eq!(stored(), (Some("HTTP 404".into()), None));
-    db.record_rss_poll_failure(1, 12, "off I2P", Some(FeedFetchFault::I2pHostOffI2p))
+    db.record_rss_poll_failure(1, 12, "off I2P", FeedFetchFault::I2pHostOffI2p)
         .unwrap();
     db.record_rss_poll_success(1, 13, None, None).unwrap();
     assert_eq!(stored(), (None, None));
+}
+
+// A failure an older build stored has words and no code: it is a cause not
+// known, never no failure.
+#[test]
+fn a_failure_stored_without_a_cause_reads_as_one_not_known() {
+    use crate::persistence::sql_runtime::SqlRuntime;
+    use crate::rss::FeedFetchFault;
+    let db = Database::open_in_memory().unwrap();
+    db.insert_rss_feed(&sample_feed(1)).unwrap();
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "UPDATE rss_feeds SET last_error = 'HTTP 404', last_fault = NULL WHERE id = 1",
+            &[],
+        )
+        .await
+    })
+    .unwrap();
+    let row = db.get_rss_feed(1).unwrap().unwrap();
+    assert_eq!(row.last_fault, Some(FeedFetchFault::Unknown));
 }
 
 fn attribute_rows(db: &Database, table: &'static str, owner: &'static str) -> Vec<(i64, i64)> {

@@ -93,7 +93,7 @@ async fn identity_durability_rollback_and_invalidation() {
 
         // Require durable writes even when the server pool normally uses off.
         Sql::execute(
-            s.db.write_exec(),
+            s.sql.db.write_exec(),
             "ALTER TABLE i2p_router ADD CHECK (current_setting('synchronous_commit') = 'on')",
             &[],
         )
@@ -111,13 +111,13 @@ async fn identity_durability_rollback_and_invalidation() {
             "ALTER TABLE i2p_router ADD FOREIGN KEY (listen_port)
              REFERENCES allowed_port(port) DEFERRABLE INITIALLY DEFERRED",
         ] {
-            Sql::execute(s.db.write_exec(), sql, &[]).await.unwrap();
+            Sql::execute(s.sql.db.write_exec(), sql, &[]).await.unwrap();
         }
         let mut replacement = old.clone();
         replacement.keys[0] = 42;
         replacement.listen_port += 1;
         assert!(s.commit_identity(&replacement).await.is_err());
-        let reopened = SqlRouterStore::new(s.db.clone(), &s.key).unwrap();
+        let reopened = SqlRouterStore::new(s.sql.db.clone(), &s.key).unwrap();
         assert!(reopened.load_identity().await.unwrap().as_ref() == Some(&old));
         replacement.listen_port = old.listen_port;
         reopened.commit_identity(&replacement).await.unwrap();

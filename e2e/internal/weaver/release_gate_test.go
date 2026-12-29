@@ -751,8 +751,12 @@ func TestWeaverBrowserCrashIgnoresATestTimeout(t *testing.T) {
 		{"Test timeout of 300000ms exceeded.\nbrowserType.launch: Browser closed unexpectedly", true},
 		{"Error: expect(received).toBe(expected)", false},
 	} {
-		if got := isWeaverBrowserCrash(errors.New(tc.output)); got != tc.crash {
-			t.Errorf("isWeaverBrowserCrash(%q) = %v, want %v", tc.output, got, tc.crash)
+		want := playwrightTestFailed
+		if tc.crash {
+			want = playwrightBrowserCrashed
+		}
+		if got := playwrightFailureOf(errors.New(tc.output)); got != want {
+			t.Errorf("playwrightFailureOf(%q) = %v, want %v", tc.output, got, want)
 		}
 	}
 }

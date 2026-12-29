@@ -191,19 +191,15 @@ test("any other refusal, and a reason not known, is of no field", () => {
   );
 });
 
-test("a failed feed says its cause by code, else the daemon's words", () => {
-  const text = (lastFault: string | null, lastError: string | null) =>
+test("a failed feed says its cause by code", () => {
+  const text = (lastFault: string | null) =>
     feedFailureText(englishTranslate, {
       lastFault: lastFault as RssFeedFault | null,
-      lastError,
     });
-  assert.equal(text(null, null), null);
-  assert.equal(text(null, "HTTP 404"), "HTTP 404");
-  assert.equal(
-    text("I2P_HOST_OFF_I2P", "said by the daemon"),
-    "I2P address on a route without I2P",
-  );
-  assert.equal(text("NEW_FAULT", "said by the daemon"), "Unknown: NEW_FAULT");
+  assert.equal(text(null), null);
+  assert.equal(text("I2P_HOST_OFF_I2P"), "I2P address on a route without I2P");
+  assert.equal(text("SCRIPT_FAILED"), "Feed script failed");
+  assert.equal(text("NEW_FAULT"), "Unknown: NEW_FAULT");
 });
 
 test("every cause the server names has a text", () => {
@@ -218,10 +214,7 @@ test("every cause the server names has a text", () => {
   assert.deepEqual(causes.sort(), Object.keys(FEED_FAULT_LABELS).sort());
   for (const cause of causes) {
     const lastFault = cause as RssFeedFault;
-    const text = feedFailureText(englishTranslate, {
-      lastFault,
-      lastError: null,
-    });
+    const text = feedFailureText(englishTranslate, { lastFault });
     assert.ok(text && !text.includes("next."), cause);
   }
 });

@@ -19,7 +19,7 @@ use weaver_server_db::persistence::i2p::{
 pub use weaver_tunnel::TunnelStream;
 use weaver_tunnel::i2p::is_i2p_name;
 pub use weaver_tunnel::i2p::proxy::{Admission, CHECK_HOST, Gate, HeaderValue};
-use weaver_tunnel::i2p::proxy::{CONNECTIONS, Proxy};
+use weaver_tunnel::i2p::proxy::{Proxy, STREAMS};
 pub use weaver_tunnel::i2p::proxy::{Reach, Refusal, SiteBody, Sites, Slots, Unopened};
 use weaver_tunnel::pipe::{Purpose, Target};
 
@@ -65,7 +65,7 @@ impl Sites for I2pSites {
             purpose: Purpose::Outbound,
             addresses: Vec::new(),
         };
-        let connections = u16::try_from(CONNECTIONS).unwrap_or(u16::MAX);
+        let connections = u16::try_from(STREAMS).unwrap_or(u16::MAX);
         self.0
             .open_stream(Consumer::I2pBrowsing, connections, CONNECT_TIMEOUT, &target)
             .await
@@ -109,7 +109,9 @@ async fn ended(running: &mut Option<Running>) {
 
 impl NetworkRuntime {
     /// The way to sites the browser proxy takes, and all that browse them
-    /// besides it: one route, and room for so many at once between them.
+    /// besides it: one route, and room for so many at once between them. The
+    /// streams that wait for a request are theirs together as well, while the
+    /// proxy listens.
     pub fn i2p_browsing_reach(self: &Arc<Self>) -> Reach {
         Reach::new(
             Arc::new(I2pSites(Arc::clone(self))),

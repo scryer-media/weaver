@@ -140,7 +140,7 @@ pub(super) async fn backup_status_handler(
     {
         return super::refusal_response(refused, &headers);
     }
-    match backup.status() {
+    match backup.status().await {
         Ok(status) => JsonResponse::<BackupStatus>(status).into_response(),
         Err(_) => super::coded_status_response(StatusCode::INTERNAL_SERVER_ERROR),
     }

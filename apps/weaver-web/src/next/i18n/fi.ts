@@ -3138,6 +3138,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Ei salaisuutta kohteelle {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Salaisuus hylättiin",
   "next.crossSeed.status.NOT_A_FEED": "Ei syöte",
+  "next.rss.fault.SCRIPT_FAILED": "Syötteen komentosarja epäonnistui",
   "next.crossSeed.status.REFUSED": "Lähde hylkäsi",
   "next.crossSeed.results": "Tuloksia: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Nimi ei kelpaa",

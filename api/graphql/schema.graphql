@@ -8817,8 +8817,7 @@ type RssFeed {
 	lastSuccessAt: Float
 	lastError: String
 	"""
-	Why the last poll got no answer, when it was for the feed's route, its
-	address or the connection. `lastError` words any failure.
+	Why the last poll failed, by its cause; null when it did not.
 	"""
 	lastFault: RssFeedFault
 	consecutiveFailures: Int!
@@ -8870,7 +8869,31 @@ enum RssFeedFault {
 	"""
 	HTTPS_ON_I2P
 	"""
-	A cause this build does not know.
+	What it answered is no feed.
+	"""
+	NOT_A_FEED
+	"""
+	It answered with a status that is no success.
+	"""
+	HTTP_STATUS
+	"""
+	Its answer was not read to its end, or is too large.
+	"""
+	UNREAD
+	"""
+	A secret its URL or password names cannot be used.
+	"""
+	SECRET_UNAVAILABLE
+	"""
+	One of its feed scripts failed.
+	"""
+	SCRIPT_FAILED
+	"""
+	Weaver's own store did not answer.
+	"""
+	STORAGE_FAILED
+	"""
+	A cause with no code of its own, or one this build does not know.
 	"""
 	UNKNOWN
 }
@@ -8916,6 +8939,10 @@ type RssFeedSyncResult {
 	itemsSubmitted: Int!
 	itemsIgnored: Int!
 	errors: [String!]!
+	"""
+	Why the feed was not read; null when it was.
+	"""
+	fault: RssFeedFault
 }
 
 type RssRule {

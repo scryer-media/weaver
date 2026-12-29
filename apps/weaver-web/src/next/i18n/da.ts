@@ -3084,6 +3084,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Ingen hemmelighed til {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Hemmeligheden blev afvist",
   "next.crossSeed.status.NOT_A_FEED": "Ikke et feed",
+  "next.rss.fault.SCRIPT_FAILED": "Feed-script mislykkedes",
   "next.crossSeed.status.REFUSED": "Afvist af kilden",
   "next.crossSeed.results": "Resultater: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Ugyldigt navn",

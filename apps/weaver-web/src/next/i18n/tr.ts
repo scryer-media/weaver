@@ -3087,6 +3087,7 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "{{key}} için gizli değer yok",
   "next.crossSeed.status.UNAUTHORIZED": "Gizli değer reddedildi",
   "next.crossSeed.status.NOT_A_FEED": "Akış değil",
+  "next.rss.fault.SCRIPT_FAILED": "Besleme betiği başarısız oldu",
   "next.crossSeed.status.REFUSED": "Kaynak reddetti",
   "next.crossSeed.results": "Sonuçlar: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Ad geçersiz",

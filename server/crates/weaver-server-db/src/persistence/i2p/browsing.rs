@@ -153,23 +153,34 @@ pub struct BookRelease {
 /// The browsing rows of the database.
 #[derive(Clone)]
 pub struct BrowsingStore {
-    db: StoreDatastore,
+    sql: Lane,
 }
 
 impl BrowsingStore {
+    /// For code that is on the database runtime already.
     pub fn new(db: StoreDatastore) -> Self {
-        Self { db }
+        Self {
+            sql: Lane::here(db),
+        }
+    }
+
+    /// For every other: the statements run on the database runtime.
+    pub fn dispatched(db: &Database) -> Self {
+        Self {
+            sql: Lane::dispatched(db),
+        }
     }
 
     pub async fn settings(&self) -> I2pResult<BrowsingSettings> {
-        let row = Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT enabled, port, bind, username, password_hash
+        let row = self
+            .sql
+            .fetch_optional(
+                "SELECT enabled, port, bind, username, password_hash
                FROM i2p_browsing_settings WHERE id = 1",
-            &[],
-        )
-        .await
-        .map_err(storage)?;
+                vec![],
+            )
+            .await
+            .map_err(storage)?;
         let Some(row) = row else {
             return Ok(BrowsingSettings::default());
         };
@@ -212,56 +223,58 @@ impl BrowsingStore {
             Arg::OptBytes(password_hash),
         ]);
         let enabled = settings.enabled;
-        Sql::run_in_transaction(&self.db, WriteLabel::I2pBrowsingSaveSettings, move |tx| {
-            let args = Arc::clone(&args);
-            Box::pin(async move {
-                tx.execute(
-                    "INSERT INTO i2p_browsing_settings
+        self.sql
+            .transaction(WriteLabel::I2pBrowsingSaveSettings, move |tx| {
+                let args = Arc::clone(&args);
+                Box::pin(async move {
+                    tx.execute(
+                        "INSERT INTO i2p_browsing_settings
                          (id, enabled, port, bind, username, password_hash)
                      VALUES (1, {}, {}, {}, {}, {})
                      ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled,
                          port = excluded.port, bind = excluded.bind,
                          username = excluded.username,
                          password_hash = excluded.password_hash",
-                    args.as_ref(),
-                )
-                .await?;
-                if !enabled {
-                    tx.execute("DELETE FROM i2p_address_book", &[]).await?;
-                    tx.execute("DELETE FROM i2p_address_book_release", &[])
-                        .await?;
-                }
-                Ok(())
+                        args.as_ref(),
+                    )
+                    .await?;
+                    if !enabled {
+                        tx.execute("DELETE FROM i2p_address_book", &[]).await?;
+                        tx.execute("DELETE FROM i2p_address_book_release", &[])
+                            .await?;
+                    }
+                    Ok(())
+                })
             })
-        })
-        .await
-        .map_err(fault_of)
+            .await
+            .map_err(fault_of)
     }
 
     /// What the `.b32.i2p` name of `name`, a canonical one, spells. A name
     /// the operator took out of the router's own list stays out.
     pub async fn book_b32(&self, name: &str) -> I2pResult<Option<String>> {
-        Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT b32 FROM i2p_address_book WHERE name = {}
+        self.sql
+            .fetch_optional(
+                "SELECT b32 FROM i2p_address_book WHERE name = {}
                 AND NOT EXISTS (SELECT 1 FROM i2p_name WHERE name = {})",
-            &[Arg::Text(name.to_owned()), Arg::Text(name.to_owned())],
-        )
-        .await
-        .map_err(storage)?
-        .map(|row| row.text("b32").map_err(storage))
-        .transpose()
+                vec![Arg::Text(name.to_owned()), Arg::Text(name.to_owned())],
+            )
+            .await
+            .map_err(storage)?
+            .map(|row| row.text("b32").map_err(storage))
+            .transpose()
     }
 
     /// The book held, if one is.
     pub async fn book_release(&self) -> I2pResult<Option<BookRelease>> {
-        let row = Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT release, fetched_at FROM i2p_address_book_release WHERE id = 1",
-            &[],
-        )
-        .await
-        .map_err(storage)?;
+        let row = self
+            .sql
+            .fetch_optional(
+                "SELECT release, fetched_at FROM i2p_address_book_release WHERE id = 1",
+                vec![],
+            )
+            .await
+            .map_err(storage)?;
         row.map(|row| {
             Ok(BookRelease {
                 release: u32::try_from(row.i64("release").map_err(storage)?)
@@ -292,46 +305,47 @@ impl BrowsingStore {
             Arg::I64(i64::try_from(held.fetched_at.0).map_err(|_| refused())?),
         ]);
         let entries = Arc::new(entries);
-        Sql::run_in_transaction(&self.db, WriteLabel::I2pBrowsingReplaceBook, move |tx| {
-            let (release, entries) = (Arc::clone(&release), Arc::clone(&entries));
-            Box::pin(async move {
-                let wanted = tx
-                    .fetch_optional(
-                        "SELECT id FROM i2p_browsing_settings WHERE id = 1 AND enabled = 1",
-                        &[],
-                    )
-                    .await?;
-                if wanted.is_none() {
-                    return Ok(false);
-                }
-                tx.execute("DELETE FROM i2p_address_book", &[]).await?;
-                for batch in entries.chunks(sql_runtime::max_rows_for_tx(tx, 2)) {
-                    let values = vec!["({}, {})"; batch.len()].join(",");
-                    let args: Vec<Arg> = batch
-                        .iter()
-                        .flat_map(|entry| {
-                            [Arg::Text(entry.name.clone()), Arg::Text(entry.b32.clone())]
-                        })
-                        .collect();
+        self.sql
+            .transaction(WriteLabel::I2pBrowsingReplaceBook, move |tx| {
+                let (release, entries) = (Arc::clone(&release), Arc::clone(&entries));
+                Box::pin(async move {
+                    let wanted = tx
+                        .fetch_optional(
+                            "SELECT id FROM i2p_browsing_settings WHERE id = 1 AND enabled = 1",
+                            &[],
+                        )
+                        .await?;
+                    if wanted.is_none() {
+                        return Ok(false);
+                    }
+                    tx.execute("DELETE FROM i2p_address_book", &[]).await?;
+                    for batch in entries.chunks(sql_runtime::max_rows_for_tx(tx, 2)) {
+                        let values = vec!["({}, {})"; batch.len()].join(",");
+                        let args: Vec<Arg> = batch
+                            .iter()
+                            .flat_map(|entry| {
+                                [Arg::Text(entry.name.clone()), Arg::Text(entry.b32.clone())]
+                            })
+                            .collect();
+                        tx.execute(
+                            &format!("INSERT INTO i2p_address_book (name, b32) VALUES {values}"),
+                            &args,
+                        )
+                        .await?;
+                    }
                     tx.execute(
-                        &format!("INSERT INTO i2p_address_book (name, b32) VALUES {values}"),
-                        &args,
-                    )
-                    .await?;
-                }
-                tx.execute(
-                    "INSERT INTO i2p_address_book_release (id, release, fetched_at)
+                        "INSERT INTO i2p_address_book_release (id, release, fetched_at)
                      VALUES (1, {}, {})
                      ON CONFLICT (id) DO UPDATE SET release = excluded.release,
                          fetched_at = excluded.fetched_at",
-                    release.as_ref(),
-                )
-                .await?;
-                Ok(true)
+                        release.as_ref(),
+                    )
+                    .await?;
+                    Ok(true)
+                })
             })
-        })
-        .await
-        .map_err(fault_of)
+            .await
+            .map_err(fault_of)
     }
 
     /// Mark `name`, a canonical one, as a favourite, or no longer. Marking is
@@ -345,29 +359,30 @@ impl BrowsingStore {
         let wrote = if favorite {
             self.add_favorite(name, now).await?
         } else {
-            Sql::execute(
-                self.db.write_exec(),
-                "DELETE FROM i2p_site_favorites WHERE name = {}",
-                &[Arg::Text(name.to_owned())],
-            )
-            .await
-            .map_err(storage)?
+            self.sql
+                .execute(
+                    "DELETE FROM i2p_site_favorites WHERE name = {}",
+                    vec![Arg::Text(name.to_owned())],
+                )
+                .await
+                .map_err(storage)?
         };
         if wrote > 0 {
             return Ok(SetFavorite::Saved);
         }
         // Nothing to write: it is so already, or cannot be.
-        let row = Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT CASE WHEN EXISTS (SELECT 1 FROM i2p_site_favorites WHERE name = {})
+        let row = self
+            .sql
+            .fetch_optional(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM i2p_site_favorites WHERE name = {})
                          THEN 1 ELSE 0 END AS favorite,
                     CASE WHEN EXISTS (SELECT 1 FROM i2p_address_book WHERE name = {})
                          THEN 1 ELSE 0 END AS listed",
-            &[Arg::Text(name.to_owned()), Arg::Text(name.to_owned())],
-        )
-        .await
-        .map_err(storage)?
-        .ok_or_else(refused)?;
+                vec![Arg::Text(name.to_owned()), Arg::Text(name.to_owned())],
+            )
+            .await
+            .map_err(storage)?
+            .ok_or_else(refused)?;
         Ok(if favorite && flag(&row, "favorite")? {
             SetFavorite::Saved
         } else if !flag(&row, "listed")? {
@@ -387,43 +402,45 @@ impl BrowsingStore {
             Arg::Text(name.to_owned()),
             Arg::I64(i64::try_from(MAX_SITE_FAVORITES).map_err(|_| refused())?),
         ]);
-        Sql::run_in_transaction(&self.db, WriteLabel::I2pBrowsingSetFavorite, move |tx| {
-            let args = Arc::clone(&args);
-            Box::pin(async move {
-                // Two at once would each count without the other. SQLite has
-                // one writer.
-                if matches!(tx, SqlTx::Postgres(_)) {
+        self.sql
+            .transaction(WriteLabel::I2pBrowsingSetFavorite, move |tx| {
+                let args = Arc::clone(&args);
+                Box::pin(async move {
+                    // Two at once would each count without the other. SQLite has
+                    // one writer.
+                    if matches!(tx, SqlTx::Postgres(_)) {
+                        tx.execute(
+                            "LOCK TABLE i2p_site_favorites IN SHARE ROW EXCLUSIVE MODE",
+                            &[],
+                        )
+                        .await?;
+                    }
                     tx.execute(
-                        "LOCK TABLE i2p_site_favorites IN SHARE ROW EXCLUSIVE MODE",
-                        &[],
-                    )
-                    .await?;
-                }
-                tx.execute(
-                    "INSERT INTO i2p_site_favorites (name, added_at)
+                        "INSERT INTO i2p_site_favorites (name, added_at)
                      SELECT name, {} FROM i2p_address_book
                       WHERE name = {} AND (SELECT COUNT(*) FROM i2p_site_favorites) < {}
                      ON CONFLICT (name) DO NOTHING",
-                    args.as_ref(),
-                )
-                .await
+                        args.as_ref(),
+                    )
+                    .await
+                })
             })
-        })
-        .await
-        .map_err(fault_of)
+            .await
+            .map_err(fault_of)
     }
 
     /// Whether the site at `host`, as its address has it, runs its scripts.
     pub async fn site_scripts(&self, host: &str) -> I2pResult<SiteScripts> {
-        let row = Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT CASE WHEN EXISTS (SELECT 1 FROM i2p_site_scripts_off WHERE name = {})
+        let row = self
+            .sql
+            .fetch_optional(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM i2p_site_scripts_off WHERE name = {})
                          THEN 1 ELSE 0 END AS scripts_off",
-            &[Arg::Text(host.to_owned())],
-        )
-        .await
-        .map_err(storage)?
-        .ok_or_else(refused)?;
+                vec![Arg::Text(host.to_owned())],
+            )
+            .await
+            .map_err(storage)?
+            .ok_or_else(refused)?;
         Ok(if flag(&row, "scripts_off")? {
             SiteScripts::Off
         } else {
@@ -441,13 +458,13 @@ impl BrowsingStore {
     ) -> I2pResult<SetSiteScripts> {
         match scripts {
             SiteScripts::On => {
-                Sql::execute(
-                    self.db.write_exec(),
-                    "DELETE FROM i2p_site_scripts_off WHERE name = {}",
-                    &[Arg::Text(host.to_owned())],
-                )
-                .await
-                .map_err(storage)?;
+                self.sql
+                    .execute(
+                        "DELETE FROM i2p_site_scripts_off WHERE name = {}",
+                        vec![Arg::Text(host.to_owned())],
+                    )
+                    .await
+                    .map_err(storage)?;
                 Ok(SetSiteScripts::Saved)
             }
             SiteScripts::Off => {
@@ -471,30 +488,31 @@ impl BrowsingStore {
             Arg::I64(i64::try_from(now.0).map_err(|_| refused())?),
             Arg::I64(i64::try_from(MAX_SITES_SCRIPTS_OFF).map_err(|_| refused())?),
         ]);
-        Sql::run_in_transaction(&self.db, WriteLabel::I2pBrowsingSetScripts, move |tx| {
-            let args = Arc::clone(&args);
-            Box::pin(async move {
-                // Two at once would each count without the other. SQLite has
-                // one writer.
-                if matches!(tx, SqlTx::Postgres(_)) {
+        self.sql
+            .transaction(WriteLabel::I2pBrowsingSetScripts, move |tx| {
+                let args = Arc::clone(&args);
+                Box::pin(async move {
+                    // Two at once would each count without the other. SQLite has
+                    // one writer.
+                    if matches!(tx, SqlTx::Postgres(_)) {
+                        tx.execute(
+                            "LOCK TABLE i2p_site_scripts_off IN SHARE ROW EXCLUSIVE MODE",
+                            &[],
+                        )
+                        .await?;
+                    }
                     tx.execute(
-                        "LOCK TABLE i2p_site_scripts_off IN SHARE ROW EXCLUSIVE MODE",
-                        &[],
-                    )
-                    .await?;
-                }
-                tx.execute(
-                    "INSERT INTO i2p_site_scripts_off (name, added_at)
+                        "INSERT INTO i2p_site_scripts_off (name, added_at)
                      SELECT {}, {}
                       WHERE (SELECT COUNT(*) FROM i2p_site_scripts_off) < {}
                      ON CONFLICT (name) DO NOTHING",
-                    args.as_ref(),
-                )
-                .await
+                        args.as_ref(),
+                    )
+                    .await
+                })
             })
-        })
-        .await
-        .map_err(fault_of)
+            .await
+            .map_err(fault_of)
     }
 
     /// The sites past `after`, of those whose name has `filter` in it: the
@@ -516,9 +534,7 @@ impl BrowsingStore {
         // One past the page tells whether there is another.
         let bound = Arg::I64(i64::try_from(limit + 1).map_err(|_| refused())?);
         let (sql, args) = page_query(filter, after, bound);
-        let mut rows = Sql::fetch_all(self.db.read_exec(), &sql, &args)
-            .await
-            .map_err(storage)?;
+        let mut rows = self.sql.fetch_all(sql, args).await.map_err(storage)?;
         let more = rows.len() > limit;
         rows.truncate(limit);
         let rows = rows

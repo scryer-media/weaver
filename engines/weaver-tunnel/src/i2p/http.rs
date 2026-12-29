@@ -23,15 +23,19 @@
 
 use std::future::poll_fn;
 use std::io;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use hyper::body::{Body as _, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Request, Response, StatusCode, Uri};
+use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::time::Instant;
 
 use super::session::{Caller, Fault, FirstBytes, Unreached};
 use super::{I2pLeg, Peer, hash_of_b32_host, is_i2p_name};
@@ -228,7 +232,7 @@ pub enum Framing {
 impl Framing {
     /// How `headers` frame the body, as RFC 9112 6.3 reads them: a
     /// transfer coding that ends in `chunked` ahead of any length.
-    fn of(headers: &HeaderMap) -> Self {
+    pub(super) fn of(headers: &HeaderMap) -> Self {
         let chunked = headers
             .get_all(header::TRANSFER_ENCODING)
             .iter()
@@ -476,16 +480,192 @@ where
     B::Data: Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let (mut send, connection) = http1::Builder::new()
-        .title_case_headers(title_case)
-        .max_buf_size(HEAD_CAP)
-        .max_headers(HEADERS)
-        .handshake(Io::new(stream, Arc::default()))
-        .await?;
-    let connection = Connection(tokio::spawn(async move {
-        let _ = connection.await;
-    }));
-    Ok((send.send_request(request).await?, connection))
+    let mut line = Line::open(stream, title_case).await?;
+    let answer = line.send(request).await?;
+    Ok((answer, line.into_connection()))
+}
+
+/// A stream to a host that carries requests one after another, each once the
+/// answer before it was read to its end. Its drop closes the stream.
+pub(super) struct Line<B> {
+    requests: http1::SendRequest<B>,
+    // The bytes that came on the stream.
+    read: Arc<AtomicUsize>,
+    first: Arc<Mutex<FirstByte>>,
+    connection: Connection,
+}
+
+/// Why a request that was given a time to be answered in had no answer's
+/// head.
+#[derive(Debug)]
+pub(super) enum Unanswered {
+    /// The stream failed before a byte of the answer came.
+    Failed,
+    /// No byte of it came in that time.
+    Silent,
+    /// It began, and broke off or was not HTTP.
+    InAnswer(hyper::Error),
+}
+
+impl<B> Line<B>
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    /// Speak HTTP on `stream`, as [`exchange`] does.
+    pub(super) async fn open<S>(stream: S, title_case: bool) -> Result<Self, hyper::Error>
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let read = Arc::<AtomicUsize>::default();
+        let first = Arc::<Mutex<FirstByte>>::default();
+        let stream = Timed {
+            stream,
+            first: Arc::clone(&first),
+        };
+        let (requests, connection) = http1::Builder::new()
+            .title_case_headers(title_case)
+            .max_buf_size(HEAD_CAP)
+            .max_headers(HEADERS)
+            .handshake(Io::new(stream, Arc::clone(&read)))
+            .await?;
+        let connection = Connection(tokio::spawn(async move {
+            let _ = connection.await;
+        }));
+        Ok(Self {
+            requests,
+            read,
+            first,
+            connection,
+        })
+    }
+
+    /// Send `request`, and read its answer's head.
+    pub(super) async fn send(
+        &mut self,
+        request: Request<B>,
+    ) -> Result<Response<Incoming>, hyper::Error> {
+        *self.first.lock() = FirstByte::Awaited {
+            asked: Instant::now(),
+        };
+        self.requests.send_request(request).await
+    }
+
+    /// Send `request` as [`Self::send`] does, its answer's first byte due
+    /// within `limit`. Once a byte came, the stream's own limits alone hold.
+    /// After an error, or dropped before its end, the stream is to be closed.
+    pub(super) async fn send_within(
+        &mut self,
+        request: Request<B>,
+        limit: Duration,
+    ) -> Result<Response<Incoming>, Unanswered> {
+        let read = Arc::clone(&self.read);
+        let before = read.load(Ordering::Relaxed);
+        let nothing_came = || read.load(Ordering::Relaxed) == before;
+        let mut sent = pin!(self.send(request));
+        // The send races the limit. The limit holds nothing, so its drop loses
+        // nothing. The send is dropped only on the return below, where no byte
+        // came: hyper then closes the stream, as does the drop of this `Line`,
+        // which its caller gives up on `Silent`. A stream with half a request
+        // on it never goes back to wait.
+        let answer = match tokio::time::timeout(limit, sent.as_mut()).await {
+            Ok(answer) => answer,
+            Err(_) if nothing_came() => return Err(Unanswered::Silent),
+            Err(_) => sent.await,
+        };
+        answer.map_err(|error| {
+            if nothing_came() {
+                Unanswered::Failed
+            } else {
+                Unanswered::InAnswer(error)
+            }
+        })
+    }
+
+    /// Wait until the stream takes a request. An error once it is closed, or
+    /// brought bytes that are no answer.
+    pub(super) async fn ready(&mut self) -> Result<(), hyper::Error> {
+        self.requests.ready().await
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.requests.is_closed()
+    }
+
+    /// How long the first byte of the latest answer took, from the request
+    /// being sent. None while no byte of it came.
+    pub(super) fn first_byte_took(&self) -> Option<Duration> {
+        match *self.first.lock() {
+            FirstByte::NotAsked | FirstByte::Awaited { .. } => None,
+            FirstByte::Came { took } => Some(took),
+        }
+    }
+
+    /// Its connection, which takes no request more.
+    pub(super) fn into_connection(self) -> Connection {
+        self.connection
+    }
+}
+
+// The first byte of the answer to the request sent last on a stream.
+#[derive(Clone, Copy, Default)]
+enum FirstByte {
+    #[default]
+    NotAsked,
+    Awaited {
+        asked: Instant,
+    },
+    Came {
+        took: Duration,
+    },
+}
+
+// A line's stream, which notes when each answer's first byte comes.
+struct Timed<S> {
+    stream: S,
+    first: Arc<Mutex<FirstByte>>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Timed<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.stream).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            let mut first = self.first.lock();
+            match *first {
+                FirstByte::Awaited { asked } => {
+                    *first = FirstByte::Came {
+                        took: asked.elapsed(),
+                    };
+                }
+                FirstByte::NotAsked | FirstByte::Came { .. } => {}
+            }
+        }
+        read
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Timed<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 // A GET's stream, which moves its progress on to the answer's head once
@@ -625,8 +805,9 @@ impl Encoding {
     }
 }
 
-// A request with no body.
-struct NoBody;
+/// A request with no body.
+#[derive(Clone, Copy)]
+pub(super) struct NoBody;
 
 impl hyper::body::Body for NoBody {
     type Data = Bytes;
