@@ -152,7 +152,6 @@ export function useProviderAccountsBlock({
     id: PROVIDER_ACCOUNTS_BLOCK,
     title: t("next.vpn.accounts"),
     touchCards: true,
-    wide: true,
     columns: "minmax(0, 1fr) 160px 170px 330px",
     headers: [
       t("next.vpn.account"),

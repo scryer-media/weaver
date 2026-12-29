@@ -1128,7 +1128,6 @@ function SecurityPanelBody({
       id: "keys",
       title: t("next.security.apiKeys"),
       touchCards: true,
-      wide: true,
       columns: "minmax(0, 1fr) 160px 150px 150px 92px",
       headers: [
         t("next.security.name"),

@@ -958,7 +958,6 @@ export function ScriptListPanel() {
       id: "instances",
       title: t("next.postProcessing.instances"),
       touchCards: true,
-      wide: true,
       columns:
         "minmax(150px, 1.3fr) minmax(100px, 1fr) minmax(84px, 0.9fr) 136px 76px 72px 172px",
       columnsSm:

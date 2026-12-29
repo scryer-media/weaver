@@ -212,7 +212,6 @@ export function usePasskeys(
           id: "passkeys",
           title: t("next.passkeys.title"),
           touchCards: true,
-          wide: true,
           columns: "minmax(0, 1fr) 150px 150px 210px",
           headers: [
             t("next.security.name"),

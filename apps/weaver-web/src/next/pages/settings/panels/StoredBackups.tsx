@@ -283,7 +283,6 @@ export function StoredBackups({
       kind: "table",
       id: "storedBackups",
       title: t("next.backup.stored"),
-      wide: true,
       columns: "minmax(140px, 1fr) 90px 90px 100px 90px 256px",
       columnsSm:
         "minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 0.8fr) 256px",

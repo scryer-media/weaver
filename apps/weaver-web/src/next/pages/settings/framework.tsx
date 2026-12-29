@@ -665,8 +665,6 @@ export interface SettingsTableModel {
    * need more than a tablet's width. `columns` takes over at 1024px.
    */
   columnsSm?: string;
-  /** Its columns need more than the panel's column: see `PANEL_COLUMN`. */
-  wide?: boolean;
   headers: ReactNode[];
   /** The columns whose header and cells sit centred, such as a lone toggle. */
   centered?: number[];
@@ -716,8 +714,6 @@ export interface SettingsCustomModel {
   note?: ReactNode;
   searchText: string;
   body: ReactNode;
-  /** The body needs more than the panel's column: see `PANEL_COLUMN`. */
-  wide?: boolean;
   /** The body takes the page's whole width, for a drawing that needs it. */
   full?: boolean;
   /** At touch width the body draws its own cards, so it is not put in one. */
@@ -868,7 +864,6 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
     <section
       aria-label={block.title}
       data-testid={testIds.section(block.id)}
-      data-wv-wide={block.kind !== "section" && block.wide ? "" : undefined}
       data-wv-full={block.kind === "custom" && block.full ? "" : undefined}
       className="flex flex-none flex-col"
     >
@@ -1262,16 +1257,15 @@ export function useSettingsPanelActive(): boolean {
 }
 
 /**
- * How wide what a panel draws may get, in the middle of the page. Every part
- * of a page is as wide as its widest: up to 960px, up to 1200px where any is
- * marked `data-wv-wide`, and all of it where any is marked `data-wv-full`. It
- * goes on whatever holds the parts, so a panel says nothing of it. Where what
- * scrolls them is marked `data-wv-sheet`, the column is a sheet of its own
- * ground with an edge down each side, which falls outside what is seen once
- * the column fills it. The TV app lays its panels out itself.
+ * How wide what a panel draws may get, in the middle of the page: every part
+ * of every page takes up to 1120px, so no page changes width as it loads or
+ * as another is opened, and all of it where any part is marked
+ * `data-wv-full`. It goes on whatever holds the parts, so a panel says nothing
+ * of it. What scrolls them draws the column's ground: see `SHEET` in the
+ * settings page. The TV app lays its panels out itself.
  */
 const PANEL_COLUMN =
-  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[960px] [[data-wv-sheet]_&>*]:bg-wv-list [[data-wv-sheet]_&>*]:shadow-[-1px_0_0_var(--color-wv-hairline),1px_0_0_var(--color-wv-hairline)] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[960px] [[data-wv-sheet]_&>.contents]:shadow-none [[data-wv-sheet]_&>.contents>*]:bg-wv-list [[data-wv-sheet]_&>.contents>*]:shadow-[-1px_0_0_var(--color-wv-hairline),1px_0_0_var(--color-wv-hairline)] [&:has([data-wv-wide])>*]:max-w-[1200px] [&:has([data-wv-wide])>.contents>*]:max-w-[1200px] [&:has([data-wv-full])>*]:max-w-none [&:has([data-wv-full])>.contents>*]:max-w-none";
+  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[1120px] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[1120px] [&:has([data-wv-full])>*]:max-w-none [&:has([data-wv-full])>.contents>*]:max-w-none";
 
 /**
  * One panel's place in the settings area.
@@ -1321,7 +1315,7 @@ export function SettingsPanelScope({
             className={cn(
               "flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6",
               !onTv() &&
-                "mx-auto w-full max-w-[960px] [section:has([data-wv-wide])>&]:max-w-[1200px] [section:has([data-wv-full])>&]:max-w-none",
+                "mx-auto w-full max-w-[1120px] [section:has([data-wv-full])>&]:max-w-none",
             )}
           >
             {active ? (

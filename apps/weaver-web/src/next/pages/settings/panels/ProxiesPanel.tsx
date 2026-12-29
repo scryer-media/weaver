@@ -262,7 +262,6 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
       id: "proxies",
       title: t("next.settings.panel.proxies"),
       touchCards: true,
-      wide: true,
       columns: "minmax(0, 1fr) 150px minmax(0, 1fr) minmax(0, 1fr) 240px",
       headers: [
         t("next.proxies.name"),

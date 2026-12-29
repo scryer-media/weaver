@@ -128,7 +128,6 @@ export function WebhooksPanel() {
       kind: "table",
       id: "webhooks",
       title: t("next.webhooks.title"),
-      wide: true,
       columns:
         "minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.2fr) 64px 124px",
       columnsSm:

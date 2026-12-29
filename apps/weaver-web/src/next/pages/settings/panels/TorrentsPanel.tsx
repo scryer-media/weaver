@@ -708,7 +708,6 @@ function useTorrentRoutes(t: Translate, enabled: boolean): SettingsBlock {
     kind: "table",
     id: "torrentRoutes",
     title: t("next.torrents.routes"),
-    wide: true,
     columns:
       "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1.2fr)",
     headers: [

@@ -100,6 +100,17 @@ const CLEAN: PanelFlags = {
   failed: false,
 };
 
+/**
+ * The ground of the settings area: the panels' column as a sheet in the middle,
+ * with a hairline down each side, between gutters of the rail's ground. It is
+ * drawn by what scrolls the panels, not by them, so it is there before a panel
+ * is and to the foot of the page. Where the column fills the area the gutters
+ * and edges fall outside it. With a part that takes the whole width there is
+ * no column.
+ */
+const SHEET =
+  "bg-wv-list [--wv-sheet:560px] [&:has([data-wv-full])]:bg-none bg-[linear-gradient(to_right,var(--color-wv-rail)_calc(50%_-_var(--wv-sheet)_-_1px),var(--color-wv-hairline)_0_calc(50%_-_var(--wv-sheet)),transparent_0_calc(50%_+_var(--wv-sheet)),var(--color-wv-hairline)_0_calc(50%_+_var(--wv-sheet)_+_1px),var(--color-wv-rail)_0)]";
+
 /** A panel whose code is on its way, which a search waits for. */
 function PanelLoading() {
   const t = useTranslate();
@@ -480,14 +491,10 @@ export function SettingsScreen({
       }
     >
       <div
-        data-wv-sheet={touch ? undefined : ""}
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-y-auto",
           // A tablet keeps a panel's column to 720px.
-          touch
-            ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]"
-            : // The column goes on to the foot of the page, between its gutters.
-              "bg-wv-rail after:mx-auto after:w-full after:max-w-[960px] after:flex-1 after:bg-wv-list after:shadow-[-1px_0_0_var(--color-wv-hairline),1px_0_0_var(--color-wv-hairline)] after:content-[''] [&:has([data-wv-wide])]:after:max-w-[1200px] [&:has([data-wv-full])]:after:max-w-none",
+          touch ? "pb-4 sm:mx-auto sm:w-full sm:max-w-[720px]" : SHEET,
         )}
       >
         {page}

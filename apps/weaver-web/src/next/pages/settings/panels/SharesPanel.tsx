@@ -109,7 +109,6 @@ export function SharesPanel() {
       kind: "table",
       id: "shares",
       title: t("next.settings.panel.shares"),
-      wide: true,
       columns:
         "minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr) 150px 130px 100px",
       headers: [

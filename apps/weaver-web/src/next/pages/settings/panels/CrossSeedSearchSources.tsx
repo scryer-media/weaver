@@ -373,7 +373,6 @@ export function useCrossSeedSearchSources(
     kind: "table",
     id: "crossSeedSearchSources",
     title: t("next.crossSeed.searchSources"),
-    wide: true,
     columns:
       "minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 1.2fr) minmax(0, 1fr) 84px",
     headers: [

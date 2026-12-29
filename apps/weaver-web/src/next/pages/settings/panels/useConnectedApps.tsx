@@ -58,7 +58,6 @@ export function useConnectedApps(
     id: "connected-apps",
     title: t("next.oauth.apps"),
     touchCards: true,
-    wide: true,
     columns: "minmax(0, 1fr) 160px 150px 150px 92px",
     headers: [
       t("next.security.name"),

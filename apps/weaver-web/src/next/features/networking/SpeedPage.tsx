@@ -953,7 +953,6 @@ export function SpeedPage({
       kind: "table",
       id: "speed-runs",
       title: t("next.networking.speed.runs"),
-      wide: true,
       columns:
         "20px 72px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 36px minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 80px",
       headers: [

@@ -312,7 +312,6 @@ export const EgressPage = memo(function EgressPage({
       id: "egress",
       title: t("next.networking.egress.title"),
       touchCards: true,
-      wide: true,
       columns:
         "minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 0.8fr) 120px minmax(0, 1.6fr) 80px",
       headers: [
