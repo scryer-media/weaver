@@ -26,6 +26,12 @@ export interface Interests {
   torrents: boolean;
 }
 
+/** What decides the routes the setup offers. */
+export interface RoutesFor extends Interests {
+  /** The server's build has RSS feeds. */
+  rssFeeds: boolean;
+}
+
 /** What was answered at a gate: whether the steps behind it are walked now. */
 export type GateChoice = "undecided" | "now" | "later";
 
@@ -40,7 +46,7 @@ export interface Routing<
 export const NO_ROUTING: Routing = { proxies: [], consumers: [] };
 
 /** Everything that decides which steps the walk has. */
-export interface FirstRunPlan extends Interests {
+export interface FirstRunPlan extends RoutesFor {
   /**
    * Whether the machine has a performance profile to choose: a board that can
    * honour a single one is asked nothing.
@@ -54,16 +60,17 @@ export interface FirstRunPlan extends Interests {
 
 /**
  * Whether the setup offers a route for `kind`: each usenet server's, the
- * torrents' default, and what leaves whatever was chosen, feeds and the
- * daemon's own requests.
+ * torrents' default, and what leaves whatever was chosen, feeds where the
+ * build has them and the daemon's own requests.
  */
-function routeOffered(kind: ConsumerKind, interests: Interests): boolean {
+function routeOffered(kind: ConsumerKind, offered: RoutesFor): boolean {
   switch (kind) {
     case "SERVER":
-      return interests.usenet;
+      return offered.usenet;
     case "TORRENT_DEFAULT":
-      return interests.torrents;
+      return offered.torrents;
     case "RSS":
+      return offered.rssFeeds;
     case "OUTBOUND":
       return true;
     case "SERVER_POSTING":
@@ -83,16 +90,16 @@ function routeOffered(kind: ConsumerKind, interests: Interests): boolean {
  */
 export function routeRows<C extends { kind: ConsumerKind }>(
   { proxies, consumers }: Routing<C>,
-  interests: Interests,
+  offered: RoutesFor,
 ): readonly C[] {
   return proxies.some(({ enabled }) => enabled)
-    ? consumers.filter(({ kind }) => routeOffered(kind, interests))
+    ? consumers.filter(({ kind }) => routeOffered(kind, offered))
     : [];
 }
 
 /** Whether the routes step would list anything. */
-export function canRoute(routing: Routing, interests: Interests): boolean {
-  return routeRows(routing, interests).length > 0;
+export function canRoute(routing: Routing, offered: RoutesFor): boolean {
+  return routeRows(routing, offered).length > 0;
 }
 
 /** A read the walk waits for, as the query holds it. */

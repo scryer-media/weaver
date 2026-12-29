@@ -46,6 +46,7 @@ const ROUTING: Routing = {
 const PLAN: FirstRunPlan = {
   usenet: true,
   torrents: true,
+  rssFeeds: true,
   offersProfile: true,
   networking: "undecided",
   routing: ROUTING,
@@ -144,9 +145,9 @@ test("each gate opens its own steps only", () => {
 });
 
 test("the routes are walked only when they would list something", () => {
-  const both = { usenet: true, torrents: true };
-  const usenet = { usenet: true, torrents: false };
-  const torrents = { usenet: false, torrents: true };
+  const both = { usenet: true, torrents: true, rssFeeds: true };
+  const usenet = { usenet: true, torrents: false, rssFeeds: true };
+  const torrents = { usenet: false, torrents: true, rssFeeds: true };
   assert.equal(canRoute(ROUTING, both), true);
   for (const proxies of [[], [{ enabled: false }]]) {
     assert.equal(canRoute({ ...ROUTING, proxies }, both), false);
@@ -166,12 +167,14 @@ test("the routes are walked only when they would list something", () => {
 });
 
 test("the routes list the chosen interests' consumers, in order", () => {
-  const rows = (usenet: boolean, torrents: boolean) =>
-    routeRows(ROUTING, { usenet, torrents });
+  const rows = (usenet: boolean, torrents: boolean, rssFeeds = true) =>
+    routeRows(ROUTING, { usenet, torrents, rssFeeds });
   assert.deepEqual(rows(true, true), [SERVER, RSS, OUTBOUND, TORRENTS]);
   assert.deepEqual(rows(true, false), [SERVER, RSS, OUTBOUND]);
   assert.deepEqual(rows(false, true), [RSS, OUTBOUND, TORRENTS]);
   assert.deepEqual(rows(false, false), [RSS, OUTBOUND]);
+  // A build without feeds has none to route.
+  assert.deepEqual(rows(true, true, false), [SERVER, OUTBOUND, TORRENTS]);
 });
 
 test("with nothing to route the walk goes past the routes, both ways", () => {

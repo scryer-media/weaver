@@ -11,6 +11,8 @@ pub mod executor;
 pub mod i2p;
 pub mod maintenance;
 pub mod refusal_code;
+pub mod rss_feeds;
+pub mod search_sources;
 pub mod sql_runtime;
 pub mod sql_services;
 pub mod sqlite_writer;

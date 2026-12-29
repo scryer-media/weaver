@@ -13,7 +13,7 @@ import { firstRunIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import { useTouchLayout } from "../../components/use-touch-layout";
-import { routeRows, type Interests } from "../../data/first-run-steps";
+import { routeRows, type RoutesFor } from "../../data/first-run-steps";
 import { flowConsumers, plannedFlow } from "../networking/data";
 import { NetworkFlow } from "../networking/NetworkFlow";
 import { TouchFlow } from "../networking/TouchFlow";
@@ -21,11 +21,11 @@ import { ErrorLine, StepBody } from "../FirstRunStepParts";
 
 /** Shows the routes just chosen as the networking overview draws them, with nothing to edit. */
 export function NetworkOverviewStep({
-  interests,
+  routesFor,
   onBack,
   onContinue,
 }: {
-  interests: Interests;
+  routesFor: RoutesFor;
   onBack: () => void;
   onContinue: () => void;
 }) {
@@ -50,7 +50,7 @@ export function NetworkOverviewStep({
           proxies: profiles,
           consumers: flowConsumers(measured, undefined, t),
         },
-        interests,
+        routesFor,
       ),
     ];
     return {
@@ -60,7 +60,7 @@ export function NetworkOverviewStep({
       pools: measured.proxyPools ?? [],
       consumers,
     };
-  }, [data, interests, t]);
+  }, [data, routesFor, t]);
   const dns = useMemo(
     () =>
       dnsData

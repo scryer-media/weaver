@@ -1726,6 +1726,17 @@ impl Database {
         self.connection.set_cross_seeding(cross_seeding);
     }
 
+    pub fn set_rss_feeds(&mut self, rss_feeds: weaver_server_db::persistence::rss_feeds::RssFeeds) {
+        self.connection.set_rss_feeds(rss_feeds);
+    }
+
+    pub fn set_search_sources(
+        &mut self,
+        search_sources: weaver_server_db::persistence::search_sources::SearchSources,
+    ) {
+        self.connection.set_search_sources(search_sources);
+    }
+
     // Open (or create) the database at `path`.
     // Runs schema migrations and configures SQLite pragmas.
     pub fn open(path: &Path) -> Result<Self, StateError> {

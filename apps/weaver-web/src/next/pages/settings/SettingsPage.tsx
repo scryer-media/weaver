@@ -25,6 +25,7 @@ import {
   torrentsAvailableView,
 } from "../../data/torrents-shown";
 import { useCrossSeedInBuild } from "../../data/use-cross-seed-in-build";
+import { useRssInBuild } from "../../data/use-rss-in-build";
 import { useScriptsOffered } from "../../data/use-scripts-offered";
 import { useTorrentsState } from "../../data/use-torrents-shown";
 import { BetaTag, EmptyState } from "../../components/chrome";
@@ -178,20 +179,22 @@ export function SettingsScreen({
 }) {
   const t = useTranslate();
   // The panels there are: without the torrents' own on a server that has no
-  // torrents, the Scripts group's on one that offers none, or Cross-seeds on
-  // one built without them, where their
-  // addresses are ones no panel answers.
+  // torrents, the Scripts group's on one that offers none, or Cross-seeds and
+  // RSS on one built without them, where their addresses are ones no panel
+  // answers.
   const torrents = useTorrentsState();
   const scripts = useScriptsOffered();
   const crossSeeds = useCrossSeedInBuild();
+  const rssFeeds = useRssInBuild();
   const panels = useMemo(
     () =>
       settingsPanels({
         torrents: torrentsAvailable(torrents),
         scripts,
         crossSeeds,
+        rssFeeds,
       }),
-    [crossSeeds, scripts, torrents],
+    [crossSeeds, rssFeeds, scripts, torrents],
   );
   const slugs = useMemo(() => panels.map((entry) => entry.slug), [panels]);
   const panel = findPanel(slug, panels);

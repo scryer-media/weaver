@@ -566,6 +566,8 @@ const nextData: NextData = {
   },
   scriptsOffered: true,
   crossSeedInBuild: true,
+  searchInBuild: true,
+  rssInBuild: true,
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

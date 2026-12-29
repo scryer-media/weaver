@@ -1080,8 +1080,10 @@ fn torrent_refused(
     faults: &[weaver_server_core::settings::faults::TorrentSettingsFault],
 ) -> graphql_turbo::Error {
     use weaver_server_core::settings::faults::TorrentSettingsFault;
+    use weaver_server_core::settings::model::SearchingLeftOut;
     let left_out = faults.iter().find_map(|fault| match fault {
-        TorrentSettingsFault::CrossSeeding(left_out) => Some(*left_out),
+        TorrentSettingsFault::CrossSeeding(left_out) => Some(SearchingLeftOut::from(*left_out)),
+        TorrentSettingsFault::SearchSources(left_out) => Some((*left_out).into()),
         TorrentSettingsFault::TransportsOff
         | TorrentSettingsFault::StunServer
         | TorrentSettingsFault::SendBuffer

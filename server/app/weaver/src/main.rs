@@ -62,7 +62,7 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 
 use crate::args::{Cli, Command};
 use crate::logging::{JsonRecord, JsonSpanFields, LogColor, LogFormat};
-use weaver_server_core::settings::model::CrossSeeding;
+use weaver_server_core::settings::model::{CrossSeeding, RssFeeds, SearchSources};
 use weaver_server_disk::store::Location;
 
 // Whether this build has cross-seeding: the one place the feature is read. It
@@ -71,6 +71,18 @@ const CROSS_SEEDING: CrossSeeding = if cfg!(feature = "cross-seed") {
     CrossSeeding::Built
 } else {
     CrossSeeding::LeftOut
+};
+
+// The same of RSS feeds and of search sources.
+const RSS_FEEDS: RssFeeds = if cfg!(feature = "rss") {
+    RssFeeds::Built
+} else {
+    RssFeeds::LeftOut
+};
+const SEARCH_SOURCES: SearchSources = if cfg!(feature = "search") {
+    SearchSources::Built
+} else {
+    SearchSources::LeftOut
 };
 
 const LOG_FILE_ENV: &str = "WEAVER_LOG_FILE";
@@ -454,6 +466,8 @@ async fn async_main() {
         }
     }
     db.set_cross_seeding(CROSS_SEEDING);
+    db.set_rss_feeds(RSS_FEEDS);
+    db.set_search_sources(SEARCH_SOURCES);
     let (mut db, mut config) = if let Some(outcome) = restore_outcome {
         tracing::info!(
             restore_id = %outcome.restore_id,

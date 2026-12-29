@@ -338,6 +338,8 @@ export const VERSION_QUERY = gql`
     settings {
       torrent {
         crossSeedInBuild
+        searchInBuild
+        rssInBuild
       }
     }
   }

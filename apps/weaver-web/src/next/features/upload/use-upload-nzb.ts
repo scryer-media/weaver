@@ -23,6 +23,10 @@ import {
 import { countLabel } from "@/next/i18n/labels";
 import { formatSize } from "@/next/data/format";
 import { splitTags } from "@/next/data/tags";
+import {
+  answerFailure,
+  type AnswerErrors,
+} from "@/next/features/upload/answer-failure";
 import { shouldCloseAfterSubmit } from "@/next/features/upload/close-decision";
 import {
   duplicateSubmissionInput,
@@ -177,7 +181,7 @@ type StageNzbUploadResponse = {
       members?: StagedArchiveMember[] | null;
     } | null;
   };
-  errors?: Array<{ message: string }>;
+  errors?: AnswerErrors["errors"];
 };
 
 type StagedArchiveMember = {
@@ -218,17 +222,11 @@ type SubmitStagedNzbsResponse = {
       }> | null;
     } | null;
   };
-  errors?: Array<{ message: string }>;
+  errors?: AnswerErrors["errors"];
 };
 
 function graphqlUrl(): string {
   return new URL("graphql", document.baseURI).href;
-}
-
-function graphqlErrorMessage(
-  payload: { errors?: Array<{ message: string }> } | undefined,
-): string | null {
-  return payload?.errors?.find((entry) => entry.message)?.message ?? null;
 }
 
 async function parseJsonResponse<T>(
@@ -243,6 +241,7 @@ async function parseJsonResponse<T>(
 }
 
 async function stageNzbUpload(
+  t: Translate,
   file: File,
   signal: AbortSignal,
 ): Promise<StageNzbUploadResponse> {
@@ -273,7 +272,7 @@ async function stageNzbUpload(
   const payload = await parseJsonResponse<StageNzbUploadResponse>(response);
   if (!response.ok) {
     throw new Error(
-      graphqlErrorMessage(payload) ??
+      answerFailure(t, payload) ??
         `Upload failed with status ${response.status}`,
     );
   }
@@ -283,16 +282,19 @@ async function stageNzbUpload(
   return payload;
 }
 
-async function submitStagedNzbs(input: {
-  stagedUploadIds: string[];
-  password: string;
-  category: string;
-  tags: string[];
-  priority: string;
-  paused: boolean;
-  existingDir: string;
-  duplicate: ReturnType<typeof duplicateSubmissionInput>;
-}): Promise<SubmitStagedNzbsResponse> {
+async function submitStagedNzbs(
+  t: Translate,
+  input: {
+    stagedUploadIds: string[];
+    password: string;
+    category: string;
+    tags: string[];
+    priority: string;
+    paused: boolean;
+    existingDir: string;
+    duplicate: ReturnType<typeof duplicateSubmissionInput>;
+  },
+): Promise<SubmitStagedNzbsResponse> {
   const response = await fetchWithSessionRetry(graphqlUrl(), {
     method: "POST",
     headers: {
@@ -323,7 +325,7 @@ async function submitStagedNzbs(input: {
   const payload = await parseJsonResponse<SubmitStagedNzbsResponse>(response);
   if (!response.ok) {
     throw new Error(
-      graphqlErrorMessage(payload) ??
+      answerFailure(t, payload) ??
         `Submit failed with status ${response.status}`,
     );
   }
@@ -341,24 +343,27 @@ type SubmitResponse = {
       message?: string | null;
     } | null;
   };
-  errors?: Array<{ message: string }>;
+  errors?: AnswerErrors["errors"];
 };
 
 /**
  * Sends one text or file through `submit`, which reads it for what it is.
- * Resolves to the daemon's refusal in its own words, or null once it is in.
+ * Resolves to why it was refused, or null once it is in.
  */
-async function submitOne(input: {
-  text?: string;
-  file?: File;
-  category: string;
-  tags: string[];
-  paused: boolean;
-  password: string;
-  /** Whether a torrent's archives are extracted; null inherits. */
-  unpack: boolean | null;
-  existingDir: string;
-}): Promise<string | null> {
+async function submitOne(
+  t: Translate,
+  input: {
+    text?: string;
+    file?: File;
+    category: string;
+    tags: string[];
+    paused: boolean;
+    password: string;
+    /** Whether a torrent's archives are extracted; null inherits. */
+    unpack: boolean | null;
+    existingDir: string;
+  },
+): Promise<string | null> {
   const operations = {
     query: SUBMIT_OPERATION,
     variables: {
@@ -396,7 +401,7 @@ async function submitOne(input: {
     credentials: "same-origin",
   });
   const payload = await parseJsonResponse<SubmitResponse>(response);
-  const refusal = graphqlErrorMessage(payload);
+  const refusal = answerFailure(t, payload);
   if (refusal) return refusal;
   const result = payload?.data?.submit;
   if (!response.ok || !result)
@@ -435,9 +440,9 @@ async function submitCrossSeed(
   });
   const payload = await parseJsonResponse<{
     data?: { submitCrossSeed?: CrossSeedAnswer | null } | null;
-    errors?: Array<{ message: string }>;
+    errors?: AnswerErrors["errors"];
   }>(response);
-  const failure = graphqlErrorMessage(payload);
+  const failure = answerFailure(t, payload);
   if (failure) return { refusal: failure };
   const answer = payload?.data?.submitCrossSeed;
   if (answer?.added) {
@@ -624,13 +629,13 @@ export function useUploadNzb(options: {
           }
           throw new Error(t("next.addNzb.unsupportedFile"));
         }
-        const payload = await stageNzbUpload(entry.file, controller.signal);
+        const payload = await stageNzbUpload(t, entry.file, controller.signal);
         // A torrent is kept whole for submit, unless the server refused it
         // here (torrents off): that refusal fails the row below.
         if (
           payload.data?.stageNzbUpload?.kind === "TORRENT" &&
           !payload.data.stageNzbUpload.error &&
-          !graphqlErrorMessage(payload)
+          !answerFailure(t, payload)
         ) {
           if (isEntryCurrent(entry.localId, generation)) {
             setEntriesState((current) =>
@@ -650,7 +655,7 @@ export function useUploadNzb(options: {
         }
         // An archive is not staged itself: each NZB it holds takes its row.
         const members = payload.data?.stageNzbUpload?.members ?? [];
-        if (members.length > 0 && !graphqlErrorMessage(payload)) {
+        if (members.length > 0 && !answerFailure(t, payload)) {
           const memberEntries = members.map<UploadNzbEntry>((member) => ({
             localId: makeLocalId(),
             file: entry.file,
@@ -685,7 +690,7 @@ export function useUploadNzb(options: {
           return;
         }
         const stageError =
-          graphqlErrorMessage(payload) ??
+          answerFailure(t, payload) ??
           payload.data?.stageNzbUpload?.error ??
           (!payload.data?.stageNzbUpload?.accepted
             ? t("upload.rejected")
@@ -1008,7 +1013,7 @@ export function useUploadNzb(options: {
       let anyAccepted = false;
       const textOutcome: UploadNzbEntryStatus[] = [];
       if (sentText !== "") {
-        const refusal = await submitOne({ ...shared, text: sentText }).catch(
+        const refusal = await submitOne(t, { ...shared, text: sentText }).catch(
           (cause: unknown) =>
             cause instanceof Error ? cause.message : t("upload.rejected"),
         );
@@ -1029,7 +1034,7 @@ export function useUploadNzb(options: {
             if ("outcome" in answer) outcome = answer.outcome;
             else refusal = answer.refusal;
           } else {
-            refusal = await submitOne({ ...shared, file: entry.file });
+            refusal = await submitOne(t, { ...shared, file: entry.file });
           }
         } catch (cause) {
           refusal =
@@ -1077,7 +1082,7 @@ export function useUploadNzb(options: {
       }
 
       try {
-        const payload = await submitStagedNzbs({
+        const payload = await submitStagedNzbs(t, {
           stagedUploadIds: nzbEntries
             .map((entry) => entry.stagedUploadId)
             .filter((value): value is string => !!value),
@@ -1095,7 +1100,7 @@ export function useUploadNzb(options: {
           }),
         });
 
-        const submitError = graphqlErrorMessage(payload);
+        const submitError = answerFailure(t, payload);
         if (submitError) {
           setError(submitError);
           setEntriesState((current) =>

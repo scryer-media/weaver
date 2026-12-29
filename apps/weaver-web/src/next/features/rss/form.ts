@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { routeInput, type NetworkRoute } from "../../../lib/networking.ts";
+import { blockedRouting } from "../../../lib/proxies.ts";
 import type { SecretRef } from "../../data/secrets.ts";
 import {
   storedChoice,
@@ -46,6 +48,8 @@ export interface FeedForm {
    * it cannot poll before its route is set under Networking.
    */
   killSwitch: boolean;
+  /** A new feed only: the route chosen for it; null leaves it on the default one. */
+  route: NetworkRoute | null;
 }
 
 export const NEW_FEED: FeedForm = {
@@ -60,6 +64,7 @@ export const NEW_FEED: FeedForm = {
   defaultCategory: NO_CATEGORY,
   metadata: "",
   killSwitch: false,
+  route: null,
 };
 
 /** `key = value` per line — the same shape a feed's own metadata is written in. */
@@ -94,6 +99,7 @@ export const feedForm = (feed: EditedFeed): FeedForm => ({
   defaultCategory: feed.defaultCategory ?? NO_CATEGORY,
   metadata: metadataText(feed.defaultMetadata),
   killSwitch: false,
+  route: null,
 });
 
 /**
@@ -114,8 +120,8 @@ function passwordInput({
 }
 
 /**
- * What the form saves. The route is left out: it is set under Networking, and
- * saving a feed keeps the one it has.
+ * What the form saves of a feed. The route is left out: a saved feed's is set
+ * under Networking, and saving the feed keeps the one it has.
  */
 export const feedInput = (form: FeedForm) => ({
   name: form.name.trim(),
@@ -128,3 +134,12 @@ export const feedInput = (form: FeedForm) => ({
   defaultCategory: form.defaultCategory,
   defaultMetadata: parseMetadata(form.metadata),
 });
+
+/** What the form adds: a feed with the route chosen for it, or behind the kill switch. */
+export const newFeedInput = (form: FeedForm) =>
+  form.killSwitch
+    ? { ...feedInput(form), enabled: false, routing: blockedRouting }
+    : {
+        ...feedInput(form),
+        ...(form.route === null ? {} : { route: routeInput(form.route) }),
+      };

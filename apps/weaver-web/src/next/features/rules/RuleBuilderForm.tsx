@@ -20,7 +20,7 @@ import {
 import { Icon } from "@/next/components/icons";
 import { SectionGroup } from "@/next/components/section-group";
 import { CHIP } from "@/next/components/Tags";
-import { useCrossSeedInBuild } from "@/next/data/use-cross-seed-in-build";
+import { useCrossSeedSearchInBuild } from "@/next/data/use-search-in-build";
 import { useScriptsOffered } from "@/next/data/use-scripts-offered";
 import { testIds } from "@/next/testids";
 import {
@@ -635,7 +635,7 @@ export function RuleBuilderForm({
   const t = useTranslate();
   const offered: HeadsFor = {
     scripts: useScriptsOffered(),
-    crossSeeds: useCrossSeedInBuild(),
+    crossSeedSearch: useCrossSeedSearchInBuild(),
   };
   const when = t("next.rules.builder.when");
   const then = t("next.rules.builder.then");

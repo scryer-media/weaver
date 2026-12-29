@@ -22,6 +22,7 @@ use crate::rss::matching::{LAST_WAIT_SECS, Unmatched, WAITS_SECS};
 use crate::rss::model::{FeedItem, MATCHED_METAINFO_RETENTION_SECS, RSS_SEEN_RETENTION_SECS};
 use crate::rss::persistence::guid_hash;
 use crate::rss::searching::SEARCHED_FOR_SECS;
+use crate::settings::model::{RssFeeds, SearchSources};
 use crate::torrents::cross_seed::{Reached, Refusal, SourceRefusal};
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
@@ -739,7 +740,7 @@ async fn a_sync_asked_for_ends_with_the_background_loop() {
         })
         .unwrap();
     let running = fed.service.start_background_loop();
-    fed.service.request_background_sync();
+    fed.service.request_background_sync().unwrap();
     // It waits for the feed's answer.
     let (_held, _) = silent.accept().await.unwrap();
     assert!(fed.service.inner.sync_lock.try_lock().is_err());
@@ -1050,4 +1051,48 @@ async fn an_item_given_up_is_told_of_once() {
             assert_eq!(context.env["WEAVER_CROSS_SEED_SOURCE_ID"], "");
         }
     }
+}
+
+// A build without RSS feeds polls none, by itself or when asked, and says
+// why; the feed stored stays as it is. What an earlier build fetched is still
+// gone on with.
+#[tokio::test]
+async fn a_build_without_rss_feeds_polls_none() {
+    let mut fed = Fed::new().await;
+    fed.kept();
+    let stored = fed.db.get_rss_feed(1).unwrap();
+    fed.db.set_rss_feeds(RssFeeds::LeftOut);
+    fed.restart(Says::NothingAlike);
+    let running = fed.service.start_background_loop();
+    fed.torrents.handed_one().await;
+    fed.service.decide_matched().await;
+    assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+    assert!(fed.service.request_background_sync().is_err());
+    for refused in [
+        fed.service.run_all_sync().await.map(|_| ()),
+        fed.service.preview_feed(1).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(RssServiceError::NotInBuild(_))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(fed.asked(), 0);
+    assert_eq!(fed.seen(), []);
+    assert_eq!(fed.db.get_rss_feed(1).unwrap(), stored);
+    running.abort();
+}
+
+// A build without search sources still polls its feeds and hands on what a
+// rule matches.
+#[tokio::test]
+async fn a_build_without_search_sources_still_matches_a_feeds_items() {
+    let mut fed = Fed::new().await;
+    *fed.answer.lock().unwrap() = (StatusCode::OK, b"d4:infodee");
+    fed.db.set_search_sources(SearchSources::LeftOut);
+    fed.restart(Says::NothingAlike);
+    let report = fed.poll().await;
+    assert_eq!((report.feeds_polled, report.errors.len()), (1, 0));
+    assert_eq!(fed.decided(), Some(SnatchDecision::NothingAlike));
+    assert_eq!((fed.asked(), fed.torrents.handed()), (1, 1));
 }

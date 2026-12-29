@@ -13,9 +13,15 @@ import {
   feedForm,
   feedInput,
   NEW_FEED,
+  newFeedInput,
   type EditedFeed,
   type FeedForm,
 } from "../src/next/features/rss/form.ts";
+import {
+  directLeg,
+  routeInput,
+  type NetworkRoute,
+} from "../src/lib/networking.ts";
 import { feedFieldRefusal } from "../src/next/features/rss/refusal.ts";
 import {
   linkedChoice,
@@ -62,6 +68,43 @@ test("a feed is saved as its form holds it, its placeholders as they are", () =>
   const typed = { ...NEW_FEED, name: " New ", url: " https://feed.example " };
   const { name, url } = feedInput(typed);
   assert.deepEqual([name, url], ["New", "https://feed.example"]);
+});
+
+test("a new feed is added with the route chosen for it, and only then", () => {
+  const form = { ...NEW_FEED, name: "I2P", url: "http://feed.i2p/rss" };
+  assert.deepEqual(newFeedInput(form), feedInput(form));
+
+  const route: NetworkRoute = {
+    failover: "REDISTRIBUTE",
+    legs: [
+      {
+        ...directLeg(),
+        path: {
+          kind: "LADDER",
+          directFallback: false,
+          rungs: [{ kind: "PROXY", proxyId: 7, poolId: null, chainIds: [] }],
+        },
+      },
+    ],
+  };
+  const routed = newFeedInput({ ...form, route });
+  assert.ok("route" in routed);
+  assert.deepEqual(routed.route, routeInput(route));
+  assert.equal("routing" in routed, false);
+
+  // Behind the kill switch nothing may leave, whatever route was chosen.
+  const { route: chosen, ...held } = {
+    route: undefined,
+    ...newFeedInput({ ...form, route, killSwitch: true }),
+  };
+  assert.equal(chosen, undefined);
+  assert.deepEqual(held, {
+    ...feedInput(form),
+    enabled: false,
+    routing: { proxyIds: [], allowDirect: false },
+  });
+  // A saved feed keeps its route, which is set under Networking.
+  assert.equal("route" in feedInput({ ...form, route }), false);
 });
 
 test("an untouched password sends neither field, typed or linked", () => {

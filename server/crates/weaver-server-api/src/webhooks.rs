@@ -786,13 +786,22 @@ impl WebhooksQuery {
             .collect()
     }
 
-    /// The saved routes a webhook may be sent on.
+    /// The saved routes a webhook may be sent on. A build without RSS feeds
+    /// offers no feed's, and one without search sources not the search's; a
+    /// webhook that has one keeps it.
     #[graphql(guard = "AdminGuard")]
     async fn webhook_routes(&self, ctx: &Context<'_>) -> Result<Vec<WebhookRouteChoiceGql>> {
-        blocking(ctx, |service| {
+        let db = ctx.data::<Database>()?;
+        let (rss_feeds, search_sources) = (db.rss_feeds(), db.search_sources());
+        blocking(ctx, move |service| {
             Ok(service
                 .routes()?
                 .into_iter()
+                .filter(|choice| match choice.route {
+                    WebhookRoute::Outbound => true,
+                    WebhookRoute::CrossSeedSearch => search_sources.required().is_ok(),
+                    WebhookRoute::RssFeed(_) => rss_feeds.required().is_ok(),
+                })
                 .map(|choice| {
                     let WebhookRouteGql { kind, feed_id } = choice.route.into();
                     WebhookRouteChoiceGql {

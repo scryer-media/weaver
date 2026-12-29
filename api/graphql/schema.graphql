@@ -1215,7 +1215,7 @@ enum CrossSeedSearchNow {
 	"""
 	NOT_DUE
 	"""
-	This build has no cross-seeding.
+	This build has no cross-seeding, or no search sources.
 	"""
 	NOT_IN_BUILD
 }
@@ -3386,6 +3386,11 @@ type I2pRouterSettings {
 	ipv6: Boolean!
 	listenPort: Int
 	"""
+	The port the running router has bound. Null while it has none, or
+	has bound a different one for each address family.
+	"""
+	boundPort: Int
+	"""
 	Only the endpoint explicitly configured by the operator.
 	"""
 	publicEndpoint: String
@@ -4808,7 +4813,9 @@ type MutationRoot {
 	removePasskey(id: Int!): Boolean!
 	previewRssFeed(id: Int!): [RssSeenItem!]!
 	"""
-	Add a new RSS feed.
+	Add a new RSS feed. A build without RSS feeds refuses this and every
+	other change to a feed, its rules or its seen items, a preview and a
+	sync (`NOT_IN_BUILD`).
 	"""
 	addRssFeed(input: RssFeedInput!): RssFeed!
 	"""
@@ -5619,9 +5626,9 @@ type MutationRoot {
 	"""
 	Add a source to search for cross-seeds. It is searched once the
 	`crossSeedSearch` setting is on. One that links a named secret needs a
-	recent password check. A build without cross-seeding refuses
-	this and every other change to a source, and a test of one
-	(`NOT_IN_BUILD`).
+	recent password check. A build without cross-seeding, or without search
+	sources, refuses this and every other change to a source, and a test of
+	one (`NOT_IN_BUILD`).
 	"""
 	addCrossSeedSearchSource(input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
@@ -7721,7 +7728,9 @@ type QueryRoot {
 	"""
 	webhookEventFacts: [WebhookEventFacts!]!
 	"""
-	The saved routes a webhook may be sent on.
+	The saved routes a webhook may be sent on. A build without RSS feeds
+	offers no feed's, and one without search sources not the search's; a
+	webhook that has one keeps it.
 	"""
 	webhookRoutes: [WebhookRouteChoice!]!
 	"""
@@ -13846,6 +13855,19 @@ type TorrentSettings {
 	refused (`NOT_IN_BUILD`).
 	"""
 	crossSeedInBuild: Boolean!
+	"""
+	Whether this build has search sources. One without them changes and
+	asks none: `crossSeedSearch` is off, and a save that turns it on is
+	refused (`NOT_IN_BUILD`). The rest of cross-seeding is as
+	`crossSeedInBuild` says.
+	"""
+	searchInBuild: Boolean!
+	"""
+	Whether this build has RSS feeds. One without them polls none and
+	refuses every change to a feed or its rules (`NOT_IN_BUILD`); those
+	stored are still listed.
+	"""
+	rssInBuild: Boolean!
 	"""
 	An http, https or file URL, or a path. A named secret that an http or
 	https URL links is shown as `{secret:NAME}`, never as its value.

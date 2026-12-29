@@ -16,7 +16,7 @@ import {
   type ConnectionChoice,
   type RouteChoice,
 } from "../../data/first-run-routes";
-import { routeRows, type Interests } from "../../data/first-run-steps";
+import { routeRows, type RoutesFor } from "../../data/first-run-steps";
 import { consumerName, type Consumer } from "../networking/data";
 import { useRouteDnsProfiles } from "../networking/dns-choices";
 import {
@@ -32,7 +32,7 @@ import { ConnectionSelect } from "./ConnectionSelect";
 import { DnsProfiles } from "./DnsProfiles";
 
 interface RoutesStepProps {
-  interests: Interests;
+  routesFor: RoutesFor;
   onBack: () => void;
   onContinue: () => void;
 }
@@ -46,7 +46,7 @@ export function NetworkRoutesStep(props: RoutesStepProps) {
   );
 }
 
-function RoutesForm({ interests, onBack, onContinue }: RoutesStepProps) {
+function RoutesForm({ routesFor, onBack, onContinue }: RoutesStepProps) {
   const t = useTranslate();
   const action = useNetworkingAction();
   const [{ data, error }] = useQuery<{
@@ -65,7 +65,7 @@ function RoutesForm({ interests, onBack, onContinue }: RoutesStepProps) {
   const proxies = data?.proxyProfiles ?? [];
   const rows = routeRows(
     { proxies, consumers: data?.networkFlow.consumers ?? [] },
-    interests,
+    routesFor,
   ).map((row) => {
     const choice = chosen[row.key] ?? {};
     const known: RouteDnsKnown = {

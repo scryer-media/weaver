@@ -9,7 +9,6 @@ use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::rss::SearchNow;
 use weaver_server_core::settings::SharedConfig;
-use weaver_server_core::settings::model::CrossSeedingLeftOut;
 use weaver_server_core::tags::clean_tags;
 use weaver_server_core::torrents::exclusions::{CrossSeedExclusions, ExclusionFault, Exclusions};
 
@@ -33,7 +32,15 @@ pub(crate) async fn require_cross_seeding(ctx: &Context<'_>) -> Result<()> {
     config.torrent.cross_seeding.required().map_err(left_out)
 }
 
-pub(crate) fn left_out(refused: CrossSeedingLeftOut) -> graphql_turbo::Error {
+// Refuses, in a build without cross-seeding or without search sources, what
+// sets up a search source.
+pub(crate) async fn require_search_sources(ctx: &Context<'_>) -> Result<()> {
+    let config = ctx.data::<SharedConfig>()?.read().await;
+    config.torrent.may_search().map_err(left_out)
+}
+
+// What of a build is left out, worded as it stands.
+pub(crate) fn left_out(refused: impl std::error::Error) -> graphql_turbo::Error {
     graphql_error(RefusalCode::NotInBuild, refused.to_string())
 }
 
@@ -95,7 +102,7 @@ pub enum CrossSeedSearchNowGql {
     /// The job was searched for within three days, or for two weeks, on every
     /// source.
     NotDue,
-    /// This build has no cross-seeding.
+    /// This build has no cross-seeding, or no search sources.
     NotInBuild,
 }
 

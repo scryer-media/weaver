@@ -27,7 +27,14 @@ use crate::rss::types::{
     RssFeed, RssFeedFaultGql, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
 };
 use crate::secret_text::{SecretTextReason, address_refusal};
+use crate::torrents::cross_seed_controls::{left_out, require_cross_seeding};
 use weaver_server_core::{Database, RssFeedRow, RssRuleRow};
+
+// Refuses, in a build without RSS feeds, what changes or asks one.
+pub(crate) fn require_rss_feeds(ctx: &Context<'_>) -> Result<()> {
+    let rss_feeds = ctx.data::<Database>()?.rss_feeds();
+    rss_feeds.required().map_err(left_out)
+}
 
 #[derive(Default)]
 pub(crate) struct RssMutation;
@@ -40,6 +47,7 @@ impl RssMutation {
         ctx: &Context<'_>,
         id: u32,
     ) -> Result<Vec<crate::rss::types::RssSeenItem>> {
+        require_rss_feeds(ctx)?;
         let rows = ctx
             .data::<RssService>()?
             .preview_feed(id)
@@ -50,9 +58,12 @@ impl RssMutation {
             .map(crate::rss::types::RssSeenItem::from_row)
             .collect())
     }
-    /// Add a new RSS feed.
+    /// Add a new RSS feed. A build without RSS feeds refuses this and every
+    /// other change to a feed, its rules or its seen items, a preview and a
+    /// sync (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
     async fn add_rss_feed(&self, ctx: &Context<'_>, input: RssFeedInput) -> Result<RssFeed> {
+        require_rss_feeds(ctx)?;
         let feed_url = validate_feed_input(&input)?;
         check_feed_name(&input.name, None)?;
         check_template_input(&[], input.default_metadata.as_deref())?;
@@ -120,6 +131,7 @@ impl RssMutation {
         id: u32,
         input: RssFeedInput,
     ) -> Result<RssFeed> {
+        require_rss_feeds(ctx)?;
         let feed_url = validate_feed_input(&input)?;
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
@@ -187,6 +199,7 @@ impl RssMutation {
     /// Delete an RSS feed.
     #[graphql(guard = "AdminGuard")]
     async fn delete_rss_feed(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {
+        require_rss_feeds(ctx)?;
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
             .proxy_runtime();
@@ -208,6 +221,7 @@ impl RssMutation {
         feed_id: u32,
         input: RssRuleInput,
     ) -> Result<RssRule> {
+        require_rss_feeds(ctx)?;
         validate_rule_input(&input)?;
         check_rule_in_build(ctx, &input).await?;
         check_template_input(&[], input.metadata.as_deref())?;
@@ -237,6 +251,7 @@ impl RssMutation {
         id: u32,
         input: RssRuleInput,
     ) -> Result<RssRule> {
+        require_rss_feeds(ctx)?;
         validate_rule_input(&input)?;
         check_rule_in_build(ctx, &input).await?;
 
@@ -260,6 +275,7 @@ impl RssMutation {
     /// Delete an RSS rule.
     #[graphql(guard = "AdminGuard")]
     async fn delete_rss_rule(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {
+        require_rss_feeds(ctx)?;
         let db = ctx.data::<Database>()?.clone();
         let deleted = spawn_blocking_with(move || db.delete_rss_rule(id), state_error).await?;
         Ok(deleted)
@@ -267,6 +283,7 @@ impl RssMutation {
     /// Run RSS sync immediately for all enabled feeds or one specific feed.
     #[graphql(guard = "AdminGuard")]
     async fn run_rss_sync(&self, ctx: &Context<'_>, feed_id: Option<u32>) -> Result<RssSyncReport> {
+        require_rss_feeds(ctx)?;
         let rss = ctx.data::<RssService>()?;
         let report = match feed_id {
             Some(feed_id) => rss.run_feed_sync(feed_id).await,
@@ -283,6 +300,7 @@ impl RssMutation {
         feed_id: u32,
         item_id: String,
     ) -> Result<bool> {
+        require_rss_feeds(ctx)?;
         let db = ctx.data::<Database>()?.clone();
         spawn_blocking_with(
             move || db.delete_rss_seen_item(feed_id, &item_id),
@@ -293,6 +311,7 @@ impl RssMutation {
     /// Clear seen RSS items, either globally or for one feed.
     #[graphql(guard = "AdminGuard")]
     async fn clear_rss_seen_items(&self, ctx: &Context<'_>, feed_id: Option<u32>) -> Result<u32> {
+        require_rss_feeds(ctx)?;
         let db = ctx.data::<Database>()?.clone();
         let cleared =
             spawn_blocking_with(move || db.clear_rss_seen_items(feed_id), state_error).await?;
@@ -493,9 +512,7 @@ fn validate_rule_input(input: &RssRuleInput) -> Result<()> {
 // or deleted.
 async fn check_rule_in_build(ctx: &Context<'_>, input: &RssRuleInput) -> Result<()> {
     match input.action {
-        RssRuleActionGql::Match if input.enabled => {
-            crate::torrents::cross_seed_controls::require_cross_seeding(ctx).await
-        }
+        RssRuleActionGql::Match if input.enabled => require_cross_seeding(ctx).await,
         RssRuleActionGql::Match | RssRuleActionGql::Accept | RssRuleActionGql::Reject => Ok(()),
     }
 }
@@ -639,6 +656,7 @@ fn rss_service_error(error: crate::rss::RssServiceError) -> graphql_turbo::Error
             }
         }
         RssServiceError::RoutesChanging => graphql_error(RefusalCode::Conflict, error.to_string()),
+        RssServiceError::NotInBuild(refused) => left_out(refused),
     }
 }
 
@@ -665,6 +683,10 @@ mod tests {
                 "FEED_UNREADABLE",
             ),
             (RssServiceError::RoutesChanging, "CONFLICT"),
+            (
+                RssServiceError::NotInBuild(weaver_server_core::settings::model::RssFeedsLeftOut),
+                "NOT_IN_BUILD",
+            ),
         ];
         for (error, code) in cases {
             // Only a feed the route could not reach has a cause to give.

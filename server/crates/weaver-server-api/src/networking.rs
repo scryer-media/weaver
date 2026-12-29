@@ -2046,6 +2046,9 @@ impl NetworkingMutation {
         id: u32,
         input: RouteInput,
     ) -> Result<NetworkRoute> {
+        if kind == NetworkConsumerKind::Rss {
+            crate::rss::mutation::require_rss_feeds(ctx)?;
+        }
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
         let db = ctx.data::<Database>()?.clone();

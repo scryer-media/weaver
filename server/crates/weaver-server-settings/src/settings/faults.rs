@@ -6,6 +6,7 @@
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::cross_seeding::CrossSeedingLeftOut;
+use weaver_server_db::persistence::search_sources::SearchSourcesLeftOut;
 use weaver_server_net::servers::model::DownloadLimitsFault;
 use weaver_torrent::SslIdentityFault;
 
@@ -148,6 +149,8 @@ pub enum TorrentSettingsFault {
     // Searching for cross-seeds, or listing Usenet jobs for them, turned on.
     #[error("{0}")]
     CrossSeeding(#[from] CrossSeedingLeftOut),
+    #[error(transparent)]
+    SearchSources(#[from] SearchSourcesLeftOut),
 }
 
 // One thing wrong with the configuration. A server is named by its place and
@@ -251,6 +254,10 @@ mod tests {
             (
                 TorrentSettingsFault::CrossSeeding(CrossSeedingLeftOut).into(),
                 "this build has no cross-seeding",
+            ),
+            (
+                TorrentSettingsFault::SearchSources(SearchSourcesLeftOut).into(),
+                "this build has no search sources",
             ),
         ] {
             assert_eq!(fault.to_string(), words);

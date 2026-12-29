@@ -80,7 +80,7 @@ function rowMenu(
   job: { status: string; torrent: boolean; whole?: boolean },
   torrentsOn: boolean,
   handlers = recorder().handlers,
-  crossSeeds = true,
+  crossSeedSearch = true,
 ) {
   return queueRowMenu(
     {
@@ -88,7 +88,7 @@ function rowMenu(
       torrent: job.torrent,
       torrentsOn,
       whole: job.whole ?? false,
-      crossSeeds,
+      crossSeedSearch,
       postProcessing: job.status === "POST_PROCESSING",
       category: "",
     },

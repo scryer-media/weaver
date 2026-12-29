@@ -33,6 +33,9 @@ import { refusalMessage, type RefusalNames } from "@/lib/refusal";
 import { NETWORK_POSTING_SERVERS_QUERY } from "@/graphql/posting";
 import { withoutTorrentOnly } from "../../data/torrents-shown";
 import { usePostingShown } from "../../data/use-posting-shown";
+import { consumerInBuild } from "../../data/parts-in-build";
+import { useRssInBuild } from "../../data/use-rss-in-build";
+import { useSearchInBuild } from "../../data/use-search-in-build";
 import { useTorrentsShown } from "../../data/use-torrents-shown";
 import { withPostingRoutes, type PostingServer } from "./posting-routes";
 
@@ -335,6 +338,8 @@ export function useNetworkingWorkspace(page: string) {
   // cross-seeds are searched for on are listed,
   // drawn and offered to the speed test only while torrents are on.
   const torrentsOn = useTorrentsShown();
+  const rssInBuild = useRssInBuild();
+  const searchInBuild = useSearchInBuild();
   // A server's posting route is drawn and listed only while posting things
   // show, and only for a server that may post; which may is read only then.
   const postingOn = usePostingShown();
@@ -348,8 +353,11 @@ export function useNetworkingWorkspace(page: string) {
   const postingRoutes = withPostingRoutes(
     withoutTorrentOnly(
       // The Android app has no sign-in, so nothing there uses the provider's route.
+      // A part the build is without uses no route either.
       flowConsumers(measured, data, t).filter(
-        ({ kind }) => kind !== "SIGN_IN" || androidApp() === null,
+        ({ kind }) =>
+          (kind !== "SIGN_IN" || androidApp() === null) &&
+          consumerInBuild(kind, { rssInBuild, searchInBuild }),
       ),
       torrentsOn,
       (consumer) => isTorrentOnlyConsumer(consumer.kind),

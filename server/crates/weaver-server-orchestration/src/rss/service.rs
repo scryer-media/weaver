@@ -30,6 +30,7 @@ use crate::rss::model::{
 #[cfg(test)]
 use crate::rss::model::{compile_rules, evaluate_item, parse_feed_items};
 use crate::settings::SharedConfig;
+use crate::settings::model::RssFeedsLeftOut;
 use crate::torrents::snatches::Jitter;
 use crate::{Database, RssFeedRow, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 use weaver_server_base::security::RuntimeSecurityConfig;
@@ -96,6 +97,9 @@ pub enum RssServiceError {
     // The proxy routes were mid-reload: not a feed failure.
     #[error("{}", crate::proxies::ROUTES_CHANGING)]
     RoutesChanging,
+    /// This build has no RSS feeds: nothing was asked for.
+    #[error(transparent)]
+    NotInBuild(#[from] RssFeedsLeftOut),
 }
 
 /// Why what a feed answered did not read.
@@ -140,7 +144,7 @@ impl RssServiceError {
         match self {
             Self::RoutesChanging => Some(FeedFetchFault::RoutesChanging),
             Self::Http(unfetched) => unfetched.fetch_fault(),
-            Self::FeedNotFound(_) | Self::Parse(_) => None,
+            Self::FeedNotFound(_) | Self::Parse(_) | Self::NotInBuild(_) => None,
         }
     }
 }

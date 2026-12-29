@@ -967,6 +967,7 @@ name = "tv"
             base_port: 51_413,
             base_port_pinned: false,
             cross_seeding: CrossSeeding::Built,
+            search_sources: SearchSources::Built,
             announce_port: Some(40_000),
             upnp: false,
             encryption: TorrentEncryption::Require,

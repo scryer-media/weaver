@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
-import { formatRate } from "./format";
+import { formatRate } from "./format.ts";
 
 /**
  * Every action a rule can take, in the order the action picker offers them:
@@ -33,8 +33,8 @@ export const SCHEDULE_ACTIONS = [
     value: "resume_watch_folder_scanning",
     label: "next.schedules.resumeWatchFolder",
   },
-  { value: "pause_rss", label: "next.schedules.pauseRss" },
-  { value: "resume_rss", label: "next.schedules.resumeRss" },
+  { value: "pause_rss", label: "next.schedules.pauseRss", rssOnly: true },
+  { value: "resume_rss", label: "next.schedules.resumeRss", rssOnly: true },
   { value: "speed_limit", label: "next.schedules.setLimit" },
   {
     value: "bandwidth_split",
@@ -70,10 +70,24 @@ export function scheduleActionOfKey(key: string): {
   return { actionType, class: (held as ScheduleClass | undefined) ?? null };
 }
 
-/** Whether a rule taking `actionType` (a picker key) acts on torrents alone. */
-export function torrentOnlyAction(actionType: string): boolean {
-  return SCHEDULE_ACTIONS.some(
-    (option) => option.value === actionType && "torrentOnly" in option,
+/** What the server has that some actions are there for. */
+export interface ActionsFor {
+  /** Torrent things show. */
+  torrents: boolean;
+  /** The server's build has RSS feeds. */
+  rssFeeds: boolean;
+}
+
+/** Whether the server has what `actionType` (a picker key) acts on. */
+export function scheduleActionShown(
+  actionType: string,
+  server: ActionsFor,
+): boolean {
+  const option = SCHEDULE_ACTIONS.find(({ value }) => value === actionType);
+  return (
+    option === undefined ||
+    ((server.torrents || !("torrentOnly" in option)) &&
+      (server.rssFeeds || !("rssOnly" in option)))
   );
 }
 

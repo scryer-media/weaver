@@ -34,7 +34,7 @@ use crate::rss::search_feed::{AnswerFault, SaidHash, SearchItem, parse_results};
 use crate::rss::search_request::{
     FillFault, RequestTemplate, SearchRequest, headers_hold_key, linked_secrets, search_words,
 };
-use crate::settings::model::{CrossSeeding, CrossSeedingLeftOut, TorrentConfig};
+use crate::settings::model::{SearchingLeftOut, TorrentConfig};
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
     AskedSource, CrossSeedSearchSources, SearchAgain, SearchFault, SearchParts, SearchSource,
@@ -106,7 +106,7 @@ const FINISHED_HELD: usize = 1024;
 /// What came of asking that the sources be searched now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchNow {
-    /// This build has no cross-seeding.
+    /// This build has no cross-seeding, or no search sources.
     NotInBuild,
     /// The next sweep of the sources begins, or one is under way.
     Started,
@@ -125,8 +125,9 @@ pub enum SearchNow {
 /// Why a source gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchSourceFault {
-    /// This build has no cross-seeding: nothing was asked.
-    NotInBuild(CrossSeedingLeftOut),
+    /// This build has no cross-seeding, or no search sources: nothing was
+    /// asked.
+    NotInBuild(SearchingLeftOut),
     /// There is none of that id.
     Gone,
     /// Its stored secret, or a named one it links, does not open.
@@ -792,9 +793,8 @@ impl RssService {
         &self,
         settings: &TorrentConfig,
     ) -> Result<Result<BTreeSet<u32>, SearchNow>, StateError> {
-        match settings.cross_seeding {
-            CrossSeeding::LeftOut => return Ok(Err(SearchNow::NotInBuild)),
-            CrossSeeding::Built => {}
+        if settings.may_search().is_err() {
+            return Ok(Err(SearchNow::NotInBuild));
         }
         if !settings.cross_seed_search {
             return Ok(Err(SearchNow::Off));
@@ -1554,9 +1554,8 @@ impl RssService {
     /// the cross-seed search route, and how many results it had. It waits for
     /// its turn, as any request to the source. Nothing it finds is fetched.
     pub async fn test_source(&self, id: u32) -> Result<usize, SearchSourceFault> {
-        self.may_cross_seed()
-            .await
-            .map_err(SearchSourceFault::NotInBuild)?;
+        let built = self.inner.config.read().await.torrent.may_search();
+        built.map_err(SearchSourceFault::NotInBuild)?;
         let _one = self.inner.searching.testing.lock().await;
         let mut turn = loop {
             let now = self.now();

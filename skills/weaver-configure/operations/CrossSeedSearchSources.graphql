@@ -5,9 +5,10 @@
 # changed; a later answer leaves it. crossSeedSearchRoute: OPEN, NOT_SAVED
 # (nothing is asked before the operator saves the route) or DOWN.
 # crossSeedSearchTimings: how often one source is asked and searched; fixed.
-# crossSeedInBuild: false when this build has no cross-seeding at all. The
-# secret is never returned; hasSecret says whether one is stored. Its headers
-# and body: CrossSeedSearchSource. Scope: ADMIN.
+# crossSeedInBuild: false when this build has no cross-seeding at all.
+# searchInBuild: false when it has no search sources. The secret is never
+# returned; hasSecret says whether one is stored. Its headers and body:
+# CrossSeedSearchSource. Scope: ADMIN.
 query CrossSeedSearchSources {
   crossSeedSearchSources {
     id
@@ -27,6 +28,7 @@ query CrossSeedSearchSources {
   settings {
     torrent {
       crossSeedInBuild
+      searchInBuild
       crossSeedMatch
       crossSeedPartialMaxMissingPercent
       crossSeedPartialMaxMissingBytes

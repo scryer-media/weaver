@@ -15,6 +15,8 @@ use weaver_server_base::operations::instrumentation::DbRuntimeMetricsSnapshot;
 use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 
 use crate::persistence::cross_seeding::CrossSeeding;
+use crate::persistence::rss_feeds::RssFeeds;
+use crate::persistence::search_sources::SearchSources;
 
 #[derive(Clone)]
 pub struct Database {
@@ -30,6 +32,8 @@ pub struct Database {
     torrent_port_pin: Option<u16>,
     // Whether the build can make cross-seeds, handed over the same way.
     cross_seeding: CrossSeeding,
+    rss_feeds: RssFeeds,
+    search_sources: SearchSources,
     _ephemeral_dir: Option<Arc<tempfile::TempDir>>,
     // How many times the datastore was taken for a statement, read or write.
     #[cfg(any(test, feature = "test-support"))]
@@ -56,6 +60,8 @@ impl Database {
             encryption_key: Arc::default(),
             torrent_port_pin: None,
             cross_seeding: CrossSeeding::default(),
+            rss_feeds: RssFeeds::default(),
+            search_sources: SearchSources::default(),
             _ephemeral_dir: None,
         })
     }
@@ -240,6 +246,26 @@ impl Database {
 
     pub fn cross_seeding(&self) -> CrossSeeding {
         self.cross_seeding
+    }
+
+    // Say whether this build has RSS feeds. What polls or changes one goes by
+    // it.
+    pub fn set_rss_feeds(&mut self, rss_feeds: RssFeeds) {
+        self.rss_feeds = rss_feeds;
+    }
+
+    pub fn rss_feeds(&self) -> RssFeeds {
+        self.rss_feeds
+    }
+
+    // Say whether this build has search sources. The settings load goes by
+    // it.
+    pub fn set_search_sources(&mut self, search_sources: SearchSources) {
+        self.search_sources = search_sources;
+    }
+
+    pub fn search_sources(&self) -> SearchSources {
+        self.search_sources
     }
 
     // Get a reference to the encryption key, if set.

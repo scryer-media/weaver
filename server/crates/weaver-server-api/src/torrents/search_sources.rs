@@ -30,7 +30,7 @@ use weaver_server_core::torrents::search_sources::{
     SecretEdit, SourceSecret,
 };
 
-use super::cross_seed_controls::{left_out, require_cross_seeding};
+use super::cross_seed_controls::{left_out, require_search_sources};
 use crate::auth::{AdminGuard, invalid_input, not_found, require_fresh_admin};
 use crate::jobs::types::ms_to_datetime;
 use crate::observability::{spawn_blocking_with, state_error};
@@ -496,7 +496,7 @@ async fn save(
     id: Option<u32>,
     input: CrossSeedSearchSourceInput,
 ) -> Result<CrossSeedSearchSourceGql> {
-    require_cross_seeding(ctx).await?;
+    require_search_sources(ctx).await?;
     let db = ctx.data::<Database>()?.clone();
     let on_i2p = {
         let runtime = crate::proxies::runtime(ctx)?;
@@ -864,9 +864,9 @@ pub struct CrossSeedSearchSourcesMutation;
 impl CrossSeedSearchSourcesMutation {
     /// Add a source to search for cross-seeds. It is searched once the
     /// `crossSeedSearch` setting is on. One that links a named secret needs a
-    /// recent password check. A build without cross-seeding refuses
-    /// this and every other change to a source, and a test of one
-    /// (`NOT_IN_BUILD`).
+    /// recent password check. A build without cross-seeding, or without search
+    /// sources, refuses this and every other change to a source, and a test of
+    /// one (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
     async fn add_cross_seed_search_source(
         &self,
@@ -894,7 +894,7 @@ impl CrossSeedSearchSourcesMutation {
     /// found stay.
     #[graphql(guard = "AdminGuard")]
     async fn delete_cross_seed_search_source(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {
-        require_cross_seeding(ctx).await?;
+        require_search_sources(ctx).await?;
         let db = ctx.data::<Database>()?.clone();
         let deleted =
             spawn_blocking_with(move || db.delete_cross_seed_search_source(id), state_error)

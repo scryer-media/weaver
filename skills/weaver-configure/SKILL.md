@@ -204,6 +204,12 @@ exclusions, and switching `crossSeedSearch` or `crossSeedUsenetJobs` on are
 refused with `NOT_IN_BUILD`. Those already made keep seeding. No setting
 brings it back; only another build does.
 
+A build can also leave out search sources alone: `searchInBuild` is then
+false. The writes and the test of a search source, `SearchCrossSeedsNow` and
+switching `crossSeedSearch` on are refused with `NOT_IN_BUILD`, no source is
+asked, and those stored are still listed. Submitting, feeds, announces,
+exclusions and `crossSeedUsenetJobs` go on.
+
 1. Name the file and the match mode, and wait for a yes: a cross-seed
    announces to its trackers once added. `STRICT` pairs files by path, name
    and length; `FLEXIBLE` by length, whatever their names; `PARTIAL` as
@@ -328,7 +334,7 @@ release a rate limit is a failed request like any other.
    `NO_SOURCE` (none is enabled), `NOT_SEARCHED_FOR` (no complete torrent or
    finished job that is searched for, or one left out), `NOT_DUE` (each source
    was searched for it in the last 3 days, or first over 2 weeks ago),
-   `NOT_IN_BUILD` (this build has no cross-seeding).
+   `NOT_IN_BUILD` (this build has no cross-seeding, or no search sources).
 
 What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
 Why a source last gave no answer, and when, is its `lastFault`, by the same
@@ -390,6 +396,11 @@ RSS feeds and their rules are set in the web UI. A feed's URL may hold
 that name (`ListSecrets` in `weaver-migrate`), and its password may be a named
 secret. A poll that finds one gone or not opening fails, and the feed's last
 error says so.
+
+A build of Weaver can leave RSS feeds out: `rssInBuild` of the torrent
+settings is then false, no feed is polled, and every write of a feed, its
+rules or its route is refused with `NOT_IN_BUILD`. Those stored are kept and
+listed.
 
 A feed is saved only with a URL its route can ask, and is refused otherwise
 with `INVALID_INPUT`, `extensions.field` `URL` and one `extensions.reason`:
