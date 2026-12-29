@@ -844,6 +844,16 @@ fn renders_collected_instrumentation_snapshots() {
         let line = format!("weaver_i2p_browsing_requests_total{{kind=\"{kind}\"}} {count}");
         assert!(rendered.contains(&line), "{line}");
     }
+    for (used, count, waited) in [("opened", 8, 9000), ("reused", 4, 1200)] {
+        for line in [
+            format!("weaver_i2p_browsing_answers_total{{use=\"{used}\"}} {count}"),
+            format!(
+                "weaver_i2p_browsing_answer_wait_milliseconds_total{{use=\"{used}\"}} {waited}"
+            ),
+        ] {
+            assert!(rendered.contains(&line), "{line}");
+        }
+    }
     for (used, count) in [("opened", 8), ("reused", 4), ("silent", 2)] {
         let line = format!("weaver_i2p_browsing_streams_total{{use=\"{used}\"}} {count}");
         assert!(rendered.contains(&line), "{line}");

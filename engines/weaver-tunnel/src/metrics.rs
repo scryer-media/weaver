@@ -410,6 +410,26 @@ impl BrowsingStream {
     }
 }
 
+// The stream a site's answer to a request came on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingAnswer {
+    // One opened for the request: the wait is for the stream and the answer.
+    Opened,
+    // One a request before it had used.
+    Reused,
+}
+
+impl BrowsingAnswer {
+    pub const ALL: [Self; 2] = [Self::Opened, Self::Reused];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Reused => "reused",
+        }
+    }
+}
+
 // The way a browser's or a site's body, or a tunnel's bytes, went through the browser proxy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowsingBytes {
@@ -435,6 +455,10 @@ static BROWSING_REQUESTS: [AtomicU64; BrowsingRequest::ALL.len()] =
     [const { AtomicU64::new(0) }; BrowsingRequest::ALL.len()];
 static BROWSING_STREAMS: [AtomicU64; BrowsingStream::ALL.len()] =
     [const { AtomicU64::new(0) }; BrowsingStream::ALL.len()];
+static BROWSING_ANSWERS: [AtomicU64; BrowsingAnswer::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingAnswer::ALL.len()];
+static BROWSING_ANSWER_WAIT_MILLIS: [AtomicU64; BrowsingAnswer::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingAnswer::ALL.len()];
 static BROWSING_REFUSALS: [AtomicU64; BrowsingRefusal::ALL.len()] =
     [const { AtomicU64::new(0) }; BrowsingRefusal::ALL.len()];
 static BROWSING_BYTES: [AtomicU64; BrowsingBytes::ALL.len()] =
@@ -459,6 +483,13 @@ pub fn record_browsing_stream(stream: BrowsingStream) {
     BROWSING_STREAMS[stream as usize].fetch_add(1, Ordering::Relaxed);
 }
 
+// A site's answer began, `waited` after it was asked for.
+pub fn record_browsing_answer(answer: BrowsingAnswer, waited: std::time::Duration) {
+    let millis = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+    BROWSING_ANSWERS[answer as usize].fetch_add(1, Ordering::Relaxed);
+    BROWSING_ANSWER_WAIT_MILLIS[answer as usize].fetch_add(millis, Ordering::Relaxed);
+}
+
 pub fn record_browsing_refusal(refusal: BrowsingRefusal) {
     BROWSING_REFUSALS[refusal as usize].fetch_add(1, Ordering::Relaxed);
 }
@@ -475,6 +506,8 @@ pub struct BrowsingMetricsSnapshot {
     pub open: u64,
     pub requests: Vec<(BrowsingRequest, u64)>,
     pub streams: Vec<(BrowsingStream, u64)>,
+    // The answers that began, and the milliseconds waited for them in all.
+    pub answers: Vec<(BrowsingAnswer, u64, u64)>,
     pub refusals: Vec<(BrowsingRefusal, u64)>,
     pub bytes: Vec<(BrowsingBytes, u64)>,
 }
@@ -491,6 +524,16 @@ pub fn browsing_snapshot() -> BrowsingMetricsSnapshot {
         streams: BrowsingStream::ALL
             .into_iter()
             .map(|stream| (stream, load(&BROWSING_STREAMS[stream as usize])))
+            .collect(),
+        answers: BrowsingAnswer::ALL
+            .into_iter()
+            .map(|answer| {
+                (
+                    answer,
+                    load(&BROWSING_ANSWERS[answer as usize]),
+                    load(&BROWSING_ANSWER_WAIT_MILLIS[answer as usize]),
+                )
+            })
             .collect(),
         refusals: BrowsingRefusal::ALL
             .into_iter()

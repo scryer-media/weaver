@@ -49,7 +49,7 @@ use super::is_i2p_name;
 use crate::error::DialCause;
 use crate::front::{self, Front};
 use crate::hyper_io::{Io, Timer};
-use crate::metrics::{self, BrowsingBytes, BrowsingRequest, BrowsingStream};
+use crate::metrics::{self, BrowsingAnswer, BrowsingBytes, BrowsingRequest, BrowsingStream};
 use crate::pipe::DialError;
 use crate::{TunnelStream, metrics::record_browsing_refusal};
 
@@ -388,8 +388,12 @@ impl Reach {
             metrics::record_browsing_stream(BrowsingStream::Reused);
             metrics::record_browsing_request(BrowsingRequest::Http);
             let limit = first_byte_limit(line.first_byte_took());
+            let asked = tokio::time::Instant::now();
             match line.send_within(request.clone(), limit).await {
-                Ok(answer) => return Ok(self.carried(answer, line, place)),
+                Ok(answer) => {
+                    metrics::record_browsing_answer(BrowsingAnswer::Reused, asked.elapsed());
+                    return Ok(self.carried(answer, line, place));
+                }
                 // The stream was dead, and is closed here.
                 Err(Unanswered::Failed) => {}
                 Err(Unanswered::Silent) => {
@@ -399,6 +403,7 @@ impl Reach {
             }
             asked_before = true;
         }
+        let opening = tokio::time::Instant::now();
         let stream = self.open(&place.host, place.dialled()).await?;
         if !asked_before {
             metrics::record_browsing_request(BrowsingRequest::Http);
@@ -411,6 +416,7 @@ impl Reach {
         let (answer, line) = asked
             .await
             .map_err(|error: hyper::Error| unanswered(&error))?;
+        metrics::record_browsing_answer(BrowsingAnswer::Opened, opening.elapsed());
         Ok(self.carried(answer, line, place))
     }
 

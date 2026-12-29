@@ -1022,6 +1022,10 @@ metric_families! {
         "Requests the I2P browsing proxy had a stream to a site for, by kind.");
     I2P_BROWSING_STREAMS = ("weaver_i2p_browsing_streams_total", Counter, ["use"],
         "Streams to sites the I2P browsing proxy opened, those it used again for another request, and those of them given up as silent.");
+    I2P_BROWSING_ANSWERS = ("weaver_i2p_browsing_answers_total", Counter, ["use"],
+        "Answers of sites that began, by whether the stream was opened for the request or used again.");
+    I2P_BROWSING_ANSWER_WAIT = ("weaver_i2p_browsing_answer_wait_milliseconds_total", Counter, ["use"],
+        "Milliseconds from asking a site to the start of its answer, summed; for an opened stream this includes opening it.");
     I2P_BROWSING_REFUSALS = ("weaver_i2p_browsing_refusals_total", Counter, ["reason"],
         "Requests and connections the I2P browsing proxy answered itself, by reason.");
     I2P_BROWSING_BYTES = ("weaver_i2p_browsing_bytes_total", Counter, ["direction"],
