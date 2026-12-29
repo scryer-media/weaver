@@ -227,19 +227,20 @@ function SiteFrame({
   useEffect(() => {
     if (pass === null) return;
     const { unsubscribe } = client
-      .subscription<{ i2pSiteTransitions: number }>(
-        I2P_SITE_TRANSITIONS_SUBSCRIPTION,
-        { host, tab },
-      )
+      .subscription<{
+        i2pSiteTransitions: { transitions: number; arrived: boolean };
+      }>(I2P_SITE_TRANSITIONS_SUBSCRIPTION, { host, tab })
       .subscribe(({ data }) => {
-        const count = data?.i2pSiteTransitions;
-        if (typeof count === "number")
-          change({ kind: "TRANSITION", tab: id, pass, count });
+        const told = data?.i2pSiteTransitions;
+        if (told === undefined) return;
+        change({ kind: "TRANSITION", tab: id, pass, count: told.transitions });
+        if (told.arrived) change({ kind: "ARRIVED", tab: id, pass });
       });
     return unsubscribe;
   }, [client, host, tab, id, pass, change]);
 
-  // The daemon is asked which page the frame is on after each load. One
+  // The daemon is asked which page the frame is on as each begins to arrive,
+  // and again after it loads: a page may be left before all of it is in. One
   // request at a time: another alike would be given the answer to the first.
   const asked = useRef<{ client: Client; last: Promise<unknown> } | null>(null);
   useEffect(() => {

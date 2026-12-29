@@ -205,6 +205,8 @@ export type I2pLiveChange =
     }
   /** The frame of `tab` under `pass` set out for a page. */
   | { kind: "TRANSITION"; tab: number; pass: string; count: number }
+  /** The page it set out for under `pass` began to arrive. */
+  | { kind: "ARRIVED"; tab: number; pass: string }
   /** The daemon answered on the page that the frame of `tab` waits for. */
   | { kind: "REVISITED"; tab: number }
   /** It has a page in. */
@@ -344,6 +346,13 @@ export function i2pLive(now: I2pLive, change: I2pLiveChange): I2pLive {
               loading:
                 site.loading || (!site.unread && change.count > site.counted),
             }
+          : site,
+      );
+    case "ARRIVED":
+      // It is on that page from here, whenever the rest of it comes in.
+      return changedSite(now, change.tab, (site) =>
+        site.opened?.pass === change.pass && !i2pSiteWaits(site)
+          ? { ...site, loads: site.loads + 1, unread: true }
           : site,
       );
     case "REVISITED":

@@ -41,7 +41,7 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
         r#"{ i2pSiteFavorite(host:"x.i2p") }"#,
         r#"{ i2pSiteScriptsChoice(host:"x.i2p") }"#,
         r#"{ i2pSitePage(host:"x.i2p") {at icon transitions} }"#,
-        r#"subscription { i2pSiteTransitions(host:"x.i2p") }"#,
+        r#"subscription { i2pSiteTransitions(host:"x.i2p") {transitions arrived} }"#,
         "mutation {saveI2pBrowsing(input:{enabled:true}) {login {username password}}}",
         "mutation {newI2pBrowsingPassword {username password}}",
         "mutation {updateI2pAddressBook}",

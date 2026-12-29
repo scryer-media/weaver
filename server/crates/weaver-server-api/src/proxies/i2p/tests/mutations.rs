@@ -1141,14 +1141,16 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
     use graphql_turbo::futures_util::FutureExt;
     use tokio_stream::StreamExt;
     let follow = |identity: CallerIdentity, host: &str, tab: i32| {
-        let document = format!("subscription {{i2pSiteTransitions(host:\"{host}\", tab:{tab})}}");
+        let document = format!(
+            "subscription {{i2pSiteTransitions(host:\"{host}\", tab:{tab}) {{transitions arrived}}}}"
+        );
         let request = graphql_turbo::Request::new(document).data(identity);
         Box::pin(schema.execute_stream(request))
     };
     let told = |response: Option<graphql_turbo::Response>| {
         let response = response.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        serde_json::to_value(response.data).unwrap()["i2pSiteTransitions"].clone()
+        serde_json::to_value(response.data).unwrap()["i2pSiteTransitions"]["transitions"].clone()
     };
     let mut mine = follow(browser(), "site.i2p", 0);
     let mut beside = follow(browser(), "site.i2p", 7);

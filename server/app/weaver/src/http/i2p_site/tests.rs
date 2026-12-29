@@ -840,7 +840,7 @@ impl Bench {
         let turns = self
             .passes
             .follow(&identity(), CallerScope::Admin, HOST, tab);
-        *turns.unwrap().borrow()
+        turns.unwrap().borrow().transitions
     }
 
     // As `get`, with a header of the browser's.
@@ -969,10 +969,25 @@ async fn a_frame_sets_out_as_it_asks_for_a_page() {
         .unwrap();
     let seen = Arc::new(Mutex::new(None));
     let sees = Arc::clone(&seen);
-    let opening = move || *sees.lock().unwrap() = Some(*told.borrow());
+    let opening = move || *sees.lock().unwrap() = Some(told.borrow().transitions);
     *bench.site.opening.lock().unwrap() = Some(Box::new(opening));
     bench.get("/b", HTML, "<p>").await;
     assert_eq!(*seen.lock().unwrap(), Some(turns + 1));
+
+    // That its page began to arrive is told once it has, not before: a page
+    // left before all of it is in is still one the frame was on.
+    let told = bench
+        .passes
+        .follow(&identity(), CallerScope::Admin, HOST, SiteTab::default())
+        .unwrap();
+    assert!(told.borrow().arrived);
+    let sees = Arc::clone(&seen);
+    let before = told.clone();
+    let opening = move || *sees.lock().unwrap() = Some(u64::from(before.borrow().arrived));
+    *bench.site.opening.lock().unwrap() = Some(Box::new(opening));
+    bench.get("/c", HTML, "<p>").await;
+    assert_eq!(*seen.lock().unwrap(), Some(0));
+    assert!(told.borrow().arrived);
 }
 
 impl Bench {

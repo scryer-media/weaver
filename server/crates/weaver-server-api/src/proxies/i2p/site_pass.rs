@@ -153,6 +153,17 @@ pub struct I2pSitePage {
     pub transitions: u64,
 }
 
+/// What `i2pSiteTransitions` tells of a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SimpleObject)]
+#[graphql(name = "I2pSiteTransition")]
+pub struct I2pSiteTransition {
+    /// How many pages it set out for.
+    pub transitions: u64,
+    /// Whether the last of those began to arrive: a page of the site's that
+    /// `i2pSitePage` now tells of. It is not yet all in.
+    pub arrived: bool,
+}
+
 /// Leave to show one I2P site in a frame of the web.
 #[derive(SimpleObject)]
 #[graphql(name = "I2pSitePass")]
@@ -237,7 +248,7 @@ struct Live {
     icon: PageIcon,
     // How many pages its frame set out for. It goes with the pass, which ends
     // what follows it.
-    turns: watch::Sender<u64>,
+    turns: watch::Sender<I2pSiteTransition>,
     // The pages it was last given, by their path and query. The one unused the
     // longest first.
     kept: VecDeque<(String, KeptPage)>,
@@ -379,7 +390,7 @@ impl I2pSitePasses {
             used: Instant::now(),
             at: None,
             icon: PageIcon::default(),
-            turns: watch::Sender::new(0),
+            turns: watch::Sender::new(I2pSiteTransition::default()),
             kept: VecDeque::new(),
             revisit: None,
             held: VecDeque::new(),
@@ -523,6 +534,20 @@ impl I2pSitePasses {
         }
     }
 
+    /// The page that the frame of `pass` to `host` last set out for began to
+    /// arrive, and is the one `set_page` was told of. Whoever follows the
+    /// frame is told, so that it need not wait for all of the page to be in.
+    pub fn arrives(&self, pass: &str, host: &str) {
+        let live = self.live();
+        if let Some(entry) = live.iter().find(|entry| entry.is_pass(pass, host)) {
+            entry.turns.send_if_modified(|turns| {
+                let news = !turns.arrived;
+                turns.arrived = true;
+                news
+            });
+        }
+    }
+
     /// Whether `target`, a path and query, is where the icon is of the page
     /// that the frame of `pass` to `host` is on: the one that page names, or
     /// else where a site has one. None is while it is on no page of the site.
@@ -547,7 +572,7 @@ impl I2pSitePasses {
         own(&self.live(), identity, scope, host, tab).map(|entry| I2pSitePage {
             at: entry.at.clone(),
             icon: entry.icon.noted().map(str::to_owned),
-            transitions: *entry.turns.borrow(),
+            transitions: entry.turns.borrow().transitions,
         })
     }
 
@@ -559,9 +584,10 @@ impl I2pSitePasses {
     pub fn sets_out(&self, pass: &str, host: &str, gets: Option<&str>) -> Option<KeptPage> {
         let mut live = self.live();
         let entry = live.iter_mut().find(|entry| entry.is_pass(pass, host))?;
-        entry
-            .turns
-            .send_modify(|turns| *turns = turns.wrapping_add(1));
+        entry.turns.send_modify(|turns| {
+            turns.transitions = turns.transitions.wrapping_add(1);
+            turns.arrived = false;
+        });
         let marked = entry.revisit.take();
         let at = marked.filter(|at| gets == Some(at.as_str()))?;
         let page = entry.take_kept(&at)?;
@@ -632,7 +658,7 @@ impl I2pSitePasses {
         scope: CallerScope,
         host: &str,
         tab: SiteTab,
-    ) -> Option<watch::Receiver<u64>> {
+    ) -> Option<watch::Receiver<I2pSiteTransition>> {
         own(&self.live(), identity, scope, host, tab).map(|entry| entry.turns.subscribe())
     }
 
@@ -650,10 +676,13 @@ impl I2pSitePasses {
         entry.map_or(0, |entry| entry.turns.receiver_count())
     }
 
-    // What `turns` counts, on each change, until its pass ends. A pass unused
+    // What `turns` tells, on each change, until its pass ends. A pass unused
     // for too long ends once the passes are next looked at, which this sees to
     // where nobody else does.
-    fn told(self, mut turns: watch::Receiver<u64>) -> impl Stream<Item = u64> + use<> {
+    fn told(
+        self,
+        mut turns: watch::Receiver<I2pSiteTransition>,
+    ) -> impl Stream<Item = I2pSiteTransition> + use<> {
         async_stream::stream! {
             loop {
                 match tokio::time::timeout(SITE_PASS_IDLE, turns.changed()).await {
@@ -843,7 +872,7 @@ pub(super) async fn follow(
     ctx: &Context<'_>,
     host: &str,
     tab: i32,
-) -> Result<impl Stream<Item = u64> + use<>> {
+) -> Result<impl Stream<Item = I2pSiteTransition> + use<>> {
     let (_, host, tab) = asked(ctx, host, tab).await?;
     let (identity, scope) = (browser(ctx)?, *ctx.data::<CallerScope>()?);
     let passes = ctx.data::<I2pSitePasses>()?;

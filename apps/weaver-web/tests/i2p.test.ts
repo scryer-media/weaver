@@ -1603,6 +1603,35 @@ test("a tab loads from when its frame sets out until a page is in", () => {
   }
 });
 
+test("a page left before all of it is in is one to go back to", () => {
+  const on = browsed("/a");
+  const tab = activeOf(on).id;
+  /** The frame sets out for `page`, which begins to arrive and never loads. */
+  const arrive = (live: I2pLive, page: string, count: number): I2pLive => {
+    const out = after(
+      live,
+      { kind: "TRANSITION", tab, pass: "one", count },
+      { kind: "ARRIVED", tab, pass: "one" },
+    );
+    assert.deepEqual([siteOf(out).loading, siteOf(out).unread], [true, true]);
+    return i2pLive(out, {
+      kind: "REPORTED",
+      tab,
+      pass: "one",
+      page,
+      icon: null,
+      transitions: count,
+    });
+  };
+  const left = arrive(arrive(on, "/b", 1), "/c", 2);
+  assert.deepEqual(history(left), ["/a", "/b", ">/c"]);
+  // It still waits for the rest of the page, and its load adds none.
+  assert.equal(siteOf(left).loading, true);
+  assert.deepEqual(history(load(left, "/c")), ["/a", "/b", ">/c"]);
+  // That of a pass that is gone tells nothing.
+  assert.equal(i2pLive(on, { kind: "ARRIVED", tab, pass: "old" }), on);
+});
+
 test("a page told of late is not one that a tab waits for", () => {
   const on = load(browsed("/a"), "/b", null, 3);
   const { id: tab } = activeOf(on);

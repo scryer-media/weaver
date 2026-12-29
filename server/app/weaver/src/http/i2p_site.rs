@@ -570,6 +570,7 @@ async fn site_handler(
             }
             Given::SitesPage(icon) if gets => {
                 passes.set_page(pass, host, Some((&target, icon.clone())));
+                passes.arrives(pass, host);
                 passes.forget(pass, host, &target);
                 if response.status() == StatusCode::OK {
                     let copy = Sending {
@@ -586,6 +587,7 @@ async fn site_handler(
             }
             Given::KeptPage(icon) => {
                 passes.set_page(pass, host, Some((&target, icon)));
+                passes.arrives(pass, host);
             }
             Given::SitesPage(_) | Given::Sites => {}
         }

@@ -510,8 +510,9 @@ pub struct I2pSubscription;
 impl I2pSubscription {
     /// Subscribe to the pages that the frame `openI2pSite` let the caller
     /// show the site at `host` in, in `tab`, sets out for: how many so far,
-    /// each time it does, before the site is asked. One that falls behind is
-    /// told the last alone. It ends with the pass, and at once without one.
+    /// each time it does, before the site is asked, and again once a page of
+    /// the site's begins to arrive. One that falls behind is told the last
+    /// alone. It ends with the pass, and at once without one.
     /// For a signed-in browser alone, and refused with CONFLICT while
     /// browsing is off.
     #[graphql(name = "i2pSiteTransitions", guard = "AdminGuard")]
@@ -520,7 +521,7 @@ impl I2pSubscription {
         ctx: &Context<'_>,
         host: String,
         #[graphql(default = 0)] tab: i32,
-    ) -> Result<impl Stream<Item = u64> + use<>> {
+    ) -> Result<impl Stream<Item = site_pass::I2pSiteTransition> + use<>> {
         site_pass::follow(ctx, &host, tab).await
     }
 }

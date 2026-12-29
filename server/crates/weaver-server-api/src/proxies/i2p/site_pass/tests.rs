@@ -237,7 +237,20 @@ async fn who_follows_a_pass_is_told_of_its_end_unused() {
     let turns = passes.follow(&me, CallerScope::Admin, "a.i2p", FIRST);
     let mut told = Box::pin(passes.clone().told(turns.unwrap()));
     passes.sets_out(&pass, "a.i2p", None);
-    assert_eq!(told.next().await, Some(1));
+    let told_of = |transitions, arrived| {
+        Some(I2pSiteTransition {
+            transitions,
+            arrived,
+        })
+    };
+    assert_eq!(told.next().await, told_of(1, false));
+    // The page it set out for begins to arrive, which is told once.
+    passes.arrives(&pass, "a.i2p");
+    passes.arrives(&pass, "a.i2p");
+    assert_eq!(told.next().await, told_of(1, true));
+    // Setting out again, none has.
+    passes.sets_out(&pass, "a.i2p", None);
+    assert_eq!(told.next().await, told_of(2, false));
     // Nothing else looks at the passes.
     assert_eq!(told.next().await, None);
 }

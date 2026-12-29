@@ -3735,6 +3735,21 @@ enum I2pSiteScriptsChoice {
 	OFF
 }
 
+"""
+What `i2pSiteTransitions` tells of a frame.
+"""
+type I2pSiteTransition {
+	"""
+	How many pages it set out for.
+	"""
+	transitions: Int!
+	"""
+	Whether the last of those began to arrive: a page of the site's that
+	`i2pSitePage` now tells of. It is not yet all in.
+	"""
+	arrived: Boolean!
+}
+
 type I2pSourceIssue {
 	"""
 	One-based position in the accepted list.
@@ -12477,12 +12492,13 @@ type SubscriptionRoot {
 	"""
 	Subscribe to the pages that the frame `openI2pSite` let the caller
 	show the site at `host` in, in `tab`, sets out for: how many so far,
-	each time it does, before the site is asked. One that falls behind is
-	told the last alone. It ends with the pass, and at once without one.
+	each time it does, before the site is asked, and again once a page of
+	the site's begins to arrive. One that falls behind is told the last
+	alone. It ends with the pass, and at once without one.
 	For a signed-in browser alone, and refused with CONFLICT while
 	browsing is off.
 	"""
-	i2pSiteTransitions(host: String!, tab: Int! = 0): Int!
+	i2pSiteTransitions(host: String!, tab: Int! = 0): I2pSiteTransition!
 	"""
 	Subscribe to all pipeline events.
 	"""

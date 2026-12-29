@@ -259,10 +259,16 @@ export const I2P_SITE_REVISIT_MUTATION = gql`
   }
 `;
 
-/** Tells each time that a site's frame here sets out for a page. */
+/**
+ * Tells each time that a site's frame here sets out for a page, and once that
+ * page begins to arrive.
+ */
 export const I2P_SITE_TRANSITIONS_SUBSCRIPTION = gql`
   subscription I2pSiteTransitions($host: String!, $tab: Int!) {
-    i2pSiteTransitions(host: $host, tab: $tab)
+    i2pSiteTransitions(host: $host, tab: $tab) {
+      transitions
+      arrived
+    }
   }
 `;
 
