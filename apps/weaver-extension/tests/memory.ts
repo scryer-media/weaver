@@ -4,7 +4,7 @@
 import { Store, type LocalItems, type SessionItems } from "../src/store.ts";
 
 /** Storage in memory, with every write to it in order. */
-function area() {
+export function area() {
   const held = new Map<string, unknown>();
   const writes: Record<string, unknown>[] = [];
   return {

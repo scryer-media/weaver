@@ -6384,7 +6384,7 @@ async fn feed_by_name(
 // An article's link as a caller that is not an Admin reads it: the scheme,
 // host and port of a link to a host, and only the scheme of one without a
 // host, such as a magnet, whose trackers can carry a passkey.
-fn redacted_article_link(link: &str) -> String {
+pub(super) fn redacted_article_link(link: &str) -> String {
     match reqwest::Url::parse(link) {
         Ok(url) if url.host_str().is_none() => format!("{}:…", url.scheme()),
         _ => redacted_tracker_url(link),

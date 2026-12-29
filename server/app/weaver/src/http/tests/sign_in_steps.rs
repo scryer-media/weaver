@@ -24,6 +24,7 @@ struct Server {
     clock: ManualClock,
     codes: OneTimeCodes,
     passkeys: Passkeys,
+    security: RuntimeSecurityConfig,
     app: Router,
 }
 
@@ -73,7 +74,7 @@ impl Server {
                 oauth: Default::default(),
             }))
             .layer(Extension(db.clone()))
-            .layer(Extension(security))
+            .layer(Extension(security.clone()))
             .layer(Extension(auth::LoginRateLimiter::default()))
             .layer(Extension(ApiKeyCache::default()))
             .layer(Extension(assets::BaseUrl(Arc::new(String::new()))))
@@ -85,6 +86,7 @@ impl Server {
             clock,
             codes,
             passkeys,
+            security,
             app,
         }
     }
@@ -323,6 +325,12 @@ async fn a_passkey_signs_in_without_a_password_or_a_code() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.sign_in, SignInMethod::Passkey);
+    // It counts as a recent password check, as signing in with one does.
+    let cookie = opened.session.as_deref().unwrap();
+    assert_eq!(
+        key_refused(&server.db, &server.security, cookie).await,
+        None
+    );
 }
 
 #[tokio::test]

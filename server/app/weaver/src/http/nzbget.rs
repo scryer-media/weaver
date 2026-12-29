@@ -410,7 +410,8 @@ fn method_required_scope(method: &str) -> Option<RequiredScope> {
             Some(RequiredScope::Read)
         }
         // viewfeed/previewfeed return RSS item download URLs, which routinely
-        // embed a site's API keys — privileged, not read-only.
+        // embed a site's API keys: only an Admin reads them whole, and any
+        // other caller their scheme, host and port.
         "append" | "appendurl" | "editqueue" | "pausedownload" | "resumedownload"
         | "pausedownload2" | "resumedownload2" | "pausepost" | "resumepost" | "pausescan"
         | "resumescan" | "scheduleresume" | "rate" | "writelog" | "fetchfeeds" | "viewfeed"
@@ -488,8 +489,8 @@ async fn dispatch_method(
         "postqueue" => postqueue(ctx).await,
         "urlqueue" => Ok(Value::Array(Vec::new())),
         "servervolumes" => servervolumes(ctx).await,
-        "viewfeed" => viewfeed(ctx, params, false).await,
-        "previewfeed" => viewfeed(ctx, params, true).await,
+        "viewfeed" => viewfeed(ctx, scope, params, false).await,
+        "previewfeed" => viewfeed(ctx, scope, params, true).await,
         "fetchfeeds" => fetch_feeds(ctx),
         "pausedownload" | "pausedownload2" => pause_download(ctx).await,
         "resumedownload" | "resumedownload2" => resume_download(ctx).await,
@@ -3842,9 +3843,11 @@ async fn postqueue(ctx: &NzbgetFacadeContext) -> Result<Value, RpcError> {
 
 // NZBGet feed listing backed by weaver's RSS seen-item store. Items weaver's
 // filter rules grabbed report FETCHED; everything else the poller has
-// already evaluated is BACKLOG.
+// already evaluated is BACKLOG. An item's URL can carry the site's key, so a
+// caller that is not an Admin reads it redacted.
 async fn viewfeed(
     ctx: &NzbgetFacadeContext,
+    scope: CallerScope,
     params: Option<Value>,
     preview: bool,
 ) -> Result<Value, RpcError> {
@@ -3896,11 +3899,16 @@ async fn viewfeed(
                 | RssSeenDecision::Waiting
                 | RssSeenDecision::Other(_) => "IGNORED",
             };
+            let url = match item.item_url.as_deref() {
+                Some(url) if scope.is_admin() => url.to_owned(),
+                Some(url) => super::torrent_facade::redacted_article_link(url),
+                None => String::new(),
+            };
             json!({
                 "ID": index as u64 + 1,
                 "Title": item.item_title,
                 "Filename": item.item_title,
-                "URL": item.item_url.clone().unwrap_or_default(),
+                "URL": url,
                 "SizeLo": size_lo,
                 "SizeHi": size_hi,
                 "SizeMB": bytes_to_mib(size),

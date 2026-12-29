@@ -202,6 +202,7 @@ impl JobsQuery {
     }
     /// List jobs, optionally filtered by status, category, or metadata key.
     /// Supports pagination via `limit` and `offset`.
+    #[graphql(guard = "ReadGuard")]
     // Each GraphQL argument is a resolver parameter.
     #[allow(clippy::too_many_arguments)]
     async fn jobs(
@@ -254,6 +255,7 @@ impl JobsQuery {
         Ok(infos.iter().map(Job::from).collect())
     }
     /// Count jobs matching the given filters (same filters as `jobs`).
+    #[graphql(guard = "ReadGuard")]
     async fn job_count(
         &self,
         ctx: &Context<'_>,
@@ -286,6 +288,7 @@ impl JobsQuery {
         Ok(count as u32)
     }
     /// Get a specific job by ID.
+    #[graphql(guard = "ReadGuard")]
     async fn job(&self, ctx: &Context<'_>, id: u64) -> Result<Option<Job>> {
         let handle = ctx.data::<SchedulerHandle>()?;
         match handle.get_job(weaver_server_core::jobs::ids::JobId(id)) {
@@ -328,6 +331,7 @@ impl JobsQuery {
     /// lists what it put there, in path order, and `outputDir` is its folder
     /// on the share, as `//host/share/path`. Once the entry was archived,
     /// the list is the record kept of its files and `archived` is true.
+    #[graphql(guard = "ReadGuard")]
     async fn job_output_files(
         &self,
         ctx: &Context<'_>,

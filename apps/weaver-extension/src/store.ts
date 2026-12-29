@@ -84,30 +84,53 @@ export interface SessionItems {
 }
 
 export interface Area {
+  /** Not in every browser. */
+  setAccessLevel?(access: { accessLevel: "TRUSTED_CONTEXTS" }): Promise<void>;
   get(key: string): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
   remove(keys: string[]): Promise<void>;
 }
 
-/** One storage, with the type of each item it holds. */
+/**
+ * One storage, with the type of each item it holds. A browser lets a script in
+ * a site's page read the one on disk until it is told not to, and a site could
+ * have broken into the process that script runs in: where the browser can be
+ * told, it is before anything is read or written here.
+ */
 export class Store<Items extends object> {
   readonly #area: Area;
+  #confined: Promise<void> | null = null;
 
   constructor(area: Area) {
     this.#area = area;
   }
 
+  /** Keeps the storage to the extension's own pages. Asked of it once. */
+  #confine(): Promise<void> {
+    this.#confined ??= (async () => {
+      try {
+        await this.#area.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
+      } catch {
+        // The storage works as it does in a browser that cannot be told.
+      }
+    })();
+    return this.#confined;
+  }
+
   // Only this class writes the area, and `set` takes each item as its type.
   async get<K extends keyof Items & string>(key: K): Promise<Items[K] | null> {
+    await this.#confine();
     const held = await this.#area.get(key);
     return (held[key] as Items[K] | undefined) ?? null;
   }
 
-  set(items: Partial<Items>): Promise<void> {
-    return this.#area.set(items as Record<string, unknown>);
+  async set(items: Partial<Items>): Promise<void> {
+    await this.#confine();
+    await this.#area.set(items as Record<string, unknown>);
   }
 
-  remove(...keys: (keyof Items & string)[]): Promise<void> {
-    return this.#area.remove(keys);
+  async remove(...keys: (keyof Items & string)[]): Promise<void> {
+    await this.#confine();
+    await this.#area.remove(keys);
   }
 }

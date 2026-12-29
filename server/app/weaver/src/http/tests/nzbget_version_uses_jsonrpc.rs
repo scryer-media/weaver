@@ -7100,3 +7100,94 @@ async fn nzbget_history_delete_leaves_a_busy_entry_listed() {
     assert!(held.is_dir());
     assert!(free.is_dir());
 }
+
+// An item's download URL can carry the site's key: an Admin reads it whole, a
+// Control key only its scheme, host and port, and the rest of the answer is
+// the same for both. A Read key is refused the listing.
+#[tokio::test]
+async fn nzbget_feed_items_hand_their_whole_url_to_an_admin_only() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_rss_feed(&weaver_server_core::RssFeedRow {
+        scripts: Vec::new(),
+        id: 1,
+        name: "feed".into(),
+        url: "https://files.example/rss".into(),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: vec![],
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        last_fault: None,
+        consecutive_failures: 0,
+    })
+    .unwrap();
+    let whole = [
+        Some("https://files.example:8443/get/1?apikey=s1tekey"),
+        Some("magnet:?xt=urn:btih:00&tr=https%3A%2F%2Ftracker.example%2Fs1tekey%2Fannounce"),
+        None,
+    ];
+    for (item, url) in (1_i64..).zip(whole) {
+        db.insert_rss_seen_item(&weaver_server_core::RssSeenItemRow {
+            feed_id: 1,
+            item_id: format!("item-{item}"),
+            item_title: format!("Item {item}"),
+            published_at: Some(1_700_000_000 - item),
+            size_bytes: Some(1),
+            decision: weaver_server_core::RssSeenDecision::Ignored,
+            seen_at: 1_700_000_000 - item,
+            job_id: None,
+            item_url: url.map(str::to_owned),
+            error: None,
+        })
+        .unwrap();
+    }
+    let ask = async |scope| {
+        let app = nzbget_test_router(
+            db.clone(),
+            test_scheduler_handle(),
+            test_config(),
+            api_key_cache("some-key", scope),
+        );
+        post_nzbget(
+            app,
+            serde_json::json!({"method": "viewfeed", "params": [1], "id": "feed"}),
+            "Bearer some-key",
+        )
+        .await
+    };
+    // Each item's URL by its title, and the answer without them.
+    let parted = |payload: &serde_json::Value| {
+        let mut items = payload["result"].as_array().unwrap().clone();
+        let urls = items
+            .iter_mut()
+            .map(|item| {
+                let fields = item.as_object_mut().unwrap();
+                let title = fields["Title"].as_str().unwrap().to_owned();
+                let url = fields.remove("URL").unwrap();
+                (title, url.as_str().unwrap().to_owned())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (urls.into_values().collect::<Vec<_>>(), items)
+    };
+
+    let (status, admin) = ask(CallerScope::Admin).await;
+    assert_eq!(status, StatusCode::OK, "{admin}");
+    let (urls, admin_items) = parted(&admin);
+    assert_eq!(urls, whole.map(Option::unwrap_or_default));
+
+    let (status, control) = ask(CallerScope::Control).await;
+    assert_eq!(status, StatusCode::OK, "{control}");
+    assert!(!control.to_string().contains("s1tekey"), "{control}");
+    let (urls, control_items) = parted(&control);
+    assert_eq!(urls, ["https://files.example:8443/…", "magnet:…", ""]);
+    assert_eq!(control_items, admin_items);
+
+    let (status, _) = ask(CallerScope::Read).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
