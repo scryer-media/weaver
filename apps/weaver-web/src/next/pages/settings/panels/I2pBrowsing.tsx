@@ -11,11 +11,14 @@ import {
   I2P_BROWSING_SAVE_MUTATION,
   I2P_BROWSING_SETTINGS_QUERY,
 } from "@/graphql/i2p";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   I2P_BROWSING_DEFAULT_PORT,
   I2P_BROWSING_PORTS,
   I2pBrowsingSaver,
+  browserPlatform,
+  proxySettingsHref,
   i2pBrowsingBindKey,
   i2pBrowsingPatch,
   i2pBrowsingPortFits,
@@ -34,7 +37,7 @@ import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { CopyButton } from "@/next/components/CopyButton";
 import { I2pBrowserMark } from "@/next/components/I2pBrowserMark";
-import { SecondaryButton } from "@/next/components/controls";
+import { SecondaryButton, SecondaryLink } from "@/next/components/controls";
 import { RevealField } from "@/next/components/RevealField";
 import { EM_DASH, formatDate } from "@/next/data/format";
 import { useNextDataSelector } from "@/next/data/next-data";
@@ -93,6 +96,10 @@ export function useI2pBrowsingSection(): {
   const refresh = () => reread({ requestPolicy: "network-only" });
   useVisibleInterval(refresh, inBuild ? REFRESH_MS : null);
 
+  const systemSettings =
+    androidApp() === null
+      ? proxySettingsHref[browserPlatform(navigator)]
+      : null;
   const check = useI2pBrowserCheck(
     read.data?.i2pBrowsing.enabled ? read.data.i2pBrowsing.checkHost : null,
   );
@@ -359,7 +366,21 @@ export function useI2pBrowsingSection(): {
       label: t("next.security.thisBrowser"),
       control: {
         kind: "custom",
-        control: <I2pBrowserMark check={check} />,
+        control: (
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <I2pBrowserMark check={check} />
+            {check === null ||
+            check === "USING_PROXY" ||
+            systemSettings === null ? null : (
+              <SecondaryLink
+                href={systemSettings}
+                testId={testIds.tableAction("i2p-browsing-open-settings")}
+              >
+                {t("next.i2p.browsing.openSettings")}
+              </SecondaryLink>
+            )}
+          </div>
+        ),
       },
     });
   }
