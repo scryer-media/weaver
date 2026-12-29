@@ -1600,6 +1600,12 @@
       "rationale": "No release flow calls it; the server API tests for I2P exercise it."
     },
     {
+      "name": "setI2pSiteScripts",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
       "name": "addI2pSiteHeld",
       "owner": "swarm-i2p",
       "oracle": "unit-only",

@@ -155,8 +155,8 @@ pub(in crate::http) async fn bench_over(passes: I2pSitePasses) -> Bench {
         security,
         oauth: Default::default(),
     };
-    let pass = passes.give(HOST, holder(identity())).unwrap();
-    passes.set_scripts(HOST, SiteScripts::On);
+    let scripts = SiteScripts::On;
+    let pass = passes.give(HOST, holder(identity()), scripts).unwrap();
     let site = Arc::new(Site::default());
     let reach = Reach::new(site.clone(), Slots::default());
     let app = routes(I2pSites::new(move || Some(reach.clone())))
@@ -179,6 +179,25 @@ pub(in crate::http) struct Shown {
 }
 
 impl Bench {
+    // As the web is let in again once the site's scripts are set.
+    async fn set_scripts(&mut self, scripts: SiteScripts) {
+        self.passes.end_site(HOST);
+        self.refused_as_wrong().await;
+        let given = self.passes.give(HOST, holder(identity()), scripts);
+        self.pass = given.unwrap();
+    }
+
+    async fn refused_as_wrong(&self) {
+        let before = self.opened();
+        for pass in [self.pass.as_str(), "wrong"] {
+            let uri = format!("{SITES}{pass}/{HOST}/");
+            let shown = self.send(Request::get(uri), "").await;
+            assert_eq!(shown.status, StatusCode::NOT_FOUND, "{pass}");
+            assert_eq!(shown.body, "", "{pass}");
+        }
+        assert_eq!(self.opened(), before);
+    }
+
     pub(in crate::http) fn root(&self) -> String {
         format!("/base{SITES}{}/{HOST}", self.pass)
     }
@@ -771,7 +790,10 @@ async fn a_site_is_not_shown_as_a_page_of_its_own() {
 #[tokio::test]
 async fn a_pass_to_one_site_shows_no_other() {
     let bench = bench().await;
-    let other = bench.passes.give("other.i2p", holder(identity())).unwrap();
+    let other = bench
+        .passes
+        .give("other.i2p", holder(identity()), SiteScripts::On)
+        .unwrap();
     let pass = &bench.pass;
     bench.refused(format!("{SITES}{pass}/other.i2p/a")).await;
     bench.refused(format!("{SITES}{other}/{HOST}/a")).await;
@@ -841,18 +863,35 @@ async fn only_a_live_pass_to_the_site_lets_a_frame_in() {
 
 #[tokio::test]
 async fn wrong_passes_are_limited() {
-    let bench = bench().await;
-    let wrong = format!("{SITES}wrong/{HOST}/");
-    let mut refusals = 0;
-    // The bound is the logins'.
-    while bench.send(Request::get(&wrong), "").await.status == StatusCode::NOT_FOUND {
-        refusals += 1;
+    let mut allowed = Vec::new();
+    // One that a set of the site's scripts ended is as wrong as any.
+    for ended in [false, true] {
+        let mut bench = bench().await;
+        let wrong = if ended {
+            let old = bench.pass.clone();
+            bench.passes.end_site(HOST);
+            let next = bench
+                .passes
+                .give(HOST, holder(identity()), SiteScripts::Off);
+            bench.pass = next.unwrap();
+            old
+        } else {
+            "wrong".to_owned()
+        };
+        let wrong = format!("{SITES}{wrong}/{HOST}/");
+        let mut refusals = 0;
+        // The bound is the logins'.
+        while bench.send(Request::get(&wrong), "").await.status == StatusCode::NOT_FOUND {
+            refusals += 1;
+        }
+        allowed.push(refusals);
+        let right = format!("{SITES}{}/{HOST}/", bench.pass);
+        let shown = bench.send(Request::get(right), "").await;
+        assert_eq!(shown.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(bench.opened(), 0);
     }
-    assert!(refusals > 0);
-    let right = format!("{SITES}{}/{HOST}/", bench.pass);
-    let shown = bench.send(Request::get(right), "").await;
-    assert_eq!(shown.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(bench.opened(), 0);
+    assert!(allowed[0] > 0);
+    assert_eq!(allowed[0], allowed[1]);
 }
 
 #[tokio::test]
@@ -1195,8 +1234,7 @@ async fn a_packed_torrent_file_is_held_unpacked() {
 
 #[tokio::test]
 async fn a_site_with_its_scripts_off_runs_none_and_weavers_own_pages_still_do() {
-    let bench = bench().await;
-    let site = format!("http://{WEAVER}{}/", bench.root());
+    let mut bench = bench().await;
     let held_by = |shown: &Shown| {
         let mut given = shown
             .headers
@@ -1209,12 +1247,14 @@ async fn a_site_with_its_scripts_off_runs_none_and_weavers_own_pages_still_do() 
     let html = "200 OK\r\nContent-Type: text/html";
     let torrent = "d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:pieces20:\
                    xxxxxxxxxxxxxxxxxxxxee";
-    // A pass follows what is set with its next answer.
-    for (scripts, of_site) in [
-        (SiteScripts::Off, policy_off(&site)),
-        (SiteScripts::On, policy_on(&site)),
-    ] {
-        bench.passes.set_scripts(HOST, scripts);
+    // The pass of before ends with the set, and the next one follows it.
+    for scripts in [SiteScripts::Off, SiteScripts::On] {
+        bench.set_scripts(scripts).await;
+        let site = format!("http://{WEAVER}{}/", bench.root());
+        let of_site = match scripts {
+            SiteScripts::Off => policy_off(&site),
+            SiteScripts::On => policy_on(&site),
+        };
         // Whatever the site answers with is the site's: a page, one that is
         // what Weaver writes itself, a file, an answer Weaver makes of a bad
         // one, and a redirect to a page of Weaver's.
@@ -1267,17 +1307,21 @@ const TORRENT: &str = "200 OK\r\nContent-Type: application/x-bittorrent";
 
 #[tokio::test]
 async fn what_a_page_shows_without_scripts_is_rewritten_as_the_page_is() {
-    let bench = bench().await;
-    let root = bench.root();
+    let mut bench = bench().await;
     let html = "200 OK\r\nContent-Type: text/html";
     let page = |within: &str| format!("<p>a</p><noscript>{within}</noscript><a href=\"/b\">b</a>");
-    let shown =
-        |within: &str| format!("<p>a</p><noscript>{within}</noscript><a href=\"{root}/b\">b</a>");
+    let shown = |root: &str, within: &str| {
+        format!("<p>a</p><noscript>{within}</noscript><a href=\"{root}/b\">b</a>")
+    };
     // With scripts on it is text, which nothing loads or links by.
     let hint = r#"<link rel=preconnect href="//example.com">"#;
-    assert_eq!(bench.get("/", html, &page(hint)).await.body, shown(hint));
+    assert_eq!(
+        bench.get("/", html, &page(hint)).await.body,
+        shown(&bench.root(), hint)
+    );
 
-    bench.passes.set_scripts(HOST, SiteScripts::Off);
+    bench.set_scripts(SiteScripts::Off).await;
+    let root = bench.root();
     for (within, held) in [
         ("", String::new()),
         ("caf\u{e9} &amp; a < b", "caf\u{e9} &amp; a < b".to_owned()),
@@ -1301,7 +1345,7 @@ async fn what_a_page_shows_without_scripts_is_rewritten_as_the_page_is() {
         ),
     ] {
         let given = bench.get("/", html, &page(within)).await.body;
-        assert_eq!(given, shown(&held), "{within}");
+        assert_eq!(given, shown(&root, &held), "{within}");
     }
     // What would have a browser read on past its end is left out.
     for open in [
@@ -1319,6 +1363,6 @@ async fn what_a_page_shows_without_scripts_is_rewritten_as_the_page_is() {
         "<weaver-end><!--",
     ] {
         let given = bench.get("/", html, &page(open)).await.body;
-        assert_eq!(given, shown(""), "{open}");
+        assert_eq!(given, shown(&root, ""), "{open}");
     }
 }

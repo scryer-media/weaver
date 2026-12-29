@@ -645,8 +645,9 @@ impl I2pMutation {
 
     /// Whether the I2P site at `host` runs its scripts where `openI2pSite`
     /// shows it. A site does until this turns them off, in the address book
-    /// or not. Frames that show it follow with their next answer. Refused
-    /// with INVALID_INPUT past 1024 sites with scripts off.
+    /// or not. Every pass to it ends, and with it each torrent held for it:
+    /// `openI2pSite` gives one that follows. Refused with INVALID_INPUT past
+    /// 1024 sites with scripts off, which ends none.
     #[graphql(name = "setI2pSiteScripts", guard = "AdminGuard")]
     async fn set_site_scripts(
         &self,

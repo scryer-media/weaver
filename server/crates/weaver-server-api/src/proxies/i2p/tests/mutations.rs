@@ -814,11 +814,11 @@ async fn scripts_off_past_the_most_are_refused_by_their_reason() {
             headers: Default::default(),
         },
     };
-    let pass = passes.give("past.i2p", holder).unwrap();
+    let pass = passes.give("past.i2p", holder, SiteScripts::On).unwrap();
     let refused = schema.execute(scripts("past.i2p", false)).await;
     assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
     assert_eq!(reason(&refused), Some(&"I2P_SCRIPTS_OFF_FULL".into()));
-    // The pass has what is stored, not what was refused.
+    // Nothing is set, so its pass has not ended.
     let (_, live) = passes.holder(&pass, "past.i2p").unwrap();
     assert_eq!(live, SiteScripts::On);
     let set = data(&schema, &scripts("site0.i2p", true), "setI2pSiteScripts").await;
@@ -910,26 +910,28 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
     let other = opened(ask(CallerIdentity::Jwt([2; 32]), "site.i2p").await);
     assert_ne!(other["pass"], first["pass"]);
 
-    // Its scripts are on until turned off, which every pass to it follows at
-    // once and one asked for again tells.
+    // Its scripts are on until turned off, which ends every pass to it; the
+    // next is another, that follows.
     let passes = schema.data::<I2pSitePasses>().unwrap();
     let live = |pass: &serde_json::Value| {
         let held = passes.holder(pass["pass"].as_str().unwrap(), "site.i2p");
-        held.unwrap().1
+        held.map(|(_, scripts)| scripts)
     };
     assert_eq!(first["scripts"], true);
-    assert_eq!(
-        (live(&first), live(&other)),
-        (SiteScripts::On, SiteScripts::On)
-    );
+    let on = Some(SiteScripts::On);
+    assert_eq!((live(&first), live(&other)), (on, on));
+    let mut last = first.clone();
     for (on, held) in [(false, SiteScripts::Off), (true, SiteScripts::On)] {
         // By any spelling of its host, in the address book or not.
         let set = data(&schema, &scripts("Site.I2P.", on), "setI2pSiteScripts").await;
         assert_eq!(set, true);
-        assert_eq!((live(&first), live(&other)), (held, held));
-        let again = opened(ask(browser(), "site.i2p").await);
-        assert_eq!(again["pass"], first["pass"]);
-        assert_eq!(again["scripts"], on);
+        assert_eq!((live(&last), live(&other)), (None, None));
+        let next = opened(ask(browser(), "site.i2p").await);
+        assert_ne!(next["pass"], last["pass"]);
+        assert_eq!(next["scripts"], on);
+        assert_eq!(live(&next), Some(held));
+        assert_eq!(opened(ask(browser(), "site.i2p").await), next);
+        last = next;
     }
 
     for host in [
@@ -963,7 +965,7 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
     turn(true).await;
     assert_ne!(
         opened(ask(browser(), "site.i2p").await)["pass"],
-        first["pass"]
+        last["pass"]
     );
     runtime.stop_all().await;
 }

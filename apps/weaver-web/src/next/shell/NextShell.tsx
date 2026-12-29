@@ -31,6 +31,7 @@ import { useApplicationUpgradeStatus } from "@/next/features/updates/use-applica
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
 import { useI2pBrowsingListed } from "../data/use-i2p-browsing";
+import { useI2pBrowsingTo } from "../data/use-i2p-live-site";
 import { useRssInBuild } from "../data/use-rss-in-build";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import {
@@ -114,6 +115,8 @@ interface NavEntry {
   /** Right-aligned mono count; omitted entries render nothing. */
   count?: number;
   end?: boolean;
+  /** Marked on every page beneath this, wherever it leads now. */
+  under?: string;
 }
 
 export function NextShell(props: NextShellProps) {
@@ -550,6 +553,10 @@ const RailHead = memo(function RailHead({
   const t = useTranslate();
   const torrents = useTorrentsShown();
   const browsing = useI2pBrowsingListed();
+  const browsingTo = useI2pBrowsingTo();
+  const { pathname } = useLocation();
+  const marked = (entry: NavEntry, isActive: boolean) =>
+    entry.under === undefined ? isActive : pathname.startsWith(entry.under);
 
   // The prototypes each wire up only their own screens, so their rails show
   // different subsets. In the product the list is always whole — otherwise
@@ -583,7 +590,8 @@ const RailHead = memo(function RailHead({
     ...(browsing
       ? [
           {
-            to: "/i2p-browsing",
+            to: browsingTo,
+            under: "/i2p-browsing",
             label: t("next.nav.i2pBrowsing"),
             icon: "egress" as const,
           },
@@ -638,7 +646,7 @@ const RailHead = memo(function RailHead({
                 onSettings();
               }
             }}
-            className={({ isActive }) => linkClass(isActive)}
+            className={({ isActive }) => linkClass(marked(entry, isActive))}
           >
             {({ isActive }) => (
               <>
@@ -646,7 +654,7 @@ const RailHead = memo(function RailHead({
                   aria-hidden="true"
                   className={cn(
                     "h-[14px] w-[3px] flex-none",
-                    isActive && "bg-wv-accent",
+                    marked(entry, isActive) && "bg-wv-accent",
                   )}
                 />
                 <Icon
@@ -654,7 +662,9 @@ const RailHead = memo(function RailHead({
                   size={16}
                   className={cn(
                     "-ml-[1px] flex-none",
-                    isActive ? "text-wv-accent" : "text-wv-faint",
+                    marked(entry, isActive)
+                      ? "text-wv-accent"
+                      : "text-wv-faint",
                   )}
                 />
                 <span className="truncate">{entry.label}</span>
