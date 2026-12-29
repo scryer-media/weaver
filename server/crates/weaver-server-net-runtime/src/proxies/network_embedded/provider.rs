@@ -60,7 +60,7 @@ struct AddressBook(NetDb);
 impl NameLookup for AddressBook {
     async fn hash_of(&self, name: &str) -> Option<DestHash> {
         self.0.i2p_browsing().required().ok()?;
-        let book = BrowsingStore::new(self.0.datastore());
+        let book = BrowsingStore::dispatched(&self.0);
         base32_decode_hash(&book.book_b32(name).await.ok()??).map(DestHash::new)
     }
 }

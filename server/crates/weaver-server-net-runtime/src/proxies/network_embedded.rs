@@ -46,7 +46,7 @@ fn storage_handle(slot: &Store, db: &NetDb) -> Result<Arc<SqlRouterStore>, Store
         return Ok(store.clone());
     }
     let key = db.encryption_key().ok_or(StoreFault::EphemeralKey)?;
-    let store = Arc::new(SqlRouterStore::new(db.datastore(), key)?);
+    let store = Arc::new(SqlRouterStore::dispatched(db, key)?);
     *guard = Some(store.clone());
     Ok(store)
 }

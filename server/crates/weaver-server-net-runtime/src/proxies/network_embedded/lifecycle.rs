@@ -300,7 +300,7 @@ impl NetworkRuntime {
 
     /// The browsing settings and the address book.
     pub fn i2p_browsing_store(&self) -> BrowsingStore {
-        BrowsingStore::new(self.db.datastore())
+        BrowsingStore::dispatched(&self.db)
     }
 
     /// Give the running router a saved change of its lists or names. Call

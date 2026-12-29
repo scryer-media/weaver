@@ -19,7 +19,7 @@ pub(super) async fn check_paging(s: SqlRouterStore) {
     let [destination_arg, target] =
         name_storage::encode(&sample(), destination(&sample()).unwrap());
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "WITH RECURSIVE names(n) AS (SELECT 100 UNION ALL SELECT n+1 FROM names WHERE n<229)
          INSERT INTO i2p_name (name, destination, target, origin) SELECT n || '.i2p', {}, {}, 0 FROM names",
         &[destination_arg, target],
@@ -43,7 +43,7 @@ pub(super) async fn check_paging(s: SqlRouterStore) {
     other[0] = 1;
     let [address, _] = name_storage::encode(&other, destination(&other).unwrap());
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "UPDATE i2p_name SET destination = {} WHERE name = '100.i2p'",
         &[address],
     )
@@ -180,7 +180,7 @@ pub(super) async fn check_origin(s: SqlRouterStore) {
     set(&s, &named("only.i2p", 5)).await.unwrap();
     s.remove_name("only.i2p", None).await.unwrap();
     let held = Sql::fetch_optional(
-        s.db.read_exec(),
+        s.sql.db.read_exec(),
         "SELECT COUNT(*) AS held FROM i2p_name WHERE name = 'only.i2p'",
         &[],
     )

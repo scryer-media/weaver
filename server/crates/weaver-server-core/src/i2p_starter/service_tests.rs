@@ -292,7 +292,11 @@ async fn a_book_that_is_older_or_not_signed_leaves_the_one_held() {
     assert_eq!(service.book_pass(asked).await, Err(Failure::Older));
     assert_eq!(service.book_pass(asked).await, Err(Failure::Unreachable));
     assert_eq!(store.book_release().await.unwrap(), Some(held));
-    assert_eq!(store.book_page(None, None, 9).await.unwrap().rows, [entry]);
+    let listed = weaver_server_db::persistence::i2p::BookSite {
+        entry,
+        favorite: false,
+    };
+    assert_eq!(store.book_page(None, None, 9).await.unwrap().rows, [listed]);
     let asked = scripted.books_asked.lock().unwrap().clone();
     assert_eq!(asked, [Some(BUILT_IN_RELEASE); 4]);
     proxies.stop_all().await;

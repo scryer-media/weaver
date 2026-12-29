@@ -8,6 +8,7 @@
 mod browsing;
 mod directory;
 mod identity;
+mod lane;
 pub mod name_storage;
 mod settings;
 mod sources;
@@ -32,9 +33,11 @@ pub use weaver_i2p_router::{StoreFault, UnixSeconds};
 
 use super::{
     StateError,
+    connection::Database,
     encryption::EncryptionKey,
     sql_runtime::{SqlArg as Arg, SqlResult, SqlRow, SqlRuntime as Sql, SqlTx, StoreDatastore},
 };
+use lane::Lane;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -46,7 +49,7 @@ use weaver_i2p_router::{
 };
 
 pub struct SqlRouterStore {
-    db: StoreDatastore,
+    sql: Lane,
     key: Arc<EncryptionKey>,
     writer: Arc<Writer>,
     bound_generation: Option<u64>,
@@ -54,7 +57,7 @@ pub struct SqlRouterStore {
 
 #[derive(Default)]
 struct Writer {
-    gate: Mutex<()>,
+    gate: Arc<Mutex<()>>,
     generation: AtomicU64,
     // An in-run directory clear cancels queued deltas without retiring the router.
     revision: AtomicU64,
@@ -171,12 +174,22 @@ fn bounded_page_size(limit: usize, maximum: usize) -> Result<usize, StoreFault> 
 }
 
 impl SqlRouterStore {
+    /// For code that is on the database runtime already.
     pub fn new(datastore: StoreDatastore, key: &EncryptionKey) -> Result<Self, StoreFault> {
+        Self::on(Lane::here(datastore), key)
+    }
+
+    /// For every other: the statements run on the database runtime.
+    pub fn dispatched(db: &Database, key: &EncryptionKey) -> Result<Self, StoreFault> {
+        Self::on(Lane::dispatched(db), key)
+    }
+
+    fn on(sql: Lane, key: &EncryptionKey) -> Result<Self, StoreFault> {
         if key.is_ephemeral() {
             return Err(StoreFault::EphemeralKey);
         }
         Ok(Self {
-            db: datastore,
+            sql,
             key: Arc::new(key.clone()),
             writer: Arc::new(Writer::default()),
             bound_generation: None,
@@ -187,7 +200,7 @@ impl SqlRouterStore {
     /// checkpoint future after a reset has already completed.
     pub fn for_generation(&self) -> Arc<dyn RouterStore> {
         Arc::new(Self {
-            db: self.db.clone(),
+            sql: self.sql.clone(),
             key: self.key.clone(),
             writer: self.writer.clone(),
             bound_generation: Some(self.generation()),
@@ -203,11 +216,21 @@ impl SqlRouterStore {
         generation == self.writer.generation.load(Ordering::Acquire)
     }
 
+    // The lane of what is done under the writer gate, once it is free.
+    async fn gated(&self) -> Lane {
+        self.sql
+            .holding(self.writer.gate.clone().lock_owned().await)
+    }
+
     pub async fn reset_identity(&self) -> Result<(), StoreFault> {
-        let _guard = self.writer.gate.lock().await;
+        let sql = self.gated().await;
         self.writer.generation.fetch_add(1, Ordering::AcqRel);
-        self.durable_identity_write("DELETE FROM i2p_router WHERE router_id = 1", Vec::new())
-            .await
+        self.durable_identity_write(
+            &sql,
+            "DELETE FROM i2p_router WHERE router_id = 1",
+            Vec::new(),
+        )
+        .await
     }
 
     pub async fn clear_routers(&self) -> Result<(), StoreFault> {
@@ -224,11 +247,11 @@ impl RouterStore for SqlRouterStore {
         let generation = self.generation();
         Box::pin(async move {
             // A view created during reset must wait for the durable delete.
-            let _guard = self.writer.gate.lock().await;
+            let sql = self.gated().await;
             if !self.current(generation) {
                 return Err(StoreFault::Reset.into());
             }
-            self.read_identity().await
+            self.read_identity(&sql).await
         })
     }
 
@@ -238,11 +261,11 @@ impl RouterStore for SqlRouterStore {
     ) -> BoxFuture<'a, Result<(), StoreFault>> {
         let generation = self.generation();
         Box::pin(async move {
-            let _guard = self.writer.gate.lock().await;
+            let sql = self.gated().await;
             if !self.current(generation) {
                 return Err(StoreFault::Reset);
             }
-            self.write_identity(identity).await
+            self.write_identity(&sql, identity).await
         })
     }
 
@@ -278,26 +301,26 @@ impl RouterStore for SqlRouterStore {
             if delta.is_empty() {
                 return Ok(());
             }
-            let _guard = self.writer.gate.lock().await;
+            let sql = self.gated().await;
             if !self.current(generation) || revision != self.writer.revision.load(Ordering::Acquire)
             {
                 return Ok(());
             }
-            self.save_delta(delta).await
+            self.save_delta(&sql, delta).await
         })
     }
 
     fn prune(&self, prune: Prune) -> BoxFuture<'_, Result<bool, StoreFault>> {
         let generation = self.generation();
         Box::pin(async move {
-            let _guard = self.writer.gate.lock().await;
+            let sql = self.gated().await;
             if !self.current(generation) {
                 return Ok(false);
             }
             if prune.routers_kept == 0 || prune.history_kept == 0 {
                 self.writer.revision.fetch_add(1, Ordering::AcqRel);
             }
-            self.prune_batch(prune).await
+            self.prune_batch(&sql, prune).await
         })
     }
 }
