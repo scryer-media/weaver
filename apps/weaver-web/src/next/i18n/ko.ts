@@ -1124,6 +1124,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.shared": "공유 I2P 라우터",
   "next.i2p.list": "I2P 시작 목록",
   "next.i2p.autoUpdate": "목록 자동 업데이트",
+  "next.i2p.enableButton": "I2P 사용",
   "next.i2p.enableBuiltIn": "내장 목록 사용",
   "next.i2p.builtInList": "내장 목록",
   "next.i2p.updatedList": "업데이트된 목록",

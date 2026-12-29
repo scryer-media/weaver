@@ -201,7 +201,7 @@ test("every panel's ground reaches the edges, and its content starts 2.5% inside
     ["/shares", "share-server-1"],
     ["/rss", "add-rules"],
     ["/categories", "add-categories", true],
-    ["/torrents/i2p", "action-i2p-refresh"],
+    ["/torrents/i2p", "section-i2p-status"],
     ["/networking/overview", "section-flow"],
     ["/networking/egress", "add-egress"],
     ["/networking/proxies", "add-proxies"],

@@ -434,6 +434,37 @@ export interface I2pStatus {
   } | null;
 }
 
+/**
+ * Whether the router is off for want of an enabled built-in proxy, the one
+ * thing enabling it changes.
+ */
+export function i2pEnableOffered(
+  status: Pick<I2pStatus, "state" | "reason" | "supported"> | undefined,
+): boolean {
+  return (
+    status !== undefined &&
+    status.supported &&
+    status.state === "OFF" &&
+    status.reason === null
+  );
+}
+
+/** What enabling the built-in router takes, given the saved proxies. */
+export type I2pEnableStep<Proxy> =
+  | { kind: "create" }
+  | { kind: "enable"; proxy: Proxy }
+  /** One is on already. */
+  | { kind: "none" };
+
+export function i2pEnableStep<
+  Proxy extends Pick<ProxyProfile, "i2pMode" | "enabled">,
+>(proxies: readonly Proxy[]): I2pEnableStep<Proxy> {
+  const builtIn = proxies.filter(({ i2pMode }) => i2pMode === "BUILT_IN");
+  if (builtIn.some(({ enabled }) => enabled)) return { kind: "none" };
+  const proxy = builtIn[0];
+  return proxy === undefined ? { kind: "create" } : { kind: "enable", proxy };
+}
+
 /** The starter list in effect, and the choices that make it. */
 export interface I2pStarterListState {
   autoUpdate: boolean;

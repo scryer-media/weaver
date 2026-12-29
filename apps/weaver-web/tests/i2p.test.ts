@@ -4,7 +4,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { I2P_DEFAULT_TUNNELS, I2P_SAM_PORT } from "../src/lib/proxies.ts";
+import {
+  I2P_DEFAULT_TUNNELS,
+  I2P_SAM_PORT,
+  type ProxyProfile,
+} from "../src/lib/proxies.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 import {
@@ -17,6 +21,8 @@ import {
   draftAfterSave,
   i2pChangeFailure,
   i2pChangeOutcome,
+  i2pEnableOffered,
+  i2pEnableStep,
   i2pConflictKey,
   i2pListFaultKey,
   i2pUpdatedRelease,
@@ -29,7 +35,13 @@ import {
   readI2pList,
   settingsPatch,
   type I2pSettings,
+  type I2pState,
 } from "../src/lib/i2p.ts";
+import {
+  formFor,
+  newBuiltInI2pForm,
+  proxyInput,
+} from "../src/lib/proxy-form.ts";
 
 test("the picker offers local routing only with confirmed server support", () => {
   const external = { value: "EXTERNAL", disabled: false };
@@ -460,4 +472,89 @@ test("every state, reason and list value the server serves has its own words", (
     assert.ok(words.every(Boolean), name);
     assert.equal(new Set(words).size, words.length, name);
   }
+});
+
+test("enabling is offered only for a supported router that is off for no other reason", () => {
+  const off = { state: "OFF", reason: null, supported: true } as const;
+  assert.equal(i2pEnableOffered(off), true);
+  assert.equal(i2pEnableOffered(undefined), false);
+  assert.equal(i2pEnableOffered({ ...off, supported: false }), false);
+  assert.equal(i2pEnableOffered({ ...off, reason: "STORAGE" }), false);
+  for (const state of Object.keys(i2pStateKey) as I2pState[]) {
+    assert.equal(i2pEnableOffered({ ...off, state }), state === "OFF", state);
+  }
+});
+
+test("enabling makes a built-in proxy, or turns on the saved one", () => {
+  const external = { id: 1, i2pMode: "EXTERNAL", enabled: true } as const;
+  const other = { id: 2, i2pMode: null, enabled: true } as const;
+  const off = { id: 3, i2pMode: "BUILT_IN", enabled: false } as const;
+  const on = { id: 4, i2pMode: "BUILT_IN", enabled: true } as const;
+  assert.deepEqual(i2pEnableStep([]), { kind: "create" });
+  assert.deepEqual(i2pEnableStep([external, other]), { kind: "create" });
+  assert.deepEqual(i2pEnableStep([external, off]), {
+    kind: "enable",
+    proxy: off,
+  });
+  assert.deepEqual(i2pEnableStep([off, on]), { kind: "none" });
+});
+
+test("a new built-in proxy is sent on the editor's defaults", () => {
+  assert.deepEqual(proxyInput(newBuiltInI2pForm("I2P")), {
+    name: "I2P",
+    kind: "I2P",
+    enabled: true,
+    host: "",
+    port: 0,
+    i2pMode: "BUILT_IN",
+    i2p: I2P_DEFAULT_TUNNELS,
+    dnsServers: [],
+    dnsProfileId: 0,
+    tunnelAddresses: [],
+    peerPublicKey: null,
+    mtu: 1280,
+    keepaliveSeconds: 25,
+    natpmp: false,
+    forwardedPort: null,
+    timeoutSeconds: 30,
+  });
+});
+
+test("turning a saved built-in proxy on changes nothing else of it", () => {
+  const i2p = { ...I2P_DEFAULT_TUNNELS, inboundQuantity: 4 };
+  const saved: ProxyProfile = {
+    id: 7,
+    name: "Router",
+    kind: "I2P",
+    enabled: false,
+    host: "",
+    port: 0,
+    dnsServers: [],
+    dnsProfileId: 5,
+    tunnelAddresses: [],
+    peerPublicKey: null,
+    tunnelPublicKey: null,
+    mtu: 1280,
+    keepaliveSeconds: 25,
+    timeoutSeconds: 45,
+    hostKeyFingerprint: null,
+    natpmp: false,
+    forwardedPort: null,
+    i2p,
+    i2pMode: "BUILT_IN",
+    hasUsername: false,
+    hasPassword: false,
+    hasPrivateKey: false,
+    hasPassphrase: false,
+    hasPresharedKey: false,
+  };
+  const form = formFor(saved);
+  const { enabled: was, ...kept } = proxyInput(form);
+  const { enabled, ...sent } = proxyInput({ ...form, enabled: true });
+  assert.deepEqual([was, enabled], [false, true]);
+  assert.deepEqual(sent, kept);
+  assert.deepEqual(
+    [sent.name, sent.dnsProfileId, sent.timeoutSeconds, sent.i2p],
+    ["Router", 5, 45, i2p],
+  );
 });

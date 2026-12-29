@@ -1160,6 +1160,7 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.shared": "Enrutador I2P compartido",
   "next.i2p.list": "Lista inicial de I2P",
   "next.i2p.autoUpdate": "Actualizar la lista automáticamente",
+  "next.i2p.enableButton": "Activar I2P",
   "next.i2p.enableBuiltIn": "Activar la lista integrada",
   "next.i2p.builtInList": "Lista integrada",
   "next.i2p.updatedList": "Lista actualizada",
