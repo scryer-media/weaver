@@ -34,7 +34,7 @@ impl Zip {
             self.recovery_said = true;
             return;
         };
-        let probe = ByteRange::new(closed, total.min(closed + 8));
+        let probe = ByteRange::at(closed, (total - closed).min(8));
         self.want(probe, true);
         let Some(bytes) = self.kept.read(probe) else {
             return;

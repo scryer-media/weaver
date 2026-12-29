@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use unrar_rs::{
-    ArchiveFormat, CompressionMethod, RarArchive, RarError, ReadSeek, VolumeProvider,
+    ArchiveFormat, CompressionMethod, DataSegment, RarArchive, RarError, ReadSeek, VolumeProvider,
     VolumeProviderError,
 };
 use weaver_graph::{
@@ -436,15 +436,7 @@ impl Walk<'_, '_> {
         let (Some(open), Some(segments)) = (&mut self.open, archive.member_segments(at)) else {
             return;
         };
-        open.data = segments
-            .iter()
-            .filter_map(|segment| {
-                Some((
-                    VolumeIndex(u32::try_from(segment.volume_index).ok()?),
-                    ByteRange::at(segment.data_offset, segment.data_size),
-                ))
-            })
-            .collect();
+        open.data = segments.iter().filter_map(packed_at).collect();
     }
 
     // The CRC32 a file member's final part's header states for it, said
@@ -1114,6 +1106,16 @@ fn verdict(
         }
         Class::Terminal => vec![terminal(error, unproven)],
     }
+}
+
+// Where a member's packed segment lies, or `None` for one no volume can
+// hold: a volume past the last index, or data past what a position can say.
+pub(super) fn packed_at(segment: &DataSegment) -> Option<(VolumeIndex, ByteRange)> {
+    let end = segment.data_offset.checked_add(segment.data_size)?;
+    Some((
+        VolumeIndex(u32::try_from(segment.volume_index).ok()?),
+        ByteRange::new(segment.data_offset, end),
+    ))
 }
 
 // A member that redirects elsewhere holds no file body. A redirection of a

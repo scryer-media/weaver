@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use super::image::{SparseImage, readable};
 use crate::kept::Kept;
+use crate::span_end;
 
 // What read_signature reads before it scans.
 const SIGNATURE: u64 = 8;
@@ -659,6 +660,13 @@ impl Walk {
     ) -> Step {
         #[cfg(test)]
         super::counts::bump(|counts| counts.read_members += delta.facts.members.len());
+        // A header whose data ends past what a position can say is one the
+        // parser would not read, wherever its size was stated: a Quick Open
+        // record states one no walk of the volume was held to.
+        if !holds(&delta.facts) {
+            self.cursor.restart();
+            return self.unparsed(kept, length, closed);
+        }
         let differs = changes(self.facts.as_ref(), &delta);
         // What stands of the facts last handed to a layout.
         self.handed.members = self.handed.members.min(delta.members_from);
@@ -755,6 +763,21 @@ impl Walk {
             false => ByteRange::new(0, hole(kept, 0, closed)),
         }
     }
+}
+
+// Whether every data area the headers state ends where a position can say.
+fn holds(facts: &RarVolumeFacts) -> bool {
+    let members = facts
+        .members
+        .iter()
+        .map(|member| (member.data_offset, member.data_size));
+    let services = facts
+        .services
+        .iter()
+        .map(|service| (service.data_offset, service.data_size));
+    members
+        .chain(services)
+        .all(|(at, len)| span_end(at, len).is_some())
 }
 
 #[cfg(test)]
@@ -918,6 +941,58 @@ mod tests {
                 ),
                 "at {at}"
             );
+        }
+    }
+
+    // Headers stating a data area no position says the end of, a member's
+    // or a service's, are answered as headers that do not parse: they are
+    // not taken, and the closed volume's bytes make no RAR headers.
+    #[test]
+    fn a_data_area_ending_past_any_position_is_answered_as_headers_that_do_not_parse() {
+        use super::super::tests::writer::{Item, Options, Version, write};
+
+        let mut options = Options::new(Version::Rar5);
+        options.recovery = true;
+        let volume = write(
+            &[Item::File("alpha.bin", crate::testing::payload(1, 3_000))],
+            &options,
+        )
+        .remove(0);
+        let read =
+            RarArchive::parse_volume_facts(Cursor::new(volume.clone()), None).expect("the volume");
+        assert_eq!((read.members.len(), read.services.len()), (1, 1));
+        let whole = ByteRange::new(0, volume.len() as u64);
+        let kdf = Arc::new(KdfCache::new());
+        let accepted = |facts: &RarVolumeFacts| {
+            let mut kept = Kept::default();
+            kept.want(whole);
+            kept.absorb(whole, &volume, Provenance::Fresh);
+            let mut walk = Walk::default();
+            let delta = RarVolumeFactsDelta {
+                facts: facts.clone(),
+                members_from: 0,
+                services_from: 0,
+                short_at: None,
+            };
+            let step = walk.accept(delta, &mut kept, Some(whole.end), None, &kdf, true);
+            (step, walk.facts.is_some())
+        };
+        let (step, taken) = accepted(&read);
+        assert!(
+            matches!(step, Step::Walked { damaged: None, .. }),
+            "{step:?}"
+        );
+        assert!(taken);
+        let mut member = read.clone();
+        member.members[0].data_size = u64::MAX;
+        let mut service = read.clone();
+        service.services[0].data_size = u64::MAX;
+        let mut start = read.clone();
+        start.services[0].data_offset = 1 << 63;
+        for facts in [member, service, start] {
+            let (step, taken) = accepted(&facts);
+            assert!(matches!(step, Step::Broken(_)), "{step:?}");
+            assert!(!taken);
         }
     }
 }

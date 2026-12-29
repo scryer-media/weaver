@@ -16,6 +16,7 @@ use super::map::{Entry, Map};
 use super::records::{self, LOCAL_LEN, Next};
 use super::{Zip, refusal};
 use crate::grid::crc32;
+use crate::span_end;
 
 // The bytes that say what a header is.
 const SIGNATURE_LEN: u64 = 4;
@@ -47,7 +48,9 @@ impl Zip {
                 return;
             }
             let (cursor, first) = (map.frontier, map.entries.is_empty());
-            let signature = ByteRange::at(cursor, SIGNATURE_LEN);
+            let Some(signature) = span(cursor, SIGNATURE_LEN) else {
+                return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            };
             let Some(bytes) = self.read_ahead(signature) else {
                 return;
             };
@@ -66,14 +69,18 @@ impl Zip {
                 }
                 _ => return self.say_damaged(signature, out),
             }
-            let fixed = ByteRange::at(cursor, LOCAL_LEN);
+            let Some(fixed) = span(cursor, LOCAL_LEN) else {
+                return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            };
             let Some(bytes) = self.read_ahead(fixed) else {
                 return;
             };
             let Some(len) = records::local_len(&bytes) else {
                 return self.say_damaged(fixed, out);
             };
-            let range = ByteRange::at(cursor, len);
+            let Some(range) = span(cursor, len) else {
+                return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            };
             let Some(bytes) = self.read_ahead(range) else {
                 return;
             };
@@ -92,11 +99,7 @@ impl Zip {
                 }
                 return self.give_up(Emit::NeedsEngine(why), out);
             }
-            self.basis.push((range, crc32(&bytes)));
-            let member = MemberId(self.members.len() as u32);
-            let said = Said::of(&header);
-            let length = self.announce(member, &header, out);
-            let data = cursor + len;
+            let data = range.end;
             let compressed = header.compressed;
             // A directory holds nothing to decrypt: its encryption header,
             // if a writer gave it one, is the envelope's.
@@ -107,7 +110,20 @@ impl Zip {
             } else {
                 0
             };
-            self.want(ByteRange::at(data, prefix), false);
+            // An entry whose own sizes run past what a position can say is
+            // refused before anything is said of it.
+            let ends = data
+                .checked_add(prefix)
+                .filter(|start| span_end(*start, 0).is_some())
+                .zip(data.checked_add(compressed));
+            let Some((start, end)) = ends else {
+                return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            };
+            self.basis.push((range, crc32(&bytes)));
+            let member = MemberId(self.members.len() as u32);
+            let said = Said::of(&header);
+            let length = self.announce(member, &header, out);
+            self.want(ByteRange::new(data, start), false);
             let Some(map) = &mut self.map else {
                 return;
             };
@@ -120,12 +136,12 @@ impl Zip {
                 length,
                 crc: header.crc,
                 crc_known: !header.deferred() || header.crc != 0,
-                data: Some(data + prefix),
+                data: Some(start),
                 cipher,
                 streams: length > 0 || prefix > 0,
                 expected: Some(header.clone()),
             });
-            map.frontier = data + compressed;
+            map.frontier = end;
             if header.deferred() {
                 map.descriptor = Some(Descriptor {
                     at: map.frontier,
@@ -139,7 +155,7 @@ impl Zip {
             // What follows the data, a directory entry's included, is the
             // envelope's.
             if length == 0 {
-                self.want(ByteRange::new(data, data + compressed), false);
+                self.want(ByteRange::new(data, end), false);
             }
             self.emit_kept(member, out);
         }
@@ -163,7 +179,10 @@ impl Zip {
             return true;
         };
         let body = if descriptor.wide { 20 } else { 12 };
-        let mut range = ByteRange::at(descriptor.at, body);
+        let Some(mut range) = span(descriptor.at, body) else {
+            self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            return false;
+        };
         let Some(mut bytes) = self.read_ahead(range) else {
             return false;
         };
@@ -190,7 +209,11 @@ impl Zip {
         let crc = match matches(&bytes, 0) {
             Some(crc) => crc,
             None if records::u32_at(&bytes, 0) == Some(0x0807_4b50) => {
-                range = ByteRange::at(descriptor.at, body + 4);
+                let Some(whole) = span(descriptor.at, body + SIGNATURE_LEN) else {
+                    self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+                    return false;
+                };
+                range = whole;
                 let Some(signed) = self.read_ahead(range) else {
                     return false;
                 };
@@ -223,6 +246,11 @@ impl Zip {
         );
         true
     }
+}
+
+// `len` bytes from `at`, or `None` past what a position can say.
+fn span(at: u64, len: u64) -> Option<ByteRange> {
+    Some(ByteRange::new(at, at.checked_add(len)?))
 }
 
 // Why the walk cannot stream an entry, if it cannot. One whose extent the

@@ -428,6 +428,9 @@ impl Zip {
         };
         self.last_disk = Some(disk);
         self.geometry.set(VolumeIndex(disk), length);
+        if !self.geometry.fits() {
+            return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+        }
         self.stale = true;
     }
 
@@ -837,6 +840,10 @@ impl Object for Zip {
             return;
         };
         if self.geometry.set(disk, length) {
+            // Lengths that do not add up place no volume past them.
+            if !self.gone && !self.geometry.fits() {
+                return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            }
             self.stale = true;
             self.settle(out);
         }

@@ -198,7 +198,7 @@ impl Tar {
 
     fn record(&mut self, entry: header::Entry, out: &mut Vec<Emit>) {
         let bounds = entry.data.checked_add(entry.size).and_then(|data_end| {
-            let end = entry.data.checked_add(header::padded(entry.size))?;
+            let end = entry.data.checked_add(header::padded(entry.size)?)?;
             Some((ByteRange::new(entry.data, data_end), end))
         });
         let Some((data, end)) = bounds else {

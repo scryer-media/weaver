@@ -977,3 +977,106 @@ fn a_member_refuted_with_its_fold_in_hand_changes_nothing() {
         assert!(closed);
     }
 }
+
+// The zip64 field stating both sizes.
+fn wide_sizes(length: u64, compressed: u64) -> Vec<u8> {
+    let mut field = 1u16.to_le_bytes().to_vec();
+    field.extend(16u16.to_le_bytes());
+    field.extend(length.to_le_bytes());
+    field.extend(compressed.to_le_bytes());
+    field
+}
+
+// A local header stating its sizes in a zip64 field.
+fn local_wide(name: &[u8], flags: u16, length: u64, compressed: u64) -> Vec<u8> {
+    let mut header = local_named(name, flags, &wide_sizes(length, compressed));
+    header[14..18].copy_from_slice(&1u32.to_le_bytes());
+    header[18..26].fill(0xff);
+    header
+}
+
+// An entry the walk reads whose data ends past what a position can say goes
+// to an engine before anything is said of it, whatever kind it is, and one
+// whose data ends too near the last position for a header after it goes there
+// at that header.
+#[test]
+fn a_walked_entry_ending_past_any_position_goes_to_an_engine() {
+    const MAX: u64 = u64::MAX;
+    for (name, flags, length, compressed, said) in [
+        (&b"vast.bin"[..], 0, MAX, MAX, false),
+        (b"locked.bin", 1, MAX - 12, MAX, false),
+        (b"empty.bin", 0, 0, MAX, false),
+        (b"deep/", 0, 0, MAX, false),
+        // The local header takes 58 bytes, so these end in reach.
+        (b"vast.bin", 0, MAX - 60, MAX - 60, true),
+        (b"vast.bin", 0, MAX - 70, MAX - 70, true),
+        (b"late.bin", 1 | 1 << 3, MAX - 72, MAX - 60, true),
+    ] {
+        let mut bytes = local_wide(name, flags, length, compressed);
+        assert_eq!(bytes.len(), 50 + name.len());
+        bytes.extend(payload(1, 200));
+        let mut owner = Owner::single(Zip::new(), bytes);
+        owner.pull = Pull::Unseekable;
+        owner.frames(0, 64);
+        let refused = owner.said.contains(&Emit::NeedsEngine(Why::Unsupported));
+        match (name, compressed) {
+            // A signature fits after it, and is waited for.
+            (b"vast.bin", compressed) if compressed == MAX - 70 => assert!(!refused),
+            _ => assert!(refused, "{name:?} {compressed}: {:?}", owner.said),
+        }
+        assert_eq!(!owner.members.is_empty(), said, "{name:?} {compressed}");
+    }
+}
+
+// An entry its directory says is longer than any position goes to an engine
+// once its local header says where its data starts.
+#[test]
+fn a_directory_entry_ending_past_any_position_goes_to_an_engine() {
+    let name = b"vast.bin";
+    let mut bytes = local_wide(name, 0, u64::MAX, u64::MAX);
+    bytes.extend(payload(1, 200));
+    let directory = bytes.len() as u32;
+    let extra = wide_sizes(u64::MAX, u64::MAX);
+    bytes.extend(0x0201_4b50u32.to_le_bytes());
+    bytes.extend([20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend([0xff; 8]);
+    bytes.extend((name.len() as u16).to_le_bytes());
+    bytes.extend((extra.len() as u16).to_le_bytes());
+    bytes.extend([0; 14]);
+    bytes.extend(name);
+    bytes.extend(extra);
+    let size = bytes.len() as u32 - directory;
+    bytes.extend(0x0605_4b50u32.to_le_bytes());
+    bytes.extend([0, 0, 0, 0, 1, 0, 1, 0]);
+    bytes.extend(size.to_le_bytes());
+    bytes.extend(directory.to_le_bytes());
+    bytes.extend([0, 0]);
+    let mut owner = Owner::single(Zip::new(), bytes);
+    owner.whole(4096);
+    assert_eq!(
+        owner.said.last(),
+        Some(&Emit::NeedsEngine(Why::Unsupported))
+    );
+    assert_eq!(owner.members.len(), 1, "the directory was read");
+}
+
+// Volumes whose lengths do not add up to a position go to an engine as the
+// length that does it is heard.
+#[test]
+fn volumes_longer_together_than_any_position_go_to_an_engine() {
+    for (first, second) in [(u64::MAX, 1), (1, u64::MAX), (1 << 63, 1)] {
+        let mut object = Zip::new();
+        let mut out = Vec::new();
+        object.bound(VolumeIndex(0), "alpha.z01", &[], None);
+        object.bound(VolumeIndex(1), "alpha.z02", &[], None);
+        object.sized(VolumeIndex(0), first, &mut out);
+        assert!(out.is_empty(), "{first}: {out:?}");
+        object.sized(VolumeIndex(1), second, &mut out);
+        assert_eq!(
+            out,
+            [Emit::NeedsEngine(Why::Unsupported)],
+            "{first} {second}"
+        );
+    }
+}

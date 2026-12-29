@@ -24,6 +24,7 @@ use weaver_graph::{ByteRange, Coverage, Emit, Handed, MemberId, RecoveryKind, Vo
 use super::walk::Walk;
 use super::{Entry, Lock, Piece, RarStore, ReadsMoved, Volume, claim};
 use crate::runs::CrcRuns;
+use crate::span_end;
 
 // A name as the namespace numbers it: forward slashes, a directory with a
 // trailing one, as the 7z store names them.
@@ -869,7 +870,10 @@ impl RarStore {
             if self.entries.get(id).is_none_or(|entry| entry.waiting) {
                 self.announce(id, member, made, out);
             }
-            self.extend(id, member, out);
+            if !self.extend(id, member, out) {
+                refusal = Some(Emit::NeedsEngine(Why::Unsupported));
+                break;
+            }
         }
         self.file_windows(start);
         // Recovery records are said for the volumes the layout newly holds
@@ -970,12 +974,17 @@ impl RarStore {
         }
     }
 
-    // The parts the layout gives a member past those it already has.
-    fn extend(&mut self, id: usize, member: &StoredMember, out: &mut Vec<Emit>) {
+    // The parts the layout gives a member past those it already has. `false`
+    // for a member one of whose parts ends past what a position can say.
+    #[must_use]
+    fn extend(&mut self, id: usize, member: &StoredMember, out: &mut Vec<Emit>) -> bool {
         for part in member.parts.iter().skip(self.entries[id].pieces.len()) {
             let Some(at) = part.logical_offset else {
                 break;
             };
+            if span_end(at, part.data_size).is_none() {
+                return false;
+            }
             // Only a stored member's part sends the volume's bytes to a
             // member's file; a made one's stay in the envelope, as the
             // engine's do, so its volume can still go back.
@@ -1018,7 +1027,7 @@ impl RarStore {
         let entry = &mut self.entries[id];
         entry.store = store;
         if entry.complete || !member.chain_complete {
-            return;
+            return true;
         }
         self.pieces_moved(id);
         let entry = &mut self.entries[id];
@@ -1028,7 +1037,7 @@ impl RarStore {
         // A member the run makes is the run's to check and close, as the
         // engine checks and closes it, once each run decodes it.
         if entry.made {
-            return;
+            return true;
         }
         // A keyed checksum is not the member's own CRC32.
         if !entry.judges_its_checksum()
@@ -1051,6 +1060,7 @@ impl RarStore {
             }
             out.push(Emit::MemberClosed(member));
         }
+        true
     }
 
     // Each volume's recovery record, once, handed the candidate that opened
@@ -1580,6 +1590,40 @@ mod tests {
                 whole > members * members / 4,
                 "M={members}: the whole facts hand {whole}"
             );
+        }
+    }
+
+    // A part laid where its data ends past what a position in the member
+    // can say is not taken, and the member's set is given up for it.
+    #[test]
+    fn a_part_ending_past_any_position_in_its_member_is_not_taken() {
+        use weaver_graph::{Delivery, Evidenced, Object};
+
+        let volume = rar5(1, 3_000, None).remove(0);
+        for (at, size) in [(1u64 << 62, u64::MAX), (1 << 63, 1)] {
+            let mut store = RarStore::new();
+            let mut out = Vec::new();
+            store.bound(VolumeIndex(0), "alpha.rar", &[], None);
+            store.sized(VolumeIndex(0), volume.len() as u64, &mut out);
+            store.deliver(
+                Delivery {
+                    volume: VolumeIndex(0),
+                    offset: 0,
+                    bytes: &Evidenced::from(volume.clone()),
+                    provenance: Provenance::Fresh,
+                },
+                &mut |_, _| false,
+                &mut out,
+            );
+            let mut member = store.layout.as_ref().expect("a layout").members()[0].clone();
+            assert!(store.extend(0, &member, &mut out));
+            let pieces = store.entries[0].pieces.len();
+            let mut part = member.parts[0].clone();
+            part.logical_offset = Some(at);
+            part.data_size = size;
+            member.parts.push(part);
+            assert!(!store.extend(0, &member, &mut out), "{size} at {at}");
+            assert_eq!(store.entries[0].pieces.len(), pieces);
         }
     }
 }

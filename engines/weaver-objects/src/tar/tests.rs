@@ -1012,3 +1012,69 @@ fn a_sparse_entry_just_past_the_envelope_limit_refuses_once() {
         }
     }
 }
+
+// A size in the base-256 form, which says any `u64`.
+fn sized_wide(name: &str, size: u64, typeflag: u8) -> Vec<u8> {
+    let mut wide = header(name, "", 0, typeflag, Dialect::Gnu);
+    wide[124..136].fill(0);
+    wide[124] = 0x80;
+    wide[128..136].copy_from_slice(&size.to_be_bytes());
+    seal(&mut wide);
+    wide
+}
+
+// An entry whose size, or whose padding, or whose next header lies past what
+// a position can say is refused as an unreadable size is.
+#[test]
+fn an_entry_sized_past_any_position_is_refused() {
+    for (size, typeflag, announced) in [
+        (u64::MAX, b'0', false),
+        // The data ends in reach, and its padding does not.
+        (u64::MAX - 512, b'0', false),
+        // Data and padding end in reach, and no header fits after them.
+        (u64::MAX - 1_023, b'0', true),
+        (u64::MAX, b'S', false),
+        (u64::MAX, b'x', false),
+        (u64::MAX, b'5', false),
+    ] {
+        let mut writer = Writer::default();
+        writer.raw(sized_wide("vast.bin", size, typeflag), &payload(1, 600));
+        let mut owner = Owner::new(writer.finish().bytes);
+        owner.whole(4096);
+        assert_eq!(
+            owner.said,
+            [Emit::Refuse(Why::Unsupported)],
+            "{size} {typeflag}"
+        );
+        assert_eq!(owner.members.is_empty(), !announced, "{size} {typeflag}");
+    }
+}
+
+// Headers read at the last positions there are: one that does not fit there,
+// and each kind whose next block does not.
+#[test]
+fn a_header_whose_next_block_lies_past_any_position_is_unsupported() {
+    let last = u64::MAX - 1_023;
+    let mut sparse = header("holes.bin", "", 0, b'S', Dialect::Gnu);
+    sparse[482] = 1;
+    seal(&mut sparse);
+    for block in [
+        vec![0; BLOCK],
+        header("PaxHeaders/x", "", 10, b'x', Dialect::Ustar),
+        sparse,
+    ] {
+        let mut kept = crate::kept::Kept::default();
+        let range = ByteRange::at(last, BLOCK as u64);
+        kept.want(range);
+        kept.absorb(range, &block, Provenance::Fresh);
+        assert!(matches!(
+            super::header::read(&kept, last),
+            super::header::Read::Unsupported
+        ));
+        assert!(matches!(
+            super::header::read(&kept, last + BLOCK as u64),
+            super::header::Read::Unsupported
+        ));
+        assert!(!super::header::is_zero_block(&kept, last + BLOCK as u64));
+    }
+}
