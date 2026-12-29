@@ -626,6 +626,7 @@ export function ProvidersPanel() {
       kind: "table",
       id: "servers",
       title: t("next.providers.servers"),
+      wide: true,
       columns:
         "minmax(0, 1.2fr) 132px minmax(0, 1fr) minmax(0, 0.8fr) 92px 208px",
       centered: [4],

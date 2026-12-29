@@ -69,6 +69,7 @@ export function PoolsPage({
         "next.networking.pools.count",
         data.proxyPools.length,
       ),
+      wide: true,
       columns: "minmax(0, 1fr) 132px minmax(0, 1.6fr) 104px 160px",
       headers: [
         t("next.networking.pools.name"),

@@ -43,6 +43,8 @@ const PAGE_SIZE = 50;
 const TILES = 24;
 /** What the address book is laid out in, in the middle of a wide window. */
 const COLUMN = "mx-auto flex w-full max-w-[960px] flex-none flex-col";
+/** What scrolls the column, which is a sheet in the middle of it. */
+const AREA = "wv-sheet flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto";
 const SEARCH_SETTLE_MS = 300;
 /** How often a page is read again while the address book is being updated. */
 const UPDATING_REFRESH_MS = 2000;
@@ -186,7 +188,7 @@ function AddressBook() {
 
   if (placing) {
     return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+      <div className={AREA}>
         <div className={COLUMN}>
           <EmptyState loading title={t("next.common.loading")} />
         </div>
@@ -194,7 +196,7 @@ function AddressBook() {
     );
   }
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+    <div className={AREA}>
       <div className={COLUMN}>
         {tileSites.length === 0 ? null : <FavoriteTiles sites={tileSites} />}
         <Eyebrow className="px-4 pt-4 sm:px-[22px]">

@@ -101,15 +101,12 @@ const CLEAN: PanelFlags = {
 };
 
 /**
- * The ground of the settings area: the panels' column as a sheet in the middle,
- * with a hairline down each side, between gutters of the rail's ground. It is
- * drawn by what scrolls the panels, not by them, so it is there before a panel
- * is and to the foot of the page. Where the column fills the area the gutters
- * and edges fall outside it. With a part that takes the whole width there is
- * no column.
+ * The ground of the settings area: the panels' column as a sheet, see
+ * `.wv-sheet`. The column is 960px, and 1200px while any part of the page is
+ * marked `data-wv-wide`. With a part that takes the whole width there is none.
  */
 const SHEET =
-  "bg-wv-list [--wv-sheet:560px] [&:has([data-wv-full])]:bg-none bg-[linear-gradient(to_right,var(--color-wv-rail)_calc(50%_-_var(--wv-sheet)_-_1px),var(--color-wv-hairline)_0_calc(50%_-_var(--wv-sheet)),transparent_0_calc(50%_+_var(--wv-sheet)),var(--color-wv-hairline)_0_calc(50%_+_var(--wv-sheet)_+_1px),var(--color-wv-rail)_0)]";
+  "wv-sheet [&:has([data-wv-wide])]:[--wv-sheet:600px] [&:has([data-wv-full])]:bg-none";
 
 /** A panel whose code is on its way, which a search waits for. */
 function PanelLoading() {
