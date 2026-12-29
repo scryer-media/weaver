@@ -117,11 +117,13 @@ fn status(answer: &str) -> &str {
 }
 
 #[tokio::test]
-async fn whatever_is_no_plain_request_for_an_i2p_site_is_refused_with_nothing_opened() {
+async fn whatever_is_no_request_for_an_i2p_site_is_refused_with_nothing_opened() {
     let bench = bench(Admission::Granted);
     for (request, said) in [
-        ("CONNECT site.i2p:443", Refusal::Connect),
-        ("CONNECT example.com:443", Refusal::Connect),
+        ("CONNECT example.com:443", Refusal::OffI2p),
+        ("CONNECT 127.0.0.1:443", Refusal::OffI2p),
+        ("CONNECT [::1]:443", Refusal::OffI2p),
+        ("CONNECT site.i2p.example.com:443", Refusal::OffI2p),
         ("GET /", Refusal::NotProxied),
         ("OPTIONS *", Refusal::NotProxied),
         ("GET https://site.i2p/", Refusal::Scheme),
@@ -131,7 +133,7 @@ async fn whatever_is_no_plain_request_for_an_i2p_site_is_refused_with_nothing_op
         ("GET http://[::1]/", Refusal::OffI2p),
         ("GET http://localhost/", Refusal::OffI2p),
         ("GET http://site.i2p.example.com/", Refusal::OffI2p),
-        ("CONNECT weaver-i2p-check.invalid:80", Refusal::Connect),
+        ("CONNECT weaver-i2p-check.invalid:80", Refusal::OffI2p),
         ("GET https://weaver-i2p-check.invalid/", Refusal::Scheme),
         ("POST http://weaver-i2p-check.invalid/", Refusal::OffI2p),
         ("GET http://a.weaver-i2p-check.invalid/", Refusal::OffI2p),
@@ -149,6 +151,31 @@ async fn whatever_is_no_plain_request_for_an_i2p_site_is_refused_with_nothing_op
 }
 
 #[tokio::test]
+async fn a_connect_whose_target_is_no_host_and_port_is_refused_with_nothing_opened() {
+    let bench = bench(Admission::Granted);
+    for target in [
+        "site.i2p",
+        "site.i2p:",
+        "site.i2p:0",
+        "site.i2p:65536",
+        "site.i2p:https",
+        ":443",
+        "a@site.i2p:443",
+        "/",
+        "*",
+        "http://site.i2p:443/",
+    ] {
+        let answer = bench
+            .asks(&format!(
+                "CONNECT {target} HTTP/1.1\r\nHost: site.i2p:443\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+        assert_eq!(status(&answer), "400", "{target}: {answer}");
+    }
+    assert!(bench.sites.asked.lock().is_empty());
+}
+
+#[tokio::test]
 async fn a_request_without_access_is_answered_before_it_is_looked_at() {
     let json = Bytes::from_static(b"{}");
     for (says, code) in [
@@ -161,6 +188,7 @@ async fn a_request_without_access_is_answered_before_it_is_looked_at() {
             GET,
             "GET http://weaver-i2p-check.invalid/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
             "CONNECT a:1 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+            "CONNECT site.i2p:443 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
         ] {
             let answer = bench.asks(request).await;
             assert_eq!(status(&answer), code, "{answer}");
@@ -395,6 +423,162 @@ async fn a_request_is_bounded_in_size_and_in_time() {
     bench.asks("GET http://site.i2p/ HTTP/1.1\r\nHost:").await;
     assert_eq!(started.elapsed().as_secs(), HEAD_TIMEOUT.as_secs());
     assert!(bench.sites.asked.lock().is_empty());
+}
+
+const CONNECT: &str = "CONNECT Site.I2P.:443 HTTP/1.1\r\nHost: site.i2p:443\r\n\r\n";
+
+// What `to` is sent reaches `from` as it is.
+async fn passes(
+    to: &mut (impl AsyncWrite + Unpin),
+    from: &mut (impl AsyncRead + Unpin),
+    bytes: &[u8],
+) {
+    to.write_all(bytes).await.unwrap();
+    let mut read = vec![0; bytes.len()];
+    from.read_exact(&mut read).await.unwrap();
+    assert_eq!(read, bytes);
+}
+
+// The answer to a `CONNECT` that was granted: no body, and none announced.
+async fn granted(browser: &mut (impl AsyncRead + Unpin)) {
+    let answer = head(browser).await.to_ascii_lowercase();
+    assert_eq!(&answer[..12], "http/1.1 200", "{answer}");
+    assert!(!answer.contains("content-length") && !answer.contains("transfer-encoding"));
+}
+
+#[tokio::test]
+async fn a_connect_to_a_site_passes_bytes_both_ways_unread() {
+    let bench = bench(Admission::Granted);
+    let mut site = bench.site();
+    let mut browser = bench.browser();
+    // Bytes that come with the request's head are the site's too, and one that
+    // reads as a request is not taken for one.
+    let early = "GET http://other.i2p/ HTTP/1.1\r\nVia: 1.1 home\r\n\r\n";
+    browser
+        .write_all(format!("{CONNECT}{early}").as_bytes())
+        .await
+        .unwrap();
+    granted(&mut browser).await;
+    let mut read = vec![0; early.len()];
+    site.read_exact(&mut read).await.unwrap();
+    assert_eq!(read, early.as_bytes());
+    assert_eq!(*bench.sites.asked.lock(), [("site.i2p".to_owned(), 443)]);
+
+    let every: Vec<u8> = (0..=255).collect();
+    for _ in 0..3 {
+        passes(&mut site, &mut browser, &every).await;
+        passes(&mut browser, &mut site, &every).await;
+    }
+    assert_eq!(bench.sites.asked.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn a_tunnel_ends_with_either_side_which_has_every_byte_first() {
+    let bench = bench(Admission::Granted);
+    for site_ends in [true, false] {
+        let site = bench.site();
+        let mut browser = bench.browser();
+        browser.write_all(CONNECT.as_bytes()).await.unwrap();
+        granted(&mut browser).await;
+        let (mut ends, mut other) = if site_ends {
+            (site, browser)
+        } else {
+            (browser, site)
+        };
+        ends.write_all(b"last").await.unwrap();
+        ends.shutdown().await.unwrap();
+        assert_eq!(all(&mut other).await, "last");
+        // And the side that ended is let go of, though the other says nothing.
+        assert_eq!(all(&mut ends).await, "");
+    }
+}
+
+#[tokio::test]
+async fn a_connect_is_granted_to_whom_the_gate_grants_alone() {
+    let sites = Arc::new(Given::default());
+    let proxy = Proxy::new(Arc::new(ByPeer), sites.clone());
+    let login = "Proxy-Authorization: Basic eDp5\r\n";
+    for (peer, login, granted_to) in [
+        ("192.0.2.7:50000", "", false),
+        ("192.0.2.7:50000", login, true),
+        (BROWSER, "", true),
+    ] {
+        let (near, mut site) = tokio::io::duplex(1024);
+        if granted_to {
+            sites.streams.lock().push_back(Ok(near));
+        }
+        let before = sites.asked.lock().len();
+        let (near, mut browser) = tokio::io::duplex(1024);
+        tokio::spawn(proxy.clone().carry_on(near, peer.parse().unwrap()));
+        let request = format!("CONNECT site.i2p:443 HTTP/1.1\r\nHost: a\r\n{login}\r\n");
+        browser.write_all(request.as_bytes()).await.unwrap();
+        if granted_to {
+            granted(&mut browser).await;
+            passes(&mut browser, &mut site, b"hello").await;
+        } else {
+            assert_eq!(status(&head(&mut browser).await), "407");
+        }
+        assert_eq!(sites.asked.lock().len() - before, usize::from(granted_to));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tunnel_ends_once_no_byte_moves_either_way() {
+    let bench = bench(Admission::Granted);
+    let mut site = bench.site();
+    let mut browser = bench.browser();
+    browser.write_all(CONNECT.as_bytes()).await.unwrap();
+    granted(&mut browser).await;
+    // A byte one way alone keeps it, past the bound of the silent way.
+    for _ in 0..3 {
+        tokio::time::advance(IDLE_TIMEOUT * 3 / 4).await;
+        passes(&mut browser, &mut site, b"a").await;
+    }
+    for _ in 0..3 {
+        tokio::time::advance(IDLE_TIMEOUT * 3 / 4).await;
+        passes(&mut site, &mut browser, b"b").await;
+    }
+    let still = tokio::time::Instant::now();
+    assert_eq!(all(&mut browser).await, "");
+    assert_eq!(still.elapsed().as_secs(), IDLE_TIMEOUT.as_secs());
+    assert_eq!(all(&mut site).await, "");
+}
+
+#[tokio::test]
+async fn a_tunnel_has_its_slot_until_it_ends_and_ends_with_the_proxy() {
+    let bench = bench(Admission::Granted);
+    let slots = bench.proxy.slots.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let shutdown = Arc::new(Notify::new());
+    let serving = tokio::spawn(bench.proxy.clone().serve(listener, shutdown.clone()));
+    let mut tunnels = Vec::new();
+    for _ in 0..2 {
+        let mut site = bench.site();
+        let mut browser = TcpStream::connect(at).await.unwrap();
+        browser.write_all(CONNECT.as_bytes()).await.unwrap();
+        granted(&mut browser).await;
+        passes(&mut browser, &mut site, b"hello").await;
+        tunnels.push((browser, site));
+    }
+    assert_eq!(slots.available_permits(), CONNECTIONS - 2);
+
+    // The slot of one that ends is free again: every slot but the other's can
+    // be had.
+    let (browser, mut site) = tunnels.remove(0);
+    drop(browser);
+    assert_eq!(all(&mut site).await, "");
+    let rest = u32::try_from(CONNECTIONS - 1).unwrap();
+    let freed = slots.acquire_many(rest).await.unwrap();
+    assert_eq!(slots.available_permits(), 0);
+    drop(freed);
+
+    shutdown.notify_one();
+    serving.await.unwrap();
+    assert_eq!(slots.available_permits(), CONNECTIONS);
+    let (mut browser, mut site) = tunnels.remove(0);
+    assert!(matches!(browser.read(&mut [0]).await, Ok(0) | Err(_)));
+    assert_eq!(all(&mut site).await, "");
 }
 
 #[tokio::test]

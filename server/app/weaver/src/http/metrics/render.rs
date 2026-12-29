@@ -2498,7 +2498,13 @@ pub(crate) fn render_dns(out: &mut Encoder, metrics: &DnsMetricsSnapshot) {
 pub(crate) fn render_i2p_browsing(out: &mut Encoder, metrics: &BrowsingMetricsSnapshot) {
     out.sample(&f::I2P_BROWSING_CONNECTIONS, &[], metrics.open);
     out.sample(&f::I2P_BROWSING_ACCEPTED, &[], metrics.accepted);
-    out.sample(&f::I2P_BROWSING_REQUESTS, &[], metrics.requests);
+    for &(request, count) in &metrics.requests {
+        out.sample(
+            &f::I2P_BROWSING_REQUESTS,
+            &[("kind", request.as_str())],
+            count,
+        );
+    }
     for &(refusal, count) in &metrics.refusals {
         out.sample(
             &f::I2P_BROWSING_REFUSALS,
