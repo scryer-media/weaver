@@ -50,7 +50,7 @@ export const nextHu: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Szolgáltatók",
+  "next.rail.providers": "Usenet-szolgáltatók",
   "next.rail.noneEnabled": "egy sincs engedélyezve",
   "next.rail.noneConfigured": "egy sincs beállítva",
   "next.rail.idle": "tétlen",
@@ -2372,9 +2372,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Használja a proxyt",
   "next.i2p.browsing.notUsingProxy": "Nem használja a proxyt",
   "next.i2p.browsing.notChecked": "Nincs ellenőrizve",
-  "next.i2p.browsing.copyConfig": "Proxybeállítás címének másolása",
   "next.i2p.browsing.openSettings": "Proxybeállítások megnyitása",
-  "next.i2p.browsing.setUp": "Beállítás",
   "next.i2p.browsing.empty": "Nincsenek nevek a címjegyzékben.",
   "next.i2p.browsing.openNewTab": "Megnyitás új lapon",
   "next.i2p.browsing.forward": "Előre",
@@ -2382,13 +2380,25 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.heldGone": "Ez a torrent már nem érhető el.",
   "next.i2p.browsing.siteFailed":
     "A Weaver nem tudta megnyitni ezt a webhelyet.",
+  "next.i2p.browsing.siteTimedOut": "A webhely túl sokáig nem válaszolt.",
+  "next.i2p.browsing.siteUnreachable": "A webhely nem érhető el.",
+  "next.i2p.browsing.siteUnknown": "Ezen a néven nem ismert webhely.",
+  "next.i2p.browsing.routeDown": "Az I2P-útvonal nem működik.",
+  "next.i2p.browsing.siteUnreadable": "A webhely válasza nem olvasható.",
+  "next.i2p.browsing.browsingBusy":
+    "Az I2P-böngészés foglalt. Próbálja újra kis idő múlva.",
+  "next.i2p.browsing.torrentTooLarge": "A torrentfájl túl nagy.",
+  "next.i2p.browsing.torrentUnreadable": "A torrent nem olvasható.",
+  "next.i2p.browsing.favoritesOnly": "Kedvencek",
   "next.i2p.browsing.favorite": "Kedvenc",
   "next.i2p.browsing.addFavorite": "Hozzáadás a kedvencekhez",
   "next.i2p.browsing.removeFavorite": "Eltávolítás a kedvencek közül",
   "next.i2p.browsing.favoritesFull": "Legfeljebb 256 webhely lehet kedvenc.",
   "next.i2p.browsing.scripts": "A webhely szkriptjei",
-  "next.i2p.browsing.scriptsOffFull":
-    "A szkriptek legfeljebb 1024 webhelyen lehetnek kikapcsolva.",
+  "next.i2p.browsing.scriptsAsk":
+    "Engedélyezze a szkripteket, ha megbízik ebben a webhelyben. Kikapcsolt szkriptekkel sok webhely nem biztos, hogy megfelelően betöltődik.",
+  "next.i2p.browsing.loadScripts": "Szkriptek betöltése",
+  "next.i2p.browsing.noScripts": "Szkriptek nélkül",
   "next.i2p.route.noPath":
     "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",
   "next.i2p.route.pathsDiffer":

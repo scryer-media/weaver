@@ -103,7 +103,7 @@ export function I2pSiteBar({
           }}
         />
       </div>
-      {on === null ? (
+      {site === null || on === null ? (
         <RowIconButton
           icon="external"
           label={t("next.i2p.browsing.openNewTab")}

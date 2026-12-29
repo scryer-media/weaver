@@ -11,11 +11,20 @@ import { RowIconButton } from "../components/rows";
 import {
   I2P_TABS_MAX,
   i2pTabIcon,
+  i2pTabLoads,
+  i2pTabPlace,
   type I2pLive,
   type I2pLiveChange,
   type I2pTab,
 } from "../data/i2p-live-site";
 import { testIds } from "../testids";
+
+/** How wide a tab is, in pixels, and the least it gives way to. */
+const TAB_WIDTH = 220;
+const TAB_WIDTH_MIN = 120;
+
+/** Focus is drawn inside a control: the strip scrolls, and would cut it off. */
+const FOCUS = "focus-visible:-outline-offset-2";
 
 /** What the browser's tabs show in, one at a time. */
 export const I2P_TAB_PANEL = "i2p-tab-panel";
@@ -54,26 +63,33 @@ export function I2pTabStrip({
     change({ kind: "ACTIVATE", tab: to.id });
   };
   return (
-    <div className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+    <div className="flex min-w-0 items-end overflow-x-auto [scrollbar-width:none]">
       <div
         role="tablist"
         aria-label={t("next.nav.i2pBrowsing")}
-        className="flex items-center gap-1"
+        className="flex items-end"
+        style={{ width: count * TAB_WIDTH, minWidth: count * TAB_WIDTH_MIN }}
       >
         {tabs.map((tab, at) => {
-          const { id, site } = tab;
+          const { id } = tab;
+          const host = i2pTabPlace(tab)?.host;
           const on = id === active;
           const title =
-            site === null ? t("next.nav.i2pBrowsing") : i2pHostShort(site.host);
+            host === undefined ? t("next.nav.i2pBrowsing") : i2pHostShort(host);
           return (
             <div
               key={id}
               role="presentation"
               className={cn(
-                "flex h-9 w-[180px] flex-none items-center gap-1 rounded-[6px] border pr-1 wv-touch:h-11",
+                "group relative flex h-9 min-w-0 flex-1 items-center gap-1 rounded-t-[8px] border-x border-t-2 pr-1 wv-touch:h-11",
                 on
-                  ? "border-wv-line-strong bg-wv-list text-wv-fg"
-                  : "border-transparent text-wv-muted hover:text-wv-fg",
+                  ? "border-x-wv-line-strong border-t-wv-accent bg-wv-chrome text-wv-fg"
+                  : "border-transparent text-wv-muted hover:bg-wv-nav-hover hover:text-wv-fg",
+                // Between two tabs that are not active. The active has edges.
+                !on &&
+                  at + 1 < count &&
+                  tabs[at + 1]?.id !== active &&
+                  "after:absolute after:inset-y-2 after:-right-px after:w-px after:bg-wv-line-strong",
               )}
             >
               <button
@@ -83,9 +99,12 @@ export function I2pTabStrip({
                 aria-selected={on}
                 aria-controls={on ? I2P_TAB_PANEL : undefined}
                 tabIndex={on ? 0 : -1}
-                title={site?.host ?? title}
+                title={host ?? title}
                 data-testid={testIds.tableAction(`i2p-tab-${at}`)}
-                className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pl-2.5 text-left text-[12.5px]"
+                className={cn(
+                  "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-t-[7px] pl-2.5 text-left text-[12.5px]",
+                  FOCUS,
+                )}
                 onClick={() => change({ kind: "ACTIVATE", tab: id })}
                 onKeyDown={(event) => {
                   switch (event.key) {
@@ -116,6 +135,12 @@ export function I2pTabStrip({
               <RowIconButton
                 icon="close"
                 label={`${t("next.networking.close")}: ${title}`}
+                className={cn(
+                  "flex-none",
+                  FOCUS,
+                  !on &&
+                    "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 wv-touch:opacity-100",
+                )}
                 testId={testIds.tableAction(`i2p-tab-close-${at}`)}
                 onClick={() => close(id)}
               />
@@ -127,7 +152,10 @@ export function I2pTabStrip({
         icon="add"
         label={t("next.i2p.browsing.newTab")}
         disabled={count >= I2P_TABS_MAX}
-        className="wv-touch:size-11"
+        className={cn(
+          "mb-1 ml-1 flex-none wv-touch:mb-0 wv-touch:size-11",
+          FOCUS,
+        )}
         testId={testIds.tableAction("i2p-tab-new")}
         onClick={() => change({ kind: "OPEN" })}
       />
@@ -144,7 +172,7 @@ function TabMark({
   change: (change: I2pLiveChange) => void;
 }) {
   const t = useTranslate();
-  const loading = tab.site?.loading === true;
+  const loading = i2pTabLoads(tab);
   const icon = i2pTabIcon(tab, document.baseURI);
   return (
     <span className="flex size-4 flex-none items-center justify-center">

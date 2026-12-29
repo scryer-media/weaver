@@ -37,6 +37,10 @@ struct Site {
     asked: Arc<Mutex<Vec<String>>>,
     // Run as the next stream is opened.
     opening: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // Why the next stream is not opened.
+    refuses: Mutex<Option<Unopened>>,
+    // It takes what is asked, and never answers.
+    silent: Mutex<bool>,
 }
 
 #[async_trait]
@@ -46,7 +50,12 @@ impl Sites for Site {
             opening();
         }
         self.opened.lock().unwrap().push((host.to_owned(), port));
-        let answer = self.answers.lock().unwrap().pop_front().unwrap();
+        if let Some(refused) = self.refuses.lock().unwrap().take() {
+            return Err(refused);
+        }
+        let silent = *self.silent.lock().unwrap();
+        let answer = self.answers.lock().unwrap().pop_front();
+        let answer = if silent { Vec::new() } else { answer.unwrap() };
         let asked = Arc::clone(&self.asked);
         let (ours, mut theirs) = tokio::io::duplex(64 * 1024);
         tokio::spawn(async move {
@@ -60,6 +69,9 @@ impl Sites for Site {
                 .lock()
                 .unwrap()
                 .push(String::from_utf8(request).unwrap());
+            if silent {
+                std::future::pending::<()>().await;
+            }
             // Cut small, as nothing says where a chunk ends.
             let cut = 7.max(answer.len() / 64);
             for part in answer.chunks(cut) {
@@ -1705,13 +1717,20 @@ async fn a_site_with_its_scripts_off_runs_none_and_weavers_own_pages_still_do() 
                 "<svg/>",
                 StatusCode::OK,
             ),
-            ("/a.torrent", TORRENT, "d8:not one", StatusCode::BAD_GATEWAY),
             ("/", away.as_str(), "", StatusCode::FOUND),
         ] {
             let shown = bench.get(path, head, body).await;
             assert_eq!(shown.status, status, "{head}");
             assert_eq!(held_by(&shown), of_site, "{head}");
         }
+
+        // So is what says that nothing came of what a page loads.
+        bench.answer(TORRENT, b"d8:not one");
+        let uri = format!("{SITES}{}/{HOST}/a.torrent", bench.pass);
+        let loads = Request::get(uri).header("sec-fetch-dest", "empty");
+        let shown = bench.send(loads, "").await;
+        assert_eq!(shown.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(held_by(&shown), of_site);
 
         // Weaver's own tell the web by script, whichever way.
         let left = bench.own(&format!("/{LEAVE}/other.i2p/x")).await;
@@ -1794,5 +1813,112 @@ async fn what_a_page_shows_without_scripts_is_rewritten_as_the_page_is() {
     ] {
         let given = bench.get("/", html, &page(open)).await.body;
         assert_eq!(given, shown(&root, ""), "{open}");
+    }
+}
+
+impl Bench {
+    // What a frame is given at `path` once the site is `wrong`, as a browser
+    // asks for it to show in `dest`.
+    async fn fails(&self, wrong: impl FnOnce(&Site), path: &str, dest: &str) -> Shown {
+        wrong(&self.site);
+        let uri = format!("{SITES}{}/{HOST}{path}", self.pass);
+        let request = Request::get(uri).header("sec-fetch-dest", dest);
+        self.send(request, "").await
+    }
+}
+
+fn no_route(site: &Site) {
+    *site.refuses.lock().unwrap() = Some(Unopened::NoRoute);
+}
+
+fn answers(site: &Site, answer: Vec<u8>) {
+    site.answers.lock().unwrap().push_back(answer);
+}
+
+fn garbled(site: &Site) {
+    answers(site, b"no answer of any kind\r\n\r\n".to_vec());
+}
+
+fn no_torrent(site: &Site) {
+    let body = "d8:not one";
+    let length = body.len();
+    let answer = format!("HTTP/1.1 {TORRENT}\r\nContent-Length: {length}\r\n\r\n{body}");
+    answers(site, answer.into_bytes());
+}
+
+fn vast_torrent(site: &Site) {
+    let length = MAX_TORRENT_FILE_BYTES + 1;
+    let head = format!("HTTP/1.1 {TORRENT}\r\nContent-Length: {length}\r\n\r\n");
+    let body = format!("d{}", "8".repeat(length - 1));
+    answers(site, [head, body].concat().into_bytes());
+}
+
+#[tokio::test]
+async fn a_page_that_fails_tells_the_web_why() {
+    let mut bench = bench().await;
+    let causes: [(fn(&Site), &str, StatusCode, &str); 4] = [
+        (no_route, "/a", Refusal::RouteDown.status(), "route_down"),
+        (garbled, "/b", Refusal::BadAnswer.status(), "bad_answer"),
+        (
+            no_torrent,
+            "/c.torrent",
+            StatusCode::BAD_GATEWAY,
+            "not_a_torrent",
+        ),
+        (
+            vast_torrent,
+            "/d.torrent",
+            StatusCode::BAD_GATEWAY,
+            "torrent_too_large",
+        ),
+    ];
+    for scripts in [SiteScripts::On, SiteScripts::Off] {
+        bench.set_scripts(scripts).await;
+        let site = format!("http://{WEAVER}{}/", bench.root());
+        for (wrong, path, status, reason) in causes {
+            let told = format!(r#"postMessage({{"kind":"failed","reason":"{reason}"}}, "*")"#);
+            let shown = bench.fails(wrong, path, "iframe").await;
+            assert_eq!(shown.status, status, "{reason}");
+            assert!(shown.body.contains(&told), "{reason}\n{}", shown.body);
+            assert_eq!(shown.headers[header::CACHE_CONTROL], "no-store", "{reason}");
+            // It tells by script, whether or not the site's own are on.
+            assert_eq!(
+                shown.headers[header::CONTENT_SECURITY_POLICY],
+                policy_on(&site),
+                "{reason}"
+            );
+            // The address stays, to be tried again.
+            assert_eq!(bench.at().as_deref(), Some(path), "{reason}");
+
+            // Neither what a page loads nor a frame within it is the tab's.
+            let within = format!("/.weaver-frame{path}");
+            for (path, dest) in [(path, "image"), (within.as_str(), "iframe")] {
+                let shown = bench.fails(wrong, path, dest).await;
+                assert_eq!(shown.status, status, "{reason} {dest}");
+                assert!(!shown.body.contains("<script"), "{reason} {dest}");
+                assert_eq!(shown.headers[header::CACHE_CONTROL], "no-store");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_the_site_never_answers_for_tells_that_it_took_too_long() {
+    for (path, dest, tells) in [
+        ("/a", "iframe", true),
+        ("/a", "image", false),
+        ("/.weaver-frame/a", "iframe", false),
+    ] {
+        let bench = bench().await;
+        let silent = |site: &Site| {
+            *site.silent.lock().unwrap() = true;
+            // The clock then runs on once nothing else is left to do.
+            *site.opening.lock().unwrap() = Some(Box::new(tokio::time::pause));
+        };
+        let shown = bench.fails(silent, path, dest).await;
+        tokio::time::resume();
+        assert_eq!(shown.status, StatusCode::GATEWAY_TIMEOUT, "{path} {dest}");
+        let told = r#"postMessage({"kind":"failed","reason":"timed_out"}, "*")"#;
+        assert_eq!(shown.body.contains(told), tells, "{path} {dest}");
     }
 }

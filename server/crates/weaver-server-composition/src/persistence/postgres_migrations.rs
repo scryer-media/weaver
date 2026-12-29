@@ -750,23 +750,32 @@ mod tests {
         .await;
     }
 
-    // 0210: I2P sites have their scripts on until turned off, and those off
-    // are bounded.
+    // 0211: what was chosen for each I2P site's scripts is held, those off
+    // before it with it, and the oldest goes first.
     #[tokio::test]
-    async fn postgres_0210_scripts_are_on_until_turned_off_and_bounded_when_configured() {
+    async fn postgres_0211_holds_what_was_chosen_for_a_sites_scripts_when_configured() {
         use crate::persistence::sql_runtime::StoreDatastore;
-        use crate::schema_migrations::i2p_site_scripts_off_v210::{
-            scripts_are_on_until_turned_off, scripts_off_are_bounded,
+        use crate::schema_migrations::i2p_site_scripts_v211::{
+            OFF_BEFORE, scripts_are_as_last_chosen, scripts_off_before_stay_off,
+            the_site_set_longest_ago_goes_first,
         };
 
         in_scoped_schema(|pool| async move {
-            upgrade_from(&pool, 209, |_| async {}).await;
-            scripts_are_on_until_turned_off(&StoreDatastore::Postgres { pool }).await;
+            upgrade_from(&pool, 210, |pool| async move {
+                sqlx::query(OFF_BEFORE).execute(&pool).await.unwrap();
+            })
+            .await;
+            scripts_off_before_stay_off(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
         in_scoped_schema(|pool| async move {
-            upgrade_from(&pool, 209, |_| async {}).await;
-            scripts_off_are_bounded(&StoreDatastore::Postgres { pool }).await;
+            upgrade_from(&pool, 210, |_| async {}).await;
+            scripts_are_as_last_chosen(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 210, |_| async {}).await;
+            the_site_set_longest_ago_goes_first(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
     }

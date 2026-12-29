@@ -50,7 +50,7 @@ export const nextSv: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Leverantörer",
+  "next.rail.providers": "Usenet-leverantörer",
   "next.rail.noneEnabled": "ingen aktiverad",
   "next.rail.noneConfigured": "ingen konfigurerad",
   "next.rail.idle": "inaktiv",
@@ -2343,23 +2343,35 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Använder proxyn",
   "next.i2p.browsing.notUsingProxy": "Använder inte proxyn",
   "next.i2p.browsing.notChecked": "Inte kontrollerad",
-  "next.i2p.browsing.copyConfig": "Kopiera proxykonfigurationens adress",
   "next.i2p.browsing.openSettings": "Öppna proxyinställningar",
-  "next.i2p.browsing.setUp": "Konfigurera",
   "next.i2p.browsing.empty": "Inga namn i adressboken.",
   "next.i2p.browsing.openNewTab": "Öppna i ny flik",
   "next.i2p.browsing.forward": "Framåt",
   "next.i2p.browsing.newTab": "Ny flik",
   "next.i2p.browsing.heldGone": "Den här torrenten är inte längre tillgänglig.",
   "next.i2p.browsing.siteFailed": "Weaver kunde inte öppna webbplatsen.",
+  "next.i2p.browsing.siteTimedOut":
+    "Webbplatsen tog för lång tid på sig att svara.",
+  "next.i2p.browsing.siteUnreachable": "Webbplatsen kunde inte nås.",
+  "next.i2p.browsing.siteUnknown":
+    "Ingen webbplats är känd under det här namnet.",
+  "next.i2p.browsing.routeDown": "I2P-rutten är nere.",
+  "next.i2p.browsing.siteUnreadable": "Webbplatsens svar kunde inte läsas.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P-surfningen är upptagen. Försök igen om en stund.",
+  "next.i2p.browsing.torrentTooLarge": "Torrentfilen är för stor.",
+  "next.i2p.browsing.torrentUnreadable": "Torrenten kunde inte läsas.",
+  "next.i2p.browsing.favoritesOnly": "Favoriter",
   "next.i2p.browsing.favorite": "Favorit",
   "next.i2p.browsing.addFavorite": "Lägg till favorit",
   "next.i2p.browsing.removeFavorite": "Ta bort favorit",
   "next.i2p.browsing.favoritesFull":
     "Högst 256 webbplatser kan vara favoriter.",
   "next.i2p.browsing.scripts": "Webbplatsens skript",
-  "next.i2p.browsing.scriptsOffFull":
-    "Skript kan vara avstängda för högst 1024 webbplatser.",
+  "next.i2p.browsing.scriptsAsk":
+    "Aktivera skript om du litar på webbplatsen. Många webbplatser kanske inte läses in korrekt med skript avstängda.",
+  "next.i2p.browsing.loadScripts": "Läs in skript",
+  "next.i2p.browsing.noScripts": "Inga skript",
   "next.i2p.route.noPath":
     "Ingen sparad rutt slutar i en aktiverad proxy med inbyggd I2P.",
   "next.i2p.route.pathsDiffer":

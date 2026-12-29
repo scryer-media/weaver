@@ -652,12 +652,18 @@ fn mark(name: &str, favorite: bool) -> String {
     format!("mutation {{setI2pSiteFavorite(name:\"{name}\",favorite:{favorite})}}")
 }
 
+const CHOICE: &str = "i2pSiteScriptsChoice";
+
 fn is_marked(host: &str) -> String {
     format!("{{i2pSiteFavorite(host:\"{host}\")}}")
 }
 
 fn scripts(host: &str, on: bool) -> String {
     format!("mutation {{setI2pSiteScripts(host:\"{host}\",scripts:{on})}}")
+}
+
+fn scripts_of(host: &str) -> String {
+    format!("{{i2pSiteScriptsChoice(host:\"{host}\")}}")
 }
 
 fn book(after: &str) -> String {
@@ -724,10 +730,13 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
     marked["favorite"] = true.into();
     assert_eq!(
         first["items"],
-        serde_json::json!([marked, name("site1.i2p")])
+        serde_json::json!([marked.clone(), name("site1.i2p")])
     );
     let last = data(&schema, &book(",after:\"site1.i2p\""), "i2pAddressBook").await;
     assert_eq!(last["items"], serde_json::json!([name("site2.i2p")]));
+    let alone = data(&schema, &book(",favorites:true"), "i2pAddressBook").await;
+    assert_eq!(alone["items"], serde_json::json!([marked]));
+    assert!(alone["nextAfter"].is_null());
     for document in [mark("site.example", true), is_marked("site.example")] {
         let refused = schema.execute(document).await;
         assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
@@ -855,45 +864,6 @@ async fn a_favorite_past_the_most_is_refused_by_its_reason() {
 }
 
 #[tokio::test]
-async fn scripts_off_past_the_most_are_refused_by_their_reason() {
-    use weaver_server_db::persistence::i2p::{MAX_SITES_SCRIPTS_OFF, SetSiteScripts, UnixSeconds};
-
-    let Admin {
-        schema, runtime, ..
-    } = admin();
-    let store = runtime.network.i2p_browsing_store();
-    let at = UnixSeconds(1_800_000_000);
-    for n in 0..MAX_SITES_SCRIPTS_OFF {
-        let host = format!("site{n}.i2p");
-        let set = store.set_site_scripts(&host, SiteScripts::Off, at).await;
-        assert_eq!(set, Ok(SetSiteScripts::Saved));
-    }
-    let passes = schema.data::<I2pSitePasses>().unwrap();
-    let holder = crate::proxies::PassHolder {
-        identity: crate::auth::CallerIdentity::Jwt([1; 32]),
-        scope: CallerScope::Admin,
-        evidence: crate::auth::types::NetworkRequestSecurityContext {
-            peer: None,
-            headers: Default::default(),
-        },
-    };
-    let pass = passes
-        .give("past.i2p", Default::default(), holder, SiteScripts::On)
-        .unwrap();
-    let refused = schema.execute(scripts("past.i2p", false)).await;
-    assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
-    assert_eq!(reason(&refused), Some(&"I2P_SCRIPTS_OFF_FULL".into()));
-    // Nothing is set, so its pass has not ended.
-    let (_, live) = passes.holder(&pass, "past.i2p").unwrap();
-    assert_eq!(live, SiteScripts::On);
-    let set = data(&schema, &scripts("site0.i2p", true), "setI2pSiteScripts").await;
-    assert_eq!(set, true);
-    let set = data(&schema, &scripts("past.i2p", false), "setI2pSiteScripts").await;
-    assert_eq!(set, true);
-    runtime.stop_all().await;
-}
-
-#[tokio::test]
 async fn a_build_without_browsing_changes_nothing_and_answers_as_off() {
     use weaver_server_core::settings::model::I2pBrowsing;
     use weaver_server_db::persistence::i2p::BrowsingSettings;
@@ -918,6 +888,7 @@ async fn a_build_without_browsing_changes_nothing_and_answers_as_off() {
         &mark("site1.i2p", true),
         &is_marked("site1.i2p"),
         &scripts("site1.i2p", false),
+        &scripts_of("site1.i2p"),
     ] {
         let refused = schema.execute(document).await;
         assert_eq!(code(&refused), Some(&"NOT_IN_BUILD".into()), "{document}");
@@ -955,8 +926,12 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
         serde_json::to_value(response.data).unwrap()["openI2pSite"].clone()
     };
     let browser = || CallerIdentity::Jwt([1; 32]);
+    let b32 = format!("{}.b32.i2p", "a2b3".repeat(13));
 
     let off = ask(browser(), "site.i2p").await;
+    assert_eq!(code(&off), Some(&"CONFLICT".into()));
+    assert_eq!(reason(&off), Some(&"I2P_BROWSING_OFF".into()));
+    let off = schema.execute(scripts_of("site.i2p")).await;
     assert_eq!(code(&off), Some(&"CONFLICT".into()));
     assert_eq!(reason(&off), Some(&"I2P_BROWSING_OFF".into()));
 
@@ -970,11 +945,24 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
         }
     };
     turn(true).await;
+    // No pass is given before its scripts are chosen, on or off.
+    let not_chosen = ask(browser(), "site.i2p").await;
+    assert_eq!(code(&not_chosen), Some(&"CONFLICT".into()));
+    let not_chosen = reason(&not_chosen);
+    assert_eq!(not_chosen, Some(&"I2P_SITE_SCRIPTS_NOT_CHOSEN".into()));
+    assert!(!schema.data::<I2pSitePasses>().unwrap().any("site.i2p"));
+    for (host, scripts_on) in [("site.i2p", true), (&b32, false)] {
+        let of = scripts_of(host);
+        assert_eq!(data(&schema, &of, CHOICE).await, "NOT_CHOSEN");
+        let set = data(&schema, &scripts(host, scripts_on), "setI2pSiteScripts").await;
+        assert_eq!(set, true);
+        let chosen = if scripts_on { "ON" } else { "OFF" };
+        assert_eq!(data(&schema, &of, CHOICE).await, chosen);
+    }
     let first = opened(ask(browser(), "Site.I2P.").await);
     assert_eq!(first["host"], "site.i2p");
     assert_eq!(opened(ask(browser(), "site.i2p").await), first);
     // A site needs no name in the address book: by its b32 address too.
-    let b32 = format!("{}.b32.i2p", "a2b3".repeat(13));
     let book = data(
         &schema,
         "{ i2pAddressBook(first: 1) { items {name} } }",
@@ -983,7 +971,9 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
     .await;
     assert_eq!(book["items"], serde_json::json!([]));
     for spelled in [b32.clone(), b32.to_ascii_uppercase()] {
-        assert_eq!(opened(ask(browser(), &spelled).await)["host"], b32);
+        let opened = opened(ask(browser(), &spelled).await);
+        assert_eq!(opened["host"], b32);
+        assert_eq!(opened["scripts"], false);
     }
     let other = opened(ask(CallerIdentity::Jwt([2; 32]), "site.i2p").await);
     assert_ne!(other["pass"], first["pass"]);
@@ -1151,7 +1141,7 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
     }
     let first = opened(ask(browser(), "site.i2p").await);
 
-    // Its scripts are on until turned off, which ends every pass to it; the
+    // Its scripts were chosen on. Another choice ends every pass to it; the
     // next is another, that follows.
     let passes = schema.data::<I2pSitePasses>().unwrap();
     let live = |pass: &serde_json::Value| {
@@ -1171,6 +1161,8 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
         assert_ne!(next["pass"], last["pass"]);
         assert_eq!(next["scripts"], on);
         assert_eq!(live(&next), Some(held));
+        let chosen = data(&schema, &scripts_of("Site.I2P."), CHOICE).await;
+        assert_eq!(chosen, if on { "ON" } else { "OFF" });
         assert_eq!(opened(ask(browser(), "site.i2p").await), next);
         last = next;
     }
@@ -1187,6 +1179,7 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
         for refused in [
             ask(browser(), host).await,
             schema.execute(scripts(host, false)).await,
+            schema.execute(scripts_of(host)).await,
         ] {
             assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()), "{host}");
             assert_eq!(reason(&refused), Some(&"I2P_NAME_INVALID".into()), "{host}");
@@ -1211,6 +1204,7 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
         assert_eq!(code(&refused), Some(&"CONFLICT".into()));
     }
     turn(true).await;
+    // What was chosen is held through that.
     assert_ne!(
         opened(ask(browser(), "site.i2p").await)["pass"],
         last["pass"]

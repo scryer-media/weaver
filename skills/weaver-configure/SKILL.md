@@ -537,21 +537,23 @@ names only, and refuses every other host with 403.
 4. The operator sets the browser up with the automatic proxy address
    `<Weaver's address>/i2p/proxy.pac`, which sends `.i2p` names and `checkHost`
    to the proxy and everything else direct. It is not found while browsing is
-   off. **This browser** on the I2P Browsing page says whether the browser it is
-   open in uses the proxy.
+   off. **This browser** in **Settings → Torrents → I2P** says whether the
+   browser it is open in uses the proxy.
 5. `I2pAddressBook` lists the sites known by name. It is fetched each time
    browsing is turned on, with the I2P starter list's own automatic update
    where that is on, and by `UpdateI2pAddressBook`, after a yes. Names set by
    the operator, and those of the starter list, go before it.
    Each site has `favorite`; `SetI2pSiteFavorite` marks one or unmarks it, at
-   most 256, and the favourites are listed first. They stay through an update
-   of the book and while browsing is off. One need not be in the book: any
-   `.i2p` host can be marked, is listed with `source` `OWN`, and leaves the
-   list once unmarked.
-   A site opened in Weaver runs its scripts there. `SetI2pSiteScripts` turns
-   them off for one site by its host, or on again, at most 1024 off; it need
-   not be in the book, and a site not named has them on. A page of the site
-   that is open ends with it, and a torrent it offers that is not added yet.
+   most 256, and the favourites are listed first, or alone with `favorites`
+   true. They stay through an update of the book and while browsing is off.
+   One need not be in the book: any `.i2p` host can be marked, is listed with
+   `source` `OWN`, and leaves the list once unmarked.
+   Weaver opens a site once the operator chose whether it runs its scripts
+   there: its web asks at the first visit. `SetI2pSiteScripts` chooses for one
+   site by its host, or changes that; it need not be in the book. A page of the
+   site that is open ends with it, and a torrent it offers that is not added
+   yet. The 4096 sites set last are held: one more, and the one set longest ago
+   is asked about again.
    `updateFailure`: `UNREACHABLE` (the outbound route did not reach the host),
    `NOT_PUBLISHED`, `STATUS` (an unexpected answer), `SIGNATURE` (it is not
    signed for its release), `MALFORMED`, `UNKNOWN_VERSION` (it needs a newer

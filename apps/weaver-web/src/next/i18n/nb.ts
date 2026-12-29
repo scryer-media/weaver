@@ -50,7 +50,7 @@ export const nextNb: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Leverandører",
+  "next.rail.providers": "Usenet-leverandører",
   "next.rail.noneEnabled": "ingen aktivert",
   "next.rail.noneConfigured": "ingen konfigurert",
   "next.rail.idle": "inaktiv",
@@ -2348,23 +2348,35 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Bruker proxyen",
   "next.i2p.browsing.notUsingProxy": "Bruker ikke proxyen",
   "next.i2p.browsing.notChecked": "Ikke sjekket",
-  "next.i2p.browsing.copyConfig": "Kopier adressen til proxykonfigurasjonen",
   "next.i2p.browsing.openSettings": "Åpne proxyinnstillinger",
-  "next.i2p.browsing.setUp": "Sett opp",
   "next.i2p.browsing.empty": "Ingen navn i adresseboken.",
   "next.i2p.browsing.openNewTab": "Åpne i ny fane",
   "next.i2p.browsing.forward": "Fremover",
   "next.i2p.browsing.newTab": "Ny fane",
   "next.i2p.browsing.heldGone": "Denne torrenten er ikke lenger tilgjengelig.",
   "next.i2p.browsing.siteFailed": "Weaver kunne ikke åpne dette nettstedet.",
+  "next.i2p.browsing.siteTimedOut":
+    "Nettstedet brukte for lang tid på å svare.",
+  "next.i2p.browsing.siteUnreachable": "Nettstedet kunne ikke nås.",
+  "next.i2p.browsing.siteUnknown":
+    "Ingen nettsteder er kjent med dette navnet.",
+  "next.i2p.browsing.routeDown": "I2P-ruten er nede.",
+  "next.i2p.browsing.siteUnreadable": "Svaret fra nettstedet kunne ikke leses.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P-surfing er opptatt. Prøv igjen om litt.",
+  "next.i2p.browsing.torrentTooLarge": "Torrentfilen er for stor.",
+  "next.i2p.browsing.torrentUnreadable": "Torrenten kunne ikke leses.",
+  "next.i2p.browsing.favoritesOnly": "Favoritter",
   "next.i2p.browsing.favorite": "Favoritt",
   "next.i2p.browsing.addFavorite": "Legg til favoritt",
   "next.i2p.browsing.removeFavorite": "Fjern favoritt",
   "next.i2p.browsing.favoritesFull":
     "Høyst 256 nettsteder kan være favoritter.",
   "next.i2p.browsing.scripts": "Nettstedets skript",
-  "next.i2p.browsing.scriptsOffFull":
-    "Skript kan være slått av for høyst 1024 nettsteder.",
+  "next.i2p.browsing.scriptsAsk":
+    "Slå på skript hvis du stoler på dette nettstedet. Mange nettsteder lastes kanskje ikke riktig med skript slått av.",
+  "next.i2p.browsing.loadScripts": "Last inn skript",
+  "next.i2p.browsing.noScripts": "Ingen skript",
   "next.i2p.route.noPath":
     "Ingen lagret rute ender i en aktivert proxy med innebygd I2P.",
   "next.i2p.route.pathsDiffer":

@@ -17,9 +17,9 @@ mod starter_list;
 mod tests;
 
 pub use browsing::{
-    BOOK_B32_LEN, BROWSING_PORT, BookEntry, BookRelease, BookSite, BrowsingBind, BrowsingLogin,
-    BrowsingSettings, BrowsingStore, MAX_BOOK_NAMES, MAX_BOOK_PAGE, MAX_SITE_FAVORITES,
-    MAX_SITES_SCRIPTS_OFF, SetFavorite, SetSiteScripts, SiteScripts, SiteSource,
+    BOOK_B32_LEN, BROWSING_PORT, BookEntry, BookRelease, BookSite, BookSites, BrowsingBind,
+    BrowsingLogin, BrowsingSettings, BrowsingStore, MAX_BOOK_NAMES, MAX_BOOK_PAGE,
+    MAX_SITE_FAVORITES, MAX_SITE_SCRIPTS, SetFavorite, SiteScripts, SiteScriptsChoice, SiteSource,
 };
 pub use settings::{
     Automatic, Reachability, Settings, confirm_first_enable, first_enable_confirmed,

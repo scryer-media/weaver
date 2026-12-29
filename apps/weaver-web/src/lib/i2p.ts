@@ -413,16 +413,38 @@ export function i2pBrowsingReaches(
 
 /** Why a change to browsing I2P sites is refused with `INVALID_INPUT`. */
 export type I2pBrowsingRefusal =
-  | "I2P_BROWSING_BIND_NOT_OFFERED"
-  | "I2P_FAVORITES_FULL"
-  | "I2P_SCRIPTS_OFF_FULL";
+  "I2P_BROWSING_BIND_NOT_OFFERED" | "I2P_FAVORITES_FULL";
 
 /** The dictionary key that words each of those refusals. */
 export const i2pBrowsingRefusalKey: Record<I2pBrowsingRefusal, string> = {
   I2P_BROWSING_BIND_NOT_OFFERED: "next.i2p.browsing.reachNotOffered",
   I2P_FAVORITES_FULL: "next.i2p.browsing.favoritesFull",
-  I2P_SCRIPTS_OFF_FULL: "next.i2p.browsing.scriptsOffFull",
 };
+
+/** What was chosen for a site's scripts, as the daemon has it. */
+export type I2pScriptsChoice = "NOT_CHOSEN" | "ON" | "OFF";
+
+const I2P_SCRIPTS_CHOICES: Record<I2pScriptsChoice, true> = {
+  NOT_CHOSEN: true,
+  ON: true,
+  OFF: true,
+};
+
+/** `value` as one of the choices, or null if it is none of them. */
+export function i2pScriptsChoice(value: unknown): I2pScriptsChoice | null {
+  return typeof value === "string" && Object.hasOwn(I2P_SCRIPTS_CHOICES, value)
+    ? (value as I2pScriptsChoice)
+    : null;
+}
+
+/** Why the daemon opens no site before its scripts are chosen. */
+const I2P_SCRIPTS_NOT_CHOSEN = "I2P_SITE_SCRIPTS_NOT_CHOSEN";
+
+/** Whether a site was not opened because its scripts are still to be chosen. */
+export function needsI2pScriptsChoice(error: FailedRequest): boolean {
+  const { code, reason } = error.graphQLErrors[0]?.extensions ?? {};
+  return code === "CONFLICT" && reason === I2P_SCRIPTS_NOT_CHOSEN;
+}
 
 /** What the browser proxy's port is doing. */
 export type I2pBrowsingListener = "OFF" | "LISTENING" | "FAILED";
@@ -634,8 +656,75 @@ export interface I2pSiteLeave {
   path: string;
 }
 
+/** The daemon's codes for a page of a site that failed. */
+const SITE_FAILURES = {
+  other_device: "OTHER_DEVICE",
+  login: "LOGIN",
+  too_many_failures: "TOO_MANY_FAILURES",
+  full: "FULL",
+  malformed: "MALFORMED",
+  not_proxied: "NOT_PROXIED",
+  scheme: "SCHEME",
+  off_i2p: "OFF_I2P",
+  unknown_name: "UNKNOWN_NAME",
+  unreachable: "UNREACHABLE",
+  route_down: "ROUTE_DOWN",
+  timed_out: "TIMED_OUT",
+  bad_answer: "BAD_ANSWER",
+  ended: "ENDED",
+  torrent_too_large: "TORRENT_TOO_LARGE",
+  not_a_torrent: "NOT_A_TORRENT",
+} as const;
+
+/** Why a page of a site failed; `OTHER` for what this page has no code of. */
+export type I2pSiteFailure =
+  (typeof SITE_FAILURES)[keyof typeof SITE_FAILURES] | "OTHER";
+
+function isSiteFailureCode(code: string): code is keyof typeof SITE_FAILURES {
+  return Object.hasOwn(SITE_FAILURES, code);
+}
+
+/** What the daemon's `code` for a page that failed is. */
+export function i2pSiteFailure(code: unknown): I2pSiteFailure {
+  return typeof code === "string" && isSiteFailureCode(code)
+    ? SITE_FAILURES[code]
+    : "OTHER";
+}
+
+/** The dictionary key that heads what a tab shows of `reason`. */
+export function i2pSiteFailureKey(reason: I2pSiteFailure): string {
+  switch (reason) {
+    case "TIMED_OUT":
+      return "next.i2p.browsing.siteTimedOut";
+    case "UNREACHABLE":
+      return "next.i2p.browsing.siteUnreachable";
+    case "UNKNOWN_NAME":
+      return "next.i2p.browsing.siteUnknown";
+    case "ROUTE_DOWN":
+      return "next.i2p.browsing.routeDown";
+    case "BAD_ANSWER":
+      return "next.i2p.browsing.siteUnreadable";
+    case "FULL":
+    case "TOO_MANY_FAILURES":
+      return "next.i2p.browsing.browsingBusy";
+    case "TORRENT_TOO_LARGE":
+      return "next.i2p.browsing.torrentTooLarge";
+    case "NOT_A_TORRENT":
+      return "next.i2p.browsing.torrentUnreadable";
+    case "OTHER_DEVICE":
+    case "LOGIN":
+    case "MALFORMED":
+    case "NOT_PROXIED":
+    case "SCHEME":
+    case "OFF_I2P":
+    case "ENDED":
+    case "OTHER":
+      return "next.i2p.browsing.siteFailed";
+  }
+}
+
 /** The messages of the daemon's own pages in a site's frame. */
-type I2pFrameMessage = "HELD" | "LEAVE";
+type I2pFrameMessage = "HELD" | "LEAVE" | "FAILED";
 
 /** What `kind` of message it is, or null if it is none that is known. */
 function i2pFrameMessage(kind: unknown): I2pFrameMessage | null {
@@ -644,6 +733,8 @@ function i2pFrameMessage(kind: unknown): I2pFrameMessage | null {
       return "HELD";
     case "leave":
       return "LEAVE";
+    case "failed":
+      return "FAILED";
     default:
       return null;
   }
@@ -657,7 +748,9 @@ export type I2pSiteSaid =
   /** Null if it leads to no I2P site. */
   | { kind: "LEAVE"; to: I2pSiteLeave | null }
   /** That a torrent may be held for it. It is asked for, never told of here. */
-  | { kind: "HELD" };
+  | { kind: "HELD" }
+  /** Why the page it was to show failed. */
+  | { kind: "FAILED"; reason: I2pSiteFailure };
 
 /**
  * What `message` from `source` says, or null if it says nothing known or
@@ -676,6 +769,11 @@ export function i2pSiteSaid(
       return { kind };
     case "LEAVE":
       return { kind, to: i2pSiteLeave(message) };
+    case "FAILED":
+      return {
+        kind,
+        reason: i2pSiteFailure("reason" in message ? message.reason : null),
+      };
     case null:
       return null;
   }

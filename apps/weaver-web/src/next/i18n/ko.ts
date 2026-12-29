@@ -51,7 +51,7 @@ export const nextKo: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "공급자",
+  "next.rail.providers": "Usenet 공급자",
   "next.rail.noneEnabled": "활성화된 항목 없음",
   "next.rail.noneConfigured": "구성된 항목 없음",
   "next.rail.idle": "유휴",
@@ -2308,22 +2308,33 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "프록시 사용 중",
   "next.i2p.browsing.notUsingProxy": "프록시를 사용하지 않음",
   "next.i2p.browsing.notChecked": "확인하지 않음",
-  "next.i2p.browsing.copyConfig": "프록시 구성 주소 복사",
   "next.i2p.browsing.openSettings": "프록시 설정 열기",
-  "next.i2p.browsing.setUp": "설정하기",
   "next.i2p.browsing.empty": "주소록에 이름이 없습니다.",
   "next.i2p.browsing.openNewTab": "새 탭에서 열기",
   "next.i2p.browsing.forward": "앞으로",
   "next.i2p.browsing.newTab": "새 탭",
   "next.i2p.browsing.heldGone": "이 토렌트는 더 이상 사용할 수 없습니다.",
   "next.i2p.browsing.siteFailed": "Weaver가 이 사이트를 열지 못했습니다.",
+  "next.i2p.browsing.siteTimedOut":
+    "사이트가 응답하는 데 너무 오래 걸렸습니다.",
+  "next.i2p.browsing.siteUnreachable": "사이트에 연결할 수 없습니다.",
+  "next.i2p.browsing.siteUnknown": "이 이름으로 알려진 사이트가 없습니다.",
+  "next.i2p.browsing.routeDown": "I2P 경로가 작동하지 않습니다.",
+  "next.i2p.browsing.siteUnreadable": "사이트의 응답을 읽을 수 없습니다.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P 탐색이 사용 중입니다. 잠시 후 다시 시도하세요.",
+  "next.i2p.browsing.torrentTooLarge": "토렌트 파일이 너무 큽니다.",
+  "next.i2p.browsing.torrentUnreadable": "토렌트를 읽을 수 없습니다.",
+  "next.i2p.browsing.favoritesOnly": "즐겨찾기",
   "next.i2p.browsing.favorite": "즐겨찾기",
   "next.i2p.browsing.addFavorite": "즐겨찾기에 추가",
   "next.i2p.browsing.removeFavorite": "즐겨찾기에서 제거",
   "next.i2p.browsing.favoritesFull": "즐겨찾기는 사이트 256개까지 가능합니다.",
   "next.i2p.browsing.scripts": "사이트 스크립트",
-  "next.i2p.browsing.scriptsOffFull":
-    "스크립트는 사이트 1024개까지 끌 수 있습니다.",
+  "next.i2p.browsing.scriptsAsk":
+    "이 사이트를 신뢰하는 경우 스크립트를 켜세요. 스크립트를 끄면 많은 사이트가 제대로 로드되지 않을 수 있습니다.",
+  "next.i2p.browsing.loadScripts": "스크립트 로드",
+  "next.i2p.browsing.noScripts": "스크립트 없음",
   "next.i2p.route.noPath":
     "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",
   "next.i2p.route.pathsDiffer":

@@ -50,7 +50,7 @@ export const nextPl: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Dostawcy",
+  "next.rail.providers": "Dostawcy Usenetu",
   "next.rail.noneEnabled": "brak włączonych",
   "next.rail.noneConfigured": "brak skonfigurowanych",
   "next.rail.idle": "bezczynny",
@@ -2482,22 +2482,32 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Używa proxy",
   "next.i2p.browsing.notUsingProxy": "Nie używa proxy",
   "next.i2p.browsing.notChecked": "Nie sprawdzono",
-  "next.i2p.browsing.copyConfig": "Kopiuj adres konfiguracji proxy",
   "next.i2p.browsing.openSettings": "Otwórz ustawienia proxy",
-  "next.i2p.browsing.setUp": "Skonfiguruj",
   "next.i2p.browsing.empty": "Brak nazw w książce adresowej.",
   "next.i2p.browsing.openNewTab": "Otwórz w nowej karcie",
   "next.i2p.browsing.forward": "Do przodu",
   "next.i2p.browsing.newTab": "Nowa karta",
   "next.i2p.browsing.heldGone": "Ten torrent nie jest już dostępny.",
   "next.i2p.browsing.siteFailed": "Weaver nie mógł otworzyć tej witryny.",
+  "next.i2p.browsing.siteTimedOut": "Witryna zbyt długo nie odpowiadała.",
+  "next.i2p.browsing.siteUnreachable": "Nie można połączyć się z witryną.",
+  "next.i2p.browsing.siteUnknown": "Nie jest znana żadna witryna o tej nazwie.",
+  "next.i2p.browsing.routeDown": "Trasa I2P nie działa.",
+  "next.i2p.browsing.siteUnreadable": "Nie można odczytać odpowiedzi witryny.",
+  "next.i2p.browsing.browsingBusy":
+    "Przeglądanie I2P jest zajęte. Spróbuj ponownie za chwilę.",
+  "next.i2p.browsing.torrentTooLarge": "Plik torrent jest za duży.",
+  "next.i2p.browsing.torrentUnreadable": "Nie można odczytać torrenta.",
+  "next.i2p.browsing.favoritesOnly": "Ulubione",
   "next.i2p.browsing.favorite": "Ulubione",
   "next.i2p.browsing.addFavorite": "Dodaj do ulubionych",
   "next.i2p.browsing.removeFavorite": "Usuń z ulubionych",
   "next.i2p.browsing.favoritesFull": "Ulubionych witryn może być najwyżej 256.",
   "next.i2p.browsing.scripts": "Skrypty witryny",
-  "next.i2p.browsing.scriptsOffFull":
-    "Skrypty można wyłączyć najwyżej dla 1024 witryn.",
+  "next.i2p.browsing.scriptsAsk":
+    "Włącz skrypty, jeśli ufasz tej witrynie. Wiele witryn może nie wczytywać się poprawnie z wyłączonymi skryptami.",
+  "next.i2p.browsing.loadScripts": "Wczytaj skrypty",
+  "next.i2p.browsing.noScripts": "Bez skryptów",
   "next.i2p.route.noPath":
     "Żadna zapisana trasa nie kończy się włączonym proxy z wbudowanym I2P.",
   "next.i2p.route.pathsDiffer":

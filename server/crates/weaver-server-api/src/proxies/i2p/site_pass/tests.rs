@@ -103,18 +103,25 @@ async fn a_pass_is_not_given_by_what_was_stored_before_the_sites_scripts_were_se
         async move {
             if first {
                 passes.end_site("a.i2p");
-                Ok(On)
+                Ok(SiteScriptsChoice::On)
             } else {
-                Ok(Off)
+                Ok(SiteScriptsChoice::Off)
             }
         }
     };
     let given = passes.give_stored("a.i2p", FIRST, session(1), read).await;
-    let (pass, scripts) = given.unwrap().unwrap();
+    let Given::Pass(pass, scripts) = given.unwrap() else {
+        panic!("no pass was given");
+    };
     assert_eq!((scripts, reads.get()), (Off, 2));
     assert_ne!(pass, old);
     assert!(passes.holder(&old, "a.i2p").is_none());
     assert_eq!(passes.holder(&pass, "a.i2p").unwrap().1, Off);
+
+    // None is given to a site that nothing is chosen for.
+    let read = async || Ok(SiteScriptsChoice::NotChosen);
+    let given = passes.give_stored("b.i2p", FIRST, session(1), read).await;
+    assert!(matches!(given, Ok(Given::ScriptsNotChosen)));
 
     // With nothing read, none is given, and the live one stays.
     let read = async || Err(store::I2pFault::Storage);

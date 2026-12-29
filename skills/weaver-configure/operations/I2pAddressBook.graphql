@@ -3,12 +3,13 @@
 # OWN for a favourite the book does not have; its b32 is null unless it is
 # named by one.
 # filter: only names that have it in them. first: 50 unless given, 200 at
-# most. after: the nextAfter of the page before. updating: an update asked for
-# has not ended. updateFailure: why the last one gave no book. Empty while
-# browsing is off. Contacts nobody. Scope: ADMIN.
-# Variables: {"filter": "tracker", "first": 50, "after": null}
-query I2pAddressBook($filter: String, $first: Int, $after: String) {
-  i2pAddressBook(filter: $filter, first: $first, after: $after) {
+# most. after: the nextAfter of the page before. favorites: true for the
+# favourites alone. updating: an update asked for has not ended.
+# updateFailure: why the last one gave no book. Empty while browsing is off.
+# Contacts nobody. Scope: ADMIN.
+# Variables: {"filter": "tracker", "first": 50, "after": null, "favorites": false}
+query I2pAddressBook($filter: String, $first: Int, $after: String, $favorites: Boolean! = false) {
+  i2pAddressBook(filter: $filter, first: $first, after: $after, favorites: $favorites) {
     items {
       name
       b32

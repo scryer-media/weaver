@@ -135,15 +135,6 @@ export const I2P_BROWSING_ENABLED_QUERY = gql`
   }
 `;
 
-/** The host that tells whether this browser uses the browser proxy. */
-export const I2P_BROWSING_CHECK_QUERY = gql`
-  query I2pBrowsingCheck {
-    i2pBrowsing {
-      checkHost
-    }
-  }
-`;
-
 export const I2P_BROWSING_QUERY = gql`
   query I2pBrowsing {
     i2pBrowsing {
@@ -198,8 +189,18 @@ export const I2P_BROWSING_NEW_PASSWORD_MUTATION = gql`
 
 /** One page of the address book's names. */
 export const I2P_ADDRESS_BOOK_QUERY = gql`
-  query I2pAddressBook($filter: String, $first: Int, $after: String) {
-    i2pAddressBook(filter: $filter, first: $first, after: $after) {
+  query I2pAddressBook(
+    $filter: String
+    $favorites: Boolean! = false
+    $first: Int
+    $after: String
+  ) {
+    i2pAddressBook(
+      filter: $filter
+      favorites: $favorites
+      first: $first
+      after: $after
+    ) {
       items {
         name
         b32
@@ -282,6 +283,12 @@ export const I2P_SITE_FAVORITE_QUERY = gql`
 export const I2P_SITE_FAVORITE_MUTATION = gql`
   mutation SetI2pSiteFavorite($name: String!, $favorite: Boolean!) {
     setI2pSiteFavorite(name: $name, favorite: $favorite)
+  }
+`;
+
+export const I2P_SITE_SCRIPTS_CHOICE_QUERY = gql`
+  query I2pSiteScriptsChoice($host: String!) {
+    i2pSiteScriptsChoice(host: $host)
   }
 `;
 

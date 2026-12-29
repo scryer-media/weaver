@@ -51,7 +51,10 @@ fn own(name: &str, b32: Option<&str>) -> BookSite {
 }
 
 async fn names(s: &BrowsingStore, filter: Option<&str>) -> Vec<String> {
-    let page = s.book_page(filter, None, MAX_BOOK_PAGE).await.unwrap();
+    let page = s
+        .book_page(BookSites::All, filter, None, MAX_BOOK_PAGE)
+        .await
+        .unwrap();
     page.rows.into_iter().map(|site| site.name).collect()
 }
 
@@ -140,16 +143,26 @@ async fn a_page_is_bounded_and_a_filter_is_plain_text() {
     book.extend(["a-b.i2p", "xn--a.i2p"].map(entry));
     s.replace_book(held(1), book).await.unwrap();
 
-    let first = s.book_page(Some("site"), None, 2).await.unwrap();
+    let first = s
+        .book_page(BookSites::All, Some("site"), None, 2)
+        .await
+        .unwrap();
     assert!(first.more);
     assert_eq!(first.rows, [site("site100.i2p"), site("site101.i2p")]);
-    let next = s.book_page(Some("site"), Some("site101.i2p"), 2).await;
+    let next = s
+        .book_page(BookSites::All, Some("site"), Some("site101.i2p"), 2)
+        .await;
     assert_eq!(next.unwrap().rows[0], site("site102.i2p"));
-    let last = s.book_page(Some("site"), Some("site398.i2p"), 2).await;
+    let last = s
+        .book_page(BookSites::All, Some("site"), Some("site398.i2p"), 2)
+        .await;
     let last = last.unwrap();
     assert!(!last.more);
     assert_eq!(last.rows, [site("site399.i2p")]);
-    let most = s.book_page(None, None, usize::MAX).await.unwrap();
+    let most = s
+        .book_page(BookSites::All, None, None, usize::MAX)
+        .await
+        .unwrap();
     assert_eq!((most.rows.len(), most.more), (MAX_BOOK_PAGE, true));
 
     assert_eq!(names(&s, Some("A-B")).await, ["a-b.i2p"]);
@@ -200,12 +213,18 @@ async fn a_favorite_the_book_lacks_is_listed_as_the_operators_own() {
     };
     let (by_hash, by_name) = (own(&b32, Some(&hash)), own("own.i2p", None));
     let all = [by_hash.clone(), marked, by_name.clone(), site("a.i2p")];
-    let page = s.book_page(None, None, MAX_BOOK_PAGE).await.unwrap();
+    let page = s
+        .book_page(BookSites::All, None, None, MAX_BOOK_PAGE)
+        .await
+        .unwrap();
     assert_eq!(page.rows, all);
 
     // A book without a favourite's name leaves it the operator's own.
     s.replace_book(held(2), vec![entry("a.i2p")]).await.unwrap();
-    let page = s.book_page(None, None, MAX_BOOK_PAGE).await.unwrap();
+    let page = s
+        .book_page(BookSites::All, None, None, MAX_BOOK_PAGE)
+        .await
+        .unwrap();
     let left = [by_hash, own("m.i2p", None), by_name, site("a.i2p")];
     assert_eq!(page.rows, left);
 
@@ -219,4 +238,49 @@ async fn a_favorite_the_book_lacks_is_listed_as_the_operators_own() {
         assert!(!s.is_favorite(name).await.unwrap());
     }
     assert_eq!(names(&s, None).await, ["a.i2p", "m.i2p"]);
+}
+
+#[tokio::test]
+async fn a_page_of_favorites_alone_has_no_other_site() {
+    let (_router, s) = browsing().await;
+    let at = UnixSeconds(1_800_000_000);
+    s.save_settings(&enabled()).await.unwrap();
+    let book = ["a.i2p", "m-site.i2p", "z-site.i2p"].map(entry);
+    s.replace_book(held(1), book.into()).await.unwrap();
+    let page = async |filter: Option<&str>, after: Option<&str>, limit| {
+        let page = s.book_page(BookSites::Favorites, filter, after, limit);
+        let page = page.await.unwrap();
+        (page.rows, page.more)
+    };
+    assert_eq!(page(None, None, 9).await, (vec![], false));
+    for name in ["z-site.i2p", "own-site.i2p", "a.i2p"] {
+        let set = s.set_favorite(name, true, at).await;
+        assert_eq!(set, Ok(SetFavorite::Saved));
+    }
+    let marked = |name: &str| BookSite {
+        favorite: true,
+        ..site(name)
+    };
+    let all = [
+        marked("a.i2p"),
+        own("own-site.i2p", None),
+        marked("z-site.i2p"),
+    ];
+    assert_eq!(page(None, None, 9).await, (all.to_vec(), false));
+    assert_eq!(page(None, None, 2).await, (all[..2].to_vec(), true));
+    let next = page(None, Some("own-site.i2p"), 2).await;
+    assert_eq!(next, (all[2..].to_vec(), false));
+    assert_eq!(
+        page(Some("SITE"), None, 9).await,
+        (all[1..].to_vec(), false)
+    );
+
+    // The page after one whose last site is unmarked meanwhile goes on.
+    let set = s.set_favorite("own-site.i2p", false, at).await;
+    assert_eq!(set, Ok(SetFavorite::Saved));
+    let next = page(None, Some("own-site.i2p"), 2).await;
+    assert_eq!(next, (all[2..].to_vec(), false));
+
+    s.save_settings(&BrowsingSettings::default()).await.unwrap();
+    assert_eq!(page(None, None, 9).await, (vec![], false));
 }

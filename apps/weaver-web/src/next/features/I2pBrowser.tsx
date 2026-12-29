@@ -11,16 +11,25 @@ import {
 import { useMutation } from "urql";
 import { I2P_SITE_SCRIPTS_MUTATION } from "@/graphql/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
-import { i2pChangeFailure, i2pSiteName } from "@/lib/i2p";
+import {
+  i2pChangeFailure,
+  i2pHostShort,
+  i2pSiteFailureKey,
+  i2pSiteName,
+} from "@/lib/i2p";
+import { LoadingMark } from "@/lib/loading-mark";
 import type { FailedRequest } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
-import { EmptyState } from "../components/chrome";
 import { SecondaryButton } from "../components/controls";
+import { Icon } from "../components/icons";
 import { onTv, STRIP } from "../components/tv-frame";
 import {
   i2pActiveTab,
   i2pBrowsingRoute,
   i2pBrowsingTo,
+  i2pTabLoads,
+  i2pTabPlace,
+  i2pTabStarts,
   type I2pLiveSite,
 } from "../data/i2p-live-site";
 import { useI2pLive } from "../data/use-i2p-live-site";
@@ -29,6 +38,7 @@ import { AttentionBlock, UptimeBlock } from "../shell/rail-blocks";
 import { testIds } from "../testids";
 import { I2pHeldDialog, useI2pSiteHeld } from "./I2pSiteHeld";
 import { I2pSiteBar } from "./I2pSiteBar";
+import { I2pSiteScriptsDialog } from "./I2pSiteScripts";
 import { I2P_TAB_PANEL, i2pTabId, I2pTabStrip } from "./I2pTabStrip";
 
 /** Marks an address of Weaver's own that was set after the active tab. */
@@ -79,6 +89,7 @@ export function I2pBrowser({ book }: { book: ReactNode }) {
   const { live, place, change } = useI2pLive();
   const tab = i2pActiveTab(live);
   const site = tab?.site ?? null;
+  const asking = tab?.asking ?? null;
   const [{ fetching: setting }, setScripts] = useMutation<
     { setI2pSiteScripts: boolean },
     { host: string; scripts: boolean }
@@ -97,7 +108,7 @@ export function I2pBrowser({ book }: { book: ReactNode }) {
       setUnset({ host, error });
     }
   };
-  const title = site?.host ?? t("next.nav.i2pBrowsing");
+  const title = i2pTabPlace(tab)?.host ?? t("next.nav.i2pBrowsing");
 
   return (
     <NextShell
@@ -105,40 +116,43 @@ export function I2pBrowser({ book }: { book: ReactNode }) {
       header={
         <header
           data-tv-header={onTv() ? "" : undefined}
-          className={cn(
-            "flex flex-none flex-col gap-2 border-b border-wv-line-strong bg-wv-chrome",
-            onTv()
-              ? cn("pt-[var(--wv-safe-y)] pb-3", STRIP)
-              : "pt-[max(8px,env(safe-area-inset-top))] pr-3 pb-2 pl-3 sm:pr-6 wv-rail:pl-6",
-          )}
+          className="flex flex-none flex-col border-b border-wv-line-strong bg-wv-chrome"
         >
           <h1 className="sr-only">{title}</h1>
           {/* Clear of the button that opens the navigation. */}
           <div
             className={cn(
-              "min-w-0",
-              !onTv() && "pl-9 wv-touch:pl-0 wv-rail:pl-0",
+              "min-w-0 bg-wv-rail",
+              onTv()
+                ? cn("pt-[var(--wv-safe-y)]", STRIP)
+                : "pt-[max(8px,env(safe-area-inset-top))] pr-3 pl-12 sm:pr-6 wv-touch:pl-3 wv-rail:pl-6",
             )}
           >
             <I2pTabStrip live={live} change={change} />
           </div>
           {tab === null ? null : (
-            <I2pSiteBar
-              tab={tab}
-              setting={setting}
-              change={change}
-              onScripts={(host, scripts) => void toggleScripts(host, scripts)}
-              onFavorite={(host, answer) => {
-                switch (answer.kind) {
-                  case "ASKED":
-                    setUnset(null);
-                    break;
-                  case "REFUSED":
-                    setUnset({ host, error: answer.error });
-                    break;
-                }
-              }}
-            />
+            <div
+              className={
+                onTv() ? cn("py-3", STRIP) : "px-3 py-2 sm:pr-6 wv-rail:pl-6"
+              }
+            >
+              <I2pSiteBar
+                tab={tab}
+                setting={setting}
+                change={change}
+                onScripts={(host, scripts) => void toggleScripts(host, scripts)}
+                onFavorite={(host, answer) => {
+                  switch (answer.kind) {
+                    case "ASKED":
+                      setUnset(null);
+                      break;
+                    case "REFUSED":
+                      setUnset({ host, error: answer.error });
+                      break;
+                  }
+                }}
+              />
+            </div>
           )}
         </header>
       }
@@ -150,7 +164,7 @@ export function I2pBrowser({ book }: { book: ReactNode }) {
           role="tabpanel"
           id={I2P_TAB_PANEL}
           aria-labelledby={i2pTabId(tab.id)}
-          aria-busy={site?.loading === true}
+          aria-busy={i2pTabLoads(tab)}
           className="flex min-h-0 min-w-0 flex-1 flex-col bg-wv-list"
         >
           {site === null || unset?.host !== site.host ? null : (
@@ -170,17 +184,51 @@ export function I2pBrowser({ book }: { book: ReactNode }) {
               )}
             </Notice>
           )}
-          <div ref={place} className="flex min-h-0 w-full flex-1 flex-col">
-            {site === null ? (
+          <div
+            ref={place}
+            className={cn(
+              "flex min-h-0 w-full flex-1 flex-col",
+              (site !== null || asking !== null) && "bg-wv-blank",
+            )}
+          >
+            {asking !== null ? null : site === null ? (
               <Fragment key={tab.id}>{book}</Fragment>
             ) : site.error !== null && site.opened === null ? (
-              <Unopened
-                error={site.error}
+              <NoPage
+                host={site.host}
+                cause={i2pChangeFailure(
+                  t,
+                  site.error,
+                  t("next.i2p.browsing.siteFailed"),
+                )}
                 onReload={() => change({ kind: "RELOAD" })}
               />
+            ) : site.failed !== null ? (
+              <NoPage
+                host={site.host}
+                cause={t(i2pSiteFailureKey(site.failed.reason))}
+                onReload={() => change({ kind: "RELOAD" })}
+              />
+            ) : i2pTabStarts(tab) ? (
+              <div
+                role="status"
+                aria-label={t("next.common.loading")}
+                data-testid={testIds.sectionNote("i2p-site-starting")}
+                className="flex flex-1 items-center justify-center"
+              >
+                <LoadingMark className="h-20" />
+              </div>
             ) : null}
           </div>
         </div>
+      )}
+      {tab === null || asking?.choice !== "NOT_CHOSEN" ? null : (
+        <I2pSiteScriptsDialog
+          key={`${tab.id} ${asking.turn}`}
+          host={asking.host}
+          onSet={() => change({ kind: "REOPEN", host: asking.host })}
+          onCancel={() => change({ kind: "CANCEL", tab: tab.id })}
+        />
       )}
       {tab === null || site === null ? null : (
         <Held key={`${tab.id} ${site.host}`} site={site} />
@@ -201,29 +249,41 @@ function Notice({ testId, children }: { testId: string; children: ReactNode }) {
   );
 }
 
-function Unopened({
-  error,
+/** In the place of a page of the site at `host` that there is none of. */
+function NoPage({
+  host,
+  cause,
   onReload,
 }: {
-  error: FailedRequest;
+  host: string;
+  cause: string;
   onReload: () => void;
 }) {
   const t = useTranslate();
   return (
-    <div role="alert" className="flex flex-1">
-      <EmptyState
-        centered
-        testId={testIds.sectionNote("i2p-site")}
-        title={i2pChangeFailure(t, error, t("next.i2p.browsing.siteFailed"))}
-        action={
-          <SecondaryButton
-            testId={testIds.tableAction("i2p-site-retry")}
-            onClick={onReload}
-          >
-            {t("next.rules.reload")}
-          </SecondaryButton>
-        }
-      />
+    <div
+      role="alert"
+      data-testid={testIds.sectionNote("i2p-site")}
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 py-8 text-center"
+    >
+      <Icon name="egress" size={28} className="flex-none text-wv-muted" />
+      <h2 className="max-w-[440px] font-wv-title text-[17px] font-semibold text-wv-strong">
+        {cause}
+      </h2>
+      <div
+        title={host}
+        className="max-w-full truncate font-wv-mono text-[12.5px] text-wv-muted"
+      >
+        {i2pHostShort(host)}
+      </div>
+      <SecondaryButton
+        icon="refresh"
+        className="mt-2"
+        testId={testIds.tableAction("i2p-site-retry")}
+        onClick={onReload}
+      >
+        {t("next.rules.reload")}
+      </SecondaryButton>
     </div>
   );
 }

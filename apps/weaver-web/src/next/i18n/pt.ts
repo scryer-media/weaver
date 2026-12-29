@@ -51,7 +51,7 @@ export const nextPt: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Provedores",
+  "next.rail.providers": "Provedores Usenet",
   "next.rail.noneEnabled": "nenhum ativado",
   "next.rail.noneConfigured": "nenhum configurado",
   "next.rail.idle": "ocioso",
@@ -2392,22 +2392,33 @@ export const nextPt: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Usando o proxy",
   "next.i2p.browsing.notUsingProxy": "Não está usando o proxy",
   "next.i2p.browsing.notChecked": "Não verificado",
-  "next.i2p.browsing.copyConfig": "Copiar endereço da configuração do proxy",
   "next.i2p.browsing.openSettings": "Abrir configurações de proxy",
-  "next.i2p.browsing.setUp": "Configurar",
   "next.i2p.browsing.empty": "Nenhum nome no catálogo de endereços.",
   "next.i2p.browsing.openNewTab": "Abrir em nova aba",
   "next.i2p.browsing.forward": "Avançar",
   "next.i2p.browsing.newTab": "Nova aba",
   "next.i2p.browsing.heldGone": "Este torrent já não está disponível.",
   "next.i2p.browsing.siteFailed": "O Weaver não conseguiu abrir este site.",
+  "next.i2p.browsing.siteTimedOut": "O site demorou demasiado a responder.",
+  "next.i2p.browsing.siteUnreachable": "Não foi possível acessar o site.",
+  "next.i2p.browsing.siteUnknown": "Nenhum site é conhecido por este nome.",
+  "next.i2p.browsing.routeDown": "A rota I2P está em baixo.",
+  "next.i2p.browsing.siteUnreadable":
+    "Não foi possível ler a resposta do site.",
+  "next.i2p.browsing.browsingBusy":
+    "A navegação I2P está ocupada. Tente novamente dentro de momentos.",
+  "next.i2p.browsing.torrentTooLarge": "O arquivo torrent é grande demais.",
+  "next.i2p.browsing.torrentUnreadable": "Não foi possível ler o torrent.",
+  "next.i2p.browsing.favoritesOnly": "Favoritos",
   "next.i2p.browsing.favorite": "Favorito",
   "next.i2p.browsing.addFavorite": "Adicionar aos favoritos",
   "next.i2p.browsing.removeFavorite": "Remover dos favoritos",
   "next.i2p.browsing.favoritesFull": "No máximo 256 sites podem ser favoritos.",
   "next.i2p.browsing.scripts": "Scripts do site",
-  "next.i2p.browsing.scriptsOffFull":
-    "Os scripts podem ficar desativados em no máximo 1024 sites.",
+  "next.i2p.browsing.scriptsAsk":
+    "Ative os scripts se confiar neste site. Muitos sites podem não carregar corretamente com os scripts desativados.",
+  "next.i2p.browsing.loadScripts": "Carregar scripts",
+  "next.i2p.browsing.noScripts": "Sem scripts",
   "next.i2p.route.noPath":
     "Nenhuma rota salva termina em um proxy ativado com I2P integrado.",
   "next.i2p.route.pathsDiffer":

@@ -22,6 +22,7 @@ use crate::refusal_code::RefusalCode;
 use crate::torrents::types::SubmitTorrentResultGql;
 use browsing::{
     I2pAddressBookPage, I2pBrowsing, I2pBrowsingInput, I2pBrowsingLogin, I2pBrowsingSaved,
+    I2pSiteScriptsChoice,
 };
 use graphql_turbo::{Context, Object, Result, Subscription};
 use names::{I2pNameInput, I2pNamesPage};
@@ -83,7 +84,7 @@ crate::wire_word::wire_words! {
         Stopping => "I2P_STOPPING",
         BrowsingOff => "I2P_BROWSING_OFF",
         FavoritesFull => "I2P_FAVORITES_FULL",
-        ScriptsOffFull => "I2P_SCRIPTS_OFF_FULL",
+        SiteScriptsNotChosen => "I2P_SITE_SCRIPTS_NOT_CHOSEN",
         BrowsingBindNotOffered => "I2P_BROWSING_BIND_NOT_OFFERED",
         NameInvalid => "I2P_NAME_INVALID",
         DestinationInvalid => "I2P_DESTINATION_INVALID",
@@ -443,8 +444,9 @@ impl I2pQuery {
 
     /// The I2P sites whose name has `filter` in it, or all of them: the
     /// favourites, in the address book or not, and then the rest of the book,
-    /// each part in order of name. The `first` (50 when not given, at most
-    /// 200) past `after`. Empty while browsing is off.
+    /// each part in order of name. With `favorites` the favourites alone. The
+    /// `first` (50 when not given, at most 200) past `after`. Empty while
+    /// browsing is off.
     #[graphql(name = "i2pAddressBook", guard = "AdminGuard")]
     async fn address_book(
         &self,
@@ -452,8 +454,9 @@ impl I2pQuery {
         filter: Option<String>,
         first: Option<u32>,
         after: Option<String>,
+        #[graphql(default)] favorites: bool,
     ) -> Result<I2pAddressBookPage> {
-        browsing::book(ctx, filter, first, after).await
+        browsing::book(ctx, filter, first, after, favorites).await
     }
 
     /// Whether the I2P site at `host` is a favourite. Refused with CONFLICT
@@ -461,6 +464,17 @@ impl I2pQuery {
     #[graphql(name = "i2pSiteFavorite", guard = "AdminGuard")]
     async fn site_favorite(&self, ctx: &Context<'_>, host: String) -> Result<bool> {
         browsing::is_favorite(ctx, &host).await
+    }
+
+    /// What was chosen for the scripts of the I2P site at `host`, which
+    /// `setI2pSiteScripts` sets. Refused with CONFLICT while browsing is off.
+    #[graphql(name = "i2pSiteScriptsChoice", guard = "AdminGuard")]
+    async fn site_scripts_choice(
+        &self,
+        ctx: &Context<'_>,
+        host: String,
+    ) -> Result<I2pSiteScriptsChoice> {
+        browsing::scripts_choice(ctx, &host).await
     }
 
     /// The torrents a page of the site at `host`, shown in a frame of the
@@ -647,7 +661,8 @@ impl I2pMutation {
     /// it is the same one while that lasts. Each `tab`, from 0 to 7, has its
     /// own. A session has at most 16: one more ends the one it left unused
     /// the longest. For a signed-in browser alone, and refused with CONFLICT
-    /// while browsing is off.
+    /// while browsing is off, or while nothing is chosen for the site's
+    /// scripts: the reason is then I2P_SITE_SCRIPTS_NOT_CHOSEN.
     #[graphql(name = "openI2pSite", guard = "AdminGuard")]
     async fn open_site(
         &self,
@@ -718,11 +733,11 @@ impl I2pMutation {
         browsing::set_favorite(ctx, &name, favorite).await
     }
 
-    /// Whether the I2P site at `host` runs its scripts where `openI2pSite`
-    /// shows it. A site does until this turns them off, in the address book
-    /// or not. Every pass to it ends, and with it each torrent held for it:
-    /// `openI2pSite` gives one that follows. Refused with INVALID_INPUT past
-    /// 1024 sites with scripts off, which ends none.
+    /// Choose whether the I2P site at `host`, in the address book or not, runs
+    /// its scripts where `openI2pSite` shows it. Until then that opens none.
+    /// Every pass to it ends, and with it each torrent held for it:
+    /// `openI2pSite` gives one that follows. The choice for the last 4096
+    /// sites set is held.
     #[graphql(name = "setI2pSiteScripts", guard = "AdminGuard")]
     async fn set_site_scripts(
         &self,

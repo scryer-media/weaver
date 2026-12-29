@@ -51,7 +51,7 @@ export const nextFr: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Fournisseurs",
+  "next.rail.providers": "Fournisseurs Usenet",
   "next.rail.noneEnabled": "aucun activé",
   "next.rail.noneConfigured": "aucun configuré",
   "next.rail.idle": "inactif",
@@ -2411,23 +2411,34 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Utilise le proxy",
   "next.i2p.browsing.notUsingProxy": "N'utilise pas le proxy",
   "next.i2p.browsing.notChecked": "Non vérifié",
-  "next.i2p.browsing.copyConfig": "Copier l'adresse de configuration du proxy",
   "next.i2p.browsing.openSettings": "Ouvrir les réglages du proxy",
-  "next.i2p.browsing.setUp": "Configurer",
   "next.i2p.browsing.empty": "Aucun nom dans le carnet d’adresses.",
   "next.i2p.browsing.openNewTab": "Ouvrir dans un nouvel onglet",
   "next.i2p.browsing.forward": "Suivant",
   "next.i2p.browsing.newTab": "Nouvel onglet",
   "next.i2p.browsing.heldGone": "Ce torrent n'est plus disponible.",
   "next.i2p.browsing.siteFailed": "Weaver n’a pas pu ouvrir ce site.",
+  "next.i2p.browsing.siteTimedOut": "Le site a mis trop de temps à répondre.",
+  "next.i2p.browsing.siteUnreachable": "Le site est inaccessible.",
+  "next.i2p.browsing.siteUnknown": "Aucun site n’est connu sous ce nom.",
+  "next.i2p.browsing.routeDown": "La route I2P est hors service.",
+  "next.i2p.browsing.siteUnreadable": "La réponse du site n’a pas pu être lue.",
+  "next.i2p.browsing.browsingBusy":
+    "La navigation I2P est occupée. Réessayez dans un instant.",
+  "next.i2p.browsing.torrentTooLarge":
+    "Le fichier torrent est trop volumineux.",
+  "next.i2p.browsing.torrentUnreadable": "Le torrent n’a pas pu être lu.",
+  "next.i2p.browsing.favoritesOnly": "Favoris",
   "next.i2p.browsing.favorite": "Favori",
   "next.i2p.browsing.addFavorite": "Ajouter aux favoris",
   "next.i2p.browsing.removeFavorite": "Retirer des favoris",
   "next.i2p.browsing.favoritesFull":
     "256 sites au maximum peuvent être des favoris.",
   "next.i2p.browsing.scripts": "Scripts du site",
-  "next.i2p.browsing.scriptsOffFull":
-    "Les scripts peuvent être désactivés pour 1024 sites au maximum.",
+  "next.i2p.browsing.scriptsAsk":
+    "Activez les scripts si vous faites confiance à ce site. De nombreux sites risquent de ne pas se charger correctement sans les scripts.",
+  "next.i2p.browsing.loadScripts": "Charger les scripts",
+  "next.i2p.browsing.noScripts": "Sans scripts",
   "next.i2p.route.noPath":
     "Aucune route enregistrée ne se termine par un proxy activé utilisant le routeur I2P intégré.",
   "next.i2p.route.pathsDiffer":

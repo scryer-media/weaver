@@ -15,14 +15,17 @@ import {
   I2P_SITE_OPEN_MUTATION,
   I2P_SITE_PAGE_QUERY,
   I2P_SITE_REVISIT_MUTATION,
+  I2P_SITE_SCRIPTS_CHOICE_QUERY,
   I2P_SITE_TRANSITIONS_SUBSCRIPTION,
 } from "@/graphql/i2p";
 import { cn } from "@/lib/utils";
-import { i2pSiteFrameUrl, i2pSiteSaidBy } from "@/lib/i2p";
+import { i2pScriptsChoice, i2pSiteFrameUrl, i2pSiteSaidBy } from "@/lib/i2p";
 import {
   i2pLive,
   i2pRevisits,
+  i2pSiteShows,
   NO_I2P_LIVE,
+  type I2pAsking,
   type I2pLiveChange,
   type I2pLiveSite,
   type I2pSiteOpened,
@@ -66,6 +69,9 @@ export function I2pLiveSiteProvider({ children }: { children: ReactNode }) {
         case "HELD":
           change({ kind: "HELD", tab });
           break;
+        case "FAILED":
+          change({ kind: "FAILED", tab, reason: said.reason });
+          break;
       }
     };
     window.addEventListener("message", onMessage);
@@ -77,6 +83,11 @@ export function I2pLiveSiteProvider({ children }: { children: ReactNode }) {
   return (
     <I2pLiveContext value={state}>
       {children}
+      {live.tabs.map(({ id, asking }) =>
+        asking === null ? null : (
+          <ReadChoice key={id} asking={asking} change={change} />
+        ),
+      )}
       {live.tabs.map(({ id, slot: tab, site }) =>
         site === null ? null : (
           <SiteFrame
@@ -93,6 +104,38 @@ export function I2pLiveSiteProvider({ children }: { children: ReactNode }) {
       )}
     </I2pLiveContext>
   );
+}
+
+/** Asks the daemon what is chosen for the scripts of a site to be opened. */
+function ReadChoice({
+  asking: { host, turn, choice },
+  change,
+}: {
+  asking: I2pAsking;
+  change: (change: I2pLiveChange) => void;
+}) {
+  const client = useClient();
+  const reading = choice === "READING";
+  useEffect(() => {
+    if (!reading) return;
+    let left = false;
+    void client
+      .query<{ i2pSiteScriptsChoice: unknown }>(
+        I2P_SITE_SCRIPTS_CHOICE_QUERY,
+        { host },
+        { requestPolicy: "network-only" },
+      )
+      .toPromise()
+      .then(({ data }) => {
+        if (left) return;
+        const choice = i2pScriptsChoice(data?.i2pSiteScriptsChoice);
+        change({ kind: "CHOICE", turn, choice });
+      });
+    return () => {
+      left = true;
+    };
+  }, [client, host, turn, reading, change]);
+  return null;
 }
 
 /** The frame of the tab of `id`, which is `tab` to the daemon. */
@@ -115,7 +158,7 @@ function SiteFrame({
 }) {
   const client = useClient();
   const box = useRef<HTMLDivElement>(null);
-  const { host, turn, opened, going, loads, unread, loaded, from } = site;
+  const { host, turn, opened, going, loads, unread, from } = site;
   const pass = opened?.pass ?? null;
 
   // Asked again each time it is shown: its pass may have ended since.
@@ -264,8 +307,9 @@ function SiteFrame({
   }, [slot, pass]);
 
   if (opened === null) return null;
-  // Out of sight until its first page is in, too: an empty frame is white.
-  const seen = shown && slot !== null && loaded;
+  // Out of sight while it has no page of the site's to show, too.
+  const shows = i2pSiteShows(site);
+  const seen = shown && slot !== null && shows;
   return (
     <div
       ref={box}
@@ -290,7 +334,7 @@ function SiteFrame({
         data-testid={testIds.field(`i2p-site-frame-${tab}`)}
         onLoad={() => change({ kind: "LOADED", tab: id, pass: opened.pass })}
         // A page that names no background is drawn on white, as it expects.
-        className="block size-full border-0 bg-white"
+        className={cn("block size-full border-0", shows && "bg-white")}
       />
     </div>
   );

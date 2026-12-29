@@ -58,7 +58,7 @@ export const nextEn: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Providers",
+  "next.rail.providers": "Usenet providers",
   "next.rail.noneEnabled": "none enabled",
   "next.rail.noneConfigured": "none configured",
   "next.rail.idle": "idle",
@@ -2314,22 +2314,32 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Using the proxy",
   "next.i2p.browsing.notUsingProxy": "Not using the proxy",
   "next.i2p.browsing.notChecked": "Not checked",
-  "next.i2p.browsing.copyConfig": "Copy proxy config address",
   "next.i2p.browsing.openSettings": "Open proxy settings",
-  "next.i2p.browsing.setUp": "Set up",
   "next.i2p.browsing.empty": "No names in the address book.",
   "next.i2p.browsing.openNewTab": "Open in new tab",
   "next.i2p.browsing.forward": "Forward",
   "next.i2p.browsing.newTab": "New tab",
   "next.i2p.browsing.heldGone": "This torrent is no longer available.",
   "next.i2p.browsing.siteFailed": "Weaver could not open this site.",
+  "next.i2p.browsing.siteTimedOut": "The site took too long to answer.",
+  "next.i2p.browsing.siteUnreachable": "The site could not be reached.",
+  "next.i2p.browsing.siteUnknown": "No site is known by this name.",
+  "next.i2p.browsing.routeDown": "The I2P route is down.",
+  "next.i2p.browsing.siteUnreadable": "The site's answer could not be read.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P browsing is busy. Try again in a moment.",
+  "next.i2p.browsing.torrentTooLarge": "The torrent file is too large.",
+  "next.i2p.browsing.torrentUnreadable": "The torrent could not be read.",
+  "next.i2p.browsing.favoritesOnly": "Favourites",
   "next.i2p.browsing.favorite": "Favourite",
   "next.i2p.browsing.addFavorite": "Add favourite",
   "next.i2p.browsing.removeFavorite": "Remove favourite",
   "next.i2p.browsing.favoritesFull": "At most 256 sites can be favourites.",
   "next.i2p.browsing.scripts": "Site scripts",
-  "next.i2p.browsing.scriptsOffFull":
-    "At most 1024 sites can have their scripts off.",
+  "next.i2p.browsing.scriptsAsk":
+    "Enable scripts if you trust this site. Many sites may not load properly with scripts disabled.",
+  "next.i2p.browsing.loadScripts": "Load scripts",
+  "next.i2p.browsing.noScripts": "No scripts",
   "next.i2p.route.noPath":
     "No saved route ends in an enabled built-in I2P proxy.",
   "next.i2p.route.pathsDiffer":

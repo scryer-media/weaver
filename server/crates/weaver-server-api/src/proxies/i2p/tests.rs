@@ -39,6 +39,7 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
         "{ i2pBrowsing { enabled port bind username listener bindFault unrouted } }",
         "{ i2pAddressBook(first: 1) { items {name b32 favorite source} nextAfter release fetchedAt updating updateFailure } }",
         r#"{ i2pSiteFavorite(host:"x.i2p") }"#,
+        r#"{ i2pSiteScriptsChoice(host:"x.i2p") }"#,
         r#"{ i2pSitePage(host:"x.i2p") {at icon transitions} }"#,
         r#"subscription { i2pSiteTransitions(host:"x.i2p") }"#,
         "mutation {saveI2pBrowsing(input:{enabled:true}) {login {username password}}}",

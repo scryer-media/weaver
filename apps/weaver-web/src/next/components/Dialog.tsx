@@ -53,6 +53,7 @@ export function anyDialogOpen(): boolean {
 export function Dialog({
   open,
   title,
+  fullTitle,
   note,
   onDismiss,
   footer,
@@ -64,6 +65,8 @@ export function Dialog({
 }: {
   open: boolean;
   title: string;
+  /** What `title` is short for. */
+  fullTitle?: string;
   note?: ReactNode;
   onDismiss: () => void;
   footer?: ReactNode;
@@ -177,7 +180,10 @@ export function Dialog({
         {/* Centred in the bar as a group; the title and note share a baseline inside it. */}
         <header className="flex h-14 flex-none items-center border-b border-wv-line-strong px-4 sm:px-6 max-sm:h-auto max-sm:min-h-9 max-sm:border-b-0 max-sm:px-7 max-sm:pt-2 max-sm:pb-4 wv-touch:sm:h-auto wv-touch:sm:border-b-0 wv-touch:sm:px-7 wv-touch:sm:pt-6 wv-touch:sm:pb-4">
           <div className="flex min-w-0 items-baseline gap-[10px] max-sm:flex-wrap">
-            <h2 className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:flex-initial max-sm:text-[21px] max-sm:leading-[28px] wv-touch:sm:flex-initial wv-touch:sm:text-[21px] wv-touch:sm:leading-[28px]">
+            <h2
+              title={fullTitle}
+              className="flex-none font-wv-title text-[15px] font-semibold tracking-[-0.01em] max-sm:flex-initial max-sm:text-[21px] max-sm:leading-[28px] wv-touch:sm:flex-initial wv-touch:sm:text-[21px] wv-touch:sm:leading-[28px]"
+            >
               {title}
             </h2>
             {note === undefined ? null : (

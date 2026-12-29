@@ -50,7 +50,7 @@ export const nextTr: LocaleDictionary = {
   "next.title.speed": "{{speed}} - Weaver",
 
   // Rail
-  "next.rail.providers": "Sağlayıcılar",
+  "next.rail.providers": "Usenet sağlayıcıları",
   "next.rail.noneEnabled": "hiçbiri etkin değil",
   "next.rail.noneConfigured": "hiçbiri yapılandırılmadı",
   "next.rail.idle": "boşta",
@@ -2341,22 +2341,32 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.usingProxy": "Proksiyi kullanıyor",
   "next.i2p.browsing.notUsingProxy": "Proksiyi kullanmıyor",
   "next.i2p.browsing.notChecked": "Denetlenmedi",
-  "next.i2p.browsing.copyConfig": "Proksi yapılandırma adresini kopyala",
   "next.i2p.browsing.openSettings": "Proksi ayarlarını aç",
-  "next.i2p.browsing.setUp": "Yapılandır",
   "next.i2p.browsing.empty": "Adres defterinde ad yok.",
   "next.i2p.browsing.openNewTab": "Yeni sekmede aç",
   "next.i2p.browsing.forward": "İleri",
   "next.i2p.browsing.newTab": "Yeni sekme",
   "next.i2p.browsing.heldGone": "Bu torrent artık kullanılamıyor.",
   "next.i2p.browsing.siteFailed": "Weaver bu siteyi açamadı.",
+  "next.i2p.browsing.siteTimedOut": "Sitenin yanıt vermesi çok uzun sürdü.",
+  "next.i2p.browsing.siteUnreachable": "Siteye ulaşılamadı.",
+  "next.i2p.browsing.siteUnknown": "Bu adla bilinen bir site yok.",
+  "next.i2p.browsing.routeDown": "I2P rotası çalışmıyor.",
+  "next.i2p.browsing.siteUnreadable": "Sitenin yanıtı okunamadı.",
+  "next.i2p.browsing.browsingBusy":
+    "I2P gezintisi meşgul. Birazdan yeniden deneyin.",
+  "next.i2p.browsing.torrentTooLarge": "Torrent dosyası çok büyük.",
+  "next.i2p.browsing.torrentUnreadable": "Torrent okunamadı.",
+  "next.i2p.browsing.favoritesOnly": "Favoriler",
   "next.i2p.browsing.favorite": "Favori",
   "next.i2p.browsing.addFavorite": "Favorilere ekle",
   "next.i2p.browsing.removeFavorite": "Favorilerden kaldır",
   "next.i2p.browsing.favoritesFull": "En fazla 256 site favori olabilir.",
   "next.i2p.browsing.scripts": "Site betikleri",
-  "next.i2p.browsing.scriptsOffFull":
-    "Betikler en fazla 1024 site için kapatılabilir.",
+  "next.i2p.browsing.scriptsAsk":
+    "Bu siteye güveniyorsanız betikleri etkinleştirin. Betikler kapalıyken birçok site düzgün yüklenmeyebilir.",
+  "next.i2p.browsing.loadScripts": "Betikleri yükle",
+  "next.i2p.browsing.noScripts": "Betikler olmadan",
   "next.i2p.route.noPath":
     "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",
   "next.i2p.route.pathsDiffer":

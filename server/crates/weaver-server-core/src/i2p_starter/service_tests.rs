@@ -10,7 +10,7 @@ use crate::proxies::{
 };
 use std::num::NonZeroU32;
 use std::sync::Mutex;
-use weaver_server_db::persistence::i2p::{BookEntry, BrowsingSettings, ListSettings};
+use weaver_server_db::persistence::i2p::{BookEntry, BookSites, BrowsingSettings, ListSettings};
 
 // Gives its answers in turn, noting the release each call was asked against.
 // No socket is ever opened.
@@ -298,7 +298,14 @@ async fn a_book_that_is_older_or_not_signed_leaves_the_one_held() {
         favorite: false,
         source: weaver_server_db::persistence::i2p::SiteSource::Book,
     };
-    assert_eq!(store.book_page(None, None, 9).await.unwrap().rows, [listed]);
+    assert_eq!(
+        store
+            .book_page(BookSites::All, None, None, 9)
+            .await
+            .unwrap()
+            .rows,
+        [listed]
+    );
     let asked = scripted.books_asked.lock().unwrap().clone();
     assert_eq!(asked, [Some(BUILT_IN_RELEASE); 4]);
     proxies.stop_all().await;

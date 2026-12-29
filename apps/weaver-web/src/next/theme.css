@@ -79,6 +79,8 @@
   /* Surfaces. */
   --color-wv-app: light-dark(#f4f1e8, #1a1b1e);
   --color-wv-rail: light-dark(#dedbd0, #151619);
+  /* Where a page of another site is to be: neutral, as it tints none. */
+  --color-wv-blank: light-dark(#dadada, #232323);
   --color-wv-chrome: light-dark(#eae7dc, #1f2024);
   --color-wv-list: light-dark(#faf8f1, #1c1d21);
   --color-wv-section: light-dark(#e5e2d7, #232429);

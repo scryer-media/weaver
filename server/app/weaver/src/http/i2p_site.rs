@@ -133,21 +133,50 @@ impl From<Refusal> for Failed {
     }
 }
 
+impl Failed {
+    const fn status(&self) -> StatusCode {
+        match self {
+            Self::Refused(refusal) => refusal.status(),
+            Self::Ended => StatusCode::NOT_FOUND,
+            Self::TorrentTooLarge | Self::NotATorrent => StatusCode::BAD_GATEWAY,
+        }
+    }
+
+    // What the web tells the cause by.
+    const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Refused(refusal) => refusal.as_str(),
+            Self::Ended => "ended",
+            Self::TorrentTooLarge => "torrent_too_large",
+            Self::NotATorrent => "not_a_torrent",
+        }
+    }
+
+    // In the place of the page a frame turns to: what tells the web, which
+    // shows the cause itself.
+    fn told(&self) -> Response {
+        let mut told = tell(&Tells::Failed {
+            reason: self.as_str(),
+        });
+        *told.status_mut() = self.status();
+        told
+    }
+}
+
 impl IntoResponse for Failed {
     fn into_response(self) -> Response {
+        let status = self.status();
         match self {
-            Self::Refused(refusal) => (refusal.status(), refusal.text()).into_response(),
-            Self::Ended => refused(),
+            Self::Refused(refusal) => (status, refusal.text()).into_response(),
+            Self::Ended => status.into_response(),
             Self::TorrentTooLarge => (
-                StatusCode::BAD_GATEWAY,
+                status,
                 "The site's torrent file is larger than Weaver takes.\n",
             )
                 .into_response(),
-            Self::NotATorrent => (
-                StatusCode::BAD_GATEWAY,
-                "The site's torrent could not be read.\n",
-            )
-                .into_response(),
+            Self::NotATorrent => {
+                (status, "The site's torrent could not be read.\n").into_response()
+            }
         }
     }
 }
@@ -165,11 +194,13 @@ enum Given {
     // A page Weaver writes at an address it never asks a site for. It tells
     // the web what to do by script, whether or not the site's own are on.
     Weavers,
+    // Another of those, in the place of a page of the site's that failed.
+    Failure,
     // A page of the site's, with its icon.
     SitesPage(PageIcon),
     // One of those kept, with its icon.
     KeptPage(PageIcon),
-    // Anything else, or why there is nothing.
+    // Anything else, or why there is nothing for a page to load.
     Sites,
 }
 
@@ -183,6 +214,8 @@ enum Tells<'a> {
     Held,
     // Another site is to be shown.
     Leave { host: &'a str, path: &'a str },
+    // The page asked for did not come, by the code of its cause.
+    Failed { reason: &'a str },
 }
 
 impl I2pSites {
@@ -355,10 +388,16 @@ async fn site_handler(
                 .map(|told| (Given::Weavers, told)),
             Err(failed) => Err(failed),
         }
-        .unwrap_or_else(|failed| (Given::Sites, failed.into_response()))
+        .unwrap_or_else(|failed| {
+            if turns {
+                (Given::Failure, failed.told())
+            } else {
+                (Given::Sites, failed.into_response())
+            }
+        })
     };
     let runs = match given {
-        Given::Weavers => SiteScripts::On,
+        Given::Weavers | Given::Failure => SiteScripts::On,
         Given::SitesPage(_) | Given::KeptPage(_) | Given::Sites => scripts,
     };
     // The page the site's own frame is on now, and none while that is one of
@@ -366,6 +405,11 @@ async fn site_handler(
     if turns {
         match given {
             Given::Weavers => passes.set_page(pass, host, None),
+            // Where it can be asked for again.
+            Given::Failure => {
+                let at = gets.then(|| (target.as_str(), PageIcon::default()));
+                passes.set_page(pass, host, at);
+            }
             Given::SitesPage(icon) if gets => {
                 passes.set_page(pass, host, Some((&target, icon.clone())));
                 passes.forget(pass, host, &target);
