@@ -9,6 +9,14 @@ import {
   I2P_SAM_PORT,
   type ProxyProfile,
 } from "../src/lib/proxies.ts";
+import {
+  i2pBrowsingTo,
+  i2pLive,
+  i2pLiveAnswered,
+  NO_I2P_LIVE,
+  type I2pLive,
+  type I2pLiveChange,
+} from "../src/next/data/i2p-live-site.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 import { serverCodes } from "./refusal-codes.ts";
@@ -1148,4 +1156,75 @@ test("a held torrent not added is gone, or refused in the daemon's words", () =>
     assert.equal(failed(extensions), "OTHER", JSON.stringify(extensions));
   }
   assert.equal(i2pHeldFailure({ message: "", graphQLErrors: [] }), "OTHER");
+});
+
+const afterLive = (...changes: I2pLiveChange[]): I2pLive =>
+  changes.reduce(i2pLive, NO_I2P_LIVE);
+const showSite = (host: string, path = "/"): I2pLiveChange => ({
+  kind: "SHOW",
+  host,
+  path,
+});
+
+test("the open site goes on while other pages are shown", () => {
+  const open = afterLive(showSite("a.i2p", "/x"));
+  assert.deepEqual(open, {
+    site: { host: "a.i2p", path: "/x", turn: 1 },
+    shown: true,
+    turns: 1,
+  });
+  const away = i2pLive(open, { kind: "HIDE" });
+  assert.equal(away.shown, false);
+  assert.equal(away.site, open.site);
+  assert.deepEqual(i2pLive(away, showSite("a.i2p", "/x")), open);
+  assert.equal(i2pBrowsingTo(away.site), "/i2p-browsing/site/a.i2p?path=%2Fx");
+});
+
+test("one site is open at a time, until it is closed", () => {
+  const open = afterLive(showSite("a.i2p"));
+  for (const next of [showSite("b.i2p"), showSite("a.i2p", "/x")]) {
+    const replaced = i2pLive(open, next);
+    assert.equal(replaced.site?.turn, 2);
+    assert.equal(replaced.shown, true);
+  }
+  const closed = i2pLive(open, { kind: "CLOSE" });
+  assert.deepEqual([closed.site, closed.shown], [null, false]);
+  assert.equal(i2pBrowsingTo(closed.site), "/i2p-browsing");
+  // Nothing brings it back but opening it, in another frame.
+  for (const change of [
+    { kind: "HIDE" },
+    { kind: "RELOAD", host: "a.i2p" },
+  ] as const) {
+    assert.equal(i2pLive(closed, change).site, null);
+  }
+  assert.equal(i2pLive(closed, showSite("a.i2p")).site?.turn, 2);
+});
+
+test("a reload starts the same page over", () => {
+  const reload: I2pLiveChange = { kind: "RELOAD", host: "a.i2p" };
+  const open = afterLive(showSite("a.i2p", "/x"), reload);
+  assert.deepEqual(open.site, { host: "a.i2p", path: "/x", turn: 2 });
+  const hidden = i2pLive(i2pLive(open, { kind: "HIDE" }), reload);
+  assert.equal(hidden.shown, false);
+  // One asked for by a site that has made way for another is none of its.
+  const other = afterLive(showSite("b.i2p"));
+  assert.equal(i2pLive(other, reload), other);
+});
+
+test("a site opened again keeps its frame unless its pass is another", () => {
+  const opened = { host: "a.i2p", pass: "one", scripts: true };
+  const first = i2pLiveAnswered(null, 1, { ok: true, opened });
+  assert.deepEqual(first, { turn: 1, opened, error: null });
+  const error = { message: "", graphQLErrors: [] };
+  // No answer takes nothing from the frame shown, and is told.
+  const failed = i2pLiveAnswered(first, 1, { ok: false, error });
+  assert.deepEqual(failed, { turn: 1, opened, error });
+  assert.deepEqual(i2pLiveAnswered(failed, 1, { ok: true, opened }), first);
+  // The next frame has nothing of the last one.
+  assert.equal(i2pLiveAnswered(first, 2, { ok: false, error }).opened, null);
+  const next = { ...opened, pass: "two", scripts: false };
+  assert.equal(
+    i2pLiveAnswered(first, 2, { ok: true, opened: next }).opened,
+    next,
+  );
 });

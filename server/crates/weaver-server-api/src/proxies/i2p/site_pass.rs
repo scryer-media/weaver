@@ -45,8 +45,8 @@ pub(super) struct I2pSitePass {
     /// The site's host as its address has it.
     host: String,
     /// What the frame's address carries, at `/i2p/site/{pass}/{host}/`. It
-    /// ends with the session that asked for it, after 12 hours unused, and
-    /// when browsing is turned off.
+    /// ends with the session that asked for it, after 12 hours unused, when
+    /// browsing is turned off, and with `setI2pSiteScripts` for its site.
     pass: String,
     /// Whether the site runs its scripts there, as `setI2pSiteScripts` has it.
     scripts: bool,
@@ -123,8 +123,9 @@ struct Live {
 #[derive(Clone, Default)]
 pub struct I2pSitePasses {
     live: Arc<Mutex<Vec<Live>>>,
-    // How often a site's scripts were set. Changed under the lock of `live`.
-    scripts_set: Arc<AtomicU64>,
+    // How often the passes to a site were ended by a set of its scripts.
+    // Changed under the lock of `live`.
+    sites_ended: Arc<AtomicU64>,
 }
 
 // Every change leaves the list whole, so one that panicked is no bar.
@@ -144,18 +145,32 @@ impl I2pSitePasses {
         current(&self.live)
     }
 
-    /// The pass of `holder` to `host`: the live one, or a new one, which has
-    /// the site's scripts off until they are set. None where the system gives
-    /// no randomness for one.
-    pub fn give(&self, host: &str, holder: PassHolder) -> Option<String> {
-        let mut live = self.live();
-        if let Some(entry) = live
-            .iter_mut()
-            .find(|entry| entry.host == host && entry.holder.identity == holder.identity)
-        {
-            entry.holder = holder;
-            entry.used = Instant::now();
-            return Some(entry.pass.clone());
+    /// The pass of `holder` to `host`, whose site runs its scripts or not for
+    /// as long as it lasts: the live one, or a new one. None where the system
+    /// gives no randomness for one.
+    pub fn give(&self, host: &str, holder: PassHolder, scripts: SiteScripts) -> Option<String> {
+        Self::give_in(&mut self.live(), host, holder, scripts)
+    }
+
+    fn give_in(
+        live: &mut Vec<Live>,
+        host: &str,
+        holder: PassHolder,
+        scripts: SiteScripts,
+    ) -> Option<String> {
+        let own = live
+            .iter()
+            .position(|entry| entry.host == host && entry.holder.identity == holder.identity);
+        if let Some(own) = own {
+            match live.get_mut(own) {
+                Some(entry) if entry.scripts == scripts => {
+                    entry.holder = holder;
+                    entry.used = Instant::now();
+                    return Some(entry.pass.clone());
+                }
+                // One of before the site's scripts were set, about to end.
+                _ => drop(live.swap_remove(own)),
+            }
         }
         let pass = new_site_pass().ok()?;
         while live.len() >= MAX_SITE_PASSES {
@@ -168,40 +183,47 @@ impl I2pSitePasses {
             pass: pass.clone(),
             host: host.to_owned(),
             holder,
-            scripts: SiteScripts::Off,
+            scripts,
             used: Instant::now(),
             held: VecDeque::new(),
         });
         Some(pass)
     }
 
-    /// Set, for every pass to `host`, whether its site runs its scripts.
-    pub fn set_scripts(&self, host: &str, scripts: SiteScripts) {
-        self.set_in(&mut self.live(), host, scripts);
+    /// End every pass to `host`: whether its site runs its scripts was set.
+    pub fn end_site(&self, host: &str) {
+        let mut live = self.live();
+        self.sites_ended.fetch_add(1, Ordering::Relaxed);
+        live.retain(|entry| entry.host != host);
     }
 
-    fn set_in(&self, live: &mut [Live], host: &str, scripts: SiteScripts) {
-        self.scripts_set.fetch_add(1, Ordering::Relaxed);
-        for entry in live.iter_mut().filter(|entry| entry.host == host) {
-            entry.scripts = scripts;
-        }
+    /// End every pass to `host` whose site does not run its scripts as `set`
+    /// has it. One given since with what was set stays.
+    pub fn end_site_but(&self, host: &str, set: SiteScripts) {
+        let mut live = self.live();
+        self.sites_ended.fetch_add(1, Ordering::Relaxed);
+        live.retain(|entry| entry.host != host || entry.scripts == set);
     }
 
-    // As `set_scripts`, with what `store` has. What another set since it was
-    // read may be newer, so it is read again then: the last to write the
-    // store is the last to set.
-    async fn follow_scripts(
+    // As `give`, with the scripts that `read` finds stored. What it found
+    // before passes were ended may be what they were ended for, so it is read
+    // again then: none is given that a set site's scripts do not hold for.
+    async fn give_stored<R>(
         &self,
-        store: &store::BrowsingStore,
         host: &str,
-    ) -> store::I2pResult<SiteScripts> {
+        holder: PassHolder,
+        read: impl Fn() -> R,
+    ) -> store::I2pResult<Option<(String, SiteScripts)>>
+    where
+        R: Future<Output = store::I2pResult<SiteScripts>>,
+    {
         loop {
-            let seen = self.scripts_set.load(Ordering::Relaxed);
-            let scripts = store.site_scripts(host).await?;
+            let seen = self.sites_ended.load(Ordering::Relaxed);
+            let scripts = read().await?;
             let mut live = self.live();
-            if self.scripts_set.load(Ordering::Relaxed) == seen {
-                self.set_in(&mut live, host, scripts);
-                return Ok(scripts);
+            if self.sites_ended.load(Ordering::Relaxed) == seen {
+                let pass = Self::give_in(&mut live, host, holder, scripts);
+                return Ok(pass.map(|pass| (pass, scripts)));
             }
         }
     }
@@ -351,15 +373,16 @@ pub(super) async fn open(ctx: &Context<'_>, host: &str) -> Result<I2pSitePass> {
         evidence: ctx.data::<NetworkRequestSecurityContext>()?.clone(),
     };
     let passes = ctx.data::<I2pSitePasses>()?;
-    let pass = passes
-        .give(&host, holder)
-        .ok_or_else(|| browsing::no_randomness(()))?;
     let store = runtime.network.i2p_browsing_store();
-    let scripts = passes.follow_scripts(&store, &host).await;
+    let given = passes
+        .give_stored(&host, holder, || store.site_scripts(&host))
+        .await
+        .map_err(unavailable)?;
+    let (pass, scripts) = given.ok_or_else(|| browsing::no_randomness(()))?;
     Ok(I2pSitePass {
         host,
         pass,
-        scripts: match scripts.map_err(unavailable)? {
+        scripts: match scripts {
             SiteScripts::On => true,
             SiteScripts::Off => false,
         },
@@ -381,10 +404,11 @@ pub(super) async fn set_scripts(ctx: &Context<'_>, host: &str, on: bool) -> Resu
     // the store no longer has.
     let set = tokio::spawn(async move {
         let set = store.set_site_scripts(&host, scripts, at).await;
-        // The write may stand even where the answer to it was lost.
-        if let Err(fault) = passes.follow_scripts(&store, &host).await {
-            passes.set_scripts(&host, SiteScripts::Off);
-            return Err(fault);
+        match set {
+            Ok(store::SetSiteScripts::Full) => {}
+            Ok(store::SetSiteScripts::Saved) => passes.end_site_but(&host, scripts),
+            // The write may stand even where the answer to it was lost.
+            Err(_) => passes.end_site(&host),
         }
         set
     });

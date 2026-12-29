@@ -548,7 +548,8 @@ names only, and refuses every other host with 403.
    of the book and while browsing is off.
    A site opened in Weaver runs its scripts there. `SetI2pSiteScripts` turns
    them off for one site by its host, or on again, at most 1024 off; it need
-   not be in the book, and a site not named has them on.
+   not be in the book, and a site not named has them on. A page of the site
+   that is open ends with it, and a torrent it offers that is not added yet.
    `updateFailure`: `UNREACHABLE` (the outbound route did not reach the host),
    `NOT_PUBLISHED`, `STATUS` (an unexpected answer), `SIGNATURE` (it is not
    signed for its release), `MALFORMED`, `UNKNOWN_VERSION` (it needs a newer
