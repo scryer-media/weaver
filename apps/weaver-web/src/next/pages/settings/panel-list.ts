@@ -132,6 +132,7 @@ export const PANEL_ENTRIES = [
     icon: "compare",
     torrentOnly: true,
     crossSeedOnly: true,
+    tag: "beta",
   },
   {
     slug: "torrents/import",

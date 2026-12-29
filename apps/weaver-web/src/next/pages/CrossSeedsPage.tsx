@@ -20,7 +20,7 @@ import {
 } from "@/lib/cross-seeds";
 import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { usePageVisible } from "@/lib/page-visible";
-import { EmptyState } from "../components/chrome";
+import { BetaTag, EmptyState } from "../components/chrome";
 import { SecondaryButton } from "../components/controls";
 import { CursorPager } from "../components/CursorPager";
 import { GridHeader, GridRow } from "../components/rows";
@@ -76,6 +76,7 @@ function CrossSeedActivity() {
   return (
     <NextShell
       title={t("next.nav.crossSeeds")}
+      titleTag={<BetaTag />}
       controls={
         <>
           {searches ? (
