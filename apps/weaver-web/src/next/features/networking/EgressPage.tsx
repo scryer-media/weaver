@@ -79,7 +79,7 @@ const isSystem = (egress: Egress) => egress.id === 0;
 
 /**
  * The global limits, over every egress together, one per direction. They save
- * through `setBandwidth`, which replaces both at once, and own the top bar's
+ * through `setBandwidth`, sent both at once, and own the top bar's
  * Save and Revert. The status line they publish also carries what the egress
  * table last wrote, unless the limits have an edit pending.
  */

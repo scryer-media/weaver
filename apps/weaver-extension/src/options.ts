@@ -3,7 +3,8 @@
 
 import { requestSites } from "./access.ts";
 import { parseAddress, sitePattern } from "./address.ts";
-import { api, local } from "./api.ts";
+import { api, local, session } from "./api.ts";
+import { catchingWanted } from "./catching.ts";
 import { linkWeaver } from "./linking.ts";
 import { call } from "./messages.ts";
 import {
@@ -13,10 +14,23 @@ import {
   parsePrefill,
   type ProxyField,
 } from "./proxy-form.ts";
-import { failureText, faultText, linkRefusalText, text } from "./texts.ts";
-import { busy, byId, translate } from "./ui.ts";
+import { linkTurn } from "./store.ts";
+import {
+  failureText,
+  faultText,
+  linkRefusalText,
+  stateText,
+  text,
+} from "./texts.ts";
+import { trackingWanted } from "./tracking.ts";
+import { busy, byId, fill, show } from "./ui.ts";
 
-translate();
+fill();
+
+const host = byId("linked-host", HTMLElement);
+const browsing = byId("browsing-state", HTMLElement);
+const proxyFields = byId("proxy-fields", HTMLFieldSetElement);
+const notifyEnds = byId("notify-ends", HTMLInputElement);
 
 const linkForm = byId("link-form", HTMLFormElement);
 const address = byId("address", HTMLInputElement);
@@ -28,6 +42,7 @@ const save = byId("save", HTMLButtonElement);
 const newPassword = byId("new-password", HTMLButtonElement);
 const proxyState = byId("proxy-state", HTMLElement);
 const askFirst = byId("ask-first", HTMLInputElement);
+const catchClicks = byId("catch-clicks", HTMLInputElement);
 
 const fields: Record<ProxyField, HTMLInputElement> = {
   host: byId("host", HTMLInputElement),
@@ -44,18 +59,23 @@ function say(where: HTMLElement, words: string, bad = false): void {
 
 // ── The link ──
 
+/** Weaver was not told of the unlinking. */
+let hereOnly = false;
+
 async function showLink(): Promise<void> {
   const held = await local.get("link");
   const linked = held !== null;
   address.readOnly = linked;
   if (linked) address.value = held.base;
+  show(host, linked ? new URL(held.base).host : "");
   link.hidden = linked;
   unlink.hidden = !linked;
   newPassword.hidden = !linked;
   if (linked) say(linkState, text("linked"));
   else if ((await local.get("linkEnded")) === true) {
     say(linkState, text("linkEnded"), true);
-  } else say(linkState, "");
+  } else if (hereOnly) say(linkState, text("unlinkedHereOnly"), true);
+  else say(linkState, text("notLinked"));
 }
 
 /** The browser's sign-in window. Null when it was closed. */
@@ -104,6 +124,7 @@ linkForm.addEventListener("submit", (event) => {
       say(linkState, linkRefusalText(answer.why), true);
       return;
     }
+    hereOnly = false;
     await local.set({ link: answer.link, linkEnded: false });
     await showLink();
     await call("refresh", { retryLogin: true });
@@ -115,16 +136,21 @@ unlink.addEventListener(
   "click",
   () =>
     void busy(unlink, async () => {
-      const told = await call("unlink", null);
+      hereOnly = (await call("unlink", null)) === false;
       await showLink();
       await showProxy();
-      if (!told) say(linkState, text("unlinkedHereOnly"), true);
     }),
 );
 
 // ── The proxy ──
 
 const HELD_PASSWORD = "••••••••";
+
+async function showBrowsing(): Promise<void> {
+  const held = await session.get("state");
+  browsing.textContent = held === null ? text("loading") : stateText(held);
+  browsing.dataset.state = held?.kind ?? "";
+}
 
 async function showProxy(): Promise<void> {
   const linked = (await local.get("link")) !== null;
@@ -196,7 +222,8 @@ newPassword.addEventListener("click", () => {
   void busy(newPassword, async () => {
     const answer = await call("newPassword", null);
     await showProxy();
-    if (answer.kind === "ok") say(proxyState, text("saved"));
+    if (answer === null) say(proxyState, text("noAnswer"), true);
+    else if (answer.kind === "ok") say(proxyState, text("saved"));
     else say(proxyState, failureText(answer), true);
   });
 });
@@ -220,13 +247,44 @@ askFirst.addEventListener("change", () => {
   void local.set({ askFirst: askFirst.checked });
 });
 
+catchClicks.addEventListener("change", () => {
+  void local.set({ catchClicks: catchClicks.checked });
+});
+
+notifyEnds.addEventListener("change", () => {
+  void local.set({ notifyEnds: notifyEnds.checked });
+});
+
+async function showSwitches(): Promise<void> {
+  askFirst.checked = (await local.get("askFirst")) === true;
+  catchClicks.checked = catchingWanted(await local.get("catchClicks"));
+  notifyEnds.checked = trackingWanted(await local.get("notifyEnds"));
+}
+
 // ── Start ──
 
+api.storage.local.onChanged.addListener((changes) => {
+  if (linkTurn(changes.link) !== "same") {
+    void showLink().then(showProxy);
+  }
+  if (
+    "askFirst" in changes ||
+    "catchClicks" in changes ||
+    "notifyEnds" in changes
+  ) {
+    void showSwitches();
+  }
+});
+api.storage.session.onChanged.addListener((changes) => {
+  if ("state" in changes) void showBrowsing();
+});
+
 async function start(): Promise<void> {
-  askFirst.checked = (await local.get("askFirst")) === true;
-  await showLink();
-  await showProxy();
+  say(linkState, text("loading"));
+  await Promise.all([showLink(), showProxy(), showBrowsing(), showSwitches()]);
+  proxyFields.disabled = false;
   await prefill();
+  await call("refresh", { retryLogin: false });
 }
 
 window.addEventListener("hashchange", () => void prefill());

@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "已添加过"
   },
+  "ask": {
+    "message": "询问…"
+  },
   "askFirst": {
     "message": "发送前询问"
   },
@@ -35,23 +38,59 @@
   "cancelled": {
     "message": "已取消"
   },
+  "catchClicks": {
+    "message": "将 .i2p 网站上的点击发送到 Weaver"
+  },
+  "catching": {
+    "message": "点击捕获"
+  },
+  "catchingNotLinked": {
+    "message": "未关联"
+  },
+  "catchingSwitchedOff": {
+    "message": "已停用"
+  },
   "category": {
     "message": "分类"
   },
   "controlledElsewhere": {
     "message": "代理由其他程序控制"
   },
+  "duplicateBlocked": {
+    "message": "已阻止重复项"
+  },
+  "edit": {
+    "message": "编辑"
+  },
   "extDescription": {
     "message": "通过你的 Weaver 访问 I2P 网站和下载"
+  },
+  "failed": {
+    "message": "失败"
   },
   "fetchFailed": {
     "message": "无法获取"
   },
+  "fetching": {
+    "message": "正在获取"
+  },
+  "finished": {
+    "message": "已完成"
+  },
+  "forbidden": {
+    "message": "Weaver 不允许"
+  },
   "host": {
     "message": "主机"
   },
+  "interrupted": {
+    "message": "已中断"
+  },
   "invalid": {
     "message": "无效"
+  },
+  "limit": {
+    "message": "限速"
   },
   "link": {
     "message": "关联"
@@ -80,8 +119,14 @@
   "noAnswer": {
     "message": "无法访问"
   },
+  "noLimit": {
+    "message": "不限速"
+  },
   "noLinks": {
     "message": "没有链接"
+  },
+  "noRecent": {
+    "message": "尚无发送"
   },
   "none": {
     "message": "无"
@@ -101,8 +146,14 @@
   "notListening": {
     "message": "未监听"
   },
+  "notPausable": {
+    "message": "NZB 无法以暂停状态添加"
+  },
   "notWeaver": {
     "message": "此地址没有 Weaver"
+  },
+  "notifyEnds": {
+    "message": "下载完成或失败时通知"
   },
   "off": {
     "message": "关"
@@ -113,11 +164,23 @@
   "options": {
     "message": "设置"
   },
+  "otherDevicesOff": {
+    "message": "其他设备已在 Weaver 中关闭"
+  },
+  "pageUnreadable": {
+    "message": "无法读取此页面"
+  },
   "password": {
     "message": "密码"
   },
   "pauseAll": {
     "message": "暂停 Weaver"
+  },
+  "pauseFor": {
+    "message": "暂停时长"
+  },
+  "paused": {
+    "message": "已暂停"
   },
   "permissionDenied": {
     "message": "未允许访问该网站"
@@ -143,6 +206,9 @@
   "resumeAll": {
     "message": "全部恢复"
   },
+  "resumesAt": {
+    "message": "恢复时间"
+  },
   "save": {
     "message": "保存"
   },
@@ -155,11 +221,17 @@
   "sendAll": {
     "message": "全部发送"
   },
+  "sendPaused": {
+    "message": "发送并暂停"
+  },
   "sendTab": {
     "message": "发送此标签页"
   },
   "sendToWeaver": {
     "message": "发送到 Weaver"
+  },
+  "sending": {
+    "message": "正在发送"
   },
   "siteRefused": {
     "message": "被网站拒绝"
@@ -172,6 +244,12 @@
   },
   "tooLarge": {
     "message": "过大"
+  },
+  "tooMany": {
+    "message": "一次太多"
+  },
+  "torrentsOff": {
+    "message": "Torrent 已在 Weaver 中关闭"
   },
   "unlink": {
     "message": "取消关联"

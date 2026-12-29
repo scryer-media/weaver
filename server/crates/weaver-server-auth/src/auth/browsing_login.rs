@@ -48,6 +48,14 @@ pub fn new_browsing_password() -> Result<String, getrandom::Error> {
     letters_and_digits(BROWSING_PASSWORD_CHARS, getrandom::fill)
 }
 
+// Letters and digits of a pass to one site shown inside Weaver: more than 256
+// bits.
+const SITE_PASS_CHARS: usize = 43;
+
+pub fn new_site_pass() -> Result<String, getrandom::Error> {
+    letters_and_digits(SITE_PASS_CHARS, getrandom::fill)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3312,3 +3312,20 @@ kind = "sql"
 file = "migrations/0208_i2p_browsing/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 209
+description = "The I2P sites marked as favourites"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0209_i2p_site_favorites/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0209_i2p_site_favorites/postgres.sql"
+engine = "postgres"
+scope = "all"

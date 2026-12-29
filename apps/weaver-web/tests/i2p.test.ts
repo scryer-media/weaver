@@ -11,6 +11,7 @@ import {
 } from "../src/lib/proxies.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
+import { serverCodes } from "./refusal-codes.ts";
 import {
   EMPTY_FIRST_ENABLE,
   i2pFirstEnableFilled,
@@ -22,11 +23,20 @@ import {
   draftAfterSave,
   i2pChangeFailure,
   i2pChangeOutcome,
+  i2pFavoriteMarked,
+  i2pFavoritesShown,
   i2pEnableOffered,
   i2pEnableStep,
   I2pBrowsingSaver,
   i2pB32Name,
   i2pB32Short,
+  i2pSiteFrameUrl,
+  i2pHeldFailure,
+  i2pHeldQueue,
+  i2pSiteLeave,
+  i2pSiteSaid,
+  i2pSiteName,
+  i2pSiteRoute,
   i2pBrowsingBindFaultKey,
   i2pBrowsingBindKey,
   i2pBrowsingListenerKey,
@@ -56,6 +66,7 @@ import {
   I2pSettingsSaver,
   type I2pBrowsingSettings,
   type I2pChangeOutcome,
+  type I2pFavoriteMarks,
   type I2pSaveCalls,
   type I2pSettings,
   type I2pState,
@@ -850,6 +861,60 @@ test("the reach is offered only where there is more than one", () => {
   );
 });
 
+test("a favourite shows at once and until the names are read again", () => {
+  const site = (name: string, favorite: boolean) => ({
+    name,
+    b32: "a".repeat(52),
+    favorite,
+  });
+  const items = [site("a.i2p", false), site("b.i2p", true)];
+  const none: I2pFavoriteMarks = new Map();
+  assert.deepEqual(i2pFavoritesShown(items, none), items);
+
+  // Without an answer it stands over whatever is read meanwhile.
+  const asked = i2pFavoriteMarked(none, items, "a.i2p", {
+    favorite: true,
+    over: null,
+  });
+  const both = [site("a.i2p", true), site("b.i2p", true)];
+  assert.deepEqual(i2pFavoritesShown(items, asked), both);
+  assert.deepEqual(i2pFavoritesShown([...items], asked), both);
+
+  // Refused, the row is as it was.
+  const refused = i2pFavoriteMarked(asked, items, "a.i2p", null);
+  assert.deepEqual(i2pFavoritesShown(items, refused), items);
+
+  // Taken, it stands until the names come again, and they are right.
+  const taken = i2pFavoriteMarked(asked, items, "a.i2p", {
+    favorite: true,
+    over: items,
+  });
+  assert.deepEqual(i2pFavoritesShown(items, taken), both);
+  const later = [...items];
+  assert.deepEqual(i2pFavoritesShown(later, taken), later);
+  const next = i2pFavoriteMarked(taken, later, "b.i2p", {
+    favorite: false,
+    over: null,
+  });
+  assert.deepEqual([...next.keys()], ["b.i2p"]);
+});
+
+test("a favourite past the most is refused in the page's own words", () => {
+  const refusal = {
+    message: "request words",
+    graphQLErrors: [
+      {
+        message: "daemon words",
+        extensions: { code: "INVALID_INPUT", reason: "I2P_FAVORITES_FULL" },
+      },
+    ],
+  };
+  assert.equal(
+    i2pChangeFailure(englishTranslate, refusal, "fallback"),
+    nextEn["next.i2p.browsing.favoritesFull"],
+  );
+});
+
 test("a browsing edit made during a save is kept and sent after it", async () => {
   const sent: Partial<I2pBrowsingSettings>[] = [];
   let held = browsing;
@@ -978,4 +1043,104 @@ test("a first enable starts on what is offered first", () => {
     ),
     { egressId: 2, proxyIds: [5], dnsProfileId: 9 },
   );
+});
+
+test("only an I2P host is shown here", () => {
+  assert.equal(i2pSiteName("Tracker.example.I2P"), "tracker.example.i2p");
+  assert.equal(i2pSiteName(`${"a".repeat(52)}.b32.i2p`)?.length, 60);
+  for (const value of [
+    "",
+    "i2p",
+    ".i2p",
+    "example.com",
+    "site.i2p.com",
+    "site.i2p/path",
+    "a b.i2p",
+    "site.i2p:80",
+    `${"a.".repeat(130)}i2p`,
+    null,
+    7,
+  ]) {
+    assert.equal(i2pSiteName(value), null, String(value));
+  }
+});
+
+test("a site's page is framed beneath its own address", () => {
+  const base = "http://weaver.lan/base/i2p-browsing/";
+  const root = "http://weaver.lan/base/i2p-browsing/i2p/site/pass/site.i2p/";
+  const url = (path: string) => i2pSiteFrameUrl(base, "pass", "site.i2p", path);
+  assert.equal(url("/"), root);
+  assert.equal(url("/a/b?c=1&d#e"), `${root}a/b?c=1&d#e`);
+  // Nothing in a path leads to the rest of Weaver, or off it.
+  assert.equal(url("/../../../../graphql"), root);
+  assert.equal(url("/%2e%2e/other.i2p/"), root);
+  assert.equal(url("//example.com/"), `${root}/example.com/`);
+});
+
+test("a page shown here leads only to another I2P site", () => {
+  assert.deepEqual(i2pSiteLeave({ host: "Other.i2p", path: "/a?b" }), {
+    host: "other.i2p",
+    path: "/a?b",
+  });
+  for (const said of [
+    null,
+    "other.i2p",
+    { host: "other.i2p" },
+    { host: "example.com", path: "/" },
+    { host: "other.i2p", path: "a" },
+    { host: "other.i2p", path: 1 },
+  ]) {
+    assert.equal(i2pSiteLeave(said), null, JSON.stringify(said));
+  }
+  assert.equal(i2pSiteRoute("other.i2p"), "/i2p-browsing/site/other.i2p");
+  assert.equal(
+    i2pSiteRoute("other.i2p", "/a?b=1&c"),
+    "/i2p-browsing/site/other.i2p?path=%2Fa%3Fb%3D1%26c",
+  );
+});
+
+test("only the site's own frame is heard", () => {
+  const frame = {};
+  const held = { kind: "held" };
+  assert.deepEqual(i2pSiteSaid(frame, frame, held), { kind: "HELD" });
+  const to = { host: "other.i2p", path: "/a" };
+  assert.deepEqual(i2pSiteSaid(frame, frame, to), { kind: "LEAVE", to });
+  for (const said of [held, to]) {
+    assert.equal(i2pSiteSaid({}, frame, said), null);
+    // A frame that is gone is not one with no source.
+    assert.equal(i2pSiteSaid(null, null, said), null);
+    assert.equal(i2pSiteSaid(undefined, undefined, said), null);
+  }
+  for (const said of [null, "held", {}, { kind: "HELD" }, { kind: 1 }]) {
+    assert.equal(i2pSiteSaid(frame, frame, said), null, JSON.stringify(said));
+  }
+});
+
+test("held torrents are asked about in turn, and each once", () => {
+  const [a, b, c] = ["a", "b", "c"].map((id) => ({
+    id,
+    name: id,
+    sizeBytes: null,
+  }));
+  const none = new Set<string>();
+  assert.deepEqual(i2pHeldQueue([], [], none), []);
+  assert.deepEqual(i2pHeldQueue([], [a, b], none), [a, b]);
+  // The one asked about stays first, and stays when it is held no longer.
+  assert.deepEqual(i2pHeldQueue([b, a], [a, b, c], none), [b, a, c]);
+  assert.deepEqual(i2pHeldQueue([a, b], [c], none), [a, c]);
+  assert.deepEqual(i2pHeldQueue([], [a, b], new Set(["a"])), [b]);
+});
+
+test("a held torrent not added is gone, or refused in the daemon's words", () => {
+  const failed = (extensions?: Record<string, unknown>) =>
+    i2pHeldFailure({
+      message: "",
+      graphQLErrors: [{ message: "", extensions }],
+    });
+  assert.ok([...serverCodes("RefusalCode").values()].includes("NOT_FOUND"));
+  assert.equal(failed({ code: "NOT_FOUND" }), "GONE");
+  for (const extensions of [undefined, { code: 1 }, { code: "FORBIDDEN" }]) {
+    assert.equal(failed(extensions), "OTHER", JSON.stringify(extensions));
+  }
+  assert.equal(i2pHeldFailure({ message: "", graphQLErrors: [] }), "OTHER");
 });

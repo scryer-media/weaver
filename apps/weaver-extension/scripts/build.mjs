@@ -67,13 +67,17 @@ for (const target of ["chrome", "firefox"]) {
   const out = join(dist, target);
   await mkdir(out, { recursive: true });
   await build({
-    entryPoints: ["background", "popup", "options", "ask-page"].map((name) =>
-      join(root, "src", `${name}.ts`),
-    ),
+    entryPoints: [
+      "background",
+      "popup",
+      "options",
+      "ask-page",
+      "catch-clicks",
+    ].map((name) => join(root, "src", `${name}.ts`)),
     outdir: out,
     bundle: true,
     format: "iife",
-    target: target === "chrome" ? "chrome120" : "firefox128",
+    target: target === "chrome" ? "chrome123" : "firefox128",
     define: { __TARGET__: JSON.stringify(target) },
     logLevel: "warning",
   });

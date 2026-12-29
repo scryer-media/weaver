@@ -23,9 +23,20 @@ export function classifyLink(address: string): LinkKind | null {
   const url = new URL(address);
   if (url.protocol === "magnet:") return "magnet";
   if (!isWeb(url)) return null;
-  const path = url.pathname.toLowerCase();
-  if (path.endsWith(".torrent")) return "torrent";
-  return /\.nzb(?:\.(?:gz|xz|zst|bz2))?$/.test(path) ? "nzb" : "unknown";
+  // The path names the file, or a value of the query does: `get?name=a.torrent`.
+  const named = [url.pathname, ...url.searchParams.values()];
+  for (const name of named) {
+    const kind = fileNamed(name);
+    if (kind !== null) return kind;
+  }
+  return "unknown";
+}
+
+/** The kind a file's name says it is. */
+export function fileNamed(name: string): FileKind | null {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".torrent")) return "torrent";
+  return /\.nzb(?:\.(?:gz|xz|zst|bz2))?$/.test(lower) ? "nzb" : null;
 }
 
 /** What was typed after the address bar's keyword. */
@@ -70,12 +81,19 @@ export function classifyContent(
 
 const MAX_NAME = 200;
 
+/** Marks that turn the text around them, so that a name reads as another. */
+const TURNING = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
 function cleanName(name: string): string {
-  return name
-    .replace(/^.*[/\\]/, "")
+  const clean = name
+    .replace(/^.*[/\\]/s, "")
     .replace(/\p{Cc}/gu, "")
+    .replace(TURNING, "")
     .trim()
-    .slice(0, MAX_NAME);
+    .slice(0, MAX_NAME)
+    // Cut in the middle of a character.
+    .replace(/[\ud800-\udbff]$/, "");
+  return /^\.*$/.test(clean) ? "" : clean;
 }
 
 function decoded(text: string): string {
@@ -86,16 +104,66 @@ function decoded(text: string): string {
   }
 }
 
+/** The most characters read of a `Content-Disposition`. */
+export const MAX_DISPOSITION = 4096;
+
+/** The next `name`, `name=value` or `name="value"`, after its `;`. */
+const PARAMETER =
+  /(?:^|[^;]*?;)\s*([\w!#$%&'+.^`|~*-]*)\s*(?:=\s*(?:"((?:[^"\\]|\\.)*)"|([^;"]*)))?/gsy;
+
+/** A `filename*` value: its character set, a language, and the name. */
+function extendedName(value: string): string | null {
+  const [, charset, name] = /^([\w-]+)'[^']*'(.*)$/s.exec(value) ?? [];
+  if (charset === undefined || name === undefined) return null;
+  switch (charset.toLowerCase()) {
+    case "utf-8":
+      try {
+        return decodeURIComponent(name);
+      } catch {
+        return null;
+      }
+    case "iso-8859-1":
+      return name.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)),
+      );
+    default:
+      return null;
+  }
+}
+
+/** A header holds bytes. Many sites write a name in it as plain UTF-8. */
+function plainName(value: string): string {
+  if (!/[\x80-\xff]/.test(value) || /[^\0-\xff]/.test(value)) return value;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      Uint8Array.from(value, (char) => char.charCodeAt(0)),
+    );
+  } catch {
+    return value;
+  }
+}
+
 /** The name a site gives a file it hands out, or null. */
 export function dispositionName(header: string | null): string | null {
-  if (header === null) return null;
-  const extended = /filename\*\s*=\s*utf-8'[^']*'([^;]+)/i.exec(header)?.[1];
-  const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(header);
-  const name =
-    extended === undefined
-      ? (plain?.[1]?.replace(/\\(.)/g, "$1") ?? plain?.[2])
-      : decoded(extended);
-  return name === undefined ? null : cleanName(name) || null;
+  // Past the bound a name could be cut short, and is not trusted.
+  if (header === null || header.length > MAX_DISPOSITION) return null;
+  let extended: string | null = null;
+  let plain: string | null = null;
+  for (const [, name = "", quoted, bare = ""] of header.matchAll(PARAMETER)) {
+    const value = quoted?.replace(/\\(.)/gs, "$1") ?? bare.trim();
+    // The first of each counts.
+    switch (name.toLowerCase()) {
+      case "filename*":
+        extended ??= extendedName(value);
+        break;
+      case "filename":
+        plain ??= plainName(value);
+        break;
+    }
+  }
+  const read = (name: string | null) =>
+    name === null ? null : cleanName(name) || null;
+  return read(extended) ?? read(plain);
 }
 
 /** What to call a link. Never its query, which can hold a key. */

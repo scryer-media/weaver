@@ -435,6 +435,7 @@ export function RowIconButton({
   label,
   danger = false,
   disabled = false,
+  pressed,
   testId,
   onClick,
 }: {
@@ -443,6 +444,8 @@ export function RowIconButton({
   label: string;
   danger?: boolean;
   disabled?: boolean;
+  /** Whether what it turns on and off is on; left out of any other action. */
+  pressed?: boolean;
   testId?: string;
   onClick: () => void;
 }) {
@@ -451,6 +454,7 @@ export function RowIconButton({
       type="button"
       title={label}
       aria-label={label}
+      aria-pressed={pressed}
       data-testid={testId}
       disabled={disabled}
       onClick={(event) => {
@@ -461,7 +465,8 @@ export function RowIconButton({
         if (event.key === "Enter" || event.key === " ") event.stopPropagation();
       }}
       className={cn(
-        "wv-hit flex size-7 flex-none items-center justify-center border border-transparent text-wv-muted",
+        "wv-hit flex size-7 flex-none items-center justify-center border border-transparent",
+        pressed ? "text-wv-accent" : "text-wv-muted",
         disabled
           ? "cursor-default opacity-40"
           : cn(
@@ -470,7 +475,11 @@ export function RowIconButton({
             ),
       )}
     >
-      <Icon name={icon} size={15} />
+      <Icon
+        name={icon}
+        size={15}
+        className={pressed ? "fill-current" : undefined}
+      />
     </button>
   );
 }

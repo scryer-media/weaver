@@ -2376,6 +2376,14 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Otevřít nastavení proxy",
   "next.i2p.browsing.setUp": "Nastavit",
   "next.i2p.browsing.empty": "V adresáři nejsou žádné názvy.",
+  "next.i2p.browsing.openHere": "Otevřít zde",
+  "next.i2p.browsing.openNewTab": "Otevřít na nové kartě",
+  "next.i2p.browsing.heldGone": "Tento torrent už není k dispozici.",
+  "next.i2p.browsing.siteFailed": "Weaver nemohl tento web otevřít.",
+  "next.i2p.browsing.favorite": "Oblíbené",
+  "next.i2p.browsing.addFavorite": "Přidat k oblíbeným",
+  "next.i2p.browsing.removeFavorite": "Odebrat z oblíbených",
+  "next.i2p.browsing.favoritesFull": "Oblíbených webů může být nejvýše 256.",
   "next.i2p.route.noPath":
     "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
   "next.i2p.route.pathsDiffer":

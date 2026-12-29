@@ -392,7 +392,13 @@ type Bandwidth {
 }
 
 input BandwidthInput {
+	"""
+	Left out keeps the limit; null clears it.
+	"""
 	downloadBps: Int
+	"""
+	Left out keeps the limit; null clears it.
+	"""
 	uploadBps: Int
 	"""
 	Left out keeps the split; null clears it.
@@ -3130,6 +3136,10 @@ type I2pAddressBookName {
 	What the site's `.b32.i2p` name has before that ending.
 	"""
 	b32: String!
+	"""
+	Whether the operator marked it as a favourite.
+	"""
+	favorite: Boolean!
 }
 
 """
@@ -3591,6 +3601,53 @@ type I2pRouterStatus {
 	Absent when no router generation is running.
 	"""
 	counters: I2pRouterCounters
+}
+
+"""
+A torrent that a page of an I2P site led to, held until it is added.
+"""
+type I2pSiteHeld {
+	id: String!
+	kind: I2pSiteHeldKind!
+	"""
+	Its name as it gives it, cut at 1024 characters; a magnet link that
+	gives none has its info hash.
+	"""
+	name: String!
+	"""
+	The size of its files; absent for a magnet link that does not say.
+	"""
+	sizeBytes: Int
+}
+
+"""
+What led to a torrent held for the operator.
+"""
+enum I2pSiteHeldKind {
+	"""
+	A torrent file the site answered with.
+	"""
+	TORRENT_FILE
+	"""
+	A magnet link on a page of the site.
+	"""
+	MAGNET
+}
+
+"""
+Leave to show one I2P site in a frame of the web.
+"""
+type I2pSitePass {
+	"""
+	The site's host as its address has it.
+	"""
+	host: String!
+	"""
+	What the frame's address carries, at `/i2p/site/{pass}/{host}/`. It
+	ends with the session that asked for it, after 12 hours unused, and
+	when browsing is turned off.
+	"""
+	pass: String!
 }
 
 type I2pSourceIssue {
@@ -4817,11 +4874,35 @@ type MutationRoot {
 	"""
 	newI2pBrowsingPassword: I2pBrowsingLogin!
 	"""
+	A pass that shows an I2P site in a frame of the web. Asked for again,
+	it is the same one while that lasts. For a signed-in browser alone,
+	and refused with CONFLICT while browsing is off.
+	"""
+	openI2pSite(host: String!): I2pSitePass!
+	"""
+	Add a torrent `i2pSiteHeld` lists, as `submitTorrent` adds one given
+	nothing but its source. Refused with NOT_FOUND once it is held no
+	longer, and for one held for another session.
+	"""
+	addI2pSiteHeld(id: String!): SubmitTorrentResult!
+	"""
+	Hold a torrent `i2pSiteHeld` lists no longer. Refused with NOT_FOUND
+	as `addI2pSiteHeld` is.
+	"""
+	dropI2pSiteHeld(id: String!): Boolean!
+	"""
 	Look for a newer address book now, on the outbound route.
 	`i2pAddressBook` tells when that has ended, and how. Refused with
 	CONFLICT while browsing is off.
 	"""
 	updateI2pAddressBook: Boolean!
+	"""
+	Mark a site of the address book as a favourite, or no longer.
+	`i2pAddressBook` gives favourites first, and a new book keeps them.
+	Refused with NOT_FOUND where the book has no such name, and with
+	INVALID_INPUT past 256 favourites.
+	"""
+	setI2pSiteFavorite(name: String!, favorite: Boolean!): Boolean!
 	clearI2pHistory: Boolean!
 	clearI2pRouters: Boolean!
 	resetI2pIdentity: Boolean!
@@ -5702,7 +5783,7 @@ type MutationRoot {
 	addTorrentPeers(id: Int!, peers: [String!]!): Int!
 	"""
 	Set both of the torrent's own limits in bytes per second, in force on
-	its peers at once. As `setBandwidth`: null or left out is no limit, 0
+	its peers at once. Null or left out is no limit, 0
 	lets nothing through, and a value past the largest stored one is
 	refused.
 	"""
@@ -7370,11 +7451,18 @@ type QueryRoot {
 	"""
 	i2pBrowsing: I2pBrowsing!
 	"""
-	The I2P sites whose name has `filter` in it, or all of them, in order
-	of name: the `first` (50 when not given, at most 200) past `after`.
-	Empty while browsing is off.
+	The I2P sites whose name has `filter` in it, or all of them, the
+	favourites first and each part in order of name: the `first` (50 when
+	not given, at most 200) past `after`. Empty while browsing is off.
 	"""
 	i2pAddressBook(filter: String, first: Int, after: String): I2pAddressBookPage!
+	"""
+	The torrents a page of the site at `host`, shown in a frame of the
+	web, led the caller to, the oldest first. Each is held for 2 minutes
+	and at most 4 at once, until it is added or dropped. For a signed-in
+	browser alone.
+	"""
+	i2pSiteHeld(host: String!): [I2pSiteHeld!]!
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!

@@ -5,7 +5,7 @@ import { sitePattern } from "./address.ts";
 import { api } from "./api.ts";
 import { dispositionName, fromBase64 } from "./links.ts";
 import { fetchInPage, takePiece } from "./page.ts";
-import { readBounded, refused, type FetchedFile } from "./send.ts";
+import { readBounded, refused, type FetchedFile, type Page } from "./send.ts";
 
 /** Fetching what a link is to, with the browser's own cookies for its site. */
 
@@ -71,12 +71,12 @@ export async function fetchFile(
 // A script's answer holds 64 MiB at most, and base64 is a third longer.
 const PIECE_BYTES = 8 * 1024 * 1024;
 
-export async function fetchInTab(
-  tabId: number,
+export async function fetchFromPage(
+  { tabId, frameId }: Page,
   url: string,
   cap: number,
 ): Promise<FetchedFile> {
-  const target = { tabId };
+  const target = { tabId, frameIds: [frameId] };
   const key = `weaver-${crypto.randomUUID()}`;
   try {
     const [ran] = await api.scripting.executeScript({

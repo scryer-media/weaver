@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+// Rewrites a page as it streams, so that what it loads and links is reached
+// through Weaver. Its scripts are left as they are.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use encoding_rs::Encoding;
+use lol_html::errors::RewritingError;
+use lol_html::html_content::{ContentType, TextChunk};
+use lol_html::send::{Element, HtmlRewriter, Settings};
+use lol_html::{AsciiCompatibleEncoding, HandlerResult, MemorySettings, element, text};
+
+use super::address::{Address, Use};
+use super::style::Style;
+
+// The most a page has held at once: a tag, or a run of text cut short.
+const MAX_HELD: usize = 4 * 1024 * 1024;
+
+type Written = Arc<Mutex<Vec<u8>>>;
+
+pub(super) struct Page {
+    rewriter: HtmlRewriter<'static, Box<dyn FnMut(&[u8]) + Send>>,
+    written: Written,
+}
+
+impl Page {
+    // `charset` is the one the site gave the page, if it gave one. None for
+    // one that no page is read in by its bytes.
+    pub(super) fn new(address: &Address, charset: Option<&str>) -> Option<Self> {
+        let encoding = match charset {
+            Some(charset) => Encoding::for_label(charset.as_bytes())?,
+            None => encoding_rs::UTF_8,
+        };
+        let elements = address.clone();
+        let sheets = address.clone();
+        let mut style = Style::new();
+        let settings = Settings::new_send()
+            .with_encoding(AsciiCompatibleEncoding::new(encoding)?)
+            // A page often names its charset itself alone.
+            .with_adjust_charset_on_meta_tag(charset.is_none())
+            .with_strict(false)
+            .with_memory_settings(MemorySettings::new().with_max_allowed_memory_usage(MAX_HELD))
+            .append_element_content_handler(element!("*", move |element: &mut Element<'_, '_>| {
+                rewrite(&elements, element)
+            }))
+            .append_element_content_handler(text!("style", move |chunk: &mut TextChunk<'_>| {
+                let last = chunk.last_in_text_node();
+                let mut out = Vec::new();
+                style
+                    .push(&sheets, chunk.as_str().as_bytes(), last, &mut out)
+                    .map_err(|_| RewritingFault)?;
+                if last {
+                    style = Style::new();
+                }
+                chunk.replace(&String::from_utf8_lossy(&out), ContentType::Html);
+                Ok(())
+            }));
+        let written = Written::default();
+        let sink = Arc::clone(&written);
+        Some(Self {
+            rewriter: HtmlRewriter::new(
+                settings,
+                Box::new(move |chunk: &[u8]| {
+                    let mut written = sink.lock().unwrap_or_else(PoisonError::into_inner);
+                    written.extend_from_slice(chunk);
+                }),
+            ),
+            written,
+        })
+    }
+
+    pub(super) fn push(&mut self, chunk: &[u8]) -> Result<Vec<u8>, RewritingError> {
+        self.rewriter.write(chunk)?;
+        Ok(taken(&self.written))
+    }
+
+    pub(super) fn end(self) -> Result<Vec<u8>, RewritingError> {
+        self.rewriter.end()?;
+        Ok(taken(&self.written))
+    }
+}
+
+fn taken(written: &Written) -> Vec<u8> {
+    std::mem::take(&mut *written.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+// A page's style sheet could not be rewritten.
+#[derive(Debug)]
+struct RewritingFault;
+
+impl std::fmt::Display for RewritingFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a style sheet of the page could not be read")
+    }
+}
+
+impl std::error::Error for RewritingFault {}
+
+// The attributes that hold one address each, and what every element but a
+// link does with it.
+const ADDRESSES: [(&str, Use); 8] = [
+    ("href", Use::Load),
+    ("xlink:href", Use::Load),
+    ("src", Use::Load),
+    ("poster", Use::Load),
+    ("background", Use::Load),
+    ("data", Use::Load),
+    ("action", Use::Go),
+    ("formaction", Use::Go),
+];
+
+fn rewrite(address: &Address, element: &mut Element<'_, '_>) -> HandlerResult {
+    let tag = element.tag_name();
+    if tag == "base" {
+        element.remove();
+        return Ok(());
+    }
+    if tag == "meta" {
+        return meta(address, element);
+    }
+    let link = matches!(tag.as_str(), "a" | "area");
+    for (name, usage) in ADDRESSES {
+        let Some(given) = element.get_attribute(name) else {
+            continue;
+        };
+        // `data` is an address on this element alone.
+        if name == "data" && tag != "object" {
+            continue;
+        }
+        let usage = if link { Use::Go } else { usage };
+        if let Some(mapped) = address.map(&decoded(&given), usage) {
+            set(element, name, &mapped)?;
+        }
+    }
+    for name in ["srcset", "imagesrcset"] {
+        if let Some(given) = element.get_attribute(name) {
+            set(element, name, &address.srcset(&decoded(&given)))?;
+        }
+    }
+    if let Some(given) = element.get_attribute("style") {
+        set(element, "style", &Style::whole(address, &decoded(&given)))?;
+    }
+    // A sheet that is rewritten is not the one this is the hash of.
+    if tag == "link" {
+        element.remove_attribute("integrity");
+    }
+    element.remove_attribute("ping");
+    Ok(())
+}
+
+fn meta(address: &Address, element: &mut Element<'_, '_>) -> HandlerResult {
+    let Some(kind) = element.get_attribute("http-equiv") else {
+        return Ok(());
+    };
+    let kind = decoded(&kind);
+    let kind = kind.trim();
+    if kind.eq_ignore_ascii_case("refresh") {
+        if let Some(given) = element.get_attribute("content") {
+            set(element, "content", &address.refresh(&decoded(&given)))?;
+        }
+    } else if kind.eq_ignore_ascii_case("content-security-policy") {
+        // The site's own, which names addresses it does not have here.
+        element.remove();
+    }
+    Ok(())
+}
+
+// Set as a page writes it: the quotes are the rewriter's to escape.
+fn set(element: &mut Element<'_, '_>, name: &str, value: &str) -> HandlerResult {
+    element.set_attribute(name, &value.replace('&', "&amp;"))?;
+    Ok(())
+}
+
+// An attribute's value with its character references read: by number, and the
+// five names an address or a style is written with. Any other stays, and is
+// escaped when it is set.
+fn decoded(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        let read = after
+            .split_once(';')
+            .and_then(|(name, after)| Some((reference(name)?, after)));
+        rest = match read {
+            Some((read, after)) => {
+                out.push(read);
+                after
+            }
+            None => {
+                out.push('&');
+                after
+            }
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+fn reference(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let code = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => number.parse(),
+            };
+            char::from_u32(code.ok()?)
+        }
+    }
+}

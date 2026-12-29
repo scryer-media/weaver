@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { AnsweredRequests } from "./answered.ts";
 import { api, local, session, TARGET } from "./api.ts";
 import { readProbe, type Probe, type ProxyControl } from "./browsing.ts";
 import {
@@ -85,8 +86,7 @@ async function loginTurnedDown(): Promise<void> {
   }
 }
 
-/** The requests a login was given for. */
-const answered = new Set<string>();
+const answered = new AnsweredRequests();
 
 async function answerAuth(
   details: chrome.webRequest.OnAuthRequiredDetails,
@@ -153,10 +153,12 @@ async function firefoxProxy({ url }: { url: string }): Promise<FirefoxProxy> {
 export function listenForProxy(changed: (elsewhere: boolean) => void): void {
   const filter = { urls: I2P_ORIGINS };
   const forget = ({ requestId }: { requestId: string }) => {
-    answered.delete(requestId);
+    answered.forget(requestId);
   };
   api.webRequest.onCompleted.addListener(forget, filter);
   api.webRequest.onErrorOccurred.addListener(forget, filter);
+  // Sent on to another site, its end is not told of here.
+  api.webRequest.onBeforeRedirect.addListener(forget, filter);
 
   switch (TARGET) {
     case "chrome":

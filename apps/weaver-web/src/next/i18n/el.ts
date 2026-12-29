@@ -2444,6 +2444,16 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Άνοιγμα ρυθμίσεων proxy",
   "next.i2p.browsing.setUp": "Ρύθμιση",
   "next.i2p.browsing.empty": "Δεν υπάρχουν ονόματα στο βιβλίο διευθύνσεων.",
+  "next.i2p.browsing.openHere": "Άνοιγμα εδώ",
+  "next.i2p.browsing.openNewTab": "Άνοιγμα σε νέα καρτέλα",
+  "next.i2p.browsing.heldGone": "Αυτό το torrent δεν είναι πλέον διαθέσιμο.",
+  "next.i2p.browsing.siteFailed":
+    "Το Weaver δεν μπόρεσε να ανοίξει αυτόν τον ιστότοπο.",
+  "next.i2p.browsing.favorite": "Αγαπημένο",
+  "next.i2p.browsing.addFavorite": "Προσθήκη στα αγαπημένα",
+  "next.i2p.browsing.removeFavorite": "Αφαίρεση από τα αγαπημένα",
+  "next.i2p.browsing.favoritesFull":
+    "Έως 256 ιστότοποι μπορούν να είναι αγαπημένοι.",
   "next.i2p.route.noPath":
     "Καμία αποθηκευμένη διαδρομή δεν καταλήγει σε ενεργό διακομιστή μεσολάβησης με ενσωματωμένο I2P.",
   "next.i2p.route.pathsDiffer":

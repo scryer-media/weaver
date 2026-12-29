@@ -5,6 +5,7 @@
 //! give, and the address book.
 
 use super::*;
+use crate::auth::not_found;
 use crate::torrents::cross_seed_controls::left_out;
 use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
@@ -126,6 +127,8 @@ struct I2pAddressBookName {
     name: String,
     /// What the site's `.b32.i2p` name has before that ending.
     b32: String,
+    /// Whether the operator marked it as a favourite.
+    favorite: bool,
 }
 
 // What a page of the book is read for.
@@ -209,7 +212,7 @@ impl I2pBrowsingInput {
     }
 }
 
-fn no_randomness<E>(_: E) -> graphql_turbo::Error {
+pub(super) fn no_randomness<E>(_: E) -> graphql_turbo::Error {
     graphql_error(
         RefusalCode::Internal,
         "The system gave no randomness for a password.",
@@ -231,12 +234,23 @@ fn made(username: Option<String>) -> Result<(store::BrowsingLogin, I2pBrowsingLo
 }
 
 // Refuses, in a build without browsing, what changes or fetches any of it.
-fn require_browsing(ctx: &Context<'_>) -> Result<Arc<ProxyRuntime>> {
+pub(super) fn require_browsing(ctx: &Context<'_>) -> Result<Arc<ProxyRuntime>> {
     ctx.data::<weaver_server_core::Database>()?
         .i2p_browsing()
         .required()
         .map_err(left_out)?;
     runtime(ctx)
+}
+
+// Refuses what needs browsing turned on while it is off.
+pub(super) async fn require_on(runtime: &ProxyRuntime) -> Result<()> {
+    let settings = runtime.network.i2p_browsing_store().settings().await;
+    if !settings.map_err(unavailable)?.enabled {
+        use graphql_turbo::ErrorExtensions;
+        return Err(graphql_error(RefusalCode::Conflict, "I2P browsing is off.")
+            .extend_with(|_, extensions| extensions.set("reason", I2pReason::BrowsingOff)));
+    }
+    Ok(())
 }
 
 pub(super) async fn read(ctx: &Context<'_>) -> Result<I2pBrowsing> {
@@ -266,6 +280,7 @@ pub(super) async fn read(ctx: &Context<'_>) -> Result<I2pBrowsing> {
 }
 
 pub(super) async fn save(ctx: &Context<'_>, input: I2pBrowsingInput) -> Result<I2pBrowsingSaved> {
+    let passes = ctx.data::<site_pass::I2pSitePasses>()?.clone();
     mutate_for(require_browsing(ctx)?, move |runtime| async move {
         let saved = runtime.network.i2p_browsing_store().settings().await;
         let saved = saved.map_err(unavailable)?;
@@ -279,7 +294,11 @@ pub(super) async fn save(ctx: &Context<'_>, input: I2pBrowsingInput) -> Result<I
         if next == saved {
             return Ok(Saved(Ok(I2pBrowsingSaved { login: None }), None));
         }
+        let on = next.enabled;
         let Saved(done, work) = store_settings(&runtime, saved.enabled, next).await;
+        if !on {
+            passes.end_all();
+        }
         if done.is_ok() && login.is_some() {
             tracing::info!("I2P browsing login created");
         }
@@ -354,15 +373,32 @@ async fn store_settings(
 
 pub(super) async fn update_book(ctx: &Context<'_>) -> Result<bool> {
     let runtime = require_browsing(ctx)?;
-    let network = &runtime.network;
-    let settings = network.i2p_browsing_store().settings().await;
-    if !settings.map_err(unavailable)?.enabled {
-        use graphql_turbo::ErrorExtensions;
-        return Err(graphql_error(RefusalCode::Conflict, "I2P browsing is off.")
-            .extend_with(|_, extensions| extensions.set("reason", I2pReason::BrowsingOff)));
-    }
-    network.i2p_browsing().want_book();
+    require_on(&runtime).await?;
+    runtime.network.i2p_browsing().want_book();
     Ok(true)
+}
+
+pub(super) async fn set_favorite(ctx: &Context<'_>, name: &str, favorite: bool) -> Result<bool> {
+    let runtime = require_browsing(ctx)?;
+    let name = names::canonical(name)?;
+    let book = runtime.network.i2p_browsing_store();
+    let set = book.set_favorite(&name, favorite, now()?).await;
+    match set.map_err(unavailable)? {
+        store::SetFavorite::Saved => {
+            tracing::info!(favorite, "I2P site favourite saved");
+            Ok(true)
+        }
+        store::SetFavorite::NotInBook => Err(not_found("The address book has no such site.")),
+        store::SetFavorite::Full => {
+            use graphql_turbo::ErrorExtensions;
+            let message = format!(
+                "At most {} sites are favourites.",
+                store::MAX_SITE_FAVORITES
+            );
+            Err(invalid_input(message)
+                .extend_with(|_, extensions| extensions.set("reason", I2pReason::FavoritesFull)))
+        }
+    }
 }
 
 pub(super) async fn book(
@@ -402,11 +438,15 @@ pub(super) async fn book(
     };
     let next_after = page.rows.last().filter(|_| page.more);
     Ok(I2pAddressBookPage {
-        next_after: next_after.map(|entry| entry.name.clone()),
+        next_after: next_after.map(|site| site.entry.name.clone()),
         items: page
             .rows
             .into_iter()
-            .map(|store::BookEntry { name, b32 }| I2pAddressBookName { name, b32 })
+            .map(|store::BookSite { entry, favorite }| I2pAddressBookName {
+                name: entry.name,
+                b32: entry.b32,
+                favorite,
+            })
             .collect(),
         release: held.map(|held| held.release.get()),
         fetched_at: held.and_then(|held| {

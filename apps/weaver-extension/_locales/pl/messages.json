@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Już dodano"
   },
+  "ask": {
+    "message": "Zapytaj…"
+  },
   "askFirst": {
     "message": "Pytaj przed wysłaniem"
   },
@@ -35,23 +38,59 @@
   "cancelled": {
     "message": "Anulowany"
   },
+  "catchClicks": {
+    "message": "Wysyłaj kliknięcia na stronach .i2p do Weavera"
+  },
+  "catching": {
+    "message": "Przechwytywanie kliknięć"
+  },
+  "catchingNotLinked": {
+    "message": "Nie połączono"
+  },
+  "catchingSwitchedOff": {
+    "message": "Wyłączono"
+  },
   "category": {
     "message": "Kategoria"
   },
   "controlledElsewhere": {
     "message": "Serwer proxy jest kontrolowany gdzie indziej"
   },
+  "duplicateBlocked": {
+    "message": "Duplikat zablokowany"
+  },
+  "edit": {
+    "message": "Edytuj"
+  },
   "extDescription": {
     "message": "Strony I2P i pobieranie przez Twojego Weavera"
+  },
+  "failed": {
+    "message": "Niepowodzenie"
   },
   "fetchFailed": {
     "message": "Nie udało się pobrać"
   },
+  "fetching": {
+    "message": "Pobieranie"
+  },
+  "finished": {
+    "message": "Zakończono"
+  },
+  "forbidden": {
+    "message": "Weaver na to nie pozwala"
+  },
   "host": {
     "message": "Host"
   },
+  "interrupted": {
+    "message": "Przerwano"
+  },
   "invalid": {
     "message": "Nieprawidłowe"
+  },
+  "limit": {
+    "message": "Limit"
   },
   "link": {
     "message": "Połącz"
@@ -80,8 +119,14 @@
   "noAnswer": {
     "message": "Nieosiągalna"
   },
+  "noLimit": {
+    "message": "Bez limitu"
+  },
   "noLinks": {
     "message": "Brak linków"
+  },
+  "noRecent": {
+    "message": "Nic nie wysłano"
   },
   "none": {
     "message": "Brak"
@@ -101,8 +146,14 @@
   "notListening": {
     "message": "Nie nasłuchuje"
   },
+  "notPausable": {
+    "message": "Pliku NZB nie można dodać wstrzymanego"
+  },
   "notWeaver": {
     "message": "Pod tym adresem nie ma Weavera"
+  },
+  "notifyEnds": {
+    "message": "Powiadom, gdy pobieranie się zakończy lub nie powiedzie"
   },
   "off": {
     "message": "Wył."
@@ -113,11 +164,23 @@
   "options": {
     "message": "Ustawienia"
   },
+  "otherDevicesOff": {
+    "message": "Inne urządzenia są wyłączone w Weaverze"
+  },
+  "pageUnreadable": {
+    "message": "Nie można odczytać tej strony"
+  },
   "password": {
     "message": "Hasło"
   },
   "pauseAll": {
     "message": "Wstrzymaj Weavera"
+  },
+  "pauseFor": {
+    "message": "Wstrzymaj na"
+  },
+  "paused": {
+    "message": "Wstrzymano"
   },
   "permissionDenied": {
     "message": "Brak zgody na dostęp do strony"
@@ -143,6 +206,9 @@
   "resumeAll": {
     "message": "Wznów wszystko"
   },
+  "resumesAt": {
+    "message": "Wznowienie"
+  },
   "save": {
     "message": "Zapisz"
   },
@@ -155,11 +221,17 @@
   "sendAll": {
     "message": "Wyślij wszystkie"
   },
+  "sendPaused": {
+    "message": "Wyślij wstrzymane"
+  },
   "sendTab": {
     "message": "Wyślij tę kartę"
   },
   "sendToWeaver": {
     "message": "Wyślij do Weavera"
+  },
+  "sending": {
+    "message": "Wysyłanie"
   },
   "siteRefused": {
     "message": "Odrzucone przez stronę"
@@ -172,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Za duże"
+  },
+  "tooMany": {
+    "message": "Zbyt wiele naraz"
+  },
+  "torrentsOff": {
+    "message": "Torrenty są wyłączone w Weaverze"
   },
   "unlink": {
     "message": "Rozłącz"

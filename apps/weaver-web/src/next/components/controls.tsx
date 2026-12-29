@@ -159,15 +159,19 @@ export function SecondaryButton({
 export function SecondaryLink({
   children,
   href,
+  newTab = false,
   testId,
 }: {
   children: ReactNode;
   href: string;
+  newTab?: boolean;
   testId?: string;
 }) {
   return (
     <a
       href={href}
+      target={newTab ? "_blank" : undefined}
+      rel={newTab ? "noopener noreferrer" : undefined}
       data-testid={testId}
       className={cn(
         SECONDARY,

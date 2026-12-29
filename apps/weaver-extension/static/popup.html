@@ -3,6 +3,7 @@
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
     <title>Weaver</title>
     <link rel="stylesheet" href="style.css" />
     <script src="popup.js" defer></script>
@@ -10,20 +11,46 @@
   <body class="popup">
     <div id="home">
       <header>
-        <img src="icons/32.png" alt="" width="20" height="20" />
+        <img src="mark.svg" alt="" width="20" height="20" />
         <h1>Weaver</h1>
-        <button id="options" type="button" data-text="options"></button>
+        <span id="host" class="host"></span>
+        <button
+          id="options"
+          class="quiet square"
+          type="button"
+          data-label="options"
+          data-icon="settings"
+        ></button>
       </header>
       <section>
         <label class="row" for="toggle">
-          <span>
+          <span class="stack">
             <span class="label" data-text="browsing"></span>
             <span id="state" class="state" role="status"></span>
           </span>
           <input id="toggle" type="checkbox" role="switch" />
         </label>
+        <div class="row data">
+          <span class="label" data-text="catching"></span>
+          <span id="catching-on" class="value good">–</span>
+          <button
+            id="catching-off"
+            class="quiet value"
+            type="button"
+            hidden
+          ></button>
+        </div>
       </section>
-      <section id="queue" hidden>
+      <section id="not-linked" hidden>
+        <p id="not-linked-why" class="muted" role="status"></p>
+        <button
+          id="make-link"
+          class="primary wide"
+          type="button"
+          data-text="link"
+        ></button>
+      </section>
+      <section id="queue">
         <dl>
           <div>
             <dt data-text="active"></dt>
@@ -38,33 +65,120 @@
             <dd id="rate">–</dd>
           </div>
         </dl>
-        <p id="queue-fault" class="fault" role="status" hidden></p>
-        <button id="pause" type="button" data-text="pauseAll" hidden></button>
-        <button id="resume" type="button" data-text="resumeAll" hidden></button>
+        <div id="limit-row" class="row data">
+          <span class="label" data-text="limit"></span>
+          <span id="limit" class="value">–</span>
+          <button
+            id="limit-edit"
+            class="quiet square"
+            type="button"
+            data-label="edit"
+            data-icon="edit"
+            disabled
+          ></button>
+        </div>
+        <form id="limit-form" class="limit" novalidate hidden>
+          <div class="row data">
+            <label class="label" for="limit-input" data-text="limit"></label>
+            <input
+              id="limit-input"
+              type="text"
+              inputmode="decimal"
+              autocomplete="off"
+              spellcheck="false"
+              maxlength="20"
+              aria-describedby="limit-unit queue-said"
+            />
+            <span id="limit-unit" class="muted">MB/s</span>
+          </div>
+          <div class="actions">
+            <button
+              id="limit-save"
+              class="primary small"
+              type="submit"
+              data-text="save"
+            ></button>
+            <button
+              id="limit-none"
+              class="small"
+              type="button"
+              data-text="noLimit"
+            ></button>
+            <button
+              id="limit-cancel"
+              class="quiet small"
+              type="button"
+              data-text="cancel"
+            ></button>
+          </div>
+        </form>
+        <p id="queue-said" class="said line" role="status"></p>
+        <div id="pause-split" class="split">
+          <button
+            id="pause"
+            type="button"
+            data-text="pauseAll"
+            data-icon="pause"
+            disabled
+          ></button>
+          <button
+            id="pause-more"
+            class="square"
+            type="button"
+            data-icon="more"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="pause-menu"
+            disabled
+          ></button>
+          <div
+            id="pause-menu"
+            class="menu"
+            role="menu"
+            aria-labelledby="pause-more"
+            hidden
+          ></div>
+        </div>
+        <button
+          id="resume"
+          class="wide"
+          type="button"
+          data-text="resumeAll"
+          data-icon="resume"
+          hidden
+        ></button>
       </section>
-      <section id="sending" hidden>
+      <section id="sending" class="pair">
         <button id="send-tab" type="button" data-text="sendTab"></button>
         <button id="open-links" type="button" data-text="linksOnPage"></button>
       </section>
-      <section id="results" hidden>
+      <section>
         <h2 data-text="recent"></h2>
-        <ul id="recent"></ul>
+        <p id="recent-state" class="muted" data-text="noRecent"></p>
+        <ul id="recent" class="list"></ul>
       </section>
     </div>
     <div id="links-view" hidden>
       <header>
-        <button id="back" type="button" data-text="back"></button>
+        <button
+          id="back"
+          class="quiet square"
+          type="button"
+          data-label="back"
+          data-icon="back"
+        ></button>
         <h1 data-text="linksOnPage"></h1>
       </header>
       <section>
-        <p id="links-state" role="status"></p>
-        <ul id="links"></ul>
+        <p id="links-state" class="said" role="status"></p>
+        <ul id="links" class="list"></ul>
+      </section>
+      <section id="links-actions" hidden>
         <button
           id="send-all"
-          class="primary"
+          class="primary wide"
           type="button"
           data-text="sendAll"
-          hidden
         ></button>
       </section>
     </div>

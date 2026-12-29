@@ -1,0 +1,1035 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use axum::body::to_bytes;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tower::ServiceExt;
+use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api::auth::types::NetworkRequestSecurityContext;
+use weaver_server_core::Database;
+use weaver_server_core::auth::repository::AuthRepositoryQueries;
+use weaver_server_core::auth::{
+    ApiKeyCache, BrowserSession, LoginAuthCache, SignInMethod, hash_api_key,
+};
+use weaver_server_core::persistence::i2p::{BrowsingBind, BrowsingSettings, BrowsingStore};
+use weaver_server_core::proxies::browsing_proxy::{Sites, Slots, TunnelStream, Unopened};
+use weaver_server_core::security::{CallerScope, RuntimeSecurityConfig};
+
+use super::*;
+use crate::http::SessionToken;
+use crate::http::cors_layer;
+
+pub(in crate::http) const HOST: &str = "tracker.i2p";
+const COOKIE: &str = "weaver_session=fixture-i2p-site";
+const WEAVER: &str = "weaver.lan:9090";
+
+// A site inside the process: gives each stream the next answer, and records
+// what was asked of it and of whom.
+#[derive(Default)]
+struct Site {
+    answers: Mutex<VecDeque<Vec<u8>>>,
+    opened: Mutex<Vec<(String, u16)>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Sites for Site {
+    async fn open(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, Unopened> {
+        self.opened.lock().unwrap().push((host.to_owned(), port));
+        let answer = self.answers.lock().unwrap().pop_front().unwrap();
+        let asked = Arc::clone(&self.asked);
+        let (ours, mut theirs) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut request = Vec::new();
+            while !whole(&request) {
+                if theirs.read_buf(&mut request).await.unwrap() == 0 {
+                    return;
+                }
+            }
+            asked
+                .lock()
+                .unwrap()
+                .push(String::from_utf8(request).unwrap());
+            // Cut small, as nothing says where a chunk ends.
+            let cut = 7.max(answer.len() / 64);
+            for part in answer.chunks(cut) {
+                if theirs.write_all(part).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Box::new(ours))
+    }
+}
+
+fn whole(request: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(request) else {
+        return false;
+    };
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let length = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().unwrap())
+    });
+    body.len() >= length.unwrap_or(0)
+}
+
+pub(in crate::http) struct Bench {
+    db: Database,
+    passes: I2pSitePasses,
+    site: Arc<Site>,
+    app: Router,
+    pass: String,
+}
+
+fn token_hash(token: &str) -> String {
+    let hash = hash_api_key(token);
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn holder(identity: CallerIdentity) -> PassHolder {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, WEAVER.parse().unwrap());
+    headers.insert(header::COOKIE, COOKIE.parse().unwrap());
+    PassHolder {
+        identity,
+        scope: CallerScope::Admin,
+        evidence: NetworkRequestSecurityContext {
+            peer: Some("192.0.2.7:50000".parse().unwrap()),
+            headers,
+        },
+    }
+}
+
+async fn browse(db: &Database, enabled: bool) {
+    BrowsingStore::new(db.datastore())
+        .save_settings(&BrowsingSettings {
+            enabled,
+            bind: BrowsingBind::Loopback,
+            ..BrowsingSettings::default()
+        })
+        .await
+        .unwrap();
+}
+
+// The session that holds the bench's pass.
+pub(in crate::http) fn identity() -> CallerIdentity {
+    CallerIdentity::Jwt(hash_api_key(COOKIE.split_once('=').unwrap().1))
+}
+
+async fn bench() -> Bench {
+    bench_over(I2pSitePasses::default()).await
+}
+
+pub(in crate::http) async fn bench_over(passes: I2pSitePasses) -> Bench {
+    let db = Database::open_in_memory().unwrap();
+    browse(&db, true).await;
+    let now = Utc::now().timestamp();
+    let token = COOKIE.split_once('=').unwrap().1;
+    db.create_browser_session(&BrowserSession {
+        token_hash: token_hash(token),
+        csrf_verifier: "fixture-csrf".to_owned(),
+        origin: format!("http://{WEAVER}"),
+        client_ip: None,
+        remembered: false,
+        created_at: now,
+        expires_at: now + 3_600,
+        revoked_at: None,
+        sign_in: SignInMethod::Password,
+    })
+    .unwrap();
+    let security = Arc::new(RuntimeSecurityConfig::default());
+    security.apply_stored_access_policy_revision(None, None, false);
+    let auth = RequestAuthContext {
+        db: db.clone(),
+        auth_cache: LoginAuthCache::default(),
+        api_key_cache: ApiKeyCache::default(),
+        session_token: SessionToken(Arc::new("process".to_owned())),
+        security,
+        oauth: Default::default(),
+    };
+    let pass = passes.give(HOST, holder(identity())).unwrap();
+    let site = Arc::new(Site::default());
+    let reach = Reach::new(site.clone(), Slots::default());
+    let app = routes(I2pSites::new(move || Some(reach.clone())))
+        .layer(Extension(auth))
+        .layer(Extension(passes.clone()))
+        .layer(Extension(BaseUrl(Arc::new("/base".to_owned()))));
+    Bench {
+        db,
+        passes,
+        site,
+        app,
+        pass,
+    }
+}
+
+pub(in crate::http) struct Shown {
+    pub(in crate::http) status: StatusCode,
+    pub(in crate::http) headers: HeaderMap,
+    pub(in crate::http) body: String,
+}
+
+impl Bench {
+    pub(in crate::http) fn root(&self) -> String {
+        format!("/base{SITES}{}/{HOST}", self.pass)
+    }
+
+    pub(in crate::http) fn opened(&self) -> usize {
+        self.site.opened.lock().unwrap().len()
+    }
+
+    async fn send(&self, request: axum::http::request::Builder, body: &str) -> Shown {
+        let request = request
+            .header(header::HOST, WEAVER)
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let answer = self.app.clone().oneshot(request).await.unwrap();
+        let (status, headers) = (answer.status(), answer.headers().clone());
+        let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        Shown {
+            status,
+            headers,
+            body: String::from_utf8(body.into()).unwrap(),
+        }
+    }
+
+    // The page at `path`, which the site answers with `head` and `body`.
+    pub(in crate::http) async fn get(&self, path: &str, head: &str, body: &str) -> Shown {
+        self.answer(head, body.as_bytes());
+        let uri = format!("{SITES}{}/{HOST}{path}", self.pass);
+        self.send(Request::get(uri), "").await
+    }
+
+    // What Weaver answers with at `path` of the site, itself.
+    pub(in crate::http) async fn own(&self, path: &str) -> Shown {
+        let before = self.opened();
+        let uri = format!("{SITES}{}/{HOST}{path}", self.pass);
+        let shown = self.send(Request::get(uri), "").await;
+        assert_eq!(self.opened(), before, "{path}");
+        shown
+    }
+
+    fn answer(&self, head: &str, body: &[u8]) {
+        let length = body.len();
+        let head =
+            format!("HTTP/1.1 {head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+        let answer = [head.as_bytes(), body].concat();
+        self.site.answers.lock().unwrap().push_back(answer);
+    }
+
+    // The answer at `path`, its body unread, to a browser that takes any
+    // coding.
+    async fn packed(&self, path: &str, head: &str, body: &[u8]) -> Response {
+        self.answer(head, body);
+        let request = Request::get(format!("{SITES}{}/{HOST}{path}", self.pass))
+            .header(header::HOST, WEAVER)
+            .header(header::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+            .body(Body::empty());
+        self.app.clone().oneshot(request.unwrap()).await.unwrap()
+    }
+
+    // Refused as any pass that is not right is, with nothing dialled.
+    async fn refused(&self, uri: String) {
+        let shown = self.send(Request::get(&uri), "").await;
+        assert_eq!(shown.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(shown.body, "", "{uri}");
+        assert_eq!(self.opened(), 0, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_loads_and_links_through_weaver_alone() {
+    let bench = bench().await;
+    let page = r##"<base href="http://elsewhere.i2p/"><link rel=stylesheet href="style.css" integrity="sha256-x">
+<a href="/top?a=1&amp;b=2#c" ping="/p">t</a><a href="next">n</a><a href="#here">h</a>
+<a href="http://other.i2p/x?y">o</a><a href="https://example.com/">c</a>
+<a href="magnet:?xt=urn:btih:00">m</a><img src="http://other.i2p/i.png" srcset="a.png 1x, /b.png 2x">
+<form action="login" method=post></form><form action="//other.i2p/f"></form>
+<object data="o.bin"></object><p data="kept" style="background:url('/p.png')">
+<meta http-equiv=refresh content="5; url=/later"><meta http-equiv="Content-Security-Policy" content="x">
+<style>@import "i.css"; b{background:url(http://example.com/t.gif)}</style><script>"/kept"</script>"##;
+    let shown = bench
+        .get("/dir/index", "200 OK\r\nContent-Type: text/html", page)
+        .await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+    assert_eq!(*bench.site.opened.lock().unwrap(), [(HOST.to_owned(), 80)]);
+    let root = bench.root();
+    for held in [
+        format!(r#"href="{root}/dir/style.css""#),
+        format!(r#"href="{root}/top?a=1&amp;b=2#c""#),
+        format!(r#"href="{root}/dir/next""#),
+        r##"href="#here""##.to_owned(),
+        format!(r#"href="{root}/.weaver-leave/other.i2p/x?y""#),
+        r#"<a href="about:blank#blocked">c<"#.to_owned(),
+        format!(r#"<a href="{root}/.weaver-add?magnet%3A%3Fxt%3Durn%3Abtih%3A00">m<"#),
+        r#"src="about:blank#blocked""#.to_owned(),
+        format!(r#"srcset="{root}/dir/a.png 1x, {root}/b.png 2x""#),
+        format!(r#"action="{root}/dir/login""#),
+        format!(r#"action="{root}/.weaver-leave/other.i2p/f""#),
+        format!(r#"<object data="{root}/dir/o.bin""#),
+        r#"<p data="kept""#.to_owned(),
+        format!("background:url(&quot;{root}/p.png&quot;)"),
+        format!(r#"content="5; url={root}/later""#),
+        format!(r#"@import "{root}/dir/i.css""#),
+        r#"b{background:url("about:blank#blocked")}"#.to_owned(),
+        r#"<script>"/kept"</script>"#.to_owned(),
+    ] {
+        assert!(shown.body.contains(&held), "{held}\n{}", shown.body);
+    }
+    for gone in [
+        "<base",
+        "integrity",
+        "ping=",
+        "Content-Security",
+        "example.com",
+    ] {
+        assert!(!shown.body.contains(gone), "{gone}\n{}", shown.body);
+    }
+}
+
+#[tokio::test]
+async fn a_style_sheet_loads_through_weaver_alone() {
+    let bench = bench().await;
+    let sheet = r#"/* url(/c.png) */ @import url("a.css"); a{b:url( '\2f d.png' );c:"url(x)"}
+i{d:url(data:image/png;base64,AA==);e:URL(//example.com/f)} curl(g) @import 'h.css' screen;u{v:url(#w)}"#;
+    let shown = bench
+        .get("/css/s.css", "200 OK\r\nContent-Type: text/css", sheet)
+        .await;
+    let root = bench.root();
+    assert_eq!(
+        shown.body,
+        format!(
+            "/* url(/c.png) */ @import url(\"{root}/css/a.css\"); \
+             a{{b:url(\"{root}/d.png\");c:\"url(x)\"}}\n\
+             i{{d:url(data:image/png;base64,AA==);e:url(\"about:blank#blocked\")}} \
+             curl(g) @import \"{root}/css/h.css\" screen;u{{v:url(\"#w\")}}"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_site_signs_in_with_cookies_only_weaver_holds() {
+    let bench = bench().await;
+    bench.answer(
+        "302 Found\r\nSet-Cookie: sid=secret; Path=/; HttpOnly; Secure\r\n\
+         Set-Cookie: deep=1; Path=/deep\r\nLocation: http://tracker.i2p/home",
+        b"",
+    );
+    let uri = format!("{SITES}{}/{HOST}/login?next=1", bench.pass);
+    let request = Request::post(uri)
+        .header(header::COOKIE, COOKIE)
+        .header(header::AUTHORIZATION, "Bearer key")
+        .header("x-api-key", "key")
+        .header("x-csrf-token", "token")
+        .header(header::ORIGIN, "null")
+        .header(header::REFERER, "http://weaver.lan/secret")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::CONTENT_LENGTH, "7");
+    let shown = bench.send(request, "u=1&p=2").await;
+    assert_eq!(shown.status, StatusCode::FOUND);
+    assert_eq!(
+        shown.headers[header::LOCATION],
+        format!("{}/home", bench.root())
+    );
+    assert!(!shown.headers.contains_key(header::SET_COOKIE));
+
+    bench
+        .get("/home", "200 OK\r\nSet-Cookie: sid=; Max-Age=0; Path=/", "")
+        .await;
+    bench.get("/home", "200 OK", "").await;
+    let asked: Vec<String> = bench
+        .site
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|asked| asked.to_ascii_lowercase())
+        .collect();
+    let [login, home, after] = asked.as_slice() else {
+        panic!("{asked:?}")
+    };
+    assert!(
+        login.starts_with("post /login?next=1 http/1.1\r\n"),
+        "{login}"
+    );
+    assert!(login.ends_with("\r\n\r\nu=1&p=2"), "{login}");
+    for held in [
+        "\r\nhost: tracker.i2p\r\n",
+        "\r\norigin: http://tracker.i2p\r\n",
+        "\r\nreferer: http://tracker.i2p/\r\n",
+        "\r\naccept-encoding: identity\r\n",
+    ] {
+        assert!(login.contains(held), "{held:?}\n{login}");
+    }
+    for asked in &asked {
+        for gone in ["fixture", "weaver", "bearer", "x-api-key", "x-csrf", "null"] {
+            assert!(!asked.contains(gone), "{gone}\n{asked}");
+        }
+    }
+    assert!(home.contains("\r\ncookie: sid=secret\r\n"), "{home}");
+    assert!(
+        !home.contains("origin:") && !home.contains("referer:"),
+        "{home}"
+    );
+    assert!(!after.contains("cookie:"), "{after}");
+}
+
+#[tokio::test]
+async fn an_answer_is_held_to_its_site() {
+    let bench = bench().await;
+    let shown = bench
+        .get(
+            "/",
+            "200 OK\r\nContent-Type: text/plain\r\nContent-Security-Policy: default-src *\r\n\
+             X-Frame-Options: DENY\r\nStrict-Transport-Security: max-age=1\r\n\
+             Access-Control-Allow-Origin: *\r\nRefresh: 1; url=https://example.com/",
+            "text",
+        )
+        .await;
+    let site = format!("http://{WEAVER}{}/", bench.root());
+    let one = |name: HeaderName| {
+        let mut given = shown.headers.get_all(&name).iter();
+        let value = given.next().unwrap().to_str().unwrap().to_owned();
+        assert!(given.next().is_none(), "{name}");
+        value
+    };
+    assert_eq!(
+        one(header::CONTENT_SECURITY_POLICY),
+        format!(
+            "sandbox allow-scripts allow-forms allow-downloads; \
+             default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:; \
+             form-action {site}; frame-ancestors 'self'; base-uri 'none'"
+        )
+    );
+    assert_eq!(one(header::X_FRAME_OPTIONS), "SAMEORIGIN");
+    assert_eq!(one(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+    assert_eq!(one(header::REFERRER_POLICY), "no-referrer");
+    assert_eq!(one(header::CACHE_CONTROL), "private");
+    assert_eq!(one(header::ACCESS_CONTROL_ALLOW_ORIGIN), "null");
+    assert_eq!(one(REFRESH), "1; url=about:blank#blocked");
+    assert!(
+        !shown
+            .headers
+            .contains_key(header::STRICT_TRANSPORT_SECURITY)
+    );
+    assert_eq!(shown.body, "text");
+}
+
+#[test]
+fn a_torrent_file_is_told_by_its_type_or_its_name_and_opening() {
+    for (content_type, path, opening, kind) in [
+        ("application/x-bittorrent", "/a", "", Kind::Torrent),
+        ("Application/X-BitTorrent; a=b", "/a", "", Kind::Torrent),
+        (
+            "application/octet-stream",
+            "/a.torrent",
+            "d8",
+            Kind::Torrent,
+        ),
+        ("text/html", "/dir/a.TORRENT", "d8", Kind::Torrent),
+        ("", "/a.torrent", "d8", Kind::Torrent),
+        // One to sign in on, in its place.
+        ("text/html", "/a.torrent", "<!", Kind::Page),
+        ("text/plain", "/a.torrent", "d", Kind::Other),
+        ("text/plain", "/a.torrent", "de", Kind::Other),
+        ("text/plain", "/a.torrent/b", "d8", Kind::Other),
+        ("text/plain", "/torrent", "d8", Kind::Other),
+        ("text/css", "/a.css", "", Kind::Style),
+    ] {
+        let told = Kind::of(content_type, path, opening.as_bytes());
+        assert_eq!(told, kind, "{content_type} {path} {opening}");
+    }
+}
+
+#[tokio::test]
+async fn a_torrent_file_larger_than_an_add_takes_is_refused() {
+    let read = |parts: &'static [&'static str]| {
+        let parts = parts.iter().map(|part| Ok::<_, Unreadable>(*part));
+        torrent_file(Body::from_stream(stream::iter(parts)), 8)
+    };
+    assert!(matches!(read(&["d4:in", "foe"]).await, Ok(whole) if whole == b"d4:infoe"));
+    let over = read(&["d4:in", "fo", "ee"]).await;
+    assert!(matches!(over, Err(Failed::TorrentTooLarge)));
+
+    // One that says so is not read at all.
+    let bench = bench().await;
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/x-bittorrent\r\n\
+         Content-Length: {}\r\n\r\nd4:info",
+        MAX_TORRENT_FILE_BYTES + 1
+    );
+    bench.site.answers.lock().unwrap().push_back(head.into());
+    let uri = format!("{SITES}{}/{HOST}/a", bench.pass);
+    let shown = bench.send(Request::get(uri), "").await;
+    assert_eq!(shown.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(shown.headers[header::CACHE_CONTROL], "no-store");
+    assert!(!shown.body.contains("d4:"), "{}", shown.body);
+}
+
+#[test]
+fn a_magnet_link_is_given_to_weaver_where_it_is_followed() {
+    let address = Address::new("/base", "pass", HOST, "/").unwrap();
+    let link = "magnet:?xt=urn:btih:00&dn=a%20b+c&tr=http://t.i2p/a?b=%26";
+    let given = address.map(link, Use::Go).unwrap();
+    let query = given
+        .strip_prefix(&format!("{}/{ADD}?", address.root()))
+        .unwrap();
+    assert!(!query.contains(['&', '=', '?', '/', ':', '+']), "{query}");
+    assert_eq!(address::link(query).as_deref(), Some(link));
+    assert_eq!(address::link(""), None);
+
+    let blocked = Some(address::BLOCKED.to_owned());
+    assert_eq!(address.map(link, Use::Load), blocked);
+    let long = format!("{link}{}", "a".repeat(32 * 1024));
+    assert_eq!(address.map(&long, Use::Go), blocked);
+}
+
+#[test]
+fn a_browser_keeps_of_an_answer_what_its_site_lets_it() {
+    let tag = ("etag", "\"a\"");
+    let changed = ("last-modified", "Mon, 01 Jan 2024 00:00:00 GMT");
+    let expires = ("expires", "Tue, 02 Jan 2024 00:00:00 GMT");
+    let of = |kind, method: Method, status, site: &[(&'static str, &str)]| {
+        let mut given = HeaderMap::new();
+        for (name, value) in site {
+            given.append(*name, value.parse().unwrap());
+        }
+        let mut kept: Vec<(String, String)> = caching::headers(kind, &method, status, &given)
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(kept.remove(0).0, "cache-control");
+        let control = caching::headers(kind, &method, status, &given)[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let kept: Vec<String> = kept.into_iter().map(|(name, _)| name).collect();
+        (control, kept.join(" "))
+    };
+    let ok = StatusCode::OK;
+    let control = |given: &str| {
+        let site = [("cache-control", given)];
+        of(Kind::Other, Method::GET, ok, &site).0
+    };
+    for (given, kept) in [
+        ("max-age=60", "private, max-age=60"),
+        ("public", "private"),
+        (
+            "Public, max-age=60, immutable",
+            "private, max-age=60, immutable",
+        ),
+        ("private=\"a, b\", max-age=1", "private, max-age=1"),
+        ("no-cache=\"a, b\"", "private, no-cache=\"a, b\""),
+        ("no-cache, No-Store", "private, no-cache, No-Store"),
+        ("public, no-store", "private, no-store"),
+        ("", "private"),
+    ] {
+        assert_eq!(control(given), kept, "{given}");
+    }
+    let split = [("cache-control", "public"), ("cache-control", "max-age=5")];
+    assert_eq!(
+        of(Kind::Other, Method::GET, ok, &split).0,
+        "private, max-age=5"
+    );
+    // What varies by a cookie is asked about each time: Weaver has them.
+    for (vary, kept) in [
+        ("Cookie", "private, max-age=5, no-cache"),
+        ("Accept, cOOKIE", "private, max-age=5, no-cache"),
+        ("*", "private, max-age=5, no-cache"),
+        ("Accept-Encoding", "private, max-age=5"),
+        ("X-Cookie", "private, max-age=5"),
+    ] {
+        let site = [("vary", vary), ("cache-control", "max-age=5")];
+        assert_eq!(
+            of(Kind::Other, Method::GET, ok, &site),
+            (kept.to_owned(), "vary".to_owned()),
+            "{vary}"
+        );
+    }
+    let split = [("vary", "Accept"), ("vary", "Cookie")];
+    assert_eq!(
+        of(Kind::Style, Method::GET, ok, &split).0,
+        "private, no-cache"
+    );
+    let said = [("vary", "Cookie"), ("cache-control", "No-Cache")];
+    assert_eq!(
+        of(Kind::Other, Method::GET, ok, &said).0,
+        "private, No-Cache"
+    );
+    // As is an old site's word for it, where it has no cache control.
+    let old = ("pragma", "No-Cache");
+    assert_eq!(
+        of(Kind::Other, Method::GET, ok, &[old]).0,
+        "private, no-cache"
+    );
+    assert_eq!(
+        of(
+            Kind::Other,
+            Method::GET,
+            ok,
+            &[old, ("cache-control", "max-age=5")]
+        )
+        .0,
+        "private, max-age=5"
+    );
+
+    let all = [tag, changed, expires];
+    let kept = |kept: &str| ("private".to_owned(), kept.to_owned());
+    let every = kept("expires last-modified etag");
+    for status in [ok, StatusCode::PARTIAL_CONTENT, StatusCode::NOT_MODIFIED] {
+        assert_eq!(of(Kind::Other, Method::GET, status, &all), every);
+    }
+    // A sheet is not the one its tag is of.
+    assert_eq!(
+        of(Kind::Style, Method::GET, ok, &all),
+        kept("expires last-modified")
+    );
+    let none = ("no-store".to_owned(), String::new());
+    assert_eq!(of(Kind::Page, Method::GET, ok, &all), none);
+    assert_eq!(of(Kind::Other, Method::POST, ok, &all), none);
+    for status in [StatusCode::NOT_FOUND, StatusCode::FOUND] {
+        assert_eq!(of(Kind::Other, Method::GET, status, &all), none);
+    }
+}
+
+#[tokio::test]
+async fn a_file_a_browser_has_is_asked_about_and_not_sent_again() {
+    let bench = bench().await;
+    let head =
+        "200 OK\r\nContent-Type: image/png\r\nETag: \"a\"\r\nCache-Control: public, max-age=9";
+    let shown = bench.get("/a.png", head, "png").await;
+    assert_eq!(shown.headers[header::CACHE_CONTROL], "private, max-age=9");
+    assert_eq!(shown.headers[header::ETAG], "\"a\"");
+
+    let answer = "HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\nCache-Control: max-age=9\r\n\r\n";
+    let mut answers = bench.site.answers.lock().unwrap();
+    answers.push_back(answer.into());
+    drop(answers);
+    let since = "Mon, 01 Jan 2024 00:00:00 GMT";
+    let request = Request::get(format!("{SITES}{}/{HOST}/a.png", bench.pass))
+        .header(header::IF_NONE_MATCH, "\"a\"")
+        .header(header::IF_MODIFIED_SINCE, since);
+    let shown = bench.send(request, "").await;
+    assert_eq!(shown.status, StatusCode::NOT_MODIFIED);
+    assert_eq!(shown.headers[header::CACHE_CONTROL], "private, max-age=9");
+    assert_eq!(shown.headers[header::ETAG], "\"a\"");
+    assert_eq!(shown.body, "");
+    let asked = bench.site.asked.lock().unwrap()[1].to_ascii_lowercase();
+    assert!(asked.contains("\r\nif-none-match: \"a\"\r\n"), "{asked}");
+    let since = since.to_ascii_lowercase();
+    let since = format!("\r\nif-modified-since: {since}\r\n");
+    assert!(asked.contains(&since), "{asked}");
+
+    let page = bench
+        .get("/", "200 OK\r\nContent-Type: text/html\r\nETag: \"p\"", "p")
+        .await;
+    assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
+    assert!(!page.headers.contains_key(header::ETAG));
+}
+
+#[tokio::test]
+async fn another_site_is_left_for_without_being_asked() {
+    let bench = bench().await;
+    let root = format!("{SITES}{}/{HOST}/{LEAVE}", bench.pass);
+    let shown = bench
+        .send(Request::get(format!("{root}/other.i2p/a?b=%3C/script")), "")
+        .await;
+    assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+    assert!(
+        shown
+            .body
+            .contains(r#"postMessage({"host":"other.i2p","path":"/a?b=%3C/script"}, "*")"#),
+        "{}",
+        shown.body
+    );
+    assert!(shown.headers.contains_key(header::CONTENT_SECURITY_POLICY));
+    let shown = bench
+        .send(Request::get(format!("{root}/example.com/")), "")
+        .await;
+    assert_eq!(shown.status, StatusCode::NOT_FOUND);
+    assert_eq!(bench.opened(), 0);
+}
+
+#[tokio::test]
+async fn only_a_live_pass_to_the_site_lets_a_frame_in() {
+    let bench = bench().await;
+    let pass = bench.pass.clone();
+    let shown = bench.get("/", "200 OK", "in").await;
+    assert_eq!((shown.status, shown.body.as_str()), (StatusCode::OK, "in"));
+    bench.site.opened.lock().unwrap().clear();
+
+    bench.refused(format!("{SITES}wrong/{HOST}/")).await;
+    bench.refused(format!("{SITES}{pass}/other.i2p/")).await;
+    bench.refused(format!("{SITES}{pass}/example.com/")).await;
+    bench.refused(format!("{SITES}{pass}/TRACKER.i2p/")).await;
+    // The session it was given to ends, and it with that.
+    let token = COOKIE.split_once('=').unwrap().1;
+    bench
+        .db
+        .revoke_browser_session(&token_hash(token), Utc::now().timestamp())
+        .unwrap();
+    bench.refused(format!("{SITES}{pass}/{HOST}/")).await;
+    assert!(bench.passes.holder(&pass, HOST).is_none());
+}
+
+#[tokio::test]
+async fn wrong_passes_are_limited() {
+    let bench = bench().await;
+    let wrong = format!("{SITES}wrong/{HOST}/");
+    let mut refusals = 0;
+    // The bound is the logins'.
+    while bench.send(Request::get(&wrong), "").await.status == StatusCode::NOT_FOUND {
+        refusals += 1;
+    }
+    assert!(refusals > 0);
+    let right = format!("{SITES}{}/{HOST}/", bench.pass);
+    let shown = bench.send(Request::get(right), "").await;
+    assert_eq!(shown.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(bench.opened(), 0);
+}
+
+#[tokio::test]
+async fn no_site_is_shown_while_browsing_is_off() {
+    let bench = bench().await;
+    browse(&bench.db, false).await;
+    bench
+        .refused(format!("{SITES}{}/{HOST}/", bench.pass))
+        .await;
+}
+
+#[tokio::test]
+async fn a_site_page_may_ask_its_own_addresses_and_no_other() {
+    let app = Router::new().layer(cors_layer(&RuntimeSecurityConfig::default(), "/base").unwrap());
+    for (path, allowed) in [
+        ("/base/i2p/site/pass/tracker.i2p/api", true),
+        ("/base/graphql", false),
+        ("/base/i2p/proxy.pac", false),
+        ("/i2p/site/pass/tracker.i2p/api", false),
+    ] {
+        let request = Request::options(path)
+            .header(header::ORIGIN, "null")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .body(Body::empty())
+            .unwrap();
+        let headers = app
+            .clone()
+            .oneshot(request)
+            .await
+            .unwrap()
+            .headers()
+            .clone();
+        let given = headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+        assert_eq!(given.is_some(), allowed, "{path}");
+        assert!(
+            !headers.contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_jar_is_bounded_and_keeps_each_cookie_to_its_host_path_and_time() {
+    use super::cookies::{MAX_COOKIE_BYTES, MAX_COOKIES, MAX_SITES};
+    let now = Utc::now();
+    let jar = Jar::default();
+    let keep = |jar: &Jar, host: &str, path: &str, set: &str| {
+        jar.keep(
+            host,
+            path,
+            [&HeaderValue::from_str(set).unwrap()].into_iter(),
+            now,
+        );
+    };
+    let of = |jar: &Jar, host: &str, path: &str, now| {
+        jar.of(host, path, now)
+            .map(|value| value.to_str().unwrap().to_owned())
+    };
+    keep(&jar, "a.i2p", "/x/y", "one=1; Domain=i2p");
+    keep(&jar, "a.i2p", "/", "two=2; Max-Age=60");
+    keep(
+        &jar,
+        "a.i2p",
+        "/",
+        "old=1; Expires=Wed, 21-Oct-2015 07:28:00 GMT",
+    );
+    assert_eq!(
+        of(&jar, "a.i2p", "/x/z", now).as_deref(),
+        Some("one=1; two=2")
+    );
+    assert_eq!(of(&jar, "a.i2p", "/xy", now).as_deref(), Some("two=2"));
+    assert_eq!(of(&jar, "b.i2p", "/x/z", now), None);
+    let later = now + chrono::TimeDelta::seconds(61);
+    assert_eq!(of(&jar, "a.i2p", "/x/z", later).as_deref(), Some("one=1"));
+
+    let long = format!("long={}", "x".repeat(MAX_COOKIE_BYTES));
+    keep(&jar, "c.i2p", "/", &long);
+    assert_eq!(of(&jar, "c.i2p", "/", now), None);
+    for at in 0..=MAX_COOKIES {
+        keep(&jar, "c.i2p", "/", &format!("n{at}=1"));
+    }
+    let held = of(&jar, "c.i2p", "/", now).unwrap();
+    assert_eq!(held.split("; ").count(), MAX_COOKIES);
+    assert!(!held.contains("n0="), "{held}");
+
+    let jar = Jar::default();
+    for at in 0..MAX_SITES {
+        keep(&jar, &format!("h{at}.i2p"), "/", "n=1");
+    }
+    assert!(of(&jar, "h0.i2p", "/", now).is_some());
+    keep(&jar, "new.i2p", "/", "n=1");
+    assert!(of(&jar, "h0.i2p", "/", now).is_some());
+    assert!(of(&jar, "h1.i2p", "/", now).is_none());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Pack {
+    Gzip,
+    Zlib,
+    Deflate,
+    Brotli,
+    Zstd,
+}
+
+const PACKS: [(Pack, &str); 5] = [
+    (Pack::Gzip, "gzip"),
+    (Pack::Zlib, "deflate"),
+    (Pack::Deflate, "Deflate"),
+    (Pack::Brotli, "br"),
+    (Pack::Zstd, "zstd"),
+];
+
+fn pack(pack: Pack, plain: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+
+    use flate2::Compression;
+    use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
+    match pack {
+        Pack::Gzip => {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(plain).unwrap();
+            encoder.finish().unwrap()
+        }
+        Pack::Zlib => {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(plain).unwrap();
+            encoder.finish().unwrap()
+        }
+        Pack::Deflate => {
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(plain).unwrap();
+            encoder.finish().unwrap()
+        }
+        Pack::Brotli => {
+            let mut packed = Vec::new();
+            let mut encoder = brotli::CompressorWriter::new(&mut packed, 4096, 5, 22);
+            encoder.write_all(plain).unwrap();
+            drop(encoder);
+            packed
+        }
+        Pack::Zstd => zstd::encode_all(plain, 3).unwrap(),
+    }
+}
+
+#[test]
+fn a_site_is_asked_for_the_codings_its_browser_takes() {
+    let asked = |accepts: Option<&'static str>, range: bool| {
+        let mut browser = HeaderMap::new();
+        if let Some(accepts) = accepts {
+            browser.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(accepts));
+        }
+        if range {
+            browser.insert(header::RANGE, HeaderValue::from_static("bytes=0-1"));
+        }
+        coding::asked(&browser).to_str().unwrap().to_owned()
+    };
+    let all = "gzip, deflate, br, zstd";
+    assert_eq!(asked(Some(all), false), all);
+    assert_eq!(asked(Some("*"), false), all);
+    assert_eq!(asked(Some("gzip, deflate"), false), "gzip, deflate");
+    assert_eq!(asked(Some("br;q=0, zstd;q=0.1, x"), false), "zstd");
+    assert_eq!(asked(None, false), "identity");
+    assert_eq!(asked(Some(all), true), "identity");
+}
+
+#[test]
+fn an_answers_coding_is_one_that_is_known_or_other() {
+    let of = |values: &[&'static str]| {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(header::CONTENT_ENCODING, HeaderValue::from_static(value));
+        }
+        Coding::of(&headers)
+    };
+    for (values, coding) in [
+        (&[][..], Coding::Identity),
+        (&["identity"], Coding::Identity),
+        (&[" GZIP "], Coding::Gzip),
+        (&["x-gzip"], Coding::Gzip),
+        (&["deflate"], Coding::Deflate),
+        (&["identity, br"], Coding::Brotli),
+        (&["zstd"], Coding::Zstd),
+        (&["compress"], Coding::Other),
+        (&["gzip, br"], Coding::Other),
+        (&["gzip", "gzip"], Coding::Other),
+    ] {
+        assert_eq!(of(values), coding, "{values:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_packed_page_is_unpacked_as_it_comes_and_rewritten() {
+    let bench = bench().await;
+    // Longer than any decoder's window of a step, and of lines that differ.
+    let mut lines = String::new();
+    let mut n = 1u32;
+    while lines.len() < 3 * 1024 * 1024 {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        lines += &format!("<tr><td>{n:x}</td><td>some words of a row</td></tr>\n");
+    }
+    let page = |link: &str| format!("<a href=\"{link}\">t</a>{lines}<a href=\"{link}\">u</a>");
+    let (sent, shown) = (page("/t"), page(&format!("{}/t", bench.root())));
+    for (packing, name) in PACKS {
+        let packed = pack(packing, sent.as_bytes());
+        println!("{packing:?}: {} bytes of {}", packed.len(), sent.len());
+        let head = format!("200 OK\r\nContent-Type: text/html\r\nContent-Encoding: {name}");
+        let answer = bench.packed("/", &head, &packed).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{packing:?}");
+        let headers = answer.headers();
+        assert!(!headers.contains_key(header::CONTENT_ENCODING));
+        assert!(!headers.contains_key(header::CONTENT_LENGTH));
+        let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        assert!(body == shown.as_bytes(), "{packing:?}");
+
+        let head = format!("200 OK\r\nContent-Type: text/css\r\nContent-Encoding: {name}");
+        let sheet = pack(packing, b"a{b:url(/c.png)}");
+        let answer = bench.packed("/", &head, &sheet).await;
+        let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let sheet = format!("a{{b:url(\"{}/c.png\")}}", bench.root());
+        assert_eq!(body, sheet.as_bytes(), "{packing:?}");
+    }
+    let asked = bench.site.asked.lock().unwrap()[0].to_ascii_lowercase();
+    let all = "\r\naccept-encoding: gzip, deflate, br, zstd\r\n";
+    assert!(asked.contains(all), "{asked}");
+}
+
+#[tokio::test]
+async fn a_packed_page_cut_short_breaks_off() {
+    let bench = bench().await;
+    let page = "<p>some words</p>\n".repeat(20) + "<p>the last</p>";
+    for (packing, name) in PACKS {
+        let packed = pack(packing, page.as_bytes());
+        let whole = packed.len();
+        let head = format!("200 OK\r\nContent-Type: text/html\r\nContent-Encoding: {name}");
+        for length in [1, whole / 2, whole - 1, whole] {
+            let answer = bench.packed("/", &head, &packed[..length]).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+            let read = to_bytes(answer.into_body(), usize::MAX).await;
+            assert_eq!(read.is_ok(), length == whole, "{packing:?} {length}");
+        }
+        // One of no bytes has none missing.
+        let answer = bench.packed("/", &head, b"").await;
+        let read = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        assert!(read.is_empty(), "{packing:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_packed_page_past_its_bounds_breaks_off() {
+    let bench = bench().await;
+    for (packing, name) in PACKS {
+        // Few bytes that make very many.
+        let small = pack(packing, &vec![b' '; 4 * MAX_STEP_UNPACKED_BYTES]);
+        assert!(small.len() < 16 * 1024, "{packing:?} {}", small.len());
+        let head = format!("200 OK\r\nContent-Type: text/html\r\nContent-Encoding: {name}");
+        let answer = bench.packed("/", &head, &small).await;
+        let read = to_bytes(answer.into_body(), usize::MAX).await;
+        assert!(read.is_err(), "{packing:?}");
+
+        // However small the parts are that they come in.
+        let coding = Coding::of(&HeaderMap::from_iter([(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(name),
+        )]));
+        let parts: Vec<_> = small
+            .chunks(1)
+            .map(|byte| Ok::<_, Unreadable>(Bytes::copy_from_slice(byte)))
+            .collect();
+        let parts = Body::from_stream(stream::iter(parts));
+        let read = coding::unpacked(parts, coding, MAX_UNPACKED_BYTES);
+        assert!(to_bytes(read, usize::MAX).await.is_err(), "{packing:?}");
+
+        // And one past the whole bound, though each step is within its own.
+        let plain: Vec<u8> = (0..200_000u32).flat_map(u32::to_le_bytes).collect();
+        let packed = pack(packing, &plain);
+        for (most, whole) in [(plain.len(), true), (plain.len() - 1, false)] {
+            let body = coding::unpacked(Body::from(packed.clone()), coding, most);
+            let read = to_bytes(body, usize::MAX).await;
+            assert_eq!(read.is_ok_and(|read| read == plain), whole, "{packing:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn what_is_passed_on_keeps_its_coding() {
+    let bench = bench().await;
+    let image: Vec<u8> = (0..=255).cycle().take(5000).collect();
+    let coded = PACKS.map(|(packing, name)| (pack(packing, &image), name));
+    let unknown = [(image.clone(), "compress"), (image, "gzip, br")];
+    for (packed, name) in coded.into_iter().chain(unknown) {
+        let head =
+            format!("200 OK\r\nContent-Type: image/png\r\nETag: \"a\"\r\nContent-Encoding: {name}");
+        let answer = bench.packed("/a.png", &head, &packed).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{name}");
+        let headers = answer.headers().clone();
+        assert_eq!(headers[header::CONTENT_ENCODING], name);
+        assert_eq!(headers[header::CONTENT_LENGTH], packed.len().to_string());
+        assert_eq!(headers[header::ETAG], "\"a\"");
+        let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        assert!(body == packed, "{name}");
+        // At a name that is looked into, too.
+        let answer = bench.packed("/a.torrent", &head, &packed).await;
+        assert_eq!(answer.headers()[header::CONTENT_ENCODING], name);
+        let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        assert!(body == packed, "{name}");
+    }
+    for name in ["compress", "gzip, br"] {
+        for kind in ["text/html", "text/css", "application/x-bittorrent"] {
+            let head = format!("200 OK\r\nContent-Type: {kind}\r\nContent-Encoding: {name}");
+            let answer = bench.packed("/", &head, b"x").await;
+            assert_eq!(answer.status(), StatusCode::BAD_GATEWAY, "{kind} {name}");
+            assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_packed_torrent_file_is_held_unpacked() {
+    let bench = bench().await;
+    let torrent = [
+        &b"d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:pieces20:"[..],
+        &[b'x'; 20],
+        b"ee",
+    ]
+    .concat();
+    for (packing, name) in PACKS {
+        for (path, kind) in [
+            ("/get", "application/x-bittorrent"),
+            ("/a.torrent", "application/octet-stream"),
+        ] {
+            let head = format!("200 OK\r\nContent-Type: {kind}\r\nContent-Encoding: {name}");
+            let answer = bench.packed(path, &head, &pack(packing, &torrent)).await;
+            assert_eq!(answer.status(), StatusCode::OK, "{packing:?} {path}");
+            let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+            let body = std::str::from_utf8(&body).unwrap();
+            assert!(body.contains("{kind: \"held\"}"), "{packing:?} {path}");
+        }
+    }
+}

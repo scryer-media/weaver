@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "On jo lisätty"
   },
+  "ask": {
+    "message": "Kysy…"
+  },
   "askFirst": {
     "message": "Kysy ennen lähettämistä"
   },
@@ -35,23 +38,59 @@
   "cancelled": {
     "message": "Peruttu"
   },
+  "catchClicks": {
+    "message": "Lähetä .i2p-sivustojen napsautukset Weaveriin"
+  },
+  "catching": {
+    "message": "Napsautusten sieppaus"
+  },
+  "catchingNotLinked": {
+    "message": "Ei yhdistetty"
+  },
+  "catchingSwitchedOff": {
+    "message": "Kytketty pois"
+  },
   "category": {
     "message": "Kategoria"
   },
   "controlledElsewhere": {
     "message": "Välityspalvelinta hallitaan muualta"
   },
+  "duplicateBlocked": {
+    "message": "Kaksoiskappale estetty"
+  },
+  "edit": {
+    "message": "Muokkaa"
+  },
   "extDescription": {
     "message": "I2P-sivustot ja lataukset Weaverisi kautta"
+  },
+  "failed": {
+    "message": "Epäonnistui"
   },
   "fetchFailed": {
     "message": "Nouto epäonnistui"
   },
+  "fetching": {
+    "message": "Noudetaan"
+  },
+  "finished": {
+    "message": "Valmis"
+  },
+  "forbidden": {
+    "message": "Weaver ei salli"
+  },
   "host": {
     "message": "Isäntä"
   },
+  "interrupted": {
+    "message": "Keskeytyi"
+  },
   "invalid": {
     "message": "Ei kelpaa"
+  },
+  "limit": {
+    "message": "Raja"
   },
   "link": {
     "message": "Linkitä"
@@ -80,8 +119,14 @@
   "noAnswer": {
     "message": "Ei tavoitettavissa"
   },
+  "noLimit": {
+    "message": "Ei rajaa"
+  },
   "noLinks": {
     "message": "Ei linkkejä"
+  },
+  "noRecent": {
+    "message": "Mitään ei lähetetty"
   },
   "none": {
     "message": "Ei mitään"
@@ -101,8 +146,14 @@
   "notListening": {
     "message": "Ei kuuntele"
   },
+  "notPausable": {
+    "message": "NZB:tä ei voi lisätä keskeytettynä"
+  },
   "notWeaver": {
     "message": "Tässä osoitteessa ei ole Weaveria"
+  },
+  "notifyEnds": {
+    "message": "Ilmoita, kun lataus valmistuu tai epäonnistuu"
   },
   "off": {
     "message": "Pois"
@@ -113,11 +164,23 @@
   "options": {
     "message": "Asetukset"
   },
+  "otherDevicesOff": {
+    "message": "Muut laitteet ovat pois päältä Weaverissa"
+  },
+  "pageUnreadable": {
+    "message": "Tätä sivua ei voi lukea"
+  },
   "password": {
     "message": "Salasana"
   },
   "pauseAll": {
     "message": "Keskeytä Weaver"
+  },
+  "pauseFor": {
+    "message": "Keskeytä ajaksi"
+  },
+  "paused": {
+    "message": "Keskeytetty"
   },
   "permissionDenied": {
     "message": "Sivuston käyttöä ei sallittu"
@@ -143,6 +206,9 @@
   "resumeAll": {
     "message": "Jatka kaikkia"
   },
+  "resumesAt": {
+    "message": "Jatkuu"
+  },
   "save": {
     "message": "Tallenna"
   },
@@ -155,11 +221,17 @@
   "sendAll": {
     "message": "Lähetä kaikki"
   },
+  "sendPaused": {
+    "message": "Lähetä keskeytettynä"
+  },
   "sendTab": {
     "message": "Lähetä tämä välilehti"
   },
   "sendToWeaver": {
     "message": "Lähetä Weaveriin"
+  },
+  "sending": {
+    "message": "Lähetetään"
   },
   "siteRefused": {
     "message": "Sivusto hylkäsi pyynnön"
@@ -172,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Liian suuri"
+  },
+  "tooMany": {
+    "message": "Liian monta kerralla"
+  },
+  "torrentsOff": {
+    "message": "Torrentit ovat pois päältä Weaverissa"
   },
   "unlink": {
     "message": "Poista linkitys"

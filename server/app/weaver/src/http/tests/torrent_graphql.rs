@@ -161,6 +161,24 @@ pub(super) async fn endpoint_over(
     torrents: TorrentService,
     handle: TestQueue,
 ) -> Router {
+    let (schema, auth) = schema_over(dir, db, torrents, handle).await;
+    mounted(schema, auth)
+}
+
+// `/graphql` over `schema`, which lets in who `auth` does.
+pub(super) fn mounted(schema: weaver_server_api::WeaverSchema, auth: RequestAuthContext) -> Router {
+    Router::new()
+        .route("/graphql", post(super::super::graphql::graphql_handler))
+        .layer(Extension(schema))
+        .layer(Extension(auth))
+}
+
+pub(super) async fn schema_over(
+    dir: &std::path::Path,
+    db: Database,
+    torrents: TorrentService,
+    handle: TestQueue,
+) -> (weaver_server_api::WeaverSchema, RequestAuthContext) {
     let config = test_config();
     torrents.make_categories_in(config.clone());
     let server_transfer_policy = Arc::new(
@@ -241,17 +259,15 @@ pub(super) async fn endpoint_over(
         webhooks: None,
     })
     .unwrap();
-    Router::new()
-        .route("/graphql", post(super::super::graphql::graphql_handler))
-        .layer(Extension(schema))
-        .layer(Extension(RequestAuthContext {
-            db,
-            auth_cache,
-            api_key_cache,
-            session_token: SessionToken(Arc::new("browser-session-token".to_owned())),
-            security: Arc::new(RuntimeSecurityConfig::default()),
-            oauth: Default::default(),
-        }))
+    let auth = RequestAuthContext {
+        db,
+        auth_cache,
+        api_key_cache,
+        session_token: SessionToken(Arc::new("browser-session-token".to_owned())),
+        security: Arc::new(RuntimeSecurityConfig::default()),
+        oauth: Default::default(),
+    };
+    (schema, auth)
 }
 
 pub(super) async fn graphql(app: &Router, query: &str) -> serde_json::Value {

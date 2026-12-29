@@ -53,6 +53,10 @@ struct Bench {
     sites: Arc<Given>,
 }
 
+fn reach(sites: Arc<dyn Sites>) -> Reach {
+    Reach::new(sites, Slots::default())
+}
+
 fn bench(says: Admission) -> Bench {
     let gate = Arc::new(Admits {
         says,
@@ -60,7 +64,7 @@ fn bench(says: Admission) -> Bench {
     });
     let sites = Arc::new(Given::default());
     Bench {
-        proxy: Proxy::new(gate.clone(), sites.clone()),
+        proxy: Proxy::new(gate.clone(), reach(sites.clone())),
         gate,
         sites,
     }
@@ -251,7 +255,7 @@ impl Gate for ByPeer {
 #[tokio::test]
 async fn the_check_host_is_answered_to_whom_the_gate_grants_alone() {
     let sites = Arc::new(Given::default());
-    let proxy = Proxy::new(Arc::new(ByPeer), sites.clone());
+    let proxy = Proxy::new(Arc::new(ByPeer), reach(sites.clone()));
     for (peer, login, code) in [
         (BROWSER, "", "204"),
         ("192.0.2.7:50000", "", "407"),
@@ -496,7 +500,7 @@ async fn a_tunnel_ends_with_either_side_which_has_every_byte_first() {
 #[tokio::test]
 async fn a_connect_is_granted_to_whom_the_gate_grants_alone() {
     let sites = Arc::new(Given::default());
-    let proxy = Proxy::new(Arc::new(ByPeer), sites.clone());
+    let proxy = Proxy::new(Arc::new(ByPeer), reach(sites.clone()));
     let login = "Proxy-Authorization: Basic eDp5\r\n";
     for (peer, login, granted_to) in [
         ("192.0.2.7:50000", "", false),
@@ -547,7 +551,7 @@ async fn a_tunnel_ends_once_no_byte_moves_either_way() {
 #[tokio::test]
 async fn a_tunnel_has_its_slot_until_it_ends_and_ends_with_the_proxy() {
     let bench = bench(Admission::Granted);
-    let slots = bench.proxy.slots.clone();
+    let slots = bench.proxy.slots().clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
     let shutdown = Arc::new(Notify::new());
@@ -650,7 +654,7 @@ async fn a_page_is_fetched_from_a_site_through_the_router() {
     route.prepare().await.unwrap();
 
     let gate = bench(Admission::Granted).gate;
-    let proxy = Proxy::new(gate, Arc::new(OverSam(route)));
+    let proxy = Proxy::new(gate, reach(Arc::new(OverSam(route))));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut browser = TcpStream::connect(listener.local_addr().unwrap())
         .await

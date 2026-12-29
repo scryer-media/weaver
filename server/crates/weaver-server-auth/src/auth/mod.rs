@@ -18,7 +18,9 @@ pub mod signing;
 pub mod test_support;
 
 pub use api_keys::{ApiKeyAuthRow, ApiKeyRow};
-pub use browsing_login::{BROWSING_PASSWORD_CHARS, new_browsing_password, new_browsing_username};
+pub use browsing_login::{
+    BROWSING_PASSWORD_CHARS, new_browsing_password, new_browsing_username, new_site_pass,
+};
 pub use model::{ApiKeyCache, CachedLoginAuth, CallerScope, LoginAuthCache};
 pub use oauth::{
     AccessGrant, CodeRefusal, ConnectedApp, DEAD_GRANT_BATCH, MAX_UNLINKED_CLIENTS, NewClient,

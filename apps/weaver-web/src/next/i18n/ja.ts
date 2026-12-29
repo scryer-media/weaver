@@ -2370,6 +2370,15 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "プロキシ設定を開く",
   "next.i2p.browsing.setUp": "設定する",
   "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
+  "next.i2p.browsing.openHere": "ここで開く",
+  "next.i2p.browsing.openNewTab": "新しいタブで開く",
+  "next.i2p.browsing.heldGone": "このトレントは利用できなくなりました。",
+  "next.i2p.browsing.siteFailed": "Weaverはこのサイトを開けませんでした。",
+  "next.i2p.browsing.favorite": "お気に入り",
+  "next.i2p.browsing.addFavorite": "お気に入りに追加",
+  "next.i2p.browsing.removeFavorite": "お気に入りから削除",
+  "next.i2p.browsing.favoritesFull":
+    "お気に入りにできるサイトは 256 件までです。",
   "next.i2p.route.noPath":
     "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
   "next.i2p.route.pathsDiffer":

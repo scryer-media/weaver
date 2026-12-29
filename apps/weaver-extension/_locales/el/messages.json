@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Έχει ήδη προστεθεί"
   },
+  "ask": {
+    "message": "Ερώτηση…"
+  },
   "askFirst": {
     "message": "Ερώτηση πριν από την αποστολή"
   },
@@ -35,23 +38,59 @@
   "cancelled": {
     "message": "Ακυρώθηκε"
   },
+  "catchClicks": {
+    "message": "Αποστολή των κλικ σε ιστότοπους .i2p στο Weaver"
+  },
+  "catching": {
+    "message": "Σύλληψη κλικ"
+  },
+  "catchingNotLinked": {
+    "message": "Χωρίς σύνδεση"
+  },
+  "catchingSwitchedOff": {
+    "message": "Απενεργοποιημένο"
+  },
   "category": {
     "message": "Κατηγορία"
   },
   "controlledElsewhere": {
     "message": "Ο διακομιστής μεσολάβησης ελέγχεται από αλλού"
   },
+  "duplicateBlocked": {
+    "message": "Το διπλότυπο αποκλείστηκε"
+  },
+  "edit": {
+    "message": "Επεξεργασία"
+  },
   "extDescription": {
     "message": "Ιστότοποι I2P και λήψεις μέσω του Weaver σας"
+  },
+  "failed": {
+    "message": "Απέτυχε"
   },
   "fetchFailed": {
     "message": "Δεν ήταν δυνατή η ανάκτηση"
   },
+  "fetching": {
+    "message": "Ανάκτηση"
+  },
+  "finished": {
+    "message": "Ολοκληρώθηκε"
+  },
+  "forbidden": {
+    "message": "Δεν επιτρέπεται από το Weaver"
+  },
   "host": {
     "message": "Κεντρικός υπολογιστής"
   },
+  "interrupted": {
+    "message": "Διακόπηκε"
+  },
   "invalid": {
     "message": "Μη έγκυρο"
+  },
+  "limit": {
+    "message": "Όριο"
   },
   "link": {
     "message": "Σύνδεση"
@@ -80,8 +119,14 @@
   "noAnswer": {
     "message": "Μη προσβάσιμη"
   },
+  "noLimit": {
+    "message": "Χωρίς όριο"
+  },
   "noLinks": {
     "message": "Κανένας σύνδεσμος"
+  },
+  "noRecent": {
+    "message": "Δεν στάλθηκε τίποτα"
   },
   "none": {
     "message": "Καμία"
@@ -101,8 +146,14 @@
   "notListening": {
     "message": "Όχι σε ακρόαση"
   },
+  "notPausable": {
+    "message": "Ένα NZB δεν μπορεί να προστεθεί σε παύση"
+  },
   "notWeaver": {
     "message": "Δεν υπάρχει Weaver σε αυτή τη διεύθυνση"
+  },
+  "notifyEnds": {
+    "message": "Ειδοποίηση όταν μια λήψη ολοκληρωθεί ή αποτύχει"
   },
   "off": {
     "message": "Ανενεργό"
@@ -113,11 +164,23 @@
   "options": {
     "message": "Ρυθμίσεις"
   },
+  "otherDevicesOff": {
+    "message": "Οι άλλες συσκευές είναι ανενεργές στο Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Δεν είναι δυνατή η ανάγνωση της σελίδας"
+  },
   "password": {
     "message": "Κωδικός πρόσβασης"
   },
   "pauseAll": {
     "message": "Παύση Weaver"
+  },
+  "pauseFor": {
+    "message": "Παύση για"
+  },
+  "paused": {
+    "message": "Σε παύση"
   },
   "permissionDenied": {
     "message": "Δεν επιτράπηκε η πρόσβαση στον ιστότοπο"
@@ -143,6 +206,9 @@
   "resumeAll": {
     "message": "Συνέχιση όλων"
   },
+  "resumesAt": {
+    "message": "Συνέχιση"
+  },
   "save": {
     "message": "Αποθήκευση"
   },
@@ -155,11 +221,17 @@
   "sendAll": {
     "message": "Αποστολή όλων"
   },
+  "sendPaused": {
+    "message": "Αποστολή σε παύση"
+  },
   "sendTab": {
     "message": "Αποστολή αυτής της καρτέλας"
   },
   "sendToWeaver": {
     "message": "Αποστολή στο Weaver"
+  },
+  "sending": {
+    "message": "Αποστολή"
   },
   "siteRefused": {
     "message": "Απορρίφθηκε από τον ιστότοπο"
@@ -172,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Πολύ μεγάλο"
+  },
+  "tooMany": {
+    "message": "Πάρα πολλά ταυτόχρονα"
+  },
+  "torrentsOff": {
+    "message": "Τα torrent είναι ανενεργά στο Weaver"
   },
   "unlink": {
     "message": "Αποσύνδεση"

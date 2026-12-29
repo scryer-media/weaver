@@ -16,9 +16,11 @@ use tokio::task::JoinHandle;
 use weaver_server_db::persistence::i2p::{
     BrowsingBind, BrowsingLogin, BrowsingSettings, I2pResult,
 };
-use weaver_tunnel::TunnelStream;
+pub use weaver_tunnel::TunnelStream;
+use weaver_tunnel::i2p::is_i2p_name;
 pub use weaver_tunnel::i2p::proxy::{Admission, CHECK_HOST, Gate, HeaderValue};
-use weaver_tunnel::i2p::proxy::{CONNECTIONS, Proxy, Sites, Unopened};
+use weaver_tunnel::i2p::proxy::{CONNECTIONS, Proxy};
+pub use weaver_tunnel::i2p::proxy::{Reach, Refusal, SiteBody, Sites, Slots, Unopened};
 use weaver_tunnel::pipe::{Purpose, Target};
 
 /// The longest a site's stream is waited for: its lookup, then its open.
@@ -31,6 +33,25 @@ const RETRY_DELAY: Duration = Duration::from_secs(30);
 pub trait BrowsingGate: Send + Sync + 'static {
     /// The gate of a listener whose login is `login`.
     fn with_login(&self, login: Option<BrowsingLogin>) -> Arc<dyn Gate>;
+}
+
+/// The longest name of a host there is.
+const MAX_HOST: usize = 253;
+
+/// `host` as the one way a site's host is written, in lower case with no
+/// trailing dot, or none where it is no name under `.i2p`.
+pub fn site_host(host: &str) -> Option<String> {
+    if !is_i2p_name(host) {
+        return None;
+    }
+    let host = host.trim_suffix('.').to_ascii_lowercase();
+    let label = |label: &str| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    };
+    (host.len() <= MAX_HOST && host.contains('.') && host.split('.').all(label)).then_some(host)
 }
 
 struct I2pSites(Arc<NetworkRuntime>);
@@ -87,6 +108,15 @@ async fn ended(running: &mut Option<Running>) {
 }
 
 impl NetworkRuntime {
+    /// The way to sites the browser proxy takes, and all that browse them
+    /// besides it: one route, and room for so many at once between them.
+    pub fn i2p_browsing_reach(self: &Arc<Self>) -> Reach {
+        Reach::new(
+            Arc::new(I2pSites(Arc::clone(self))),
+            self.i2p_browsing().slots(),
+        )
+    }
+
     // The settings to listen on, when browsing can be served.
     async fn browsing_wanted(&self) -> I2pResult<Option<BrowsingSettings>> {
         let settings = self.i2p_browsing_settings().await?;
@@ -111,7 +141,7 @@ impl NetworkRuntime {
         tracing::info!(%address, "the I2P browsing proxy is listening");
         let proxy = Proxy::new(
             gate.with_login(settings.login.clone()),
-            Arc::new(I2pSites(Arc::clone(self))),
+            self.i2p_browsing_reach(),
         );
         let shutdown = Arc::new(Notify::new());
         let task = tokio::spawn(proxy.serve(listener, Arc::clone(&shutdown)));

@@ -105,7 +105,7 @@ pub use disk_room::StandingWarning;
 use disk_room::{DiskWait, NoRoom, Relook, RunMark};
 pub use fault::{FailCause, StateFault};
 use intake::client_of;
-pub use intake::{AddError, AddRequest, AddSource, Placement};
+pub use intake::{AddError, AddRequest, AddSource, Placement, Told};
 use live::{Live, Timed};
 #[cfg(test)]
 pub(in crate::torrents) use moves::{Listed, Moved, NotMoved, move_listed};

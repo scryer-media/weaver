@@ -411,12 +411,14 @@ export function i2pBrowsingReaches(
   return choices.length > 1 ? choices : [];
 }
 
-/** Why a change to the browsing settings is refused with `INVALID_INPUT`. */
-export type I2pBrowsingRefusal = "I2P_BROWSING_BIND_NOT_OFFERED";
+/** Why a change to browsing I2P sites is refused with `INVALID_INPUT`. */
+export type I2pBrowsingRefusal =
+  "I2P_BROWSING_BIND_NOT_OFFERED" | "I2P_FAVORITES_FULL";
 
 /** The dictionary key that words each of those refusals. */
 export const i2pBrowsingRefusalKey: Record<I2pBrowsingRefusal, string> = {
   I2P_BROWSING_BIND_NOT_OFFERED: "next.i2p.browsing.reachNotOffered",
+  I2P_FAVORITES_FULL: "next.i2p.browsing.favoritesFull",
 };
 
 /** What the browser proxy's port is doing. */
@@ -459,6 +461,56 @@ export interface I2pAddressBookState {
 export interface I2pAddressBookName {
   name: string;
   b32: string;
+  favorite: boolean;
+}
+
+/** What the operator last made of a site, shown before the list says so. */
+export interface I2pFavoriteMark {
+  favorite: boolean;
+  /**
+   * The names shown when the daemon took it, which it stands over until they
+   * are read again. Null while there is no answer.
+   */
+  over: readonly I2pAddressBookName[] | null;
+}
+
+export type I2pFavoriteMarks = ReadonlyMap<string, I2pFavoriteMark>;
+
+const markHolds = (
+  mark: I2pFavoriteMark,
+  items: readonly I2pAddressBookName[] | null,
+) => mark.over === null || mark.over === items;
+
+/** The names of a page, each favourite or not as last marked. */
+export function i2pFavoritesShown(
+  items: readonly I2pAddressBookName[],
+  marks: I2pFavoriteMarks,
+): I2pAddressBookName[] {
+  return items.map((item) => {
+    const mark = marks.get(item.name);
+    return mark !== undefined && markHolds(mark, items)
+      ? { ...item, favorite: mark.favorite }
+      : item;
+  });
+}
+
+/**
+ * The marks with that of `name` set, or dropped when null, and without those
+ * that `items`, the names now shown, have caught up with.
+ */
+export function i2pFavoriteMarked(
+  marks: I2pFavoriteMarks,
+  items: readonly I2pAddressBookName[] | null,
+  name: string,
+  mark: I2pFavoriteMark | null,
+): I2pFavoriteMarks {
+  const next = new Map(
+    [...marks].filter(
+      ([marked, held]) => marked !== name && markHolds(held, items),
+    ),
+  );
+  if (mark !== null) next.set(name, mark);
+  return next;
 }
 
 /** The dictionary keys that word the browser proxy's port, and what is wrong. */
@@ -499,6 +551,118 @@ export function i2pB32Short(b32: string): string {
 /** The browser proxy's configuration file, beneath the address Weaver is served at. */
 export function i2pProxyConfigUrl(baseUri: string): string {
   return new URL("i2p/proxy.pac", baseUri).href;
+}
+
+const I2P_NAME = /^(?:[a-z0-9_-]{1,63}\.)+i2p$/;
+const I2P_NAME_MAX = 253;
+
+/** `value` as an I2P site's host, or null if it is none, as the daemon tells one. */
+export function i2pSiteName(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > I2P_NAME_MAX) return null;
+  const name = value.toLowerCase();
+  return I2P_NAME.test(name) ? name : null;
+}
+
+/**
+ * Where a site's page is shown through Weaver under `pass`. A path that leads
+ * out of the site is its front page.
+ */
+export function i2pSiteFrameUrl(
+  baseUri: string,
+  pass: string,
+  host: string,
+  path: string,
+): string {
+  const root = new URL(`i2p/site/${pass}/${host}/`, baseUri).href;
+  const page = `${root}${path.replace(/^\//, "")}`;
+  return URL.canParse(page) && new URL(page).href.startsWith(root)
+    ? new URL(page).href
+    : root;
+}
+
+/** Another site that a page shown here leads to. */
+export interface I2pSiteLeave {
+  host: string;
+  path: string;
+}
+
+/** What the frame of a site told this page. */
+export type I2pSiteSaid =
+  | { kind: "LEAVE"; to: I2pSiteLeave }
+  /** That a torrent may be held for it. It is asked for, never told of here. */
+  | { kind: "HELD" };
+
+/**
+ * What `message` from `source` says, or null if it says nothing known or
+ * `source` is not the site's own `frame`. A site can say any of it unasked.
+ */
+export function i2pSiteSaid(
+  source: unknown,
+  frame: unknown,
+  message: unknown,
+): I2pSiteSaid | null {
+  if (source === null || source === undefined || source !== frame) return null;
+  if (typeof message !== "object" || message === null) return null;
+  if ("kind" in message && message.kind === "held") return { kind: "HELD" };
+  const to = i2pSiteLeave(message);
+  return to === null ? null : { kind: "LEAVE", to };
+}
+
+/** A torrent held until the operator adds it or not. */
+export interface I2pSiteHeld {
+  id: string;
+  name: string;
+  sizeBytes: number | null;
+}
+
+/**
+ * The torrents to ask about, in turn: `held` as the daemon has them now,
+ * without those `answered`. The one asked about, the first of `asking`,
+ * stays, so that no other takes its place under a click.
+ */
+export function i2pHeldQueue(
+  asking: readonly I2pSiteHeld[],
+  held: readonly I2pSiteHeld[],
+  answered: ReadonlySet<string>,
+): I2pSiteHeld[] {
+  const first = asking.slice(0, 1);
+  const rest = held.filter(
+    ({ id }) => id !== first[0]?.id && !answered.has(id),
+  );
+  return [...first, ...rest];
+}
+
+/** Why a held torrent was not added. */
+export type I2pHeldFailure =
+  /** It is held no longer. */
+  | "GONE"
+  /** Anything else, which `refusalMessage` words. */
+  | "OTHER";
+
+export function i2pHeldFailure(error: FailedRequest): I2pHeldFailure {
+  switch (error.graphQLErrors[0]?.extensions?.code) {
+    case "NOT_FOUND":
+      return "GONE";
+    default:
+      return "OTHER";
+  }
+}
+
+/** What a page shown here says it leads to, or null if it says anything else. */
+export function i2pSiteLeave(message: unknown): I2pSiteLeave | null {
+  if (typeof message !== "object" || message === null) return null;
+  if (!("host" in message) || !("path" in message)) return null;
+  const host = i2pSiteName(message.host);
+  const { path } = message;
+  return host !== null && typeof path === "string" && path.startsWith("/")
+    ? { host, path }
+    : null;
+}
+
+/** The page here that shows `path` of the site at `host`. */
+export function i2pSiteRoute(host: string, path = "/"): string {
+  const query = path === "/" ? "" : `?${new URLSearchParams({ path })}`;
+  return `/i2p-browsing/site/${host}${query}`;
 }
 
 /** Whether this browser sends what it asks of I2P to the browser proxy. */

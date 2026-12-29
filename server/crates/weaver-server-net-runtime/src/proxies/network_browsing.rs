@@ -12,6 +12,7 @@ use weaver_server_db::persistence::i2p::{
     BrowsingBind, BrowsingSettings, BrowsingStore, I2pResult,
 };
 use weaver_server_net::proxies::network::only_through;
+use weaver_tunnel::i2p::proxy::Slots;
 
 /// Why browsing has no route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,7 @@ pub struct I2pBrowsingState {
     answered: std::sync::atomic::AtomicU64,
     failure: Mutex<Option<Failure>>,
     listener: watch::Sender<BrowsingListener>,
+    slots: Slots,
 }
 
 // Each is only ever replaced whole, so a holder that panicked leaves nothing
@@ -110,6 +112,10 @@ impl I2pBrowsingState {
 
     pub fn note_book(&self, failure: Option<Failure>) {
         *held(&self.failure) = failure;
+    }
+
+    pub(in crate::proxies) fn slots(&self) -> Slots {
+        self.slots.clone()
     }
 
     pub fn listener(&self) -> watch::Receiver<BrowsingListener> {

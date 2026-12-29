@@ -119,6 +119,43 @@ pub(crate) async fn torrent_source(
     })
 }
 
+/// Adds the torrent `request` names, and says how the add came out, for a
+/// mutation that answers a `SubmitTorrentResult`.
+pub(crate) async fn submitted(
+    ctx: &Context<'_>,
+    request: AddRequest,
+    client_request_id: Option<String>,
+) -> Result<SubmitTorrentResultGql> {
+    // The add is a large future: on the heap, the resolver frames above it
+    // do not each hold a copy.
+    let (job_id, status) = match Box::pin(service(ctx)?.add(request)).await {
+        Ok(job_id) => (job_id, SubmitTorrentStatusGql::Accepted),
+        Err(AddError::Duplicate(existing)) => {
+            let replay = same_request(ctx, existing, client_request_id.as_deref()).await?;
+            let status = if replay {
+                SubmitTorrentStatusGql::IdempotentReplay
+            } else {
+                SubmitTorrentStatusGql::Duplicate
+            };
+            (existing, status)
+        }
+        Err(error) => return Err(add_error(error)),
+    };
+    let torrent = read_torrent(
+        ctx,
+        &SubmitTorrentField::Torrent.within(&ctx.look_ahead()),
+        job_id.0,
+    )
+    .await?
+    .ok_or_else(|| not_found(format!("torrent {} left before it was read", job_id.0)))?;
+    Ok(SubmitTorrentResultGql {
+        accepted: status != SubmitTorrentStatusGql::Duplicate,
+        status,
+        torrent,
+        client_request_id,
+    })
+}
+
 #[derive(Default)]
 pub struct TorrentsMutation;
 
@@ -156,35 +193,7 @@ impl TorrentsMutation {
             placement: Default::default(),
             tags: input.tags,
         };
-        let client_request_id = input.client_request_id;
-        // The add is a large future: on the heap, the resolver frames above
-        // it do not each hold a copy.
-        let (job_id, status) = match Box::pin(service(ctx)?.add(request)).await {
-            Ok(job_id) => (job_id, SubmitTorrentStatusGql::Accepted),
-            Err(AddError::Duplicate(existing)) => {
-                let replay = same_request(ctx, existing, client_request_id.as_deref()).await?;
-                let status = if replay {
-                    SubmitTorrentStatusGql::IdempotentReplay
-                } else {
-                    SubmitTorrentStatusGql::Duplicate
-                };
-                (existing, status)
-            }
-            Err(error) => return Err(add_error(error)),
-        };
-        let torrent = read_torrent(
-            ctx,
-            &SubmitTorrentField::Torrent.within(&ctx.look_ahead()),
-            job_id.0,
-        )
-        .await?
-        .ok_or_else(|| not_found(format!("torrent {} left before it was read", job_id.0)))?;
-        Ok(SubmitTorrentResultGql {
-            accepted: status != SubmitTorrentStatusGql::Duplicate,
-            status,
-            torrent,
-            client_request_id,
-        })
+        submitted(ctx, request, input.client_request_id).await
     }
 
     /// Add a torrent as a cross-seed: seeded from links to the files of a
@@ -464,7 +473,7 @@ impl TorrentsMutation {
     }
 
     /// Set both of the torrent's own limits in bytes per second, in force on
-    /// its peers at once. As `setBandwidth`: null or left out is no limit, 0
+    /// its peers at once. Null or left out is no limit, 0
     /// lets nothing through, and a value past the largest stored one is
     /// refused.
     #[graphql(guard = "ControlGuard")]

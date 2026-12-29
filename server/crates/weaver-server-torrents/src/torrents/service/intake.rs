@@ -94,6 +94,38 @@ impl AddSource {
             Kind::Nzb | Kind::Url(_) => Err(bytes),
         }
     }
+
+    /// This, with what it says it is: read as an add reads it, and refused
+    /// as one is that cannot be read. Nothing is added.
+    pub async fn told(self) -> Result<(Self, Told), AddError> {
+        let (source, name, total) = match self {
+            Self::Metainfo(bytes) => {
+                let bytes = Bytes::from(bytes);
+                let parsed = parse_off(&bytes).await?;
+                let source = Self::Metainfo(bytes.into());
+                (source, parsed.manifest.name, Some(parsed.total))
+            }
+            Self::Magnet(link) => {
+                let magnet = linked(&link)?;
+                let name = magnet.name.clone();
+                let name = name.unwrap_or_else(|| magnet.info_hashes().best().as_string());
+                (Self::Magnet(link), name, magnet.exact_length)
+            }
+        };
+        let name = name.chars().take(MAX_TOLD_NAME_CHARS).collect();
+        Ok((source, Told { name, total }))
+    }
+}
+
+/// The most of a torrent's name that [`Told`] has.
+pub const MAX_TOLD_NAME_CHARS: usize = 1024;
+
+/// What a torrent not added yet says it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub name: String,
+    /// Its files' bytes; a magnet link need not say.
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -566,6 +598,15 @@ pub const MAX_MAGNET_LINK_BYTES: usize =
 /// order. Sites write a few tens.
 pub const MAX_MAGNET_TRACKERS: usize = 1_000;
 
+// The magnet `uri` is. It is measured before it is read: a link past the
+// bound costs no parse.
+fn linked(uri: &str) -> Result<Magnet, AddError> {
+    if uri.len() > MAX_MAGNET_LINK_BYTES {
+        return Err(AddError::Invalid(AddInvalid::MagnetTooLong));
+    }
+    Magnet::parse(uri).map_err(|error| AddError::Invalid(AddInvalid::NotAMagnet(error.into())))
+}
+
 // The trackers a magnet's link names (`tr=`), as its add keeps them: the
 // first `MAX_MAGNET_TRACKERS`, in the link's order. The add is never refused
 // for them: those left out are told in one line, with how many and no URL.
@@ -899,13 +940,7 @@ impl TorrentService {
                 Ok(job_id)
             }
             AddSource::Magnet(uri) => {
-                // Measured before it is read: a link past the bound costs
-                // no parse.
-                if uri.len() > MAX_MAGNET_LINK_BYTES {
-                    return Err(AddError::Invalid(AddInvalid::MagnetTooLong));
-                }
-                let magnet = Magnet::parse(&uri)
-                    .map_err(|error| AddError::Invalid(AddInvalid::NotAMagnet(error.into())))?;
+                let magnet = linked(&uri)?;
                 let hashes = magnet.info_hashes();
                 self.duplicate(hashes).await?;
                 let (settings, category) = self.made(settings, category).await?;

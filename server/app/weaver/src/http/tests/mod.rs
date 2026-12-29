@@ -2319,6 +2319,7 @@ mod device_session;
 mod graphql_handler_tests;
 mod graphql_socket_tests;
 mod i2p_router_metrics;
+mod i2p_site_held;
 mod nzbget_history_ended_rows;
 mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;

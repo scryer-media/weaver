@@ -203,10 +203,52 @@ export const I2P_ADDRESS_BOOK_QUERY = gql`
       items {
         name
         b32
+        favorite
       }
       nextAfter
       updating
     }
+  }
+`;
+
+/** Leave to show one I2P site in a frame here. */
+export const I2P_SITE_OPEN_MUTATION = gql`
+  mutation OpenI2pSite($host: String!) {
+    openI2pSite(host: $host) {
+      host
+      pass
+    }
+  }
+`;
+
+/** The torrents that a site shown in a frame here led to, not added yet. */
+export const I2P_SITE_HELD_QUERY = gql`
+  query I2pSiteHeld($host: String!) {
+    i2pSiteHeld(host: $host) {
+      id
+      name
+      sizeBytes
+    }
+  }
+`;
+
+export const I2P_SITE_HELD_ADD_MUTATION = gql`
+  mutation AddI2pSiteHeld($id: String!) {
+    addI2pSiteHeld(id: $id) {
+      status
+    }
+  }
+`;
+
+export const I2P_SITE_HELD_DROP_MUTATION = gql`
+  mutation DropI2pSiteHeld($id: String!) {
+    dropI2pSiteHeld(id: $id)
+  }
+`;
+
+export const I2P_SITE_FAVORITE_MUTATION = gql`
+  mutation SetI2pSiteFavorite($name: String!, $favorite: Boolean!) {
+    setI2pSiteFavorite(name: $name, favorite: $favorite)
   }
 `;
 

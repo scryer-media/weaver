@@ -80,6 +80,10 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
+          path: "i2p-browsing/site/:host",
+          ...lazyRoute(() => import("./pages/I2pSitePage"), "I2pSitePage"),
+        },
+        {
           path: "tools/analyzer",
           ...lazyRoute(() => import("./pages/AnalyzerPage"), "AnalyzerPage"),
         },
