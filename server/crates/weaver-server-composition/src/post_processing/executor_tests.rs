@@ -1004,6 +1004,7 @@ fn a_feed_runs_only_feed_instances_and_loses_one_that_stops_being_one() {
             last_polled_at: None,
             last_success_at: None,
             last_error: None,
+            last_fault: None,
             consecutive_failures: 0,
         })
         .unwrap();

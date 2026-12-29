@@ -513,6 +513,169 @@ async fn a_torrent_url_without_a_matched_rule_takes_its_categorys_route() {
     url_route(Some("tv"), false).await;
 }
 
+// A torrent on I2P is fetched on the route of the rule that names I2P's
+// hosts, the name given to the router alone. With no such rule or no I2P
+// route, over https, or for another host on that route, nothing is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_torrent_url_on_i2p_is_fetched_over_its_rules_i2p_route_or_not_at_all() {
+    use crate::ingest::TorrentFetchError;
+    use crate::proxies::{I2pAddressFault, ProxyKind, ProxyProfile};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use weaver_tunnel::TunnelProvider;
+    use weaver_tunnel::i2p::fixture::{BridgeState, SamBridgeDouble};
+    use weaver_tunnel::i2p::{I2pLeg, I2pSessionOptions, I2pTunnelProvider, SamBridge};
+
+    let bridge = SamBridgeDouble::new();
+    let listening = bridge.listen().await;
+    let site = I2pTunnelProvider::new(
+        SamBridge {
+            host: "127.0.0.1".into(),
+            port: 7656,
+        },
+        I2pSessionOptions::default(),
+        bridge.transport(),
+    );
+    site.prepare().await.unwrap();
+    bridge.add_name("site.i2p", site.local_destination().unwrap());
+    let served = I2pLeg::listen(&site).await.unwrap();
+    let at = site.local_hash().unwrap();
+    bridge
+        .wait_for(|state| state.waiting_accepts(at) == 1)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let proxies =
+        crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let routes = Arc::new(crate::torrents::sessions::NetworkRoutes::new(
+        Arc::clone(&proxies),
+        Duration::from_secs(300),
+    ));
+    let service = service_over(&db, dir.path(), routes, job_env(), set_clock());
+    service.open().await.unwrap();
+    let refused = async |url: &str| {
+        let url = reqwest::Url::parse(url).unwrap();
+        let error = service
+            .fetch_url(&proxies, None, &url, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, TorrentFetchError::Address(_)),
+            "{url}: {error:?}"
+        );
+        error.address_fault().unwrap()
+    };
+    const ON_I2P: &str = "http://site.i2p/a.torrent";
+    assert_eq!(refused(ON_I2P).await, I2pAddressFault::HostOffI2p);
+
+    let rule = db
+        .insert_tracker_rule(
+            &TrackerRule {
+                transports: Default::default(),
+                archive_passwords: Default::default(),
+                bound: None,
+                id: 0,
+                name: "I2P".into(),
+                host_patterns: vec!["*.i2p".into(), "clearnet.test".into()],
+                seeding: None,
+                never_pause: false,
+                unpack: None,
+                client: None,
+                torrent_route: true,
+                dht: None,
+                webrtc: None,
+                pex: None,
+                lsd: None,
+                encryption: None,
+                upload_cap: Default::default(),
+                forced: false,
+                ssl: None,
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    service.reload_tracker_rules().await.unwrap();
+    // The rule matches, and its route does not end at an I2P proxy yet.
+    assert_eq!(refused(ON_I2P).await, I2pAddressFault::HostOffI2p);
+    // Turned on after the rule: an I2P proxy routes `*.i2p` itself when no
+    // rule names it.
+    db.save_proxy_profile(&ProxyProfile {
+        kind: ProxyKind::I2p,
+        timeout_seconds: 300,
+        ..loopback_proxy(listening.addr.port())
+    })
+    .unwrap();
+    db.save_proxy_routing_policy(
+        Consumer::Torrent(TorrentScope::TrackerRule(rule.id)),
+        &RoutingPolicy {
+            legs: vec![RouteLeg {
+                egress_id: SYSTEM_EGRESS_ID,
+                weight: 100,
+                path: crate::torrents::sessions::tests::ladder(1),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    proxies.reload().await.unwrap();
+    assert_eq!(
+        refused("https://site.i2p/a.torrent").await,
+        I2pAddressFault::HttpsOnI2p
+    );
+    assert_eq!(
+        refused("http://clearnet.test/a.torrent").await,
+        I2pAddressFault::OtherHostOnI2p
+    );
+    // The bridge was asked for no stream, and for neither host's name.
+    let opened = |state: &BridgeState| {
+        let commands = state.commands().iter();
+        commands
+            .filter(|command| command.starts_with("STREAM CONNECT"))
+            .count()
+    };
+    bridge.state(|state| {
+        assert_eq!(opened(state), 0);
+        let named = |host| {
+            state
+                .commands()
+                .iter()
+                .any(|command| command.contains(host))
+        };
+        assert!(!named("site.i2p") && !named("clearnet.test"));
+    });
+
+    let body = b"d4:infod4:name1:aee";
+    let answer = async {
+        let mut stream = served.accept().await.unwrap().stream.into_tunnel();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.array_windows::<4>().any(|end| end == b"\r\n\r\n") {
+            let read = stream.read(&mut buf).await.unwrap();
+            assert!(read > 0, "the request ended before it was read");
+            request.extend_from_slice(&buf[..read]);
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(body).await.unwrap();
+        stream.shutdown().await.unwrap();
+        String::from_utf8(request).unwrap()
+    };
+    let url = reqwest::Url::parse(ON_I2P).unwrap();
+    let (fetched, request) = tokio::join!(service.fetch_url(&proxies, None, &url, None), answer);
+    assert_eq!(fetched.unwrap(), body);
+    assert!(
+        request.starts_with("GET /a.torrent HTTP/1.1\r\n"),
+        "{request}"
+    );
+    bridge.state(|state| assert_eq!(opened(state), 1));
+    service.stop().await;
+    site.shutdown().await;
+    proxies.stop_all().await;
+}
+
 async fn url_route(category: Option<&str>, matched: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

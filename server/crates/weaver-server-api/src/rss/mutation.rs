@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use graphql_turbo::resolver_utils::enum_value;
 use graphql_turbo::{Context, ErrorExtensions, Object, Result};
 use regex::Regex;
+use weaver_server_core::proxies::{Consumer, RoutingPolicy, i2p_address_fault};
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
 use weaver_server_core::rss::feed_secrets::{
@@ -22,7 +24,7 @@ use crate::post_processing::mutation::require_scripts_offered;
 use crate::refusal_code::RefusalCode;
 use crate::rss::RssService;
 use crate::rss::types::{
-    RssFeed, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
+    RssFeed, RssFeedFaultGql, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
 };
 use crate::secret_text::{SecretTextReason, address_refusal};
 use weaver_server_core::{Database, RssFeedRow, RssRuleRow};
@@ -51,7 +53,7 @@ impl RssMutation {
     /// Add a new RSS feed.
     #[graphql(guard = "AdminGuard")]
     async fn add_rss_feed(&self, ctx: &Context<'_>, input: RssFeedInput) -> Result<RssFeed> {
-        validate_feed_input(&input)?;
+        let feed_url = validate_feed_input(&input)?;
         check_feed_name(&input.name, None)?;
         check_template_input(&[], input.default_metadata.as_deref())?;
         if input
@@ -75,6 +77,7 @@ impl RssMutation {
             weaver_server_core::proxies::Consumer::Rss(0),
             crate::networking::selected_policy(input.routing.clone(), input.route.clone())?,
         )?;
+        check_feed_host(ctx, Consumer::Rss(0), routing.as_ref(), &feed_url)?;
 
         let db = ctx.data::<Database>()?.clone();
         let (row, links) = {
@@ -117,7 +120,7 @@ impl RssMutation {
         id: u32,
         input: RssFeedInput,
     ) -> Result<RssFeed> {
-        validate_feed_input(&input)?;
+        let feed_url = validate_feed_input(&input)?;
         let proxy_runtime = ctx
             .data::<weaver_server_core::SchedulerHandle>()?
             .proxy_runtime();
@@ -132,6 +135,7 @@ impl RssMutation {
             weaver_server_core::proxies::Consumer::Rss(id),
             crate::networking::selected_policy(input.routing.clone(), input.route.clone())?,
         )?;
+        check_feed_host(ctx, Consumer::Rss(id), routing.as_ref(), &feed_url)?;
 
         let db = ctx.data::<Database>()?.clone();
         let prepare = {
@@ -314,8 +318,8 @@ fn check_feed_name(name: &str, existing: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-// The part of a feed a refusal for a linked secret is about, given under
-// `field`.
+// The part of a feed a refusal for a linked secret, or for the URL's host, is
+// about, given under `field`.
 crate::wire_word::wire_words! {
     RssFeedField {
         Url => "URL",
@@ -332,7 +336,7 @@ impl From<FeedSecretSlot> for RssFeedField {
     }
 }
 
-// `refusal`, for the secret linked at `slot`.
+// `refusal`, for what is given at `slot`.
 fn refused_at(refusal: graphql_turbo::Error, slot: FeedSecretSlot) -> graphql_turbo::Error {
     refusal.extend_with(|_, extensions| extensions.set("field", RssFeedField::from(slot)))
 }
@@ -425,7 +429,9 @@ fn saved_feed(db: &Database, row: &RssFeedRow, saved: SavedFeed) -> Result<RssFe
     Ok(RssFeed::from_row(row, &links, rules))
 }
 
-fn validate_feed_input(input: &RssFeedInput) -> Result<()> {
+// The URL a feed is given, whose host is as written: a secret is linked in
+// its path and query alone.
+fn validate_feed_input(input: &RssFeedInput) -> Result<reqwest::Url> {
     check_placement(&input.url, Parts::PathAndQuery).map_err(address_refusal)?;
     let url = reqwest::Url::parse(&input.url)
         .map_err(|e| invalid_input(format!("invalid RSS feed URL: {e}")))?;
@@ -442,7 +448,31 @@ fn validate_feed_input(input: &RssFeedInput) -> Result<()> {
     {
         return Err(invalid_input("poll_interval_secs must be greater than 0"));
     }
-    Ok(())
+    Ok(url)
+}
+
+// A feed's URL is one its route can ask: the one it is `given`, or the one
+// `consumer` has.
+fn check_feed_host(
+    ctx: &Context<'_>,
+    consumer: Consumer,
+    given: Option<&RoutingPolicy>,
+    url: &reqwest::Url,
+) -> Result<()> {
+    let runtime = crate::proxies::runtime(ctx)?;
+    let on_i2p = match given {
+        Some(policy) => runtime.network.policy_ends_in_i2p(policy),
+        None => runtime
+            .network
+            .policy_ends_in_i2p(&runtime.policy(consumer)),
+    };
+    match i2p_address_fault(url, on_i2p) {
+        Some(fault) => Err(refused_at(
+            SecretTextReason::from(fault).refusal(),
+            FeedSecretSlot::Url,
+        )),
+        None => Ok(()),
+    }
 }
 
 fn validate_rule_input(input: &RssRuleInput) -> Result<()> {
@@ -487,6 +517,7 @@ fn rss_feed_row_from_create(id: u32, input: RssFeedInput, links: &Linking) -> Rs
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     }
 }
@@ -522,6 +553,7 @@ fn rss_feed_row_from_update(
         last_polled_at: existing.last_polled_at,
         last_success_at: existing.last_success_at,
         last_error: existing.last_error,
+        last_fault: existing.last_fault,
         consecutive_failures: existing.consecutive_failures,
     }
 }
@@ -590,13 +622,21 @@ fn merge_optional_string(existing: Option<String>, incoming: Option<String>) -> 
 }
 
 // A feed preview or sync that failed, worded as it stands: a feed that is
-// not there, one that could not be fetched or read, or routes mid-reload.
+// not there, one that could not be fetched or read, or routes mid-reload. One
+// no answer came to for a cause of its route or its address gives it under
+// `reason`, as `RssFeed.lastFault` does.
 fn rss_service_error(error: crate::rss::RssServiceError) -> graphql_turbo::Error {
     use crate::rss::RssServiceError;
     match error {
         RssServiceError::FeedNotFound(_) => not_found(error.to_string()),
         RssServiceError::Parse(_) | RssServiceError::Http(_) => {
-            graphql_error(RefusalCode::FeedUnreadable, error.to_string())
+            let refused = graphql_error(RefusalCode::FeedUnreadable, error.to_string());
+            match error.fetch_fault() {
+                Some(fault) => refused.extend_with(|_, extensions| {
+                    extensions.set("reason", enum_value(RssFeedFaultGql::from(fault)));
+                }),
+                None => refused,
+            }
         }
         RssServiceError::RoutesChanging => graphql_error(RefusalCode::Conflict, error.to_string()),
     }
@@ -627,6 +667,12 @@ mod tests {
             (RssServiceError::RoutesChanging, "CONFLICT"),
         ];
         for (error, code) in cases {
+            // Only a feed the route could not reach has a cause to give.
+            let reason = matches!(
+                error,
+                RssServiceError::Http(crate::rss::FeedUnfetched::NoRoute)
+            )
+            .then(|| enum_value(RssFeedFaultGql::NoRoute));
             let message = error.to_string();
             let refused = rss_service_error(error);
             assert_eq!(refused.message, message);
@@ -634,6 +680,7 @@ mod tests {
                 refused.extensions().get("code"),
                 Some(&graphql_turbo::Value::from(code))
             );
+            assert_eq!(refused.extensions().get("reason"), reason.as_ref());
         }
     }
 

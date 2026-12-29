@@ -190,6 +190,7 @@ export function applyRss(
         lastPolledAt: null,
         lastSuccessAt: null,
         lastError: null,
+        lastFault: null,
         consecutiveFailures: 0,
         ...input,
         id: 11,

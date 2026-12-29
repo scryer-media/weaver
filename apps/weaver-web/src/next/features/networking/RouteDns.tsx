@@ -10,7 +10,7 @@ import {
   type DnsProfileChoice,
   type DnsRouteProblem,
 } from "@/lib/dns";
-import type { NetworkRoute, ProxyPool } from "@/lib/networking";
+import type { ConsumerKind, NetworkRoute, ProxyPool } from "@/lib/networking";
 import { routeOffers, type ProxyProfile } from "@/lib/proxies";
 import { testIds } from "@/next/testids";
 import { Select } from "../../components/controls";
@@ -22,13 +22,13 @@ export interface RouteDnsKnown {
     "id" | "name" | "kind" | "dnsServers"
   >[];
   pools: readonly Pick<ProxyPool, "id" | "kind" | "memberIds">[];
-  /** Whether a torrent consumer owns the route, which alone is offered I2P. */
-  torrent: boolean;
+  /** What owns the route, which decides whether it is offered I2P. */
+  kind: ConsumerKind;
 }
 
-const offered = ({ profiles, pools, torrent }: RouteDnsKnown) => ({
-  proxies: routeOffers(profiles, torrent),
-  pools: routeOffers(pools, torrent),
+const offered = ({ profiles, pools, kind }: RouteDnsKnown) => ({
+  proxies: routeOffers(profiles, kind),
+  pools: routeOffers(pools, kind),
 });
 
 /** The DNS profile a route follows: System until one is chosen. */

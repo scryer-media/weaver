@@ -136,8 +136,8 @@ export function RouteEditor({
   // Only a server's connections, downloading or posting, are shared out across legs by weight.
   const split = kind === "SERVER" || kind === "SERVER_POSTING";
   const torrent = isTorrentConsumer(kind);
-  const profiles = routeOffers(allProfiles, torrent);
-  const pools = routeOffers(allPools, torrent);
+  const profiles = routeOffers(allProfiles, kind);
+  const pools = routeOffers(allPools, kind);
   // A lone leg is the whole route, so it is not boxed and numbered as one of several.
   const framed = value.legs.length > 1;
   const Frame = framed ? "fieldset" : "div";
@@ -151,10 +151,10 @@ export function RouteEditor({
     ),
   });
   const update = (index: number, leg: Leg) => onChange(withLeg(index, leg));
-  /** Whether the owner may run on the route a change makes: a torrent route stays one leg of at most eight exits, and reaches nothing else once it reaches I2P. */
+  /** Whether the owner may run on the route a change makes: a torrent route stays one leg of at most eight exits, and any route that reaches I2P reaches nothing else. */
   const allows = (route: NetworkRoute) =>
-    !torrent ||
-    (torrentRouteFault(route) === null && !mixesI2p(route, profiles, pools));
+    (!torrent || torrentRouteFault(route) === null) &&
+    !mixesI2p(route, profiles, pools);
   const targets = routeTargets(value, cap, down);
   const assigned = targets.reduce((sum, target) => sum + target, 0);
   const weight = (index: number, next: number) =>
@@ -163,7 +163,7 @@ export function RouteEditor({
   const dnsKnown: RouteDnsKnown = {
     profiles: allProfiles,
     pools: allPools,
-    torrent,
+    kind,
   };
   const dnsProblem = routeDnsProblem(value, dnsProfiles, dnsKnown);
   const reorder = (legs: Leg[]) => {

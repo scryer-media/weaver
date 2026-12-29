@@ -29,7 +29,7 @@ useful; never parse it.
 
 | `extensions.code` | Meaning | Do |
 |---|---|---|
-| `INVALID_INPUT` | Input refused | Fix the input from the message. If unclear, show it and ask. |
+| `INVALID_INPUT` | Input refused | Fix the input from the message. If unclear, show it and ask. A URL refused for I2P gives `extensions.reason`: `I2P_HOST_OFF_I2P`, no route to I2P for its host (a torrent's is that of the tracker rule matching the host); `OTHER_HOST_ON_I2P`, an I2P route and another host; `HTTPS_ON_I2P`, use `http://`. |
 | `NOT_FOUND` | Id does not exist | Re-read ids from a list query. Never guess ids. |
 | `CURSOR_INVALID`, `CURSOR_EXPIRED` | A paging cursor is not one Weaver issued, or is too old | Start the listing again from the first page. |
 | `CONFLICT` | The item already exists, changed underneath, or a batch selection no longer matches the confirmed count (`matched`) | Re-read, show the new state or count, get a new yes. |

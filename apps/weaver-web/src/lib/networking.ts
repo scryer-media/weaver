@@ -195,6 +195,27 @@ export const isTorrentConsumer = (
   kind === "TORRENT_DEFAULT" ||
   kind === "TORRENT_CATEGORY" ||
   kind === "TORRENT_TRACKER";
+/**
+ * Whether a consumer's route may end at an I2P proxy, as the daemon rules it:
+ * torrent traffic, a feed and the search for cross-seeds can ask an I2P host.
+ */
+export function mayReachI2p(kind: ConsumerKind): boolean {
+  switch (kind) {
+    case "TORRENT_DEFAULT":
+    case "TORRENT_CATEGORY":
+    case "TORRENT_TRACKER":
+    case "RSS":
+    case "CROSS_SEED_SEARCH":
+      return true;
+    case "SERVER":
+    case "SERVER_POSTING":
+    case "OUTBOUND":
+    case "SIGN_IN":
+    case "SHARE":
+    case "SHARE_DISCOVERY":
+      return false;
+  }
+}
 /** Whether a consumer is there for torrents alone: their traffic, or the search for cross-seeds. */
 export const isTorrentOnlyConsumer = (kind: ConsumerKind): boolean =>
   isTorrentConsumer(kind) || kind === "CROSS_SEED_SEARCH";

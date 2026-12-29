@@ -6532,6 +6532,7 @@ async fn add_feed(ctx: &TorrentFacadeContext, url: &str, path: &str, every: &str
             last_polled_at: None,
             last_success_at: None,
             last_error: None,
+            last_fault: None,
             consecutive_failures: 0,
         };
         db.insert_rss_feed_with_routing(&row, None).map(Ok)

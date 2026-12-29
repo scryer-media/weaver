@@ -712,3 +712,50 @@ async fn a_build_without_cross_seeding_switches_none_of_it_on() {
         assert_eq!(h.db.get_setting(row).unwrap().as_deref(), Some("true"));
     }
 }
+
+// A source is saved only with an address the search route can ask: an I2P
+// host over http when the route ends at an I2P proxy, any other host when it
+// does not. A refusal stores nothing.
+#[tokio::test]
+async fn a_sources_address_is_held_to_the_search_route() {
+    const ON_I2P: &str = "http://files.i2p/find?q={query}&k={key}";
+    const OVER_TLS: &str = "https://files.i2p/find?q={query}&k={key}";
+    let h = TestHarness::new().await;
+    let reason = |response: &graphql_turbo::Response| extension(response, "reason");
+    let refused = h.execute(&add_url(ON_I2P)).await;
+    assert_eq!(reason(&refused).as_deref(), Some("I2P_HOST_OFF_I2P"));
+    assert!(h.db.cross_seed_search_sources().unwrap().is_empty());
+
+    let made = h
+        .execute(
+            r#"mutation { saveProxyProfile(input: { name: "router", kind: I2P, enabled: true,
+               host: "127.0.0.1", port: 7656 }) { id } }"#,
+        )
+        .await;
+    assert_no_errors(&made);
+    let proxy = response_data(&made)["saveProxyProfile"]["id"].clone();
+    let routed = h
+        .execute(&format!(
+            "mutation {{ saveNetworkRoute(kind: CROSS_SEED_SEARCH, id: 0, input: {{ legs: [{{
+               egressId: 0, weight: 100,
+               path: {{ ladder: {{ rungs: [{{ proxy: {proxy} }}], directFallback: false }} }}
+             }}] }}) {{ consumer }} }}"
+        ))
+        .await;
+    assert_no_errors(&routed);
+    for (url, said) in [(URL, "OTHER_HOST_ON_I2P"), (OVER_TLS, "HTTPS_ON_I2P")] {
+        let refused = h.execute(&add_url(url)).await;
+        assert_eq!(reason(&refused).as_deref(), Some(said));
+        assert_eq!(
+            extension(&refused, "code").as_deref(),
+            Some("INVALID_INPUT")
+        );
+    }
+    assert!(h.db.cross_seed_search_sources().unwrap().is_empty());
+
+    assert_no_errors(&h.execute(&add_url(ON_I2P)).await);
+    let refused = h.execute(&update_url()).await;
+    assert_eq!(reason(&refused).as_deref(), Some("OTHER_HOST_ON_I2P"));
+    assert_no_errors(&h.execute(&update(&format!(r#"url: "{ON_I2P}""#))).await);
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}

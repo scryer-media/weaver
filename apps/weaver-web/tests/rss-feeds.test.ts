@@ -3,6 +3,12 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import {
+  FEED_FAULT_LABELS,
+  feedFailureText,
+  type RssFeedFault,
+} from "../src/next/features/rss/fault.ts";
 import {
   feedForm,
   feedInput,
@@ -16,6 +22,7 @@ import {
   switchedChoice,
   typedChoice,
 } from "../src/next/features/secrets/choice.ts";
+import { englishTranslate } from "./english-translate.ts";
 
 const link = { id: "secret-feed", name: "Feed password" };
 
@@ -104,6 +111,9 @@ test("each reason is shown at its field", () => {
     ["SECRET_UNKNOWN", "Nobody", "url"],
     ["SECRET_UNKNOWN", null, "password"],
     ["SECRET_INVALID", null, "password"],
+    ["I2P_HOST_OFF_I2P", null, "url"],
+    ["OTHER_HOST_ON_I2P", null, "url"],
+    ["HTTPS_ON_I2P", null, "url"],
   ] as const;
   for (const [reason, name, field] of cases)
     assert.deepEqual(
@@ -136,4 +146,39 @@ test("any other refusal, and a reason not known, is of no field", () => {
     feedFieldRefusal({ message: "network", graphQLErrors: [] }),
     null,
   );
+});
+
+test("a failed feed says its cause by code, else the daemon's words", () => {
+  const text = (lastFault: string | null, lastError: string | null) =>
+    feedFailureText(englishTranslate, {
+      lastFault: lastFault as RssFeedFault | null,
+      lastError,
+    });
+  assert.equal(text(null, null), null);
+  assert.equal(text(null, "HTTP 404"), "HTTP 404");
+  assert.equal(
+    text("I2P_HOST_OFF_I2P", "said by the daemon"),
+    "I2P address on a route without I2P",
+  );
+  assert.equal(text("NEW_FAULT", "said by the daemon"), "Unknown: NEW_FAULT");
+});
+
+test("every cause the server names has a text", () => {
+  const schema = readFileSync(
+    new URL("../../../api/graphql/schema.graphql", import.meta.url),
+    "utf8",
+  );
+  const body = /enum RssFeedFault \{([^}]*)\}/.exec(schema)![1]!;
+  const causes = [...body.matchAll(/^\t([A-Z][A-Z0-9_]*)$/gm)].map(
+    ([, cause]) => cause!,
+  );
+  assert.deepEqual(causes.sort(), Object.keys(FEED_FAULT_LABELS).sort());
+  for (const cause of causes) {
+    const lastFault = cause as RssFeedFault;
+    const text = feedFailureText(englishTranslate, {
+      lastFault,
+      lastError: null,
+    });
+    assert.ok(text && !text.includes("next."), cause);
+  }
 });

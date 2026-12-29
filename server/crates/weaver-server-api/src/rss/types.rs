@@ -3,6 +3,7 @@
 
 use graphql_turbo::{Enum, InputObject, SimpleObject};
 
+use weaver_server_core::rss::FeedFetchFault;
 use weaver_server_core::rss::feed_secrets::FeedLinks;
 
 use crate::jobs::types::{MetadataEntry, MetadataInput};
@@ -89,6 +90,57 @@ pub struct RssRuleInput {
     pub metadata: Option<Vec<MetadataInput>>,
 }
 
+/// Why no answer came to a feed's poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "RssFeedFault")]
+pub enum RssFeedFaultGql {
+    /// The feed's route is closed or down.
+    NoRoute,
+    /// The routes were being changed.
+    RoutesChanging,
+    /// Its name does not resolve.
+    NameUnresolved,
+    /// Its address is not one Weaver may ask.
+    AddressRefused,
+    TlsFailed,
+    TimedOut,
+    ConnectionFailed,
+    /// Its URL, or one it redirects to, cannot be asked.
+    BadUrl,
+    /// It, or an address it redirects to, is an I2P host, and the route does not
+    /// end at an I2P proxy.
+    #[graphql(name = "I2P_HOST_OFF_I2P")]
+    I2pHostOffI2p,
+    /// The route ends at an I2P proxy, and it, or an address it redirects to, is
+    /// no I2P host.
+    #[graphql(name = "OTHER_HOST_ON_I2P")]
+    OtherHostOnI2p,
+    /// It, or an address it redirects to, is an I2P host asked over https.
+    #[graphql(name = "HTTPS_ON_I2P")]
+    HttpsOnI2p,
+    /// A cause this build does not know.
+    Unknown,
+}
+
+impl From<FeedFetchFault> for RssFeedFaultGql {
+    fn from(fault: FeedFetchFault) -> Self {
+        match fault {
+            FeedFetchFault::NoRoute => Self::NoRoute,
+            FeedFetchFault::RoutesChanging => Self::RoutesChanging,
+            FeedFetchFault::Resolve => Self::NameUnresolved,
+            FeedFetchFault::AddressRefused => Self::AddressRefused,
+            FeedFetchFault::Tls => Self::TlsFailed,
+            FeedFetchFault::TimedOut => Self::TimedOut,
+            FeedFetchFault::Connection => Self::ConnectionFailed,
+            FeedFetchFault::Url => Self::BadUrl,
+            FeedFetchFault::I2pHostOffI2p => Self::I2pHostOffI2p,
+            FeedFetchFault::OtherHostOnI2p => Self::OtherHostOnI2p,
+            FeedFetchFault::HttpsOnI2p => Self::HttpsOnI2p,
+            FeedFetchFault::Unknown => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(complex)]
 pub struct RssFeed {
@@ -114,6 +166,9 @@ pub struct RssFeed {
     pub last_polled_at: Option<f64>,
     pub last_success_at: Option<f64>,
     pub last_error: Option<String>,
+    /// Why the last poll got no answer, when it was for the feed's route, its
+    /// address or the connection. `lastError` words any failure.
+    pub last_fault: Option<RssFeedFaultGql>,
     pub consecutive_failures: u32,
     pub rules: Vec<RssRule>,
 }
@@ -149,6 +204,7 @@ impl RssFeed {
             last_polled_at: feed.last_polled_at.map(|value| value as f64 * 1000.0),
             last_success_at: feed.last_success_at.map(|value| value as f64 * 1000.0),
             last_error: feed.last_error.clone(),
+            last_fault: feed.last_fault.map(RssFeedFaultGql::from),
             consecutive_failures: feed.consecutive_failures,
             rules,
         }

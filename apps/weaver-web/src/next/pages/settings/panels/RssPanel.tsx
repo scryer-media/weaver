@@ -46,6 +46,10 @@ import {
   type CheckedOutcome,
 } from "../../../features/PasswordCheckDialog";
 import {
+  feedFailureText,
+  type RssFeedFault,
+} from "../../../features/rss/fault";
+import {
   feedForm as formOf,
   feedInput,
   metadataText,
@@ -123,6 +127,7 @@ interface RssFeed {
   lastPolledAt: number | null;
   lastSuccessAt: number | null;
   lastError: string | null;
+  lastFault: RssFeedFault | null;
   consecutiveFailures: number;
   rules: RssRule[];
 }
@@ -254,10 +259,11 @@ function feedState(
   if (!feed.enabled) {
     return { color: WV.inert, text: t("next.rss.paused") };
   }
-  if (feed.lastError) {
+  const failure = feedFailureText(t, feed);
+  if (failure !== null) {
     return {
       color: feed.consecutiveFailures > 2 ? WV.error : WV.warn,
-      text: feed.lastError,
+      text: failure,
     };
   }
   return {

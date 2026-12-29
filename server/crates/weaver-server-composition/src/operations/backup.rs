@@ -1092,8 +1092,8 @@ impl OperationsBackupQueries for SqlDatabase {
                                  INSERT INTO bandwidth_usage_minute_buckets (bucket_epoch_minute, metered, payload_bytes)
                                      SELECT bucket_epoch_minute, {src_bandwidth_metered}, payload_bytes FROM src.bandwidth_usage_minute_buckets;
                                  INSERT INTO rss_feeds
-                                     (id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures)
-                                     SELECT id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures
+                                     (id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, last_fault, consecutive_failures)
+                                     SELECT id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, last_fault, consecutive_failures
                                      FROM src.rss_feeds;
                                  INSERT INTO rss_rules
                                      (id, feed_id, sort_order, enabled, action, title_regex, item_categories, min_size_bytes, max_size_bytes, category_override)

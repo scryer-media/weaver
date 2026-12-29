@@ -699,6 +699,24 @@ mod tests {
         .await;
     }
 
+    // 0207: a feed that had failed keeps its text, and has no cause.
+    #[tokio::test]
+    async fn postgres_0207_a_failed_feed_keeps_its_text_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rss_feed_faults_v207::{
+            A_FAILED_FEED, the_feed_keeps_its_text_and_has_no_cause,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 206, |pool| async move {
+                sqlx::raw_sql(A_FAILED_FEED).execute(&pool).await.unwrap();
+            })
+            .await;
+            the_feed_keeps_its_text_and_has_no_cause(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

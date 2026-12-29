@@ -259,7 +259,7 @@ export function TrackerSetupStep({
                 none={t("next.networking.defaultTorrent")}
                 value={connection}
                 proxies={proxies}
-                torrent
+                kind="TORRENT_TRACKER"
                 disabled={busy}
                 onChange={setConnection}
                 testId={firstRunIds.trackerRoute}

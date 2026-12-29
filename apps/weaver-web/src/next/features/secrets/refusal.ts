@@ -6,12 +6,15 @@ import type { FailedRequest } from "@/lib/refusal";
 import { isOneOf } from "../../data/named.ts";
 import type { FieldProblem } from "./FieldProblem";
 
-/** Why a text is refused for the secrets it names, as the daemon names it. */
+/** Why a text is refused, for the secrets it names or for its host, as the daemon names it. */
 export const SECRET_TEXT_REASONS = [
   "URL_INVALID",
   "SECRET_MISPLACED",
   "SECRET_UNKNOWN",
   "SECRET_INVALID",
+  "I2P_HOST_OFF_I2P",
+  "OTHER_HOST_ON_I2P",
+  "HTTPS_ON_I2P",
 ] as const;
 export type SecretTextReason = (typeof SECRET_TEXT_REASONS)[number];
 
@@ -94,6 +97,12 @@ function refusalText(
       return name === null
         ? t("next.crossSeed.sourceReason.SECRET_INVALID")
         : t("next.refusal.PROXY_DNS_URL_SECRET_INVALID", { name });
+    case "I2P_HOST_OFF_I2P":
+      return t("next.crossSeed.status.I2P_HOST_OFF_I2P");
+    case "OTHER_HOST_ON_I2P":
+      return t("next.crossSeed.status.OTHER_HOST_ON_I2P");
+    case "HTTPS_ON_I2P":
+      return t("next.crossSeed.status.HTTPS_ON_I2P");
   }
 }
 

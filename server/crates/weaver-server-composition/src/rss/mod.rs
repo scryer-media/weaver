@@ -13,7 +13,9 @@ use weaver_server_rss::rss::queries;
 use weaver_server_rss::rss::record;
 pub mod repository;
 
-pub use record::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenItemRow};
+pub use record::{
+    FeedFetchFault, RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenItemRow,
+};
 
 impl queries::ScheduleStore for crate::Database {
     fn schedule_cache(&self) -> &ScheduleCache {

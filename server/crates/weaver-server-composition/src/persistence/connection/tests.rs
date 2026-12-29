@@ -2969,6 +2969,7 @@ async fn postgres_runtime_smoke_when_configured() {
         last_polled_at: Some(100),
         last_success_at: Some(90),
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     };
     db.insert_rss_feed(&rss_feed).unwrap();
@@ -3452,6 +3453,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();

@@ -33,7 +33,7 @@ use types::TorrentGql;
 
 // The torrent client. It starts with the server; the settings turn it on
 // and off while it runs.
-fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
+pub(crate) fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
     ctx.data_opt::<TorrentService>().ok_or_else(|| {
         graphql_error(
             RefusalCode::Disabled(Protocol::Torrent.names().disabled_code),

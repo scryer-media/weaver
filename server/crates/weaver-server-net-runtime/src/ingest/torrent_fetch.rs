@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use crate::proxies::{
-    BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, TorrentScope, read_body,
-    routed_fetch,
+    BodyError, Consumer, FetchFailure, FetchOptions, I2pAddressFault, ProxyRuntime, TorrentScope,
+    read_body, routed_fetch,
 };
 use crate::torrents::sessions::RouteFailure;
 use weaver_server_settings::torrents::identity::ClientIdentity;
@@ -24,6 +24,9 @@ const MAX_REDIRECTS: usize = 10;
 pub enum TorrentFetchError {
     /// The torrent's route is down: nothing was asked.
     RouteDown(RouteFailure),
+    /// The URL and the torrent's route do not go together: nothing was asked,
+    /// and its host was named to no one.
+    Address(I2pAddressFault),
     /// The URL is of a scheme that is not fetched.
     Scheme,
     /// The request was not carried to an answer.
@@ -42,6 +45,15 @@ impl std::fmt::Display for TorrentFetchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RouteDown(failure) => write!(f, "route down: {}", failure.message()),
+            Self::Address(I2pAddressFault::HostOffI2p) => f.write_str(
+                "the torrent's route does not end at an I2P proxy, and the URL names an I2P host",
+            ),
+            Self::Address(I2pAddressFault::OtherHostOnI2p) => f.write_str(
+                "the torrent's route ends at an I2P proxy, and the URL names no I2P host",
+            ),
+            Self::Address(I2pAddressFault::HttpsOnI2p) => {
+                f.write_str("an I2P host is reached over http, not https")
+            }
             Self::Scheme => f.write_str("URL must use http or https"),
             Self::Fetch(failure) => failure.fmt(f),
             Self::Status(status) => write!(f, "HTTP {status}"),
@@ -57,11 +69,30 @@ impl TorrentFetchError {
     /// Whether the fetch ended for its route or its dial, with nothing sent.
     pub fn never_left(&self) -> bool {
         match self {
-            Self::RouteDown(_) => true,
+            Self::RouteDown(_)
+            | Self::Address(I2pAddressFault::HostOffI2p | I2pAddressFault::OtherHostOnI2p) => true,
             Self::Fetch(failure) => failure.never_left(),
-            Self::Scheme | Self::Status(_) | Self::TooLarge(_) | Self::Broken(_) | Self::Empty => {
-                false
-            }
+            Self::Address(I2pAddressFault::HttpsOnI2p)
+            | Self::Scheme
+            | Self::Status(_)
+            | Self::TooLarge(_)
+            | Self::Broken(_)
+            | Self::Empty => false,
+        }
+    }
+
+    /// Why the URL, or one it redirected to, and the route do not go
+    /// together, when that is why there is no torrent.
+    pub fn address_fault(&self) -> Option<I2pAddressFault> {
+        match self {
+            Self::Address(fault) => Some(*fault),
+            Self::Fetch(failure) => failure.kind.address_fault(),
+            Self::RouteDown(_)
+            | Self::Scheme
+            | Self::Status(_)
+            | Self::TooLarge(_)
+            | Self::Broken(_)
+            | Self::Empty => None,
         }
     }
 }

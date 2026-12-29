@@ -50,6 +50,7 @@ pub use routed_http::{
     with_routed_client,
 };
 pub use routed_http::{FirstRequest, routed_request};
+pub use routed_http::{I2pAddressFault, i2p_address_fault, names_i2p_host};
 pub use routed_http::{PublicAddress, PublicAddressFault, leg_public_address, public_address};
 pub use routed_http::{RedirectFault, UrlFault, UrlRefused};
 pub use routed_http::{RoutedReply, RoutedRequest, routed_send};

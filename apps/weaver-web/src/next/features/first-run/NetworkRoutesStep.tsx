@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useQuery } from "urql";
 import { FIRST_RUN_ROUTES_QUERY } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
-import { isTorrentConsumer, type ProxyPool } from "@/lib/networking";
+import type { ProxyPool } from "@/lib/networking";
 import type { ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { firstRunIds } from "@/next/testids";
@@ -71,7 +71,7 @@ function RoutesForm({ interests, onBack, onContinue }: RoutesStepProps) {
     const known: RouteDnsKnown = {
       profiles: proxies,
       pools: data?.proxyPools ?? [],
-      torrent: isTorrentConsumer(row.kind),
+      kind: row.kind,
     };
     // Null where nothing was changed: it is neither checked nor saved.
     const route = changedRoute(row.route, choice);
@@ -150,7 +150,7 @@ function RoutesForm({ interests, onBack, onContinue }: RoutesStepProps) {
                   none={t("next.networking.route.direct")}
                   value={choice.connection ?? connectionOf(row.route)}
                   proxies={proxies}
-                  torrent={row.kind === "TORRENT_DEFAULT"}
+                  kind={row.kind}
                   disabled={saving}
                   onChange={(connection) => choose(row.key, { connection })}
                   testId={firstRunIds.route(row.key)}

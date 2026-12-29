@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::rss::RssPersistenceQueries;
 use weaver_tunnel::{
     i2p::{
         I2pSessionOptions, I2pTunnelProvider, SamBridge,
@@ -249,9 +250,15 @@ async fn an_address_or_a_name_outside_i2p_is_refused_with_nothing_sent() {
     fixture.runtime.shutdown().await;
 }
 
-// A runtime whose cross-seed search route runs through the I2P proxy at the
+// The consumers besides torrents whose requests may end at an I2P proxy.
+const FETCHING: [Consumer; 2] = [Consumer::CrossSeedSearch, Consumer::Rss(FEED)];
+const FEED: u32 = 1;
+
+// A runtime whose route for `consumer` runs through the I2P proxy at the
 // bridge double, naming with a server double asked from the egress.
-async fn searching_over_i2p() -> (
+async fn over_i2p(
+    consumer: Consumer,
+) -> (
     Arc<crate::proxies::ProxyRuntime>,
     SamBridgeDouble,
     SamListening,
@@ -271,8 +278,9 @@ async fn searching_over_i2p() -> (
     let profile = db.save_dns_profile(profile, true).unwrap();
     db.save_proxy_profile(&i2p_at(listening.addr.port()))
         .unwrap();
+    db.insert_rss_feed(&feed()).unwrap();
     db.save_proxy_routing_policy(
-        Consumer::CrossSeedSearch,
+        consumer,
         &RoutingPolicy {
             dns_profile_id: Some(profile.id),
             ..torrent_route(Rung::Proxy { id: I2P })
@@ -281,6 +289,29 @@ async fn searching_over_i2p() -> (
     .unwrap();
     let runtime = crate::proxies::ProxyRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
     (runtime, bridge, listening, dns)
+}
+
+// The feed a feed's route belongs to.
+fn feed() -> crate::rss::RssFeedRow {
+    crate::rss::RssFeedRow {
+        id: FEED,
+        name: "On I2P".into(),
+        url: "http://site.i2p/feed".into(),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: Vec::new(),
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        last_fault: None,
+        consecutive_failures: 0,
+        scripts: Vec::new(),
+    }
 }
 
 // Reads one HTTP request off the next stream to reach `listening` and
@@ -330,11 +361,17 @@ const ANSWERED: &str = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: clos
 const SENT_OFF_I2P: &str = "HTTP/1.1 302 Found\r\nLocation: http://clearnet.test/feed\r\n\
      Content-Length: 0\r\nConnection: close\r\n\r\n";
 
-// A search is carried to an I2P host by the I2P leg, its body with it, and
-// the name goes to the router alone.
+// A search or a feed's request is carried to an I2P host by the I2P leg, its
+// body with it, and the name goes to the router alone.
 #[tokio::test]
-async fn a_search_on_an_i2p_route_is_fetched_through_it() {
-    let (runtime, bridge, _listening, dns) = searching_over_i2p().await;
+async fn a_request_on_an_i2p_route_is_fetched_through_it() {
+    for consumer in FETCHING {
+        fetched_through_i2p(consumer).await;
+    }
+}
+
+async fn fetched_through_i2p(consumer: Consumer) {
+    let (runtime, bridge, _listening, dns) = over_i2p(consumer).await;
     let (peer, listening) = peer_at(&bridge, "site.i2p").await;
     let url = "http://site.i2p/search".parse().unwrap();
     let first = crate::proxies::FirstRequest {
@@ -344,7 +381,7 @@ async fn a_search_on_an_i2p_route_is_fetched_through_it() {
     };
     let options = fetching();
     let (response, asked) = tokio::join!(
-        crate::proxies::routed_request(&runtime, Consumer::CrossSeedSearch, &url, &options, &first),
+        crate::proxies::routed_request(&runtime, consumer, &url, &options, &first),
         answered_once(listening, ANSWERED),
     );
     assert_eq!(response.unwrap().text().await.unwrap(), "fetched");
@@ -362,9 +399,15 @@ async fn a_search_on_an_i2p_route_is_fetched_through_it() {
 // An I2P route fetches only http from I2P hosts: https and any other host
 // are refused with the bridge and the route's servers never asked.
 #[tokio::test]
-async fn a_search_on_an_i2p_route_reaches_only_i2p_over_http() {
+async fn an_i2p_route_reaches_only_i2p_over_http() {
+    for consumer in FETCHING {
+        only_i2p_over_http(consumer).await;
+    }
+}
+
+async fn only_i2p_over_http(consumer: Consumer) {
     use crate::proxies::{FetchFailureKind, routed_fetch, routed_send};
-    let (runtime, bridge, _listening, dns) = searching_over_i2p().await;
+    let (runtime, bridge, _listening, dns) = over_i2p(consumer).await;
     for (url, kind) in [
         ("https://site.i2p/search", FetchFailureKind::HttpsOnI2p),
         ("http://clearnet.test/", FetchFailureKind::OtherHostOnI2p),
@@ -372,13 +415,9 @@ async fn a_search_on_an_i2p_route_reaches_only_i2p_over_http() {
         ("http://192.0.2.1/", FetchFailureKind::OtherHostOnI2p),
     ] {
         let url: reqwest::Url = url.parse().unwrap();
-        let failure = routed_fetch(
-            &runtime,
-            Consumer::CrossSeedSearch,
-            &url,
-            &fetching(),
-            |request, _, _| request,
-        )
+        let failure = routed_fetch(&runtime, consumer, &url, &fetching(), |request, _, _| {
+            request
+        })
         .await
         .unwrap_err();
         assert_eq!(failure.kind, kind, "{url}: {failure:?}");
@@ -392,10 +431,7 @@ async fn a_search_on_an_i2p_route_reaches_only_i2p_over_http() {
             timeout: WAIT,
             user_agent: "weaver-test",
         };
-        let failure = routed_send(&runtime, Consumer::CrossSeedSearch, &sent)
-            .await
-            .err()
-            .unwrap();
+        let failure = routed_send(&runtime, consumer, &sent).await.err().unwrap();
         assert_eq!(failure.kind, kind, "sent to {url}: {failure:?}");
     }
     bridge.state(|state| assert!(state.connects().is_empty()));
@@ -408,18 +444,18 @@ async fn a_search_on_an_i2p_route_reaches_only_i2p_over_http() {
 // of the other host, or for its name.
 #[tokio::test]
 async fn a_redirect_off_i2p_is_refused_on_its_hop() {
-    let (runtime, bridge, _listening, dns) = searching_over_i2p().await;
+    for consumer in FETCHING {
+        redirect_off_i2p(consumer).await;
+    }
+}
+
+async fn redirect_off_i2p(consumer: Consumer) {
+    let (runtime, bridge, _listening, dns) = over_i2p(consumer).await;
     let (peer, listening) = peer_at(&bridge, "site.i2p").await;
     let url = "http://site.i2p/feed".parse().unwrap();
     let options = fetching();
     let (failure, asked) = tokio::join!(
-        crate::proxies::routed_fetch(
-            &runtime,
-            Consumer::CrossSeedSearch,
-            &url,
-            &options,
-            |request, _, _| request,
-        ),
+        crate::proxies::routed_fetch(&runtime, consumer, &url, &options, |request, _, _| request,),
         answered_once(listening, SENT_OFF_I2P),
     );
     let failure = failure.unwrap_err();
@@ -434,6 +470,43 @@ async fn a_redirect_off_i2p_is_refused_on_its_hop() {
     assert!(nothing_asked(&dns));
     weaver_tunnel::TunnelProvider::shutdown(&peer).await;
     runtime.stop_all().await;
+}
+
+// An address goes with a route only when both are I2P's, over http.
+#[test]
+fn an_address_and_a_route_go_together_or_are_told_apart() {
+    use crate::proxies::{I2pAddressFault, i2p_address_fault};
+    for (url, on_i2p, fault) in [
+        ("http://site.i2p/feed", true, None),
+        ("https://clearnet.test/feed", false, None),
+        ("http://clearnet.test/feed", false, None),
+        (
+            "http://site.i2p/feed",
+            false,
+            Some(I2pAddressFault::HostOffI2p),
+        ),
+        (
+            "http://clearnet.test/feed",
+            true,
+            Some(I2pAddressFault::OtherHostOnI2p),
+        ),
+        (
+            "http://192.0.2.1/feed",
+            true,
+            Some(I2pAddressFault::OtherHostOnI2p),
+        ),
+        (
+            "https://site.i2p/feed",
+            true,
+            Some(I2pAddressFault::HttpsOnI2p),
+        ),
+    ] {
+        assert_eq!(
+            i2p_address_fault(&url.parse().unwrap(), on_i2p),
+            fault,
+            "{url} {on_i2p}"
+        );
+    }
 }
 
 // With its bridge out of reach the route fails closed, and the leg says

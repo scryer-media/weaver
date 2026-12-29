@@ -2,10 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // How the API refuses a text of the operator's for the named secrets it
-// links: one set of reasons, wherever the text is saved or used.
+// links, or for the host an address names: one set of reasons, wherever the
+// text is saved or used.
 
 use graphql_turbo::{Context, Error, ErrorExtensions, Result};
 use weaver_server_core::Database;
+use weaver_server_core::proxies::I2pAddressFault;
 use weaver_server_core::secrets::address::{self, AddressFault, LinkedAddress, Parts};
 use weaver_server_core::secrets::{PostProcessingSecretsQueries, directs_secret, moved};
 use weaver_server_core::settings::BlocklistSource;
@@ -14,13 +16,26 @@ use crate::auth::{invalid_input, require_fresh_admin};
 use crate::observability::{spawn_blocking_with, state_error};
 
 // Why a text is refused with `INVALID_INPUT` for the named secrets it links,
-// given under `reason`.
+// or an address for the route it would be asked on, given under `reason`.
 crate::wire_word::wire_words! {
     SecretTextReason {
         UrlInvalid => "URL_INVALID",
         SecretMisplaced => "SECRET_MISPLACED",
         SecretUnknown => "SECRET_UNKNOWN",
         SecretInvalid => "SECRET_INVALID",
+        I2pHostOffI2p => "I2P_HOST_OFF_I2P",
+        OtherHostOnI2p => "OTHER_HOST_ON_I2P",
+        HttpsOnI2p => "HTTPS_ON_I2P",
+    }
+}
+
+impl From<I2pAddressFault> for SecretTextReason {
+    fn from(fault: I2pAddressFault) -> Self {
+        match fault {
+            I2pAddressFault::HostOffI2p => Self::I2pHostOffI2p,
+            I2pAddressFault::OtherHostOnI2p => Self::OtherHostOnI2p,
+            I2pAddressFault::HttpsOnI2p => Self::HttpsOnI2p,
+        }
     }
 }
 
@@ -35,6 +50,11 @@ impl SecretTextReason {
             Self::SecretInvalid => {
                 "a secret it links is too long, holds a control character or does not open"
             }
+            Self::I2pHostOffI2p => {
+                "the URL names an I2P host, and the route does not end at an I2P proxy"
+            }
+            Self::OtherHostOnI2p => "the route ends at an I2P proxy, and the URL names no I2P host",
+            Self::HttpsOnI2p => "an I2P host is reached over http, not https",
         };
         invalid_input(message).extend_with(|_, extensions| extensions.set("reason", self))
     }

@@ -751,6 +751,7 @@ const RSS_FEED_FIELDS = `
     lastPolledAt
     lastSuccessAt
     lastError
+    lastFault
     consecutiveFailures
     rules {
       ...RssRuleFields

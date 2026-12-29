@@ -317,6 +317,9 @@ const SOURCE_REASON_LABELS = {
   BODY_WITHOUT_POST: "next.crossSeed.sourceReason.BODY_WITHOUT_POST",
   BODY_TOO_LONG: "next.crossSeed.sourceReason.BODY_TOO_LONG",
   CONTENT_TYPE_MISSING: "next.crossSeed.sourceReason.CONTENT_TYPE_MISSING",
+  I2P_HOST_OFF_I2P: "next.crossSeed.status.I2P_HOST_OFF_I2P",
+  OTHER_HOST_ON_I2P: "next.crossSeed.status.OTHER_HOST_ON_I2P",
+  HTTPS_ON_I2P: "next.crossSeed.status.HTTPS_ON_I2P",
 } as const;
 
 export type CrossSeedSearchSourceReason = keyof typeof SOURCE_REASON_LABELS;

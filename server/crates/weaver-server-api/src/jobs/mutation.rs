@@ -10,7 +10,7 @@ use weaver_server_core::operations::async_ops::OperationsAsyncOpsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 
 use base64::Engine;
-use graphql_turbo::{Context, Object, Result, UploadValue};
+use graphql_turbo::{Context, ErrorExtensions, Object, Result, UploadValue};
 
 use crate::auth::{CallerIdentity, ControlGuard, ReadGuard, graphql_error};
 use crate::history::types::{
@@ -46,6 +46,7 @@ use weaver_server_core::jobs::{
 };
 use weaver_server_core::jobs::{HeldClass, Route};
 use weaver_server_core::post_processing::hooks::UrlStatus;
+use weaver_server_core::proxies::{I2pAddressFault, names_i2p_host};
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::{
     Database, FieldUpdate, JobUpdate, QueueMoveTarget, SchedulerError, SchedulerHandle,
@@ -120,7 +121,13 @@ impl JobsMutation {
                 let mut source_url = None;
                 let mut filename = None;
                 if let Kind::Url(url) = kind {
-                    let fetched = fetch_url(ctx, url.as_str(), category.as_deref()).await?;
+                    // An I2P host is asked for a torrent, on the route its
+                    // tracker rule gives it: no other route may carry it.
+                    let fetched = if names_i2p_host(&url) {
+                        fetch_i2p_torrent(ctx, &url, category.as_deref()).await?
+                    } else {
+                        fetch_url(ctx, url.as_str(), category.as_deref()).await?
+                    };
                     options.supplied_password_candidates =
                         weaver_server_core::ingest::header_archive_password_candidates(
                             fetched.header_passwords.iter().map(String::as_str),
@@ -1971,6 +1978,55 @@ async fn fetch_url(ctx: &Context<'_>, url: &str, category: Option<&str>) -> Resu
         raise_url_completed(ctx.data::<Database>()?, url, category, UrlStatus::Failure).await;
     }
     fetched.map_err(|e| graphql_error(RefusalCode::InvalidInput, e.to_string()))
+}
+
+// Why the address a submission gave was not asked, or one it redirected to,
+// given under `reason`.
+crate::wire_word::wire_words! {
+    SubmitAddressReason {
+        I2pHostOffI2p => "I2P_HOST_OFF_I2P",
+        OtherHostOnI2p => "OTHER_HOST_ON_I2P",
+        HttpsOnI2p => "HTTPS_ON_I2P",
+    }
+}
+
+impl From<I2pAddressFault> for SubmitAddressReason {
+    fn from(fault: I2pAddressFault) -> Self {
+        match fault {
+            I2pAddressFault::HostOffI2p => Self::I2pHostOffI2p,
+            I2pAddressFault::OtherHostOnI2p => Self::OtherHostOnI2p,
+            I2pAddressFault::HttpsOnI2p => Self::HttpsOnI2p,
+        }
+    }
+}
+
+// Fetch what `url`, an I2P address, holds, as the torrent service fetches a
+// torrent added by its URL. A fetch that fails is the URL's outcome.
+async fn fetch_i2p_torrent(
+    ctx: &Context<'_>,
+    url: &reqwest::Url,
+    category: Option<&str>,
+) -> Result<FetchedNzb> {
+    let torrents = crate::torrents::service(ctx)?;
+    let runtime = crate::proxies::runtime(ctx)?;
+    match torrents.fetch_url(&runtime, category, url, None).await {
+        Ok(bytes) => Ok(FetchedNzb {
+            bytes,
+            filename: None,
+            header_passwords: Vec::new(),
+        }),
+        Err(error) => {
+            let db = ctx.data::<Database>()?;
+            raise_url_completed(db, url.as_str(), category, UrlStatus::Failure).await;
+            let refused = graphql_error(RefusalCode::InvalidInput, error.to_string());
+            Err(match error.address_fault() {
+                Some(fault) => refused.extend_with(|_, extensions| {
+                    extensions.set("reason", SubmitAddressReason::from(fault));
+                }),
+                None => refused,
+            })
+        }
+    }
 }
 
 // A submission another class takes goes to it, with its refusal in its own
