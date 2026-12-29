@@ -37,7 +37,7 @@ test("every string is used, and every one used is there", () => {
     ...readdirSync(join(root, "static")).map((name) => read("static", name)),
   ].join("\n");
   const keys = Object.keys(messages("en"));
-  for (const [, key] of sources.matchAll(/data-text="(\w+)"/g)) {
+  for (const [, key] of sources.matchAll(/data-(?:text|label)="(\w+)"/g)) {
     assert.ok(keys.includes(key ?? ""), key);
   }
   for (const key of keys) {
@@ -59,8 +59,10 @@ test("the two manifests", () => {
     "activeTab",
     "scripting",
     "downloads",
+    "alarms",
   ];
   const chrome = manifest("chrome", "1.2.3");
+  assert.equal(chrome.minimum_chrome_version, "123");
   const firefox = manifest("firefox", "1.2.3");
   assert.deepEqual(chrome.permissions, [...both, "webRequestAuthProvider"]);
   assert.deepEqual(firefox.permissions, [...both, "webRequestBlocking"]);
@@ -81,6 +83,7 @@ test("the two manifests", () => {
         matches: ["*://*.i2p/*"],
         js: ["catch-clicks.js"],
         run_at: "document_start",
+        all_frames: true,
       },
     ]);
     assert.ok(!("web_accessible_resources" in held));

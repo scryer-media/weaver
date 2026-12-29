@@ -15,12 +15,7 @@ import type {
   SubmittedNzb,
   TorrentSource,
 } from "./operations.ts";
-import {
-  toWireCode,
-  type Answer,
-  type Failure,
-  type WireCode,
-} from "./weaver.ts";
+import type { Answer, Failure, WireCode } from "./weaver.ts";
 
 /** Sending links to Weaver. */
 
@@ -37,10 +32,15 @@ export interface SendOptions {
 
 export const DEFAULT_OPTIONS: SendOptions = { category: null, paused: false };
 
+/** The page the links were on: a tab's own, or one in a frame of it. */
+export interface Page {
+  tabId: number;
+  frameId: number;
+}
+
 export interface Batch {
   items: SendItem[];
-  /** The tab the links were on. */
-  tabId: number | null;
+  page: Page | null;
 }
 
 export type SendRefusal =
@@ -54,10 +54,16 @@ export type SendRefusal =
   | { reason: "notADownload" }
   | { reason: "notLinked" }
   | { reason: "noAnswer" }
+  /** The browser stopped the extension on the way. */
+  | { reason: "interrupted" }
+  | { reason: "tooMany" }
+  /** Weaver takes no NZB paused. */
+  | { reason: "notPausable" }
   | { reason: "server"; code: WireCode };
 
 export type SendOutcome =
-  | { kind: "added" }
+  /** `id` is the queue's; null when Weaver gave none. */
+  | { kind: "added"; id: number | null }
   | { kind: "alreadyAdded" }
   | { kind: "refused"; why: SendRefusal };
 
@@ -65,9 +71,6 @@ export interface SendResult {
   name: string;
   outcome: SendOutcome;
 }
-
-/** The most results kept, newest first. */
-export const MAX_RESULTS = 10;
 
 type Refused = { kind: "refused"; why: SendRefusal };
 
@@ -83,7 +86,9 @@ export type FetchedFile =
 export interface SendParts {
   fetchFile: (url: string, cap: number) => Promise<FetchedFile>;
   /** The same fetch made by the page the link is on. */
-  fetchInTab: (tabId: number, url: string, cap: number) => Promise<FetchedFile>;
+  fetchInPage: (page: Page, url: string, cap: number) => Promise<FetchedFile>;
+  /** The file is had, and goes to Weaver now. */
+  handOver: (name: string) => Promise<void>;
   submitTorrent: (input: {
     source: TorrentSource;
     category?: string;
@@ -143,6 +148,9 @@ function worthAskingThePage(why: SendRefusal): boolean {
     case "tooLarge":
     case "notLinked":
     case "noAnswer":
+    case "interrupted":
+    case "tooMany":
+    case "notPausable":
     case "server":
       return false;
   }
@@ -151,19 +159,19 @@ function worthAskingThePage(why: SendRefusal): boolean {
 async function obtain(
   url: string,
   link: Exclude<LinkKind, "magnet">,
-  tabId: number | null,
+  page: Page | null,
   parts: SendParts,
 ): Promise<Usable | Refused> {
   const cap = FILE_CAPS[link];
   const first = usable(await parts.fetchFile(url, cap), link);
   if (
     first.kind === "usable" ||
-    tabId === null ||
+    page === null ||
     !worthAskingThePage(first.why)
   ) {
     return first;
   }
-  const second = usable(await parts.fetchInTab(tabId, url, cap), link);
+  const second = usable(await parts.fetchInPage(page, url, cap), link);
   // A page that could not ask at all says less than the site's first answer.
   return second.kind === "refused" && second.why.reason === "fetchFailed"
     ? first
@@ -172,53 +180,72 @@ async function obtain(
 
 export async function sendItem(
   item: SendItem,
-  tabId: number | null,
+  page: Page | null,
   options: SendOptions,
   parts: SendParts,
 ): Promise<SendResult> {
-  const name = item.name || linkName(item.url);
+  const given = item.name || linkName(item.url);
   const link = classifyLink(item.url);
-  if (link === null) return { name, outcome: refused({ reason: "notALink" }) };
+  if (link === null) {
+    return { name: given, outcome: refused({ reason: "notALink" }) };
+  }
   const category =
     options.category === null ? {} : { category: options.category };
 
-  const addTorrent = async (source: TorrentSource): Promise<SendResult> => {
+  // The name the site's answer gave comes first, then Weaver's own.
+  const addTorrent = async (
+    source: TorrentSource,
+    answered: string | null,
+  ): Promise<SendResult> => {
     const answer = await parts.submitTorrent({
       source,
       ...category,
       paused: options.paused,
     });
-    if (answer.kind !== "ok") return { name, outcome: unsent(answer) };
+    if (answer.kind !== "ok") {
+      return { name: answered ?? given, outcome: unsent(answer) };
+    }
     const { status, torrent } = answer.data;
-    const added = torrent.name || name;
+    const name = answered ?? (torrent.name || given);
     switch (status) {
       case "ACCEPTED":
       case "IDEMPOTENT_REPLAY":
-        return { name: added, outcome: { kind: "added" } };
+        return { name, outcome: { kind: "added", id: torrent.id } };
       case "DUPLICATE":
-        return { name: added, outcome: { kind: "alreadyAdded" } };
+        return { name, outcome: { kind: "alreadyAdded" } };
     }
   };
 
-  if (link === "magnet") return addTorrent({ magnet: item.url });
-  const file = await obtain(item.url, link, tabId, parts);
-  if (file.kind === "refused") return { name, outcome: file };
+  if (link === "magnet") return addTorrent({ magnet: item.url }, null);
+  const notPausable = refused({ reason: "notPausable" });
+  if (link === "nzb" && options.paused) {
+    return { name: given, outcome: notPausable };
+  }
+  const file = await obtain(item.url, link, page, parts);
+  if (file.kind === "refused") return { name: given, outcome: file };
+  if (file.file === "nzb" && options.paused) {
+    return { name: file.name ?? given, outcome: notPausable };
+  }
+  await parts.handOver(file.name ?? given);
   if (file.file === "torrent") {
-    return addTorrent({ metainfoBase64: toBase64(file.bytes) });
+    return addTorrent({ metainfoBase64: toBase64(file.bytes) }, file.name);
   }
   const answer = await parts.submitNzb({
     nzbBase64: toBase64(file.bytes),
     filename: file.name ?? linkName(item.url),
     ...category,
   });
-  if (answer.kind !== "ok") return { name, outcome: unsent(answer) };
-  const { accepted, status, errorCode, item: added } = answer.data;
-  return {
-    name: added?.name || name,
-    outcome: accepted
-      ? { kind: "added" }
-      : refused({ reason: "server", code: toWireCode(errorCode ?? status) }),
-  };
+  if (answer.kind !== "ok") {
+    return { name: file.name ?? given, outcome: unsent(answer) };
+  }
+  const added = answer.data;
+  const name = file.name ?? (added.name || given);
+  switch (added.kind) {
+    case "accepted":
+      return { name, outcome: { kind: "added", id: added.id } };
+    case "refused":
+      return { name, outcome: refused({ reason: "server", code: added.code }) };
+  }
 }
 
 /** Sends one after another, however many are asked for at once. */

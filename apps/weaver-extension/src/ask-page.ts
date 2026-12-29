@@ -13,9 +13,9 @@ import {
 import { call } from "./messages.ts";
 import type { Batch } from "./send.ts";
 import { text } from "./texts.ts";
-import { byId, translate } from "./ui.ts";
+import { byId, fill, show as showWords } from "./ui.ts";
 
-translate();
+fill();
 
 const id = location.hash.slice(1);
 const names = byId("names", HTMLUListElement);
@@ -29,6 +29,7 @@ let state: AskState = ASKING;
 function show(next: AskState): void {
   if (next.kind !== "choosing") return;
   const { categories, options } = next;
+  categoryState.dataset.bad = String(categories.kind === "failed");
   switch (categories.kind) {
     case "loading":
       categoryState.textContent = text("loading");
@@ -97,7 +98,7 @@ async function start(): Promise<void> {
   names.replaceChildren(
     ...batch.items.map(({ name }) => {
       const row = document.createElement("li");
-      row.textContent = name;
+      showWords(row, name);
       return row;
     }),
   );

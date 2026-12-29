@@ -11,15 +11,26 @@ import {
   type CatchingChanged,
   type Download,
 } from "./catching.ts";
-import { fetchFile, fetchInTab } from "./fetching.ts";
+import { fetchFile, fetchFromPage } from "./fetching.ts";
 import { CHECK_HOST, I2P_ORIGINS, I2P_SITES } from "./hosts.ts";
 import { classifyLink, linkName, pageLinks, parseTyped } from "./links.ts";
+import {
+  menuEntries,
+  menuIdText,
+  menuOf,
+  parseMenuId,
+  plainTitle,
+  sameMenu,
+  type MenuTitle,
+} from "./menus.ts";
 import { serve, type SiteHandlers } from "./messages.ts";
 import {
   newBrowsingPassword,
   readBrowsing,
   readCategories,
+  readItemStates,
   readQueue,
+  setDownloadLimit,
   setPaused,
   submitNzb,
   submitTorrent,
@@ -27,11 +38,11 @@ import {
 import { listenForProxy, probeProxy, proxyControl } from "./proxy.ts";
 import {
   DEFAULT_OPTIONS,
-  MAX_RESULTS,
   refused,
   sendItem,
   SendQueue,
   type Batch,
+  type Page,
   type SendItem,
   type SendOptions,
   type SendOutcome,
@@ -39,7 +50,18 @@ import {
   type SendRefusal,
   type SendResult,
 } from "./send.ts";
+import { badgeOf, SendBook } from "./sends.ts";
+import { linkTurn } from "./store.ts";
 import { outcomeText, text } from "./texts.ts";
+import {
+  alarmWanted,
+  itemPage,
+  noticeId,
+  noticeItem,
+  TrackBook,
+  trackingWanted,
+  type Ended,
+} from "./tracking.ts";
 import { WeaverClient } from "./weaver.ts";
 
 const weaver = new WeaverClient({
@@ -105,13 +127,15 @@ api.permissions.onRemoved.addListener(() => void refresh(false));
 // ── Sending to Weaver ──
 
 const queue = new SendQueue();
+const book = new SendBook(session, () => crypto.randomUUID());
 
-const sendParts: SendParts = {
+const sendParts = (id: string): SendParts => ({
   fetchFile,
-  fetchInTab,
+  fetchInPage: fetchFromPage,
+  handOver: (name) => book.handOver(id, name),
   submitTorrent: (input) => submitTorrent(weaver, input),
   submitNzb: (input) => submitNzb(weaver, input),
-};
+});
 
 /** The browser stops an idle background, and a long fetch counts as idle. */
 async function awake<T>(work: Promise<T>): Promise<T> {
@@ -121,12 +145,6 @@ async function awake<T>(work: Promise<T>): Promise<T> {
   } finally {
     clearInterval(timer);
   }
-}
-
-async function keepResult(result: SendResult): Promise<SendResult> {
-  const held = (await session.get("results")) ?? [];
-  await session.set({ results: [result, ...held].slice(0, MAX_RESULTS) });
-  return result;
 }
 
 function notify(results: SendResult[]): void {
@@ -150,26 +168,69 @@ function notify(results: SendResult[]): void {
   });
 }
 
-async function send(batch: Batch, options: SendOptions): Promise<void> {
-  const results = await awake(
-    queue.run(batch.items, async (item) => {
-      const result: SendResult =
-        (await local.get("link")) === null
-          ? { name: item.name, outcome: refused({ reason: "notLinked" }) }
-          : await sendItem(item, batch.tabId, options, sendParts);
-      return keepResult(result);
-    }),
-  );
-  notify(results);
-  await glance();
+async function sendBegun(
+  id: string,
+  item: SendItem,
+  page: Page | null,
+  options: SendOptions,
+): Promise<SendResult> {
+  if ((await local.get("link")) === null) {
+    return { name: item.name, outcome: refused({ reason: "notLinked" }) };
+  }
+  return sendItem(item, page, options, sendParts(id));
 }
 
-async function refuse(batch: Batch, why: SendRefusal): Promise<void> {
-  const outcome = refused(why);
-  notify(
-    await queue.run(batch.items, ({ name }) => keepResult({ name, outcome })),
+/** Every send goes through here, whichever way it was asked for. */
+async function send(
+  { items, page }: Batch,
+  options: SendOptions,
+): Promise<void> {
+  const { going, ended } = await book.begin(items, null);
+  const sent = await awake(
+    queue.run(going, async ({ id, item }) => {
+      const result = await sendBegun(id, item, page, options).catch(
+        (): SendResult => ({
+          name: item.name,
+          outcome: refused({ reason: "interrupted" }),
+        }),
+      );
+      await book.end(id, result);
+      const { name, outcome } = result;
+      if (outcome.kind === "added" && outcome.id !== null) {
+        await tracks.add(outcome.id, name);
+      }
+      return result;
+    }),
   );
+  notify([...ended, ...sent]);
 }
+
+async function refuse({ items }: Batch, why: SendRefusal): Promise<void> {
+  const { ended } = await book.begin(items, why);
+  notify(ended);
+}
+
+async function showBadge(): Promise<void> {
+  const badge = badgeOf(
+    await session.get("sends"),
+    await session.get("refusedUnseen"),
+  );
+  // As the pages' light accent and error: white on them reads on any toolbar.
+  switch (badge.kind) {
+    case "none":
+      return api.action.setBadgeText({ text: "" });
+    case "count":
+      await api.action.setBadgeBackgroundColor({ color: "#005e4f" });
+      return api.action.setBadgeText({ text: String(badge.count) });
+    case "refused":
+      await api.action.setBadgeBackgroundColor({ color: "#97302a" });
+      return api.action.setBadgeText({ text: "!" });
+  }
+}
+
+api.storage.session.onChanged.addListener((changes) => {
+  if ("sends" in changes || "refusedUnseen" in changes) void showBadge();
+});
 
 const MAX_ASKING = 5;
 
@@ -228,21 +289,175 @@ api.permissions.onAdded.addListener(() => {
   });
 });
 
-const MENU_ID = "send";
+// ── The menu on a link ──
 
-api.contextMenus.onClicked.addListener(({ linkUrl }, tab) => {
-  if (linkUrl === undefined) return;
-  const item: SendItem = { url: linkUrl, name: linkName(linkUrl) };
-  const batch: Batch = { items: [item], tabId: tab?.id ?? null };
-  if (classifyLink(linkUrl) === null) {
-    void refuse(batch, { reason: "notALink" });
-    return;
+function menuTitle(title: MenuTitle): string {
+  switch (title.kind) {
+    case "text":
+      return text(title.key);
+    case "name":
+      return plainTitle(title.name);
   }
-  // Asked before anything is awaited: the click has to be the reason.
-  void requestSites(sitesOf(batch.items)).then((allowed) =>
-    start(batch, allowed),
-  );
+}
+
+/** The names, held for a while unless `fresh`. Null when there is no answer. */
+async function categoryNames(fresh: boolean): Promise<string[] | null> {
+  const held = fresh
+    ? null
+    : freshCategories(await session.get("categories"), Date.now());
+  if (held !== null) return held;
+  const answer = await readCategories(weaver);
+  if (answer.kind !== "ok") return null;
+  await session.set({ categories: { at: Date.now(), names: answer.data } });
+  return answer.data;
+}
+
+let menuTurn: Promise<unknown> = Promise.resolve();
+
+/** `anew` makes it also when it is the same: the browser may have lost it. */
+function bringMenu(ask: { fresh: boolean; anew: boolean }): Promise<void> {
+  const turn = menuTurn.then(async () => {
+    const linked = (await local.get("link")) !== null;
+    const held = await local.get("menu");
+    const last = held?.kind === "linked" ? held.categories : [];
+    const names = linked ? await categoryNames(ask.fresh) : null;
+    const menu = menuOf(linked, names ?? last);
+    if (!ask.anew && sameMenu(held, menu)) return;
+    await api.contextMenus.removeAll();
+    for (const { id, under, title } of menuEntries(menu)) {
+      api.contextMenus.create({
+        id: menuIdText(id),
+        title: menuTitle(title),
+        contexts: ["link"],
+        ...(under === null ? {} : { parentId: menuIdText(under) }),
+      });
+    }
+    await local.set({ menu });
+  });
+  menuTurn = turn.catch(() => undefined);
+  return turn;
+}
+
+/** The choice itself says how to send, so the view does not ask as well. */
+async function sendChosen(
+  batch: Batch,
+  options: SendOptions,
+  allowed: boolean | null,
+): Promise<void> {
+  if (allowed === false) return refuse(batch, { reason: "permissionDenied" });
+  // The browser would not ask from here: the view that asks can.
+  return allowed === null ? openAsk(batch) : send(batch, options);
+}
+
+async function sendIn(
+  batch: Batch,
+  at: number,
+  allowed: boolean | null,
+): Promise<void> {
+  const menu = await local.get("menu");
+  const category = menu?.kind === "linked" ? menu.categories[at] : undefined;
+  return category === undefined
+    ? openAsk(batch)
+    : sendChosen(batch, { ...DEFAULT_OPTIONS, category }, allowed);
+}
+
+api.contextMenus.onClicked.addListener(
+  ({ menuItemId, linkUrl, frameId }, tab) => {
+    const chosen = parseMenuId(menuItemId);
+    if (linkUrl === undefined || chosen === null) return;
+    const batch: Batch = {
+      items: [{ url: linkUrl, name: linkName(linkUrl) }],
+      page:
+        tab?.id === undefined ? null : { tabId: tab.id, frameId: frameId ?? 0 },
+    };
+    if (classifyLink(linkUrl) === null) {
+      void refuse(batch, { reason: "notALink" });
+      return;
+    }
+    // Asked before anything is awaited: the click has to be the reason.
+    const allowed = () => requestSites(sitesOf(batch.items));
+    switch (chosen.kind) {
+      case "parent":
+      case "categories":
+        return;
+      case "send":
+        void allowed().then((may) => start(batch, may));
+        return;
+      case "paused":
+        void allowed().then((may) =>
+          sendChosen(batch, { ...DEFAULT_OPTIONS, paused: true }, may),
+        );
+        return;
+      case "category":
+        void allowed().then((may) => sendIn(batch, chosen.at, may));
+        return;
+      case "ask":
+        void openAsk(batch);
+    }
+  },
+);
+
+// ── The end of what was sent ──
+
+const tracks = new TrackBook(local, Date.now);
+const ALARM = "tracked";
+
+let alarmTurn: Promise<unknown> = Promise.resolve();
+
+/** The alarm is there while there is something to ask about, and not else. */
+function bringAlarm(): void {
+  alarmTurn = alarmTurn
+    .then(async () => {
+      if (!alarmWanted(await local.get("tracked"))) {
+        await api.alarms.clear(ALARM);
+      } else if ((await api.alarms.get(ALARM)) === undefined) {
+        await api.alarms.create(ALARM, { periodInMinutes: 1 });
+      }
+    })
+    .catch(() => undefined);
+}
+
+function endTitle(how: Ended["how"]): string {
+  switch (how) {
+    case "done":
+      return text("finished");
+    case "failed":
+      return text("failed");
+  }
+}
+
+api.alarms.onAlarm.addListener(({ name }) => {
+  if (name !== ALARM) return;
+  void tracks
+    .check((ids) => readItemStates(weaver, ids))
+    .then((ended) => {
+      for (const { id, name, how } of ended) {
+        void api.notifications.create(noticeId(id), {
+          type: "basic",
+          iconUrl: api.runtime.getURL("icons/128.png"),
+          title: endTitle(how),
+          message: name,
+        });
+      }
+    });
 });
+
+api.notifications.onClicked.addListener((notice) => {
+  const id = noticeItem(notice);
+  if (id === null) return;
+  void api.notifications.clear(notice);
+  void local.get("link").then((link) => {
+    if (link !== null) return api.tabs.create({ url: itemPage(link.base, id) });
+  });
+});
+
+/** Another Weaver has other items under the same ids. */
+async function forgetItems(): Promise<void> {
+  await tracks.clear();
+  for (const notice of Object.keys(await api.notifications.getAll())) {
+    if (noticeItem(notice) !== null) await api.notifications.clear(notice);
+  }
+}
 
 // ── Clicks on I2P sites ──
 
@@ -260,27 +475,37 @@ async function tellSites(): Promise<void> {
   }
 }
 
-api.storage.local.onChanged.addListener(({ link, catchClicks }) => {
-  // A link is also written with each new token: that changes nothing here.
-  const linking =
-    link !== undefined &&
-    (link.oldValue === undefined) !== (link.newValue === undefined);
-  if (linking || catchClicks !== undefined) void tellSites();
+api.storage.local.onChanged.addListener((changes) => {
+  const turn = linkTurn(changes.link);
+  if (turn !== "same" || changes.catchClicks !== undefined) void tellSites();
+  if (turn !== "same") {
+    void session
+      .remove("categories")
+      .then(() => (turn === "made" ? forgetItems() : undefined))
+      .then(() => bringMenu({ fresh: true, anew: false }));
+  }
+  if (changes.notifyEnds !== undefined) {
+    void local.get("notifyEnds").then((held) => {
+      if (!trackingWanted(held)) return tracks.clear();
+    });
+  }
+  if (changes.tracked !== undefined) bringAlarm();
 });
 
-async function caught(found: unknown, tabId: number | null): Promise<void> {
+async function caught(found: unknown, page: Page | null): Promise<void> {
   const [link] = pageLinks([found]);
-  if (link !== undefined)
-    await sendOne({ url: link.url, name: link.name }, tabId);
+  if (link !== undefined) {
+    await sendOne({ url: link.url, name: link.name }, page);
+  }
 }
 
-async function sendOne(item: SendItem, tabId: number | null): Promise<void> {
+async function sendOne(item: SendItem, page: Page | null): Promise<void> {
   const items = [item];
   const origins = sitesOf(items);
   // The browser would not ask from here: the view that asks can.
   const allowed =
     origins.length === 0 || (await api.permissions.contains({ origins }));
-  await start({ items, tabId }, allowed || null);
+  await start({ items, page }, allowed || null);
 }
 
 // ── Downloads from I2P sites ──
@@ -350,8 +575,8 @@ api.downloads.onErased.addListener((id) => void looked.delete(id));
 
 const site: SiteHandlers = {
   catching,
-  async caught(found, tabId) {
-    void caught(found, tabId);
+  async caught(found, page) {
+    void caught(found, page);
     return null;
   },
 };
@@ -375,31 +600,26 @@ api.omnibox.onInputEntered.addListener((typed) => {
       return;
     case "notALink":
       void refuse(
-        { items: [{ url: "", name: "weaver" }], tabId: null },
+        { items: [{ url: "", name: "weaver" }], page: null },
         { reason: "notALink" },
       );
       return;
     case "link": {
       const items = [{ url: link.url, name: linkName(link.url) }];
       void requestSites(sitesOf(items)).then((allowed) =>
-        start({ items, tabId: null }, allowed),
+        start({ items, page: null }, allowed),
       );
     }
   }
 });
 
-// ── The queue ──
-
-async function glance() {
-  const answer = await readQueue(weaver);
-  const active = answer.kind === "ok" ? answer.data.active : 0;
-  await api.action.setBadgeText({ text: active === 0 ? "" : String(active) });
-  return answer;
-}
-
 // ── What the pages ask ──
 
 serve(site, {
+  async opened() {
+    void bringMenu({ fresh: true, anew: false });
+    return null;
+  },
   async refresh({ retryLogin }) {
     await refresh(retryLogin);
     return null;
@@ -407,8 +627,7 @@ serve(site, {
   async unlink() {
     const told = await weaver.revoke();
     await local.remove("link", "linkEnded", "weaverProxy");
-    await session.remove("categories");
-    await api.action.setBadgeText({ text: "" });
+    await forgetItems();
     await refresh(true);
     return told;
   },
@@ -420,16 +639,10 @@ serve(site, {
     await refresh(true);
     return { kind: "ok", data: null };
   },
-  queue: glance,
-  setPaused: ({ paused }) => setPaused(weaver, paused),
-  async categories() {
-    const held = freshCategories(await session.get("categories"), Date.now());
-    if (held !== null) return held;
-    const answer = await readCategories(weaver);
-    if (answer.kind !== "ok") return null;
-    await session.set({ categories: { at: Date.now(), names: answer.data } });
-    return answer.data;
-  },
+  queue: () => readQueue(weaver),
+  setPaused: (change) => setPaused(weaver, change),
+  setLimit: (edit) => setDownloadLimit(weaver, edit),
+  categories: () => categoryNames(false),
   async hold({ batch }) {
     await session.set({ pending: { at: Date.now(), batch } });
     return null;
@@ -456,14 +669,14 @@ serve(site, {
 });
 
 api.runtime.onInstalled.addListener(() => {
-  api.contextMenus.removeAll(() => {
-    api.contextMenus.create({
-      id: MENU_ID,
-      title: text("sendToWeaver"),
-      contexts: ["link"],
-    });
-  });
+  void bringMenu({ fresh: false, anew: true });
   void refresh(false);
 });
-api.runtime.onStartup.addListener(() => void refresh(false));
-void api.action.setBadgeBackgroundColor({ color: "#3fb39c" });
+api.runtime.onStartup.addListener(() => {
+  void bringMenu({ fresh: false, anew: true });
+  void refresh(false);
+});
+void bringMenu({ fresh: false, anew: false });
+void api.action.setBadgeTextColor({ color: "#ffffff" });
+void showBadge();
+bringAlarm();

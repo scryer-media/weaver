@@ -5,17 +5,63 @@ import type { Link, LocalItems, Store } from "./store.ts";
 
 /** Calls to the linked Weaver, and the tokens they are made with. */
 
-declare const wireCode: unique symbol;
+/** The refusals this extension acts on, or words. Any other is `unknown`. */
+export type WireCode =
+  /** The link's token is spent or was never one. */
+  | "invalidGrant"
+  | "invalidClient"
+  | "accessDenied"
+  | "forbidden"
+  | "otherDevicesOff"
+  | "torrentsOff"
+  | "duplicateBlocked"
+  | "invalidInput"
+  | "tooLarge"
+  | "unknown";
 
-/** A refusal's code as Weaver sent it: shown, and never decided on. */
-export type WireCode = string & { [wireCode]: true };
-
-const UNKNOWN_CODE = "UNKNOWN" as WireCode;
-
+/** The one reading of a code as Weaver writes it. */
 export function toWireCode(value: unknown): WireCode {
-  return typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value)
-    ? (value as WireCode)
-    : UNKNOWN_CODE;
+  switch (value) {
+    case "invalid_grant":
+      return "invalidGrant";
+    case "invalid_client":
+      return "invalidClient";
+    case "access_denied":
+      return "accessDenied";
+    case "FORBIDDEN":
+      return "forbidden";
+    case "OTHER_DEVICES_OFF":
+      return "otherDevicesOff";
+    case "TORRENTS_DISABLED":
+      return "torrentsOff";
+    case "DUPLICATE_BLOCKED":
+      return "duplicateBlocked";
+    case "INVALID_INPUT":
+      return "invalidInput";
+    case "UPLOAD_TOO_LARGE":
+    case "REQUEST_TOO_LARGE":
+      return "tooLarge";
+    default:
+      return "unknown";
+  }
+}
+
+/** Whether a token refused with `code` can never be used again. */
+function endsLink(code: WireCode): boolean {
+  switch (code) {
+    case "invalidGrant":
+    case "invalidClient":
+      return true;
+    case "accessDenied":
+    case "forbidden":
+    case "otherDevicesOff":
+    case "torrentsOff":
+    case "duplicateBlocked":
+    case "invalidInput":
+    case "tooLarge":
+    case "unknown":
+      return false;
+  }
 }
 
 export type NoAnswer = "timedOut" | "unreachable" | "unreadable";
@@ -100,9 +146,6 @@ export const TOKEN_TIMEOUT_MS = 15_000;
 const CALL_TIMEOUT_MS = 15_000;
 /** Renewed this long before it ends, so that it does not end on the way. */
 const EXPIRY_MARGIN_MS = 30_000;
-
-/** The token errors after which a link can never be used again. */
-const ENDED_CODES = ["invalid_grant", "invalid_client"] as const;
 
 type TokenAnswer = { kind: "ok"; data: Link } | Failure;
 
@@ -219,15 +262,15 @@ export class WeaverClient {
       await local.set({ link: renewed });
       return { kind: "ok", data: renewed };
     }
-    const code = isRecord(body) ? (body.error ?? body.code) : null;
-    if (ENDED_CODES.some((ended) => ended === code)) {
+    const code = toWireCode(isRecord(body) ? (body.error ?? body.code) : null);
+    if (endsLink(code)) {
       await local.set({ linkEnded: true });
       await local.remove("link");
       return { kind: "linkEnded" };
     }
     return status === 200
       ? { kind: "noAnswer", cause: "unreadable" }
-      : { kind: "refused", code: toWireCode(code) };
+      : { kind: "refused", code };
   }
 }
 

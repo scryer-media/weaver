@@ -17,6 +17,7 @@ import {
   dispositionName,
   fromBase64,
   linkName,
+  MAX_DISPOSITION,
   MAX_PAGE_LINKS,
   pageLinks,
   parseTyped,
@@ -28,6 +29,7 @@ import {
   sendItem,
   SendQueue,
   type FetchedFile,
+  type Page,
   type SendParts,
 } from "../src/send.ts";
 
@@ -85,12 +87,46 @@ test("names never carry a query", () => {
   assert.equal(linkName("https://site.test/?key=1"), "site.test");
   assert.equal(linkName("magnet:?dn=A+file&tr=http://t/key"), "A file");
   assert.equal(linkName("magnet:?tr=http://t/key"), "magnet");
-  assert.equal(dispositionName('attachment; filename="../a.nzb"'), "a.nzb");
-  assert.equal(
-    dispositionName("attachment; filename=x; filename*=UTF-8''%C3%A9.nzb"),
-    "é.nzb",
-  );
-  assert.equal(dispositionName("inline"), null);
+});
+
+test("the name a site's answer gives", () => {
+  const bidi = "a\u202egpj.nzb";
+  for (const [header, name] of [
+    ["attachment; filename=a.nzb", "a.nzb"],
+    ["attachment; filename = a b.nzb ; size=3", "a b.nzb"],
+    ["filename=a.nzb", "a.nzb"],
+    ["attachment; foo; filename=a.nzb", "a.nzb"],
+    ['attachment; filename="a; b.nzb"', "a; b.nzb"],
+    ['attachment; filename="a \\"b\\".nzb"', 'a "b".nzb'],
+    ['attachment; note="filename=b.nzb"; filename=a.nzb', "a.nzb"],
+    ["attachment; filename=x; filename*=UTF-8''%C3%A9.nzb", "é.nzb"],
+    ["attachment; FILENAME*=utf-8'en'%C3%A9.nzb; filename=x", "é.nzb"],
+    ["attachment; filename=x; filename*=ISO-8859-1''%E9.nzb", "é.nzb"],
+    // Not to be read, so the plain one counts.
+    ["attachment; filename=x; filename*=UTF-8''%E9.nzb", "x"],
+    ["attachment; filename=x; filename*=koi8-r''%E9.nzb", "x"],
+    // UTF-8 as it is, which a header's text holds byte by byte.
+    ['attachment; filename="\u00c3\u00a9.nzb"', "é.nzb"],
+    ['attachment; filename="../../a.nzb"', "a.nzb"],
+    ["attachment; filename=C:\\dir\\a.nzb", "a.nzb"],
+    ["attachment; filename*=UTF-8''..%2Fdir%2Fa.nzb", "a.nzb"],
+    ["attachment; filename*=UTF-8''a%00%0A.nzb", "a.nzb"],
+    [`attachment; filename*=UTF-8''${encodeURIComponent(bidi)}`, "agpj.nzb"],
+    ["attachment; filename=..", null],
+    ['attachment; filename=""', null],
+    ['attachment; filename="a.nzb', null],
+    ["inline", null],
+    ["", null],
+    [null, null],
+  ] as const) {
+    assert.equal(dispositionName(header), name, String(header));
+  }
+  const long = `attachment; filename=${"a".repeat(1000)}`;
+  assert.equal(dispositionName(long)?.length, 200);
+  assert.equal(dispositionName(long.padEnd(MAX_DISPOSITION + 1)), null);
+  const hostile = ";".repeat(MAX_DISPOSITION);
+  assert.equal(dispositionName(hostile), null);
+  assert.equal(dispositionName('"'.repeat(MAX_DISPOSITION)), null);
 });
 
 test("a page's links: only what can be sent, each once, and no more than fit", () => {
@@ -134,33 +170,32 @@ test("a fetched file is read up to its cap", async () => {
 
 function sending(first: FetchedFile, second?: FetchedFile) {
   const calls: unknown[] = [];
+  const handed: string[] = [];
   const parts: SendParts = {
     fetchFile: async () => first,
-    fetchInTab: async (tabId) => {
-      calls.push(["tab", tabId]);
+    handOver: async (name) => {
+      handed.push(name);
+    },
+    fetchInPage: async (page) => {
+      calls.push(["page", page]);
       return second ?? { kind: "refused", why: { reason: "fetchFailed" } };
     },
     submitTorrent: async (input) => {
       calls.push(input);
       return {
         kind: "ok",
-        data: { status: "DUPLICATE", torrent: { name: "Held" } },
+        data: { status: "DUPLICATE", torrent: { id: 4, name: "Held" } },
       };
     },
     submitNzb: async (input) => {
       calls.push(input);
       return {
         kind: "ok",
-        data: {
-          accepted: false,
-          status: "BLOCKED",
-          errorCode: null,
-          item: null,
-        },
+        data: { kind: "refused", name: null, code: "duplicateBlocked" },
       };
     },
   };
-  return { parts, calls };
+  return { parts, calls, handed };
 }
 
 const file = (content: Uint8Array): FetchedFile => ({
@@ -170,13 +205,14 @@ const file = (content: Uint8Array): FetchedFile => ({
   name: null,
 });
 const item = (url: string) => ({ url, name: "" });
+const PAGE = { tabId: 7, frameId: 2 };
 const URL_NZB = "https://site.test/a.nzb?key=1";
 
 test("each kind goes to its own mutation", async () => {
   const magnet = sending(file(HTML));
   const options = { category: "tv", paused: true };
   assert.deepEqual(
-    await sendItem(item("magnet:?dn=A"), 1, options, magnet.parts),
+    await sendItem(item("magnet:?dn=A"), PAGE, options, magnet.parts),
     { name: "Held", outcome: { kind: "alreadyAdded" } },
   );
   assert.deepEqual(magnet.calls, [
@@ -185,35 +221,61 @@ test("each kind goes to its own mutation", async () => {
 
   const nzb = sending(file(NZB));
   assert.deepEqual(
-    await sendItem(item(URL_NZB), 1, DEFAULT_OPTIONS, nzb.parts),
+    await sendItem(item(URL_NZB), PAGE, DEFAULT_OPTIONS, nzb.parts),
     {
       name: "a.nzb",
       outcome: {
         kind: "refused",
-        why: { reason: "server", code: "BLOCKED" },
+        why: { reason: "server", code: "duplicateBlocked" },
       },
     },
   );
   assert.deepEqual(nzb.calls, [
     { nzbBase64: toBase64(NZB), filename: "a.nzb" },
   ]);
+  assert.deepEqual(nzb.handed, ["a.nzb"]);
 });
 
-test("a web page in place of a file is asked for once more in the tab", async () => {
+test("an item is called what the site's answer calls it", async () => {
+  const named: FetchedFile = {
+    kind: "file",
+    bytes: NZB,
+    contentType: null,
+    name: "Real.nzb",
+  };
+  const { parts, handed } = sending(named);
+  const at = { url: "https://site.test/index.php?id=1", name: "index.php" };
+  const { name } = await sendItem(at, null, DEFAULT_OPTIONS, parts);
+  assert.equal(name, "Real.nzb");
+  assert.deepEqual(handed, ["Real.nzb"]);
+});
+
+test("an NZB is not sent as if it could be paused", async () => {
+  const paused = { category: null, paused: true };
+  const notPausable = { kind: "refused", why: { reason: "notPausable" } };
+  for (const url of [URL_NZB, "https://site.test/get/1"]) {
+    const { parts, calls } = sending(file(NZB));
+    const { outcome } = await sendItem(item(url), null, paused, parts);
+    assert.deepEqual(outcome, notPausable, url);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("a web page in place of a file is asked for once more in its page", async () => {
   const { parts, calls } = sending(file(HTML), file(NZB));
-  await sendItem(item(URL_NZB), 7, DEFAULT_OPTIONS, parts);
-  assert.deepEqual(calls[0], ["tab", 7]);
+  await sendItem(item(URL_NZB), PAGE, DEFAULT_OPTIONS, parts);
+  assert.deepEqual(calls[0], ["page", PAGE]);
   assert.equal(calls.length, 2);
 
   const why = async (
     first: FetchedFile,
-    tabId: number | null,
+    page: Page | null,
     second?: FetchedFile,
   ) => {
     const made = sending(first, second);
     const { outcome } = await sendItem(
       item(URL_NZB),
-      tabId,
+      page,
       DEFAULT_OPTIONS,
       made.parts,
     );
@@ -232,12 +294,15 @@ test("a web page in place of a file is asked for once more in the tab", async ()
     outcome: refusal({ reason: "notADownload" }),
     asked: 0,
   });
-  assert.deepEqual(await why(forbidden, 7), { outcome: forbidden, asked: 1 });
-  assert.deepEqual(await why(forbidden, 7, tooLarge), {
+  assert.deepEqual(await why(forbidden, PAGE), {
+    outcome: forbidden,
+    asked: 1,
+  });
+  assert.deepEqual(await why(forbidden, PAGE, tooLarge), {
     outcome: tooLarge,
     asked: 1,
   });
-  assert.deepEqual(await why(tooLarge, 7), { outcome: tooLarge, asked: 0 });
+  assert.deepEqual(await why(tooLarge, PAGE), { outcome: tooLarge, asked: 0 });
 });
 
 test("sends run one at a time, in order, past one that throws", async () => {

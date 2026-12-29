@@ -18,6 +18,8 @@ const PERMISSIONS = [
   "scripting",
   // A torrent a site hands over is taken from the browser's downloads.
   "downloads",
+  // Whether what was sent has finished is asked once a minute, by an alarm.
+  "alarms",
 ];
 
 const ICONS = {
@@ -49,6 +51,8 @@ export function manifest(target: Target, version: string) {
         matches: [I2P_SITES],
         js: ["catch-clicks.js"],
         run_at: "document_start",
+        // A frame is judged by its own address, as a page is.
+        all_frames: true,
       },
     ],
     // Said in full: Firefox's own turns http into https, and many a Weaver on
@@ -61,7 +65,8 @@ export function manifest(target: Target, version: string) {
     case "chrome":
       return {
         ...shared,
-        minimum_chrome_version: "120",
+        // The first with `light-dark()`, which every colour is written in.
+        minimum_chrome_version: "123",
         permissions: [...PERMISSIONS, "webRequestAuthProvider"],
         background: { service_worker: "background.js" },
       };

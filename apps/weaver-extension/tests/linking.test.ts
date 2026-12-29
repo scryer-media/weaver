@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { parseAddress, sitePattern } from "../src/address.ts";
 import { linkWeaver, type LinkParts } from "../src/linking.ts";
 import { randomText, s256Challenge } from "../src/pkce.ts";
-import { WeaverClient, type Fetch } from "../src/weaver.ts";
+import { linkTurn } from "../src/store.ts";
+import { toWireCode, WeaverClient, type Fetch } from "../src/weaver.ts";
 import { LINK, memory } from "./memory.ts";
 
 const json = (body: unknown, status = 200) =>
@@ -214,6 +215,45 @@ test("a refusal is its code", async () => {
   });
   assert.deepEqual(await client.call("{ a }"), {
     kind: "refused",
-    code: "FORBIDDEN",
+    code: "forbidden",
   });
+});
+
+test("a code that is not known says nothing of itself", () => {
+  assert.equal(toWireCode("TORRENTS_DISABLED"), "torrentsOff");
+  assert.equal(toWireCode("invalid_grant"), "invalidGrant");
+  for (const code of ["NEW_CODE", "toString", "", 7, null, undefined, {}]) {
+    assert.equal(toWireCode(code), "unknown", String(code));
+  }
+});
+
+test("a refresh that got no answer is tried again by the next call", async () => {
+  const { local, writes } = memory();
+  await local.set({ link: LINK });
+  const server = rotating();
+  let down = true;
+  const client = new WeaverClient({
+    fetch: async (url, init) => {
+      if (down) throw new TypeError("unreachable");
+      return server.fetch(url, init);
+    },
+    now: () => LINK.expiresAt,
+    local,
+  });
+  const none = { kind: "noAnswer", cause: "unreachable" };
+  assert.deepEqual(await client.call("{ a }"), none);
+  assert.equal(writes.length, 1);
+  down = false;
+  assert.equal((await client.call("{ a }")).kind, "ok");
+  assert.deepEqual(server.refreshed, ["refresh-1"]);
+});
+
+test("a new token is no new link", () => {
+  const renewed = { ...LINK, accessToken: "access-2" };
+  const other = { ...LINK, base: "http://other.test" };
+  assert.equal(linkTurn(undefined), "same");
+  assert.equal(linkTurn({ oldValue: LINK, newValue: renewed }), "same");
+  assert.equal(linkTurn({ newValue: LINK }), "made");
+  assert.equal(linkTurn({ oldValue: LINK, newValue: other }), "made");
+  assert.equal(linkTurn({ oldValue: LINK }), "ended");
 });

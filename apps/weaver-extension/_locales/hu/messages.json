@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Már hozzáadva"
   },
+  "ask": {
+    "message": "Kérdezés…"
+  },
   "askFirst": {
     "message": "Kérdés küldés előtt"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "A proxyt máshonnan vezérlik"
   },
+  "duplicateBlocked": {
+    "message": "Ismétlődés letiltva"
+  },
+  "edit": {
+    "message": "Szerkesztés"
+  },
   "extDescription": {
     "message": "I2P-oldalak és letöltések a Weavereden keresztül"
+  },
+  "failed": {
+    "message": "Sikertelen"
   },
   "fetchFailed": {
     "message": "Nem sikerült lekérni"
   },
+  "fetching": {
+    "message": "Lekérés"
+  },
+  "finished": {
+    "message": "Kész"
+  },
+  "forbidden": {
+    "message": "A Weaver nem engedélyezi"
+  },
   "host": {
     "message": "Gazdagép"
   },
+  "interrupted": {
+    "message": "Megszakadt"
+  },
   "invalid": {
     "message": "Nem érvényes"
+  },
+  "limit": {
+    "message": "Korlát"
   },
   "link": {
     "message": "Összekapcsolás"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "Nem érhető el"
   },
+  "noLimit": {
+    "message": "Nincs korlát"
+  },
   "noLinks": {
     "message": "Nincsenek hivatkozások"
+  },
+  "noRecent": {
+    "message": "Nincs elküldött elem"
   },
   "none": {
     "message": "Nincs"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "Nem figyel"
   },
+  "notPausable": {
+    "message": "NZB nem adható hozzá szüneteltetve"
+  },
   "notWeaver": {
     "message": "Ezen a címen nincs Weaver"
+  },
+  "notifyEnds": {
+    "message": "Értesítés, ha egy letöltés befejeződik vagy sikertelen"
   },
   "off": {
     "message": "Ki"
@@ -125,11 +164,23 @@
   "options": {
     "message": "Beállítások"
   },
+  "otherDevicesOff": {
+    "message": "A többi eszköz ki van kapcsolva a Weaverben"
+  },
+  "pageUnreadable": {
+    "message": "Ez az oldal nem olvasható"
+  },
   "password": {
     "message": "Jelszó"
   },
   "pauseAll": {
     "message": "A Weaver szüneteltetése"
+  },
+  "pauseFor": {
+    "message": "Szüneteltetés ennyi időre"
+  },
+  "paused": {
+    "message": "Szüneteltetve"
   },
   "permissionDenied": {
     "message": "A webhely elérése nincs engedélyezve"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "Összes folytatása"
   },
+  "resumesAt": {
+    "message": "Folytatódik"
+  },
   "save": {
     "message": "Mentés"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "Összes küldése"
   },
+  "sendPaused": {
+    "message": "Küldés szüneteltetve"
+  },
   "sendTab": {
     "message": "Lap küldése"
   },
   "sendToWeaver": {
     "message": "Küldés a Weavernek"
+  },
+  "sending": {
+    "message": "Küldés folyamatban"
   },
   "siteRefused": {
     "message": "A webhely elutasította"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Túl nagy"
+  },
+  "tooMany": {
+    "message": "Túl sok egyszerre"
+  },
+  "torrentsOff": {
+    "message": "A torrentek ki vannak kapcsolva a Weaverben"
   },
   "unlink": {
     "message": "Leválasztás"
