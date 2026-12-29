@@ -7,7 +7,7 @@ use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
 use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
-use weaver_server_core::settings::model::CrossSeeding;
+use weaver_server_core::settings::model::{CrossSeeding, RssFeeds, SearchSources};
 use weaver_server_core::settings::{Leaf, Level};
 
 use crate::jobs::types::{DuplicateActionGql, ProtocolGql};
@@ -2108,10 +2108,27 @@ pub struct TorrentSettings {
     /// `crossSeedUsenetJobs` are off, and a save that turns either on is
     /// refused (`NOT_IN_BUILD`).
     pub cross_seed_in_build: bool,
+    /// Whether this build has search sources. One without them changes and
+    /// asks none: `crossSeedSearch` is off, and a save that turns it on is
+    /// refused (`NOT_IN_BUILD`). The rest of cross-seeding is as
+    /// `crossSeedInBuild` says.
+    pub search_in_build: bool,
 }
 
 #[graphql_turbo::ComplexObject]
 impl TorrentSettings {
+    /// Whether this build has RSS feeds. One without them polls none and
+    /// refuses every change to a feed or its rules (`NOT_IN_BUILD`); those
+    /// stored are still listed.
+    async fn rss_in_build(&self, ctx: &graphql_turbo::Context<'_>) -> graphql_turbo::Result<bool> {
+        Ok(
+            match ctx.data::<weaver_server_core::Database>()?.rss_feeds() {
+                RssFeeds::Built => true,
+                RssFeeds::LeftOut => false,
+            },
+        )
+    }
+
     /// An http, https or file URL, or a path. A named secret that an http or
     /// https URL links is shown as `{secret:NAME}`, never as its value.
     async fn blocklist(
@@ -2201,6 +2218,10 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             cross_seed_in_build: match value.cross_seeding {
                 CrossSeeding::Built => true,
                 CrossSeeding::LeftOut => false,
+            },
+            search_in_build: match value.search_sources {
+                SearchSources::Built => true,
+                SearchSources::LeftOut => false,
             },
         }
     }

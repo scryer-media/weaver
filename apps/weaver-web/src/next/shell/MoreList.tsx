@@ -14,6 +14,7 @@ import { useApplicationUpgradeStatus } from "@/next/features/updates/use-applica
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
 import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
+import { useRssInBuild } from "../data/use-rss-in-build";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useTorrentsShown, useTorrentsState } from "../data/use-torrents-shown";
 import { Square } from "../components/chrome";
@@ -36,6 +37,7 @@ export function useMoreSettings() {
   const torrents = useTorrentsState();
   const scripts = useScriptsOffered();
   const crossSeeds = useCrossSeedInBuild();
+  const rssFeeds = useRssInBuild();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   return useMemo(
     () =>
@@ -46,9 +48,10 @@ export function useMoreSettings() {
           torrents: torrentsAvailable(torrents),
           scripts,
           crossSeeds,
+          rssFeeds,
         }),
       ),
-    [t, crossSeeds, scripts, serverCount, torrents],
+    [t, crossSeeds, rssFeeds, scripts, serverCount, torrents],
   );
 }
 

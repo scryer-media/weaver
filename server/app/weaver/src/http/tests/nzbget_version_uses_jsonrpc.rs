@@ -3918,6 +3918,31 @@ async fn nzbget_scheduleresume_persists_and_recovers_across_restart() {
     }
 }
 
+// A sync of the feeds is taken, and refused by a build without them.
+#[tokio::test]
+async fn nzbget_fetchfeeds_is_refused_by_a_build_without_rss_feeds() {
+    use weaver_server_core::settings::model::RssFeeds;
+
+    for (rss_feeds, taken) in [(RssFeeds::Built, true), (RssFeeds::LeftOut, false)] {
+        let mut db = Database::open_in_memory().unwrap();
+        db.set_rss_feeds(rss_feeds);
+        let app = nzbget_test_router(
+            db,
+            test_scheduler_handle(),
+            test_config(),
+            ApiKeyCache::default(),
+        );
+        let (_, payload) = post_nzbget(
+            app,
+            serde_json::json!({"method": "fetchfeeds", "params": [], "id": "fetch"}),
+            "Bearer session-token",
+        )
+        .await;
+        assert_eq!(payload["result"] == true, taken, "{payload}");
+        assert_eq!(payload["error"].is_object(), !taken, "{payload}");
+    }
+}
+
 #[tokio::test]
 async fn nzbget_feed_bridge_exposes_weaver_rss() {
     let db = Database::open_in_memory().unwrap();

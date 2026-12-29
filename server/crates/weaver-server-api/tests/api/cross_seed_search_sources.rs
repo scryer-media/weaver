@@ -13,7 +13,7 @@ use weaver_server_core::torrents::search_sources::{
     CrossSeedSearchSources, SearchFault, SourceSecret,
 };
 
-use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use crate::common::{InBuild, TestHarness, assert_has_errors, assert_no_errors, response_data};
 
 fn extension(response: &graphql_turbo::Response, name: &str) -> Option<String> {
     match response.errors.first()?.extensions().get(name)? {
@@ -582,6 +582,29 @@ async fn a_search_is_asked_for_by_a_key_that_controls() {
 #[tokio::test]
 async fn a_build_without_cross_seeding_sets_up_no_search() {
     let h = TestHarness::new_without_cross_seeding().await;
+    let refused = h.execute(&exclude("", "")).await;
+    assert_eq!(extension(&refused, "code").as_deref(), Some("NOT_IN_BUILD"));
+    takes_no_source(&h).await;
+}
+
+// One without search sources takes none either, and still takes what is left
+// out of cross-seeding.
+#[tokio::test]
+async fn a_build_without_search_sources_sets_up_none() {
+    let h = without_search_sources().await;
+    assert_no_errors(&h.execute(&exclude("", "")).await);
+    takes_no_source(&h).await;
+}
+
+async fn without_search_sources() -> TestHarness {
+    TestHarness::new_in_build(InBuild {
+        search_sources: weaver_server_core::settings::model::SearchSources::LeftOut,
+        ..Default::default()
+    })
+    .await
+}
+
+async fn takes_no_source(h: &TestHarness) {
     let stored = weaver_server_core::torrents::search_sources::SearchSourceEdit {
         name: "A source".to_owned(),
         enabled: true,
@@ -599,7 +622,6 @@ async fn a_build_without_cross_seeding_sets_up_no_search() {
         update_url(),
         "mutation { deleteCrossSeedSearchSource(id: 1) }".to_owned(),
         "mutation { testCrossSeedSearchSource(id: 1) { status } }".to_owned(),
-        exclude("", ""),
     ] {
         let answer = h.execute(&refused).await;
         assert_eq!(
@@ -625,26 +647,38 @@ async fn a_build_without_cross_seeding_sets_up_no_search() {
 }
 
 #[tokio::test]
-async fn a_search_asked_for_in_a_build_without_cross_seeding_says_so() {
-    let h = TestHarness::new_without_cross_seeding().await;
-    for now in [
-        "mutation { searchCrossSeedsNow }",
-        "mutation { searchCrossSeedsNow(jobId: 1) }",
+async fn a_search_asked_for_in_a_build_without_it_says_so() {
+    for h in [
+        TestHarness::new_without_cross_seeding().await,
+        without_search_sources().await,
     ] {
-        let asked = h.execute(now).await;
-        assert_no_errors(&asked);
-        assert_eq!(response_data(&asked)["searchCrossSeedsNow"], "NOT_IN_BUILD");
+        for now in [
+            "mutation { searchCrossSeedsNow }",
+            "mutation { searchCrossSeedsNow(jobId: 1) }",
+        ] {
+            let asked = h.execute(now).await;
+            assert_no_errors(&asked);
+            assert_eq!(response_data(&asked)["searchCrossSeedsNow"], "NOT_IN_BUILD");
+        }
     }
 }
 
-// The settings say whether the build has cross-seeding, to whom may read
-// them.
+// The settings say which parts the build has, to whom may read them.
 #[tokio::test]
-async fn the_settings_say_whether_the_build_has_cross_seeding() {
-    let read = "{ settings { torrent { crossSeedInBuild } } }";
-    for (h, has) in [
-        (TestHarness::new().await, true),
-        (TestHarness::new_without_cross_seeding().await, false),
+async fn the_settings_say_which_parts_the_build_has() {
+    let read = "{ settings { torrent { crossSeedInBuild searchInBuild rssInBuild } } }";
+    let without_feeds = TestHarness::new_in_build(InBuild {
+        rss_feeds: weaver_server_core::settings::model::RssFeeds::LeftOut,
+        ..Default::default()
+    });
+    for (h, [cross_seed, search, rss]) in [
+        (TestHarness::new().await, [true, true, true]),
+        (
+            TestHarness::new_without_cross_seeding().await,
+            [false, true, true],
+        ),
+        (without_search_sources().await, [true, false, true]),
+        (without_feeds.await, [true, true, false]),
     ] {
         for scope in [CallerScope::Read, CallerScope::Control] {
             assert_has_errors(&h.execute_as(read, scope).await);
@@ -652,8 +686,10 @@ async fn the_settings_say_whether_the_build_has_cross_seeding() {
         let shown = h.execute_as(read, CallerScope::Admin).await;
         assert_no_errors(&shown);
         assert_eq!(
-            response_data(&shown)["settings"]["torrent"]["crossSeedInBuild"],
-            has
+            response_data(&shown)["settings"]["torrent"],
+            json!({
+                "crossSeedInBuild": cross_seed, "searchInBuild": search, "rssInBuild": rss,
+            })
         );
     }
 }
@@ -711,6 +747,27 @@ async fn a_build_without_cross_seeding_switches_none_of_it_on() {
     for row in rows {
         assert_eq!(h.db.get_setting(row).unwrap().as_deref(), Some("true"));
     }
+}
+
+// Without search sources the search cannot be switched on; making cross-seeds
+// of finished jobs can.
+#[tokio::test]
+async fn a_build_without_search_sources_switches_only_the_search_off() {
+    let h = without_search_sources().await;
+    let save = |input: &str| {
+        format!(
+            "mutation {{ updateSettings(input: {{ torrent: {{ {input} }} }}) \
+             {{ torrent {{ crossSeedSearch crossSeedUsenetJobs }} }} }}"
+        )
+    };
+    let refused = h.execute(&save("crossSeedSearch: true")).await;
+    assert_eq!(extension(&refused, "code").as_deref(), Some("NOT_IN_BUILD"));
+    let saved = h.execute(&save("crossSeedUsenetJobs: true")).await;
+    assert_no_errors(&saved);
+    assert_eq!(
+        response_data(&saved)["updateSettings"]["torrent"],
+        json!({ "crossSeedSearch": false, "crossSeedUsenetJobs": true })
+    );
 }
 
 // A source is saved only with an address the search route can ask: an I2P

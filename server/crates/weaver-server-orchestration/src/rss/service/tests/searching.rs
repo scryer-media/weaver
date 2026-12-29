@@ -33,7 +33,7 @@ use crate::rss::searching::{
     SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, SearchNow, SearchSourceFault, Step, TEST_WORDS,
     Turn,
 };
-use crate::settings::model::CrossSeeding;
+use crate::settings::model::{CrossSeeding, SearchSources, SearchingLeftOut};
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
@@ -2175,15 +2175,24 @@ async fn a_sweep_that_cannot_be_is_told_why() {
     assert_eq!(searched.served.requests(), 0);
 }
 
-// A build without cross-seeding asks no source for anything, be it a sweep, a
-// job asked for or a test, and says why.
+// A build without cross-seeding or without search sources asks no source for
+// anything, be it a sweep, a job asked for or a test, and says why.
 #[tokio::test]
-async fn a_build_without_cross_seeding_asks_no_source() {
+async fn a_build_without_a_part_of_the_search_asks_no_source() {
+    for (cross_seeding, search_sources) in [
+        (CrossSeeding::LeftOut, SearchSources::Built),
+        (CrossSeeding::Built, SearchSources::LeftOut),
+    ] {
+        asks_no_source(cross_seeding, search_sources).await;
+    }
+}
+
+async fn asks_no_source(cross_seeding: CrossSeeding, search_sources: SearchSources) {
     let searched = Searched::new().await;
     searched.holds(1, "One");
     {
         let mut config = searched.service.inner.config.write().await;
-        config.torrent = config.torrent.clone().under(CrossSeeding::LeftOut);
+        config.torrent = config.torrent.clone().under(cross_seeding, search_sources);
     }
     super::matching::count_writes(&searched.db);
     assert_eq!(searched.service.searched_sources().await.unwrap(), []);
@@ -2191,10 +2200,18 @@ async fn a_build_without_cross_seeding_asks_no_source() {
         assert_eq!(searched.now(job).await, SearchNow::NotInBuild);
     }
     let tested = searched.service.test_source(1).await;
-    assert!(
-        matches!(tested, Err(SearchSourceFault::NotInBuild(_))),
-        "{tested:?}"
-    );
+    let left_out = match (&tested, cross_seeding) {
+        (
+            Err(SearchSourceFault::NotInBuild(SearchingLeftOut::CrossSeeding(_))),
+            CrossSeeding::LeftOut,
+        )
+        | (
+            Err(SearchSourceFault::NotInBuild(SearchingLeftOut::SearchSources(_))),
+            CrossSeeding::Built,
+        ) => true,
+        _ => false,
+    };
+    assert!(left_out, "{tested:?}");
     assert_eq!(super::matching::writes(&searched.db), 0);
     assert_eq!(searched.served.requests(), 0);
 }

@@ -6226,6 +6226,29 @@ async fn rss(
     if let Err(response) = require(params, required) {
         return *response;
     }
+    // What a build without RSS feeds does not do; those stored are listed.
+    let asks_a_feed = match action {
+        RssAction::AddFeed
+        | RssAction::SetFeedUrl
+        | RssAction::SetFeedRefreshInterval
+        | RssAction::RemoveItem
+        | RssAction::MoveItem
+        | RssAction::RefreshItem => true,
+        RssAction::Items
+        | RssAction::MarkAsRead
+        | RssAction::AddFolder
+        | RssAction::Rules
+        | RssAction::MatchingArticles
+        | RssAction::ExportRules
+        | RssAction::SetRule
+        | RssAction::ImportRules
+        | RssAction::RenameRule
+        | RssAction::CloneRule
+        | RssAction::RemoveRule => false,
+    };
+    if asks_a_feed && ctx.inner.db.rss_feeds().required().is_err() {
+        return unavailable(Feature::RssFeeds);
+    }
     let get = |name: &str| params.get(name).unwrap_or_default();
     match action {
         RssAction::Items => rss_items(ctx, params.flag("withData").unwrap_or(false), scope).await,
@@ -6267,7 +6290,9 @@ async fn rss(
         RssAction::RefreshItem => {
             let path = get("itemPath");
             if path.is_empty() {
-                ctx.inner.rss.request_background_sync();
+                if ctx.inner.rss.request_background_sync().is_err() {
+                    return unavailable(Feature::RssFeeds);
+                }
             } else if let Ok(Some(feed)) = feed_by_name(ctx, path).await {
                 let rss = ctx.inner.rss.clone();
                 tokio::spawn(async move {

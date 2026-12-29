@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 use weaver_server_core::auth::CallerScope;
 
-use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use crate::common::{InBuild, TestHarness, assert_has_errors, assert_no_errors, response_data};
 
 const SECRET: &str = "fixture-secret-value";
 const SIGNING: &str = "fixturesecretvaluefixturesecret0";
@@ -260,4 +260,59 @@ async fn what_a_webhook_may_be_set_to_is_listed() {
             { "kind": "CROSS_SEED_SEARCH", "feedId": null, "feedName": null },
         ])
     );
+}
+
+// The routes of what a build leaves out are not offered.
+#[tokio::test]
+async fn a_webhook_is_offered_no_route_of_a_part_left_out() {
+    use weaver_server_core::rss::RssPersistenceQueries;
+    use weaver_server_core::settings::model::{RssFeeds, SearchSources};
+
+    let feed = weaver_server_core::RssFeedRow {
+        id: 1,
+        name: "Stored".to_owned(),
+        url: "https://feed.invalid/rss".to_owned(),
+        enabled: false,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: vec![],
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        last_fault: None,
+        consecutive_failures: 0,
+        scripts: vec![],
+    };
+    for (rss_feeds, search_sources, offered) in [
+        (
+            RssFeeds::Built,
+            SearchSources::Built,
+            json!([{ "kind": "OUTBOUND" }, { "kind": "CROSS_SEED_SEARCH" }, { "kind": "RSS_FEED" }]),
+        ),
+        (
+            RssFeeds::LeftOut,
+            SearchSources::Built,
+            json!([{ "kind": "OUTBOUND" }, { "kind": "CROSS_SEED_SEARCH" }]),
+        ),
+        (
+            RssFeeds::Built,
+            SearchSources::LeftOut,
+            json!([{ "kind": "OUTBOUND" }, { "kind": "RSS_FEED" }]),
+        ),
+    ] {
+        let h = TestHarness::new_in_build(InBuild {
+            rss_feeds,
+            search_sources,
+            ..Default::default()
+        })
+        .await;
+        h.db.insert_rss_feed(&feed).unwrap();
+        let routes = h.execute("{ webhookRoutes { kind } }").await;
+        assert_no_errors(&routes);
+        assert_eq!(response_data(&routes)["webhookRoutes"], offered);
+    }
 }

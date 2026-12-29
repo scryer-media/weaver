@@ -4,15 +4,11 @@
 import { useQuery } from "urql";
 import { DRAFT_ROUTE_QUERY } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
-import type { NetworkRoute } from "@/lib/networking";
+import type { ConsumerKind, NetworkRoute } from "@/lib/networking";
 import { refusalMessage } from "@/lib/refusal";
-import type { NetworkingData } from "../networking/data";
-import { useRouteDnsProfiles } from "../networking/dns-choices";
-import {
-  RouteEditor,
-  type RouteEgress,
-  type RouteProxy,
-} from "../networking/RouteEditor";
+import type { NetworkingData } from "./data";
+import { useRouteDnsProfiles } from "./dns-choices";
+import { RouteEditor, type RouteEgress, type RouteProxy } from "./RouteEditor";
 
 type DraftRouteData = {
   egressInterfaces: RouteEgress[];
@@ -21,19 +17,22 @@ type DraftRouteData = {
 };
 
 /**
- * A server's posting route, in the route editor every other route uses.
- * Mounted only while the server has a posting route of its own, so what the
- * editor offers is read only then.
+ * A route set in its owner's own editor, in the route editor every other
+ * route uses. Mounted only while one can be set there, so what the editor
+ * offers is read only then.
  */
-export function PostingRouteEditor({
+export function LoadedRouteEditor({
   value,
   onChange,
+  kind,
   cap,
 }: {
   value: NetworkRoute;
   onChange: (route: NetworkRoute) => void;
-  /** The server's connections, shared across the route's legs. */
-  cap: number;
+  /** What owns the route. */
+  kind: ConsumerKind;
+  /** The connections shared across the route's legs. */
+  cap?: number;
 }) {
   const t = useTranslate();
   const [{ data, error }] = useQuery<DraftRouteData>({
@@ -62,7 +61,7 @@ export function PostingRouteEditor({
       profiles={data.proxyProfiles}
       pools={data.proxyPools}
       cap={cap}
-      kind="SERVER"
+      kind={kind}
       dnsProfiles={dnsProfiles}
     />
   );

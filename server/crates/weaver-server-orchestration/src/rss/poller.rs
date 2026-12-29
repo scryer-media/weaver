@@ -17,6 +17,7 @@ use crate::rss::service::{
     DueSyncOutcome, FeedUnfetched, FeedUnread, MAX_RSS_FEED_BODY_BYTES, NotAdded,
     RssFeedSyncReport, RssService, RssServiceError, RssSyncReport, SyncFault,
 };
+use crate::settings::model::{RssFeeds, RssFeedsLeftOut, SearchSources};
 use crate::{RssFeedRow, RssRuleAction, RssSeenDecision};
 
 // Runs a loop that has no end of its own. One that panics is told of, and
@@ -46,6 +47,7 @@ impl RssService {
         &self,
         feed_id: u32,
     ) -> Result<Vec<crate::RssSeenItemRow>, RssServiceError> {
+        self.inner.db.rss_feeds().required()?;
         let db = self.inner.db.clone();
         let mut feed = tokio::task::spawn_blocking(move || db.get_rss_feed(feed_id))
             .await??
@@ -106,26 +108,48 @@ impl RssService {
             .collect())
     }
 
+    // The work a build leaves out is not begun: the feeds without RSS feeds,
+    // the search without search sources. What makes cross-seeds of what was
+    // fetched or announced goes on without either.
     pub fn start_background_loop(&self) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
             let of = || service.clone();
+            let feeds = async {
+                match service.inner.db.rss_feeds() {
+                    RssFeeds::Built => {
+                        tokio::join!(
+                            kept_running("feeds", || {
+                                let service = of();
+                                async move { service.poll_when_due().await }
+                            }),
+                            kept_running("feeds asked for", || {
+                                let service = of();
+                                async move { service.sync_when_asked().await }
+                            }),
+                        );
+                    }
+                    RssFeeds::LeftOut => {}
+                }
+            };
+            let searches = async {
+                match service.inner.db.search_sources() {
+                    SearchSources::Built => {
+                        kept_running("search sources", || {
+                            let service = of();
+                            async move { service.run_searches().await }
+                        })
+                        .await;
+                    }
+                    SearchSources::LeftOut => {}
+                }
+            };
             tokio::join!(
-                kept_running("feeds", || {
-                    let service = of();
-                    async move { service.poll_when_due().await }
-                }),
-                kept_running("feeds asked for", || {
-                    let service = of();
-                    async move { service.sync_when_asked().await }
-                }),
+                feeds,
+                searches,
                 kept_running("matched items", || {
                     let service = of();
                     async move { service.run_matched_worker().await }
-                }),
-                kept_running("search sources", || {
-                    let service = of();
-                    async move { service.run_searches().await }
                 }),
                 kept_running("announced releases", || {
                     let service = of();
@@ -235,10 +259,13 @@ impl RssService {
     // Asks the background loop for a sync and returns immediately. Concurrent
     // callers are coalesced: if a sync is already running, this drops the
     // request instead of queueing another full feed sweep behind `sync_lock`.
-    pub fn request_background_sync(&self) {
+    // A build without RSS feeds refuses it.
+    pub fn request_background_sync(&self) -> Result<(), RssFeedsLeftOut> {
+        self.inner.db.rss_feeds().required()?;
         if self.inner.sync_lock.try_lock().is_ok() {
             self.inner.sync_asked.notify_one();
         }
+        Ok(())
     }
 
     // The syncs asked for, each run here, so that it ends with the
@@ -277,6 +304,7 @@ impl RssService {
         due_only: bool,
         cancellation: crate::bandwidth::schedule::ScheduleCancellation,
     ) -> Result<RssSyncReport, RssServiceError> {
+        self.inner.db.rss_feeds().required()?;
         self.take_up_waiting_items().await;
         let service = self.clone();
         let feeds =

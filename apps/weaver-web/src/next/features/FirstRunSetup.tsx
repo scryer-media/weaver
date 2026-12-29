@@ -3,6 +3,7 @@
 
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactElement,
@@ -27,6 +28,7 @@ import {
   SYSTEM_INFO_QUERY,
   TEST_CONNECTION_MUTATION,
   UPDATE_SETTINGS_MUTATION,
+  VERSION_QUERY,
 } from "@/graphql/queries";
 import { FIRST_RUN_CONNECTIONS_QUERY } from "@/graphql/networking";
 import { BrandLockup } from "@/lib/brand";
@@ -80,6 +82,7 @@ import {
   type FirstRunStep,
   type GateChoice,
   type Interests,
+  type RoutesFor,
   type Routing,
 } from "../data/first-run-steps";
 import { firstRunDoc } from "../data/first-run-docs";
@@ -91,6 +94,7 @@ import {
   type HardwareProfileSettings,
 } from "../data/hardware-profiles";
 import { WV } from "../data/palette";
+import { partsInBuild, type PartsAnswer } from "../data/parts-in-build";
 import type { ScriptRuntime } from "../data/script-runtimes";
 import { ConnectionSelect } from "./first-run/ConnectionSelect";
 import { GateStep } from "./first-run/GateStep";
@@ -233,6 +237,16 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
     query: HARDWARE_PROFILE_QUERY,
     requestPolicy: "network-only",
   });
+  // The shell reads this as the setup ends; what the build has decides now
+  // which routes are offered.
+  const [{ data: versionData }] = useQuery<PartsAnswer>({
+    query: VERSION_QUERY,
+  });
+  const { rssInBuild } = partsInBuild(versionData);
+  const routesFor = useMemo<RoutesFor>(
+    () => ({ ...interests, rssFeeds: rssInBuild }),
+    [interests, rssInBuild],
+  );
   // The proxies saved in the connection step, which it forgets when it is left.
   const [savedConnections, setSavedConnections] = useState<number[]>([]);
   const [routing, setRouting] = useState<Routing>(NO_ROUTING);
@@ -264,7 +278,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
   };
 
   const plan: FirstRunPlan = {
-    ...interests,
+    ...routesFor,
     offersProfile: offersProfileChoice(profileData?.hardwareProfile),
     networking,
     routing,
@@ -356,7 +370,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
       case "networkRoutes":
         return (
           <NetworkRoutesStep
-            interests={interests}
+            routesFor={routesFor}
             onBack={back}
             onContinue={onward}
           />
@@ -364,7 +378,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => void }) {
       case "networkOverview":
         return (
           <NetworkOverviewStep
-            interests={interests}
+            routesFor={routesFor}
             onBack={back}
             onContinue={onward}
           />

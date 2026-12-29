@@ -294,6 +294,9 @@ a `MATCH` rule, a search and an announce.
 A build of Weaver without cross-seeding makes and searches for none, and
 answers `NOT_IN_BUILD` where one is asked for (`weaver-configure`). Those made
 before keep seeding, and a `MATCH` rule saved before counts as disabled.
+One with cross-seeding and without search sources searches for none, with the
+same code; a `MATCH` rule and an announce work as they do elsewhere. One without
+RSS feeds polls none, so no `MATCH` rule runs.
 
 A search (`weaver-configure`) treats each result as such an item, against the torrent it searched for alone.
 

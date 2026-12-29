@@ -6,7 +6,7 @@ import { useLocation, useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   closedPath,
-  isTorrentConsumer,
+  mayReachI2p,
   routeProblem,
   type NetworkFlow,
   type NetworkRoute,
@@ -369,7 +369,8 @@ export function RouteDialog({
       form="watched"
       footer={
         <>
-          {isTorrentConsumer(consumer.kind) ? (
+          {/* The routes whose owner may ask an I2P host are the ones tested as their own. */}
+          {mayReachI2p(consumer.kind) ? (
             <SecondaryButton
               icon="test"
               disabled={problem !== null}
@@ -412,11 +413,11 @@ export function RouteDialog({
           {error}
         </div>
       ) : null}
-      {testing && isTorrentConsumer(consumer.kind) ? (
+      {testing ? (
         <TestViaDialog
           subject={null}
           route={route}
-          torrent={consumer.kind}
+          kind={consumer.kind}
           onClose={() => setTesting(false)}
         />
       ) : null}

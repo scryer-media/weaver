@@ -3939,7 +3939,9 @@ async fn viewfeed(
 // storm of fetchfeeds calls collapses into a single in-flight sync instead
 // of spawning a new one (and a new local `tokio::spawn`) per call.
 fn fetch_feeds(ctx: &NzbgetFacadeContext) -> Result<Value, RpcError> {
-    ctx.rss.request_background_sync();
+    ctx.rss
+        .request_background_sync()
+        .map_err(|error| RpcError::invalid_parameter(format!("fetchfeeds failed: {error}")))?;
     Ok(json!(true))
 }
 

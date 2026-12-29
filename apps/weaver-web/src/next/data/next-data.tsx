@@ -72,6 +72,7 @@ import type { ProviderState } from "../i18n/labels";
 import { useHistoryLiveRefresh } from "./use-history-live-refresh";
 import { useLiveQueue, type LiveQueue } from "./use-live-queue";
 import { usePageVisible, useVisibleInterval } from "./timers";
+import { partsInBuild, type PartsAnswer } from "./parts-in-build";
 
 /**
  * Everything the Next chrome needs, resolved once above the router.
@@ -209,6 +210,16 @@ export interface NextData {
    * `useCrossSeedInBuild`, never here.
    */
   crossSeedInBuild: boolean;
+  /**
+   * Whether the server's build has search sources. Read through
+   * `useSearchInBuild` and `useCrossSeedSearchInBuild`, never here.
+   */
+  searchInBuild: boolean;
+  /**
+   * Whether the server's build has RSS feeds. Read through `useRssInBuild`,
+   * never here.
+   */
+  rssInBuild: boolean;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -493,12 +504,13 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   const socketDown = isSocketDown(connectionState.status);
   const queue = useLiveQueue();
 
-  const [{ data: versionData }] = useQuery<{
-    version: string;
-    dismissedConfirmations: string[] | null;
-    scriptOffer: ScriptOffer;
-    settings: { torrent: { crossSeedInBuild: boolean } };
-  }>({
+  const [{ data: versionData }] = useQuery<
+    {
+      version: string;
+      dismissedConfirmations: string[] | null;
+      scriptOffer: ScriptOffer;
+    } & PartsAnswer
+  >({
     query: VERSION_QUERY,
   });
   // The confirmations kept dismissed come with the version, once.
@@ -507,8 +519,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   }, [versionData]);
   const scriptsShown = scriptsOffered(versionData?.scriptOffer);
   // As with scripts, an answer not here yet takes nothing away.
-  const crossSeedInBuild =
-    versionData?.settings.torrent.crossSeedInBuild ?? true;
+  const { crossSeedInBuild, searchInBuild, rssInBuild } =
+    partsInBuild(versionData);
   const [{ data: updateStatusData }] = useQuery<{ updateStatus: UpdateStatus }>(
     {
       query: UPDATE_STATUS_QUERY,
@@ -716,6 +728,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       uploadPresence,
       scriptsOffered: scriptsShown,
       crossSeedInBuild,
+      searchInBuild,
+      rssInBuild,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -764,6 +778,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       uploadPresence,
       scriptsShown,
       crossSeedInBuild,
+      searchInBuild,
+      rssInBuild,
       pausedClasses,
       update,
       version,

@@ -38,8 +38,8 @@ export interface QueueRowFacts {
   torrentsOn: boolean;
   /** A torrent that is whole, so other torrents of its files can be looked for. */
   whole: boolean;
-  /** Whether the server's build has cross-seeding. */
-  crossSeeds: boolean;
+  /** Whether the server's build can search for cross-seeds. */
+  crossSeedSearch: boolean;
   /** The job's scripts are running, so they can be stopped. */
   postProcessing: boolean;
   /** The category the job is in, as the category options name it. */
@@ -139,7 +139,7 @@ export function queueRowMenu(
       icon: "pasteLink",
       onSelect: handlers.onCopyMagnet,
     });
-    if (facts.whole && facts.crossSeeds) {
+    if (facts.whole && facts.crossSeedSearch) {
       entries.push({
         kind: "action",
         id: "search-cross-seeds",

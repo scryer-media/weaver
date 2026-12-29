@@ -45,7 +45,7 @@ import {
   type EditorSection,
 } from "../../../components/RecordEditor";
 import { speedPage } from "../../../features/networking/data";
-import { PostingRouteEditor } from "../../../features/posting/PostingRouteEditor";
+import { LoadedRouteEditor } from "../../../features/networking/LoadedRouteEditor";
 import { connectionTestKey } from "../../../features/posting/data";
 import { usePostingShown } from "../../../data/use-posting-shown";
 import { SecondaryButton, Toggle } from "../../../components/controls";
@@ -970,7 +970,8 @@ export function ProvidersPanel() {
                 body:
                   postingForm.allowed && postingForm.route ? (
                     <div className="px-4 py-4 sm:px-6">
-                      <PostingRouteEditor
+                      <LoadedRouteEditor
+                        kind="SERVER"
                         value={postingForm.route}
                         onChange={(route) =>
                           setPosting({ ...postingForm, route })

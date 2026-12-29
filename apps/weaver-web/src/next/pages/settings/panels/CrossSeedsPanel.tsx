@@ -20,6 +20,7 @@ import {
 import { RecordStatus } from "../../../components/cards";
 import { Toggle } from "../../../components/controls";
 import { WV } from "../../../data/palette";
+import { useSearchInBuild } from "../../../data/use-search-in-build";
 import { MIB } from "../../../features/networking/presentation";
 import { testIds } from "../../../testids";
 import {
@@ -69,8 +70,8 @@ const ROUTE_COLORS: Record<CrossSeedSearchRoute, string> = {
 
 /**
  * Cross-seeds: how a torrent's files are matched to those held, what is left
- * out of it, whether the search sources are asked for more, and the sources themselves. Each change
- * saves as it is made.
+ * out of it, and, on a server built with them, whether the search sources are
+ * asked for more, and the sources themselves. Each change saves as it is made.
  */
 export function CrossSeedsPanel() {
   const t = useTranslate();
@@ -90,7 +91,8 @@ export function CrossSeedsPanel() {
   const [, setExclusions] = useMutation<{
     setCrossSeedExclusions: Exclusions;
   }>(SET_CROSS_SEED_EXCLUSIONS_MUTATION);
-  const sources = useCrossSeedSearchSources(t);
+  const searches = useSearchInBuild();
+  const sources = useCrossSeedSearchSources(t, searches);
   // What the form shows: the daemon's copy, under what was changed here.
   const [changed, setChanged] = useState<Partial<CrossSeedSettings>>({});
   // What was left out here, whole: each save sends all of it, so what is shown
@@ -292,49 +294,57 @@ export function CrossSeedsPanel() {
                       onChange: (names) => exclude({ tags: names }),
                     },
             },
-            {
-              id: "crossSeedSearch",
-              label: t("next.crossSeed.search"),
-              keywords: "cross seed search source feed",
-              control: {
-                kind: "custom",
-                control: (
-                  <span className="flex items-center gap-4 text-[12.5px] text-wv-secondary">
-                    <RecordStatus
-                      color={ROUTE_COLORS[values.crossSeedSearchRoute]}
-                    >
-                      {t(crossSeedSearchRouteKey(values.crossSeedSearchRoute))}
-                    </RecordStatus>
-                    <Toggle
-                      checked={values.crossSeedSearch}
-                      onChange={(crossSeedSearch) =>
-                        change({ crossSeedSearch })
-                      }
-                      label={t("next.crossSeed.search")}
-                      testId={testIds.field("crossSeedSearch")}
-                    />
-                  </span>
-                ),
-              },
-            },
-            ...crossSeedTimingRows(t, values.crossSeedSearchTimings).map(
-              ({ id, label, value }) => ({
-                id,
-                label,
-                keywords: "cross seed search source sweep interval limit",
-                control: { kind: "static" as const, value },
-              }),
-            ),
+            ...(searches
+              ? [
+                  {
+                    id: "crossSeedSearch",
+                    label: t("next.crossSeed.search"),
+                    keywords: "cross seed search source feed",
+                    control: {
+                      kind: "custom" as const,
+                      control: (
+                        <span className="flex items-center gap-4 text-[12.5px] text-wv-secondary">
+                          <RecordStatus
+                            color={ROUTE_COLORS[values.crossSeedSearchRoute]}
+                          >
+                            {t(
+                              crossSeedSearchRouteKey(
+                                values.crossSeedSearchRoute,
+                              ),
+                            )}
+                          </RecordStatus>
+                          <Toggle
+                            checked={values.crossSeedSearch}
+                            onChange={(crossSeedSearch) =>
+                              change({ crossSeedSearch })
+                            }
+                            label={t("next.crossSeed.search")}
+                            testId={testIds.field("crossSeedSearch")}
+                          />
+                        </span>
+                      ),
+                    },
+                  },
+                  ...crossSeedTimingRows(t, values.crossSeedSearchTimings).map(
+                    ({ id, label, value }) => ({
+                      id,
+                      label,
+                      keywords: "cross seed search source sweep interval limit",
+                      control: { kind: "static" as const, value },
+                    }),
+                  ),
+                ]
+              : []),
           ],
         },
-        sources.block,
+        ...(searches ? [sources.block] : []),
       ]
     : [];
 
   return (
     <>
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
-      {sources.overlays}
+      {searches ? sources.overlays : null}
     </>
   );
 }

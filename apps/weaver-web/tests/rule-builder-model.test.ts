@@ -113,9 +113,12 @@ const schema: BuilderSchema = {
 
 const SEARCH = head("SEARCH_CROSS_SEEDS", "FLAG");
 
-const EVERYTHING: HeadsFor = { scripts: true, crossSeeds: true };
-const NO_SCRIPTS: HeadsFor = { scripts: false, crossSeeds: true };
-const NO_CROSS_SEEDS: HeadsFor = { scripts: true, crossSeeds: false };
+const EVERYTHING: HeadsFor = { scripts: true, crossSeedSearch: true };
+const NO_SCRIPTS: HeadsFor = { scripts: false, crossSeedSearch: true };
+const NO_CROSS_SEED_SEARCH: HeadsFor = {
+  scripts: true,
+  crossSeedSearch: false,
+};
 
 /** `value` with everything in it frozen, so a change made in place throws. */
 function frozen<T>(value: T): T {
@@ -307,13 +310,16 @@ test("a search for cross-seeds is offered to a new output only where the build h
   const offers = (current: BuilderModel, server: HeadsFor) =>
     availableHeads(current, searches, 0, server).includes(SEARCH);
   assert.equal(offers(model(), EVERYTHING), true);
-  assert.equal(offers(model(), NO_CROSS_SEEDS), false);
-  assert.equal(offers(model({ outputs: [search] }), NO_CROSS_SEEDS), true);
+  assert.equal(offers(model(), NO_CROSS_SEED_SEARCH), false);
+  assert.equal(
+    offers(model({ outputs: [search] }), NO_CROSS_SEED_SEARCH),
+    true,
+  );
   const rest = model({
     outputs: schema.heads.map((entry) => output({ head: entry.name })),
   });
   assert.equal(everyHeadChosen(rest, searches, EVERYTHING), false);
-  assert.equal(everyHeadChosen(rest, searches, NO_CROSS_SEEDS), true);
+  assert.equal(everyHeadChosen(rest, searches, NO_CROSS_SEED_SEARCH), true);
 });
 
 test("running a script is offered to a new output only where scripts are", () => {

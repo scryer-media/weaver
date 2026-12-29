@@ -111,6 +111,30 @@ fn a_build_without_cross_seeding_loads_it_off_and_keeps_what_is_stored() {
     assert!(torrent.cross_seed_full_check);
 }
 
+// The same of a build without search sources, which still makes cross-seeds
+// of finished jobs.
+#[test]
+fn a_build_without_search_sources_loads_only_the_search_off() {
+    use crate::settings::model::SearchSources;
+
+    let mut db = Database::open_in_memory().unwrap();
+    for row in [
+        "torrent.cross_seed_search",
+        "torrent.cross_seed_usenet_jobs",
+    ] {
+        db.set_setting(row, "true").unwrap();
+    }
+    db.set_search_sources(SearchSources::LeftOut);
+    let mut torrent = db.load_config().unwrap().torrent;
+    assert_eq!(torrent.search_sources, SearchSources::LeftOut);
+    assert!(!torrent.cross_seed_search && torrent.cross_seed_usenet_jobs);
+    torrent.cross_seed_usenet_jobs = false;
+    db.save_torrent_config(&torrent).unwrap();
+    db.set_search_sources(SearchSources::Built);
+    let torrent = db.load_config().unwrap().torrent;
+    assert!(torrent.cross_seed_search && !torrent.cross_seed_usenet_jobs);
+}
+
 // Removing the pin from a database that never saved a port draws one, as
 // a database without a pin always does.
 #[test]
@@ -319,6 +343,7 @@ fn config_roundtrip() {
             cross_seed_partial_max_missing_percent: 7,
             cross_seed_partial_max_missing_bytes: 123_456_789,
             cross_seeding: crate::settings::model::CrossSeeding::Built,
+            search_sources: crate::settings::model::SearchSources::Built,
             content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,
             base_port: 51_413,

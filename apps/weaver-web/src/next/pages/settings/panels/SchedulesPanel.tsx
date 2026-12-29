@@ -22,7 +22,7 @@ import {
   SCHEDULE_TRACKS,
   type ScheduleTrack,
 } from "../../../data/schedule-tracks";
-import { withoutTorrentOnly } from "../../../data/torrents-shown";
+import { useRssInBuild } from "../../../data/use-rss-in-build";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import {
   profileName,
@@ -53,7 +53,7 @@ import {
   scheduleTimeLabel,
   speedProblem,
   speedTarget,
-  torrentOnlyAction,
+  scheduleActionShown,
   type ScheduleClass,
   type ScheduleOptions,
   type ScheduleOptionsForm,
@@ -125,6 +125,8 @@ export function SchedulesPanel() {
   const t = useTranslate();
   const targets = useScheduleTargets();
   const torrentsOn = useTorrentsShown();
+  const rssFeeds = useRssInBuild();
+  const server = { torrents: torrentsOn, rssFeeds };
   const [{ data, fetching }, reexecute] = useQuery<{ schedules: Schedule[] }>({
     query: SCHEDULES_QUERY,
   });
@@ -340,13 +342,16 @@ export function SchedulesPanel() {
         id: track.value,
         title: t(track.label),
         // The one group whose rules do not hold says so in place of the list's note.
-        // A torrent-only rule is hidden with torrent things. Each rule saves
-        // on its own, so a hidden one is left as it is.
-        rows: withoutTorrentOnly(
-          schedules.filter((schedule) => schedule.track === track.value),
-          torrentsOn,
-          (schedule) => torrentOnlyAction(scheduleActionKey(schedule)),
-        ).map((schedule) => row(schedule)),
+        // A torrent-only rule is hidden with torrent things, and a feeds' one
+        // on a build without them. Each rule saves on its own, so a hidden
+        // one is left as it is.
+        rows: schedules
+          .filter(
+            (schedule) =>
+              schedule.track === track.value &&
+              scheduleActionShown(scheduleActionKey(schedule), server),
+          )
+          .map((schedule) => row(schedule)),
       })),
     },
   ];
@@ -452,14 +457,13 @@ export function SchedulesPanel() {
                 control: {
                   kind: "select",
                   value: form.actionType,
-                  // Torrent-only actions are offered while torrents are on; a
-                  // rule that already takes one keeps it in the picker.
-                  options: withoutTorrentOnly(
-                    SCHEDULE_ACTIONS,
-                    torrentsOn,
-                    (option) =>
-                      "torrentOnly" in option &&
-                      option.value !== form.actionType,
+                  // Torrent-only actions are offered while torrents are on, and
+                  // the feeds' where the build has them; a rule that already
+                  // takes one keeps it in the picker.
+                  options: SCHEDULE_ACTIONS.filter(
+                    ({ value }) =>
+                      value === form.actionType ||
+                      scheduleActionShown(value, server),
                   ).map((option) => ({
                     value: option.value,
                     label: t(option.label),

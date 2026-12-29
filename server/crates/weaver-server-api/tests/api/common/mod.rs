@@ -23,10 +23,18 @@ use weaver_server_core::SchedulerHandle;
 use weaver_server_core::auth::ApiKeyCache;
 use weaver_server_core::jobs::handle::SharedPipelineState;
 use weaver_server_core::operations::metrics::PipelineMetrics;
-use weaver_server_core::settings::model::CrossSeeding;
+use weaver_server_core::settings::model::{CrossSeeding, RssFeeds, SearchSources};
 use weaver_server_core::settings::service::SettingsServiceQueries;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, JobHistoryRow};
+
+// The parts of a build a harness is one with, each there unless left out.
+#[derive(Clone, Copy, Default)]
+pub struct InBuild {
+    pub cross_seeding: CrossSeeding,
+    pub rss_feeds: RssFeeds,
+    pub search_sources: SearchSources,
+}
 
 // Self-contained test harness that provides a fully-wired GraphQL schema
 // backed by an in-memory database and the real idle pipeline.
@@ -179,7 +187,7 @@ impl TestHarness {
             false,
             None,
             Default::default(),
-            CrossSeeding::Built,
+            InBuild::default(),
         )
         .await
     }
@@ -196,7 +204,27 @@ impl TestHarness {
             false,
             None,
             Default::default(),
-            CrossSeeding::LeftOut,
+            InBuild {
+                cross_seeding: CrossSeeding::LeftOut,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but as a build with the parts `in_build` says.
+    pub async fn new_in_build(in_build: InBuild) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            Default::default(),
+            in_build,
         )
         .await
     }
@@ -216,7 +244,7 @@ impl TestHarness {
             false,
             None,
             offer,
-            CrossSeeding::Built,
+            InBuild::default(),
         )
         .await
     }
@@ -234,7 +262,7 @@ impl TestHarness {
             true,
             None,
             Default::default(),
-            CrossSeeding::Built,
+            InBuild::default(),
         )
         .await
     }
@@ -252,7 +280,7 @@ impl TestHarness {
             true,
             None,
             Default::default(),
-            CrossSeeding::Built,
+            InBuild::default(),
         )
         .await
     }
@@ -279,7 +307,7 @@ impl TestHarness {
                 installed,
             }),
             Default::default(),
-            CrossSeeding::Built,
+            InBuild::default(),
         )
         .await
     }
@@ -301,7 +329,7 @@ impl TestHarness {
             false,
             None,
             Default::default(),
-            CrossSeeding::Built,
+            InBuild::default(),
         )
         .await
     }
@@ -317,7 +345,7 @@ impl TestHarness {
         with_rules: bool,
         script_runtime_setup: Option<ScriptRuntimeSetup>,
         script_offer: weaver_server_core::post_processing::offer::ScriptOffer,
-        cross_seeding: CrossSeeding,
+        in_build: InBuild,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
         let mut db = Database::open_in_memory_offering_scripts(script_offer)
@@ -325,13 +353,16 @@ impl TestHarness {
         db.set_encryption_key(
             weaver_server_core::persistence::encryption::EncryptionKey::generate(),
         );
-        db.set_cross_seeding(cross_seeding);
+        db.set_cross_seeding(in_build.cross_seeding);
+        db.set_rss_feeds(in_build.rss_feeds);
+        db.set_search_sources(in_build.search_sources);
         let torrent = match torrent_port_pin {
             Some(pin) => {
                 db.set_torrent_port_pin(Some(pin));
                 db.load_config().expect("load pinned settings").torrent
             }
-            None => weaver_server_core::settings::TorrentConfig::default().under(cross_seeding),
+            None => weaver_server_core::settings::TorrentConfig::default()
+                .under(in_build.cross_seeding, in_build.search_sources),
         };
 
         let config = Config {

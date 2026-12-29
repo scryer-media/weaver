@@ -10,7 +10,7 @@ chosen for happens. The events are those scripts can run on.
 | `events` | One or more of those `WebhookOptions` lists |
 | `method` | `POST`, `PUT`, or `GET`, which sends no body |
 | `address` | An http or https address. Past its host it may be a template |
-| `route` | Which saved route it leaves on: `OUTBOUND`, `CROSS_SEED_SEARCH`, or `RSS_FEED` with a `feedId`. While that one is down it waits; it takes no other |
+| `route` | Which saved route it leaves on: `OUTBOUND`, `CROSS_SEED_SEARCH`, or `RSS_FEED` with a `feedId`. While that one is down it waits; it takes no other. `WebhookOptions` lists none of a part this build leaves out |
 | `contentType` | What the body template writes: `JSON`, `FORM` or `TEXT` |
 | `bodyTemplate` | The body; null sends every fact of the event as JSON |
 | `headers` | Added to each request, as written but for `{secret:NAME}`. None may be empty |

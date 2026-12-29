@@ -22,8 +22,8 @@ use weaver_server_settings::categories::service::CategoriesServiceInternalQuerie
 use weaver_server_settings::settings::model::{
     BlocklistSource, Config, ContentLayout, CrossSeedMatch, CrossSeeding, DeliveryNamingOverrides,
     DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport, PeerTransports, PerJobSeries,
-    PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction, SeedingGoalMode, SeedingPolicy,
-    TorrentConfig, TorrentEncryption,
+    PostingConfig, RetryOverrides, SearchSources, SeedTimeCounting, SeedingAction, SeedingGoalMode,
+    SeedingPolicy, TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -287,11 +287,16 @@ impl SettingsEdit {
         if !torrent.base_port_pinned {
             self.set(BASE_PORT_KEY, torrent.base_port);
         }
-        // Off in a build without cross-seeding whatever is stored: what is
-        // stored is kept.
+        // Off in a build without cross-seeding, or without search sources for
+        // the search of them, whatever is stored: what is stored is kept.
         match torrent.cross_seeding {
             CrossSeeding::Built => {
-                self.set("torrent.cross_seed_search", torrent.cross_seed_search);
+                match torrent.search_sources {
+                    SearchSources::Built => {
+                        self.set("torrent.cross_seed_search", torrent.cross_seed_search);
+                    }
+                    SearchSources::LeftOut => {}
+                }
                 self.set(
                     "torrent.cross_seed_usenet_jobs",
                     torrent.cross_seed_usenet_jobs,
@@ -641,9 +646,9 @@ impl SettingsServiceQueries for SqlDatabase {
         } else if !settings.contains_key(BASE_PORT_KEY) {
             torrent.base_port = self.chosen_base_port()?;
         }
-        // What is stored on stays stored; a build without cross-seeding does
-        // not run by it.
-        let torrent = torrent.under(self.cross_seeding());
+        // What is stored on stays stored; a build without cross-seeding or
+        // search sources does not run by it.
+        let torrent = torrent.under(self.cross_seeding(), self.search_sources());
 
         Ok(Config {
             data_dir,
@@ -919,6 +924,7 @@ fn torrent_config_from_settings(
         base_port: parsed_setting(settings, BASE_PORT_KEY).unwrap_or(defaults.base_port),
         base_port_pinned: false,
         cross_seeding: defaults.cross_seeding,
+        search_sources: defaults.search_sources,
         announce_port: parsed_setting(settings, "torrent.announce_port"),
         upnp: parsed_setting(settings, "torrent.upnp").unwrap_or(defaults.upnp),
         encryption: settings

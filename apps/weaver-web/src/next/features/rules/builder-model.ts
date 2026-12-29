@@ -387,14 +387,14 @@ export function setJoin(model: BuilderModel, join: RuleJoin): BuilderModel {
 export interface HeadsFor {
   /** The server offers scripts. */
   scripts: boolean;
-  /** The server's build has cross-seeding. */
-  crossSeeds: boolean;
+  /** The server's build can search for cross-seeds. */
+  crossSeedSearch: boolean;
 }
 
 /** Whether the server has what the head is there for. */
 const headOffered = (name: BuilderHead["name"], server: HeadsFor): boolean =>
   (server.scripts || name !== "RUN_SCRIPT") &&
-  (server.crossSeeds || name !== "SEARCH_CROSS_SEEDS");
+  (server.crossSeedSearch || name !== "SEARCH_CROSS_SEEDS");
 
 /**
  * The heads a row may set: those no other row has, in the schema's order.

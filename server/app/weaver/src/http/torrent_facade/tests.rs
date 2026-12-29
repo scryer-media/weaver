@@ -6589,6 +6589,65 @@ async fn rss_feeds_are_added_listed_renamed_and_removed() {
     assert_eq!(rig.get("/api/v2/rss/items").await.json(), json!({}));
 }
 
+// A build without RSS feeds takes no change to one and still lists those
+// stored.
+#[tokio::test]
+async fn a_build_without_rss_feeds_only_lists_them() {
+    let mut db = Database::open_in_memory().unwrap();
+    db.insert_rss_feed(&weaver_server_core::RssFeedRow {
+        scripts: Vec::new(),
+        id: 1,
+        name: "one".into(),
+        url: "http://feeds.invalid/a.xml".into(),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: vec![],
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        last_fault: None,
+        consecutive_failures: 0,
+    })
+    .unwrap();
+    db.set_rss_feeds(weaver_server_core::settings::model::RssFeeds::LeftOut);
+    let rig = rig_around(
+        tempfile::tempdir().unwrap(),
+        db,
+        None,
+        None,
+        RuntimeSecurityConfig::default(),
+        scheduler(),
+        Api::LATEST,
+    );
+    let stored = rig.get("/api/v2/rss/items").await.json();
+    assert_eq!(stored["one"]["url"], "http://feeds.invalid/a.xml");
+    let url = url_encode("http://feeds.invalid/b.xml");
+    for (action, body) in [
+        ("addFeed", format!("url={url}&path=two")),
+        ("setFeedURL", format!("url={url}&path=one")),
+        (
+            "setFeedRefreshInterval",
+            "path=one&refreshInterval=60".to_owned(),
+        ),
+        ("moveItem", "itemPath=one&destPath=two".to_owned()),
+        ("refreshItem", "itemPath=one".to_owned()),
+        ("removeItem", "path=one".to_owned()),
+    ] {
+        let refused = rig.post(&format!("/api/v2/rss/{action}"), &body).await;
+        assert_eq!(
+            (refused.status, refused.body.as_str()),
+            (StatusCode::CONFLICT, "RSS feeds is not available in Weaver"),
+            "{action}"
+        );
+    }
+    assert_eq!(rig.get("/api/v2/rss/items").await.json(), stored);
+}
+
 // Each feed's articles are the 50 it saw last, as a read of that feed
 // alone gives them.
 #[tokio::test]

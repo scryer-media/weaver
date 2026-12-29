@@ -16,11 +16,7 @@ import {
   UPDATE_RSS_RULE_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import {
-  blockedRouting,
-  type RoutingPolicy,
-  type RoutingStatus,
-} from "@/lib/proxies";
+import { type RoutingPolicy, type RoutingStatus } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
 import { Square } from "../../../components/chrome";
@@ -45,6 +41,8 @@ import {
   usePasswordCheck,
   type CheckedOutcome,
 } from "../../../features/PasswordCheckDialog";
+import { defaultRoute } from "../../../features/networking/data";
+import { LoadedRouteEditor } from "../../../features/networking/LoadedRouteEditor";
 import {
   feedFailureText,
   type RssFeedFault,
@@ -54,6 +52,7 @@ import {
   feedInput,
   metadataText,
   NEW_FEED,
+  newFeedInput,
   NO_CATEGORY,
   parseMetadata,
   type FeedForm,
@@ -471,18 +470,13 @@ export function RssPanel() {
       setError(t("next.rss.urlRequired"));
       return "done";
     }
-    const input = feedInput(feedForm);
     setBusy(true);
     setError(null);
     setFeedRefusal(null);
     const result =
       feedId === "new"
-        ? await addFeed({
-            input: feedForm.killSwitch
-              ? { ...input, enabled: false, routing: blockedRouting }
-              : input,
-          })
-        : await updateFeed({ id: feedId, input });
+        ? await addFeed({ input: newFeedInput(feedForm) })
+        : await updateFeed({ id: feedId, input: feedInput(feedForm) });
     setBusy(false);
     if (passwordCheck.needed(result.error)) {
       return "password";
@@ -1068,7 +1062,7 @@ export function RssPanel() {
         },
       ],
     },
-    // A feed's route is drawn and edited under Networking; only a new feed sets something here.
+    // A saved feed's route is drawn and edited under Networking; a new feed's is chosen here.
     ...(feedId === "new"
       ? [
           {
@@ -1085,6 +1079,15 @@ export function RssPanel() {
                 },
               },
             ],
+            body: feedForm.killSwitch ? undefined : (
+              <div className="px-4 py-4 sm:px-6">
+                <LoadedRouteEditor
+                  kind="RSS"
+                  value={feedForm.route ?? defaultRoute()}
+                  onChange={(route) => patchFeed({ route })}
+                />
+              </div>
+            ),
           },
         ]
       : []),

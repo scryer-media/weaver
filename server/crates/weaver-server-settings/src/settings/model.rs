@@ -14,6 +14,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 pub use weaver_server_db::persistence::cross_seeding::{CrossSeeding, CrossSeedingLeftOut};
+pub use weaver_server_db::persistence::rss_feeds::{RssFeeds, RssFeedsLeftOut};
+pub use weaver_server_db::persistence::search_sources::{
+    SearchSources, SearchSourcesLeftOut, SearchingLeftOut,
+};
 use weaver_torrent::tracker::qbittorrent;
 // Operator-facing limits on the graph engine's holds: decoded bytes whose
 // place in an output is not yet known, kept in RAM and paged to scratch.
@@ -894,6 +898,9 @@ pub struct TorrentConfig {
     // Never stored.
     #[serde(skip)]
     pub cross_seeding: CrossSeeding,
+    // Whether this build has search sources, said and kept as that is.
+    #[serde(skip)]
+    pub search_sources: SearchSources,
     // The port announced to trackers, when it differs from the one listened
     // on (a forwarded port).
     pub announce_port: Option<u16>,
@@ -1013,18 +1020,27 @@ impl TorrentConfig {
 
     // The settings as a build that has cross-seeding or not runs with them:
     // one without it neither searches for cross-seeds nor lists Usenet jobs
-    // for them, whatever is stored.
-    pub fn under(self, cross_seeding: CrossSeeding) -> Self {
-        let (search, usenet_jobs) = match cross_seeding {
-            CrossSeeding::Built => (self.cross_seed_search, self.cross_seed_usenet_jobs),
-            CrossSeeding::LeftOut => (false, false),
+    // for them, whatever is stored. One without search sources searches for
+    // none either, and makes them as ever of what comes to it otherwise.
+    pub fn under(self, cross_seeding: CrossSeeding, search_sources: SearchSources) -> Self {
+        let built = Self {
+            cross_seeding,
+            search_sources,
+            ..self
         };
         Self {
-            cross_seeding,
-            cross_seed_search: search,
-            cross_seed_usenet_jobs: usenet_jobs,
-            ..self
+            cross_seed_search: built.cross_seed_search && built.may_search().is_ok(),
+            cross_seed_usenet_jobs: built.cross_seed_usenet_jobs
+                && cross_seeding.required().is_ok(),
+            ..built
         }
+    }
+
+    // Refuses, in a build that cannot search for cross-seeds, what asks a
+    // search source anything or sets one up.
+    pub fn may_search(&self) -> Result<(), SearchingLeftOut> {
+        self.cross_seeding.required()?;
+        Ok(self.search_sources.required()?)
     }
 
     // Whether a cross-seed may be made of a finished Usenet job: torrents
@@ -1144,6 +1160,11 @@ impl TorrentConfig {
         {
             errors.push(TorrentSettingsFault::CrossSeeding(left_out));
         }
+        if self.cross_seed_search
+            && let Err(left_out) = self.search_sources.required()
+        {
+            errors.push(TorrentSettingsFault::SearchSources(left_out));
+        }
         for entry in &self.banned_ips {
             if banned_range(entry).is_none() {
                 errors.push(TorrentSettingsFault::BannedEntry(entry.clone()));
@@ -1193,6 +1214,7 @@ impl Default for TorrentConfig {
             base_port: 6881,
             base_port_pinned: false,
             cross_seeding: CrossSeeding::default(),
+            search_sources: SearchSources::default(),
             announce_port: None,
             upnp: true,
             encryption: TorrentEncryption::Allowed,
