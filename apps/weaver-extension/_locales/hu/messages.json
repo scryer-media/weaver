@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": "Kattintások küldése a Weavernek az .i2p oldalakon"
   },
+  "catching": {
+    "message": "Kattintások elfogása"
+  },
+  "catchingNotLinked": {
+    "message": "Nincs összekapcsolva"
+  },
+  "catchingSwitchedOff": {
+    "message": "Kikapcsolva"
+  },
   "category": {
     "message": "Kategória"
   },

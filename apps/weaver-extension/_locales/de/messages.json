@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": "Klicks auf .i2p-Seiten an Weaver senden"
   },
+  "catching": {
+    "message": "Klicks abfangen"
+  },
+  "catchingNotLinked": {
+    "message": "Nicht verknüpft"
+  },
+  "catchingSwitchedOff": {
+    "message": "Ausgeschaltet"
+  },
   "category": {
     "message": "Kategorie"
   },

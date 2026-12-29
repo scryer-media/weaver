@@ -106,11 +106,24 @@ export function catchingWanted(held: boolean | null): boolean {
   return held !== false;
 }
 
+export type CatchingState =
+  { kind: "on" } | { kind: "off"; why: "notLinked" | "switchedOff" };
+
+/** From what is stored. Without a link, the switch decides nothing yet. */
+export function catchingState(
+  linked: boolean,
+  held: boolean | null,
+): CatchingState {
+  if (!linked) return { kind: "off", why: "notLinked" };
+  if (!catchingWanted(held)) return { kind: "off", why: "switchedOff" };
+  return { kind: "on" };
+}
+
 export function catchingInEffect(
   linked: boolean,
   held: boolean | null,
 ): boolean {
-  return linked && catchingWanted(held);
+  return catchingState(linked, held).kind === "on";
 }
 
 /** What the script in an I2P site asks of the background: nothing else. */

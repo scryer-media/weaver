@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": "將 .i2p 網站上的點擊傳送至 Weaver"
   },
+  "catching": {
+    "message": "點擊擷取"
+  },
+  "catchingNotLinked": {
+    "message": "未連結"
+  },
+  "catchingSwitchedOff": {
+    "message": "已停用"
+  },
   "category": {
     "message": "類別"
   },

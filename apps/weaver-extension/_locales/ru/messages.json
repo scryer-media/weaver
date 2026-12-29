@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": "Отправлять клики на сайтах .i2p в Weaver"
   },
+  "catching": {
+    "message": "Перехват кликов"
+  },
+  "catchingNotLinked": {
+    "message": "Не привязано"
+  },
+  "catchingSwitchedOff": {
+    "message": "Отключено"
+  },
   "category": {
     "message": "Категория"
   },

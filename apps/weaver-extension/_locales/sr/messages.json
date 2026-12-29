@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": "Шаљи кликове на .i2p сајтовима у Weaver"
   },
+  "catching": {
+    "message": "Хватање кликова"
+  },
+  "catchingNotLinked": {
+    "message": "Није повезано"
+  },
+  "catchingSwitchedOff": {
+    "message": "Ручно искључено"
+  },
   "category": {
     "message": "Категорија"
   },

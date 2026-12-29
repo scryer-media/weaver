@@ -3,6 +3,7 @@
 
 import { api } from "./api.ts";
 import type { BrowsingState } from "./browsing.ts";
+import type { CatchingState } from "./catching.ts";
 import type { LinkRefusal } from "./linking.ts";
 import type { FieldFault } from "./proxy-form.ts";
 import type { SendOutcome, SendRefusal } from "./send.ts";
@@ -32,6 +33,26 @@ export function stateText({ kind }: BrowsingState): string {
       return text("loginRefused");
     case "controlledElsewhere":
       return text("controlledElsewhere");
+  }
+}
+
+function catchingOffText(
+  why: Extract<CatchingState, { kind: "off" }>["why"],
+): string {
+  switch (why) {
+    case "notLinked":
+      return text("catchingNotLinked");
+    case "switchedOff":
+      return text("catchingSwitchedOff");
+  }
+}
+
+export function catchingText(state: CatchingState): string {
+  switch (state.kind) {
+    case "on":
+      return text("on");
+    case "off":
+      return `${text("off")} · ${catchingOffText(state.why)}`;
   }
 }
 

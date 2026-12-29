@@ -2,9 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   catchingInEffect,
+  catchingState,
   catchingWanted,
   decideClick,
   decideDownload,
@@ -74,6 +77,44 @@ test("clicks are caught with a link, unless switched off", () => {
   assert.equal(catchingInEffect(true, false), false);
   assert.equal(catchingInEffect(false, null), false);
   assert.equal(catchingInEffect(false, true), false);
+});
+
+const OFF_UNLINKED = { kind: "off", why: "notLinked" } as const;
+const OFF_SWITCHED = { kind: "off", why: "switchedOff" } as const;
+
+test("the state of catching says why it is off", () => {
+  for (const [linked, held, state] of [
+    [true, null, { kind: "on" }],
+    [true, true, { kind: "on" }],
+    [true, false, OFF_SWITCHED],
+    [false, null, OFF_UNLINKED],
+    [false, true, OFF_UNLINKED],
+    [false, false, OFF_UNLINKED],
+  ] as const) {
+    assert.deepEqual(catchingState(linked, held), state);
+    assert.equal(catchingInEffect(linked, held), state.kind === "on");
+  }
+});
+
+test("each state of catching has its words", async () => {
+  const words: Record<string, { message: string }> = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, "..", "_locales", "en", "messages.json"),
+      "utf8",
+    ),
+  );
+  // What the texts need of a browser.
+  Object.assign(globalThis, {
+    __TARGET__: "chrome",
+    chrome: {
+      storage: { local: {}, session: {} },
+      i18n: { getMessage: (key: string) => words[key]?.message ?? "" },
+    },
+  });
+  const { catchingText } = await import("../src/texts.ts");
+  assert.equal(catchingText({ kind: "on" }), "On");
+  assert.equal(catchingText(OFF_UNLINKED), "Off · Not linked");
+  assert.equal(catchingText(OFF_SWITCHED), "Off · Switched off");
 });
 
 test("a download from an I2P site that is a torrent or NZB goes to Weaver", () => {
