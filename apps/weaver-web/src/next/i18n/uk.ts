@@ -1233,6 +1233,7 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.shared": "Спільний маршрутизатор I2P",
   "next.i2p.list": "Початковий список I2P",
   "next.i2p.autoUpdate": "Автоматично оновлювати список",
+  "next.i2p.enableButton": "Увімкнути I2P",
   "next.i2p.enableBuiltIn": "Увімкнути вбудований список",
   "next.i2p.builtInList": "Вбудований список",
   "next.i2p.updatedList": "Оновлений список",

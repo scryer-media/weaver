@@ -11,7 +11,6 @@ import {
   I2P_SUPPORT_QUERY,
   PROXY_PROFILES_QUERY,
   RESET_PROXY_TRUST_MUTATION,
-  SAVE_PROXY_MUTATION,
 } from "@/graphql/proxies";
 import {
   VPN_LINKED_ACCOUNTS_QUERY,
@@ -24,15 +23,8 @@ import {
   type VpnProxyLink,
 } from "@/lib/vpn-accounts";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { i2pModeChoices, tunnelRanges, type I2pFirstEnable } from "@/lib/i2p";
 import {
-  i2pModeChoices,
-  i2pProxyInput,
-  needsI2pFirstEnable,
-  tunnelRanges,
-  type I2pFirstEnable,
-} from "@/lib/i2p";
-import {
-  I2P_DEFAULT_TUNNELS,
   I2P_SAM_PORT,
   proxyLabel,
   proxyLabels,
@@ -41,6 +33,19 @@ import {
   type ProxyKind,
   type ProxyProfile,
 } from "@/lib/proxies";
+import {
+  CONFIG_KEYS,
+  DEFAULT_PORTS,
+  KEEPALIVE_DEFAULT,
+  MTU_DEFAULT,
+  NEW_PROXY,
+  formFor,
+  normalized,
+  splitEndpoint,
+  splitList,
+  type ProxyForm,
+  type SecretKey,
+} from "@/lib/proxy-form";
 import {
   MAX_DNS_SERVERS,
   SYSTEM_DNS_PROFILE_ID,
@@ -52,6 +57,7 @@ import { settingsIds, testIds } from "@/next/testids";
 import { cn } from "@/lib/utils";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
 import { I2pFirstEnableDialog } from "../../../features/networking/I2pFirstEnable";
+import { useSaveProxy } from "../../../features/networking/save-proxy";
 import { TestViaDialog } from "../../../features/networking/TestViaDialog";
 import { useProxyNameProfiles } from "../../../features/networking/dns-choices";
 import {
@@ -102,40 +108,6 @@ import {
  * has no password.
  */
 
-const SECRET_KEYS = [
-  "username",
-  "password",
-  "privateKey",
-  "passphrase",
-  "presharedKey",
-] as const;
-type SecretKey = (typeof SECRET_KEYS)[number];
-
-interface ProxyForm {
-  name: string;
-  kind: ProxyKind;
-  enabled: boolean;
-  host: string;
-  port: number;
-  /** WireGuard: the tunnel's own DNS servers, one per line. */
-  dnsServers: string;
-  /** The proxy name profile that finds this proxy's address when it is a name; 0 is System. */
-  dnsProfileId: number;
-  addresses: string;
-  peerPublicKey: string;
-  mtu: string;
-  keepaliveSeconds: string;
-  natpmp: boolean;
-  forwardedPort: string;
-  timeoutSeconds: number;
-  /** I2P: the tunnels the router builds. */
-  i2p: I2pTunnels;
-  /** I2P: which router the proxy uses. */
-  i2pMode: I2pMode;
-  /** A string replaces the stored secret, `null` clears it, absent keeps it. */
-  secrets: Partial<Record<SecretKey, string | null>>;
-}
-
 const KINDS: { value: string; label: string }[] = (
   [
     "WIRE_GUARD",
@@ -147,131 +119,15 @@ const KINDS: { value: string; label: string }[] = (
   ] as ProxyKind[]
 ).map((kind) => ({ value: kind, label: proxyLabels[kind] }));
 
-const DEFAULT_PORTS: Record<ProxyKind, number> = {
-  HTTP_CONNECT: 3128,
-  HTTP3_CONNECT: 443,
-  SOCKS5: 1080,
-  SSH: 22,
-  WIRE_GUARD: 51820,
-  I2P: I2P_SAM_PORT,
-};
-
-const MTU_DEFAULT = 1280;
 /** The daemon accepts a connect timeout of 1–300 seconds. */
 const TIMEOUT_MAX = 300;
-const KEEPALIVE_DEFAULT = 25;
 /** The largest configuration read: no real one comes near it. */
 const CONFIG_MAX = 65536;
 /** Where a WireGuard profile's details come from; "account" makes proxies from a linked provider account's servers. */
 type WireguardStart = "upload" | "paste" | "manual" | "account";
-const CONFIG_KEYS = {
-  privateKey: ["privatekey"],
-  presharedKey: ["presharedkey"],
-  peerPublicKey: ["publickey", "peerpublickey"],
-  endpoint: ["endpoint"],
-  mtu: ["mtu"],
-  keepalive: ["persistentkeepalive", "keepalive"],
-  list: ["address", "addresses", "dns"],
-} as const;
-
-const NEW_PROXY: ProxyForm = {
-  name: "",
-  kind: "WIRE_GUARD",
-  enabled: true,
-  host: "",
-  port: DEFAULT_PORTS.WIRE_GUARD,
-  dnsServers: "",
-  dnsProfileId: SYSTEM_DNS_PROFILE_ID,
-  addresses: "",
-  peerPublicKey: "",
-  mtu: "",
-  keepaliveSeconds: "",
-  natpmp: false,
-  forwardedPort: "",
-  timeoutSeconds: 30,
-  i2p: I2P_DEFAULT_TUNNELS,
-  i2pMode: "EXTERNAL",
-  secrets: {},
-};
-
-/** One entry per line or comma; a pasted `Address = …` line counts as its value. */
-function splitList(value: string): string[] {
-  return value
-    .split(/\r?\n/)
-    .flatMap((line) =>
-      stripConfigAssignment(line, CONFIG_KEYS.list).split(/[\s,]+/),
-    )
-    .filter(Boolean);
-}
-
 /** A number out of a pasted `MTU = 1280` line, or out of a bare `1280`. */
 function digits(value: string, keys: readonly string[]): string {
   return stripConfigAssignment(value, keys).replace(/\D/g, "");
-}
-
-function splitEndpoint(raw: string): { host: string; port?: number } {
-  const value = stripConfigAssignment(raw, CONFIG_KEYS.endpoint);
-  const match = /^(?:\[([^\]]+)\]|([^:\s]+))(?::(\d+))?$/.exec(value);
-  return match
-    ? {
-        host: match[1] ?? match[2] ?? value,
-        port: match[3] ? Number(match[3]) : undefined,
-      }
-    : { host: value };
-}
-
-function formFor(profile: ProxyProfile): ProxyForm {
-  return {
-    name: profile.name,
-    kind: profile.kind,
-    enabled: profile.enabled,
-    host: profile.host,
-    port: profile.port,
-    dnsServers: profile.dnsServers.join("\n"),
-    dnsProfileId: profile.dnsProfileId ?? SYSTEM_DNS_PROFILE_ID,
-    addresses: profile.tunnelAddresses.join("\n"),
-    peerPublicKey: profile.peerPublicKey ?? "",
-    mtu: profile.mtu ? String(profile.mtu) : "",
-    keepaliveSeconds:
-      profile.keepaliveSeconds == null ? "" : String(profile.keepaliveSeconds),
-    natpmp: profile.natpmp,
-    forwardedPort:
-      profile.forwardedPort == null ? "" : String(profile.forwardedPort),
-    timeoutSeconds: profile.timeoutSeconds,
-    i2p: profile.i2p ?? I2P_DEFAULT_TUNNELS,
-    i2pMode: profile.i2pMode ?? "EXTERNAL",
-    secrets: {},
-  };
-}
-
-/** A line copied out of a configuration is worth as much as the bare value. */
-function normalized(form: ProxyForm): ProxyForm {
-  if (form.kind !== "WIRE_GUARD") {
-    return form;
-  }
-  const endpoint = splitEndpoint(form.host);
-  const secrets = { ...form.secrets };
-  for (const key of ["privateKey", "presharedKey"] as const) {
-    const value = secrets[key];
-    if (typeof value === "string") {
-      const bare = stripConfigAssignment(value, CONFIG_KEYS[key]);
-      if (bare) {
-        secrets[key] = bare;
-      } else {
-        delete secrets[key];
-      }
-    }
-  }
-  return {
-    ...form,
-    host: endpoint.host,
-    port: endpoint.port ?? form.port,
-    peerPublicKey: stripConfigAssignment(
-      form.peerPublicKey,
-      CONFIG_KEYS.peerPublicKey,
-    ),
-    secrets,
-  };
 }
 
 function wireguardProblem(
@@ -342,36 +198,6 @@ function OriginLine({ t, origin }: { t: Translate; origin: ProxyOrigin }) {
       )}
     </span>
   );
-}
-
-function proxyInput(form: ProxyForm) {
-  // An I2P proxy takes no credentials: anything typed under another type stays unsent.
-  const secrets = form.kind === "I2P" ? {} : { ...form.secrets };
-  if (form.kind === "SSH") {
-    // Typed while the profile was still another type; SSH takes none.
-    delete secrets.password;
-  }
-  return {
-    name: form.name.trim(),
-    kind: form.kind,
-    enabled: form.enabled,
-    ...(form.kind === "I2P"
-      ? i2pProxyInput(form.i2pMode, form.host, form.port, form.i2p)
-      : { host: form.host.trim(), port: form.port }),
-    dnsServers: form.kind === "WIRE_GUARD" ? splitList(form.dnsServers) : [],
-    dnsProfileId: form.dnsProfileId,
-    tunnelAddresses: splitList(form.addresses),
-    peerPublicKey: form.peerPublicKey || null,
-    mtu: Number(form.mtu || MTU_DEFAULT),
-    keepaliveSeconds: Number(form.keepaliveSeconds || KEEPALIVE_DEFAULT),
-    natpmp: form.kind === "WIRE_GUARD" && form.natpmp,
-    forwardedPort:
-      form.kind === "WIRE_GUARD" && !form.natpmp && form.forwardedPort
-        ? Number(form.forwardedPort)
-        : null,
-    timeoutSeconds: form.timeoutSeconds,
-    ...secrets,
-  };
 }
 
 /** The built-in I2P router's own settings page. */
@@ -743,10 +569,7 @@ export function ProxyEditor({
   onBuiltIn?: () => void;
 }) {
   const t = useTranslate();
-  const [, saveProxy] = useMutation<{ saveProxyProfile: { id: number } }>(
-    SAVE_PROXY_MUTATION,
-  );
-  const namedRefusal = useNamedRefusal();
+  const saveProxy = useSaveProxy();
   const [, deleteProxy] = useMutation(DELETE_PROXY_MUTATION);
   const [, resetTrust] = useMutation(RESET_PROXY_TRUST_MUTATION);
   const dnsChoices = useProxyNameProfiles();
@@ -978,27 +801,25 @@ export function ProxyEditor({
       }
     }
     setBusy(true);
-    const result = await saveProxy({
-      id: editingId === "new" ? null : editingId,
-      input: proxyInput(clean),
-      i2pFirstEnable: confirmed ?? null,
-    });
-    if (result.error && needsI2pFirstEnable(result.error)) {
-      setBusy(false);
-      setError(null);
-      setFirstEnable(true);
-      return;
-    }
-    if (result.error) {
-      const sentence = await namedRefusal(result.error);
-      setBusy(false);
-      setError(sentence);
-      return;
-    }
+    const outcome = await saveProxy(
+      editingId === "new" ? null : editingId,
+      clean,
+      confirmed,
+    );
     setBusy(false);
+    switch (outcome.kind) {
+      case "unconfirmed":
+        setError(null);
+        setFirstEnable(true);
+        return;
+      case "refused":
+        setError(outcome.sentence);
+        return;
+      case "saved":
+        break;
+    }
     setFirstEnable(false);
-    const saved = result.data?.saveProxyProfile;
-    if (saved) onSaved?.([saved.id]);
+    if (outcome.id !== null) onSaved?.([outcome.id]);
     if (builtIn && editing?.i2pMode !== "BUILT_IN" && onBuiltIn) onBuiltIn();
     else onClose();
     onChanged();

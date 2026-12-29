@@ -1156,6 +1156,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.shared": "Közös I2P-útválasztó",
   "next.i2p.list": "I2P-indítólista",
   "next.i2p.autoUpdate": "Lista automatikus frissítése",
+  "next.i2p.enableButton": "I2P engedélyezése",
   "next.i2p.enableBuiltIn": "Beépített lista engedélyezése",
   "next.i2p.builtInList": "Beépített lista",
   "next.i2p.updatedList": "Frissített lista",

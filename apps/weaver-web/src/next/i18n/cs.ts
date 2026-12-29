@@ -1169,6 +1169,7 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.shared": "Sdílený směrovač I2P",
   "next.i2p.list": "Počáteční seznam I2P",
   "next.i2p.autoUpdate": "Automaticky aktualizovat seznam",
+  "next.i2p.enableButton": "Zapnout I2P",
   "next.i2p.enableBuiltIn": "Zapnout vestavěný seznam",
   "next.i2p.builtInList": "Vestavěný seznam",
   "next.i2p.updatedList": "Aktualizovaný seznam",

@@ -1145,6 +1145,7 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.shared": "Delt I2P-ruter",
   "next.i2p.list": "I2P-startliste",
   "next.i2p.autoUpdate": "Oppdater listen automatisk",
+  "next.i2p.enableButton": "Aktiver I2P",
   "next.i2p.enableBuiltIn": "Aktiver den innebygde listen",
   "next.i2p.builtInList": "Innebygd liste",
   "next.i2p.updatedList": "Oppdatert liste",

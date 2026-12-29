@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useClient, useQuery } from "urql";
 import { PROXY_PROFILES_QUERY } from "@/graphql/proxies";
 import {
@@ -20,16 +20,21 @@ import {
   draftAfterSave,
   i2pChangeFailure,
   i2pChangeOutcome,
+  i2pEnableOffered,
+  i2pEnableStep,
   i2pIssueKey,
   i2pResourceMode,
   i2pStateKey,
   settingsPatch,
   type I2pChangeOutcome,
+  type I2pEnableStep,
+  type I2pFirstEnable,
   type I2pResource,
   type I2pSettings,
   type I2pStatus,
 } from "@/lib/i2p";
-import type { ProxyProfile } from "@/lib/proxies";
+import { proxyLabels, type ProxyProfile } from "@/lib/proxies";
+import { formFor, newBuiltInI2pForm } from "@/lib/proxy-form";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import {
   DangerButton,
@@ -39,6 +44,8 @@ import {
 import { formatSize } from "@/next/data/format";
 import { useVisibleInterval } from "@/next/data/timers";
 import { useProxyNameProfiles } from "@/next/features/networking/dns-choices";
+import { I2pFirstEnableDialog } from "@/next/features/networking/I2pFirstEnable";
+import { useSaveProxy } from "@/next/features/networking/save-proxy";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds } from "@/next/testids";
 import {
@@ -135,6 +142,98 @@ export function useChangeFollower(
     });
 }
 
+/** How often the router's status is read while the page is visible. */
+const STATUS_REFRESH_MS = 2000;
+
+/** An enable that has a proxy to save. */
+type EnableSave = Exclude<I2pEnableStep<ProxyProfile>, { kind: "none" }>;
+
+/**
+ * Turns the built-in router on through the one proxy it runs for: the saved
+ * one that is off, or a new one, whose route and DNS are asked first.
+ */
+function useEnableRouter(onEnabled: () => void) {
+  const t = useTranslate();
+  const client = useClient();
+  const saveProxy = useSaveProxy();
+  // The save waiting on the route and DNS it is to run on.
+  const [asking, setAsking] = useState<EnableSave | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async (step: EnableSave, confirmed?: I2pFirstEnable) => {
+    const outcome = await (step.kind === "create"
+      ? saveProxy(null, newBuiltInI2pForm(proxyLabels.I2P), confirmed)
+      : saveProxy(
+          step.proxy.id,
+          { ...formFor(step.proxy), enabled: true },
+          confirmed,
+        ));
+    switch (outcome.kind) {
+      case "unconfirmed":
+        setAsking(step);
+        return;
+      case "refused":
+        setError(outcome.sentence);
+        return;
+      case "saved":
+        setAsking(null);
+        onEnabled();
+    }
+  };
+  const run = async (work: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const start = () =>
+    run(async () => {
+      const { data } = await client
+        .query<{ proxyProfiles: ProxyProfile[] }>(
+          PROXY_PROFILES_QUERY,
+          {},
+          { requestPolicy: "network-only" },
+        )
+        .toPromise();
+      if (!data) {
+        setError(t("next.networking.loadFailed"));
+        return;
+      }
+      const step = i2pEnableStep(data.proxyProfiles);
+      switch (step.kind) {
+        case "create":
+          setAsking(step);
+          return;
+        case "enable":
+          await save(step);
+          return;
+        case "none":
+          onEnabled();
+      }
+    });
+  return {
+    start: () => void start(),
+    busy,
+    error: asking ? null : error,
+    dialog: asking ? (
+      <I2pFirstEnableDialog
+        busy={busy}
+        error={error}
+        onConfirm={(choice) => void run(() => save(asking, choice))}
+        onDismiss={() => {
+          setError(null);
+          setAsking(null);
+        }}
+      />
+    ) : null,
+  };
+}
+
 /**
  * The built-in I2P router's own page: its status, its settings, its starter
  * list and its maintenance actions. A router this build cannot run shows its
@@ -142,7 +241,10 @@ export function useChangeFollower(
  */
 export function I2pPanel() {
   const t = useTranslate();
-  const [profilesRead] = useQuery<{ proxyProfiles: ProxyProfile[] }>({
+  const client = useClient();
+  const [profilesRead, rereadProfiles] = useQuery<{
+    proxyProfiles: ProxyProfile[];
+  }>({
     query: PROXY_PROFILES_QUERY,
   });
   const profiles = profilesRead.data?.proxyProfiles ?? [];
@@ -163,7 +265,27 @@ export function I2pPanel() {
     setInitial(read.data.i2pRouterSettings);
   }
   const refreshStatus = () => refresh({ requestPolicy: "network-only" });
+  // A build with no router never gains one, so its status is not read again.
+  useVisibleInterval(
+    refreshStatus,
+    supported === false ? null : STATUS_REFRESH_MS,
+  );
   const track = useChangeFollower(refreshStatus);
+  const enable = useEnableRouter(() => {
+    rereadProfiles({ requestPolicy: "network-only" });
+    void track();
+    // Enabling chose the router's DNS, so settings already shown are read again.
+    void client
+      .query<{ i2pRouterSettings: I2pSettings }>(
+        I2P_SETTINGS_QUERY,
+        {},
+        { requestPolicy: "network-only" },
+      )
+      .toPromise()
+      .then(({ data }) => {
+        if (data?.i2pRouterSettings) setInitial(data.i2pRouterSettings);
+      });
+  });
   const statusBlock: SettingsCustomModel = {
     kind: "custom",
     id: "i2p-status",
@@ -171,29 +293,38 @@ export function I2pPanel() {
     searchText: `I2P ${t("next.i2p.routers")} TCP UDP ${t("next.system.memory")}`,
     body: (
       <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        {status.error ? (
-          t("next.networking.loadFailed")
-        ) : status.data ? (
-          <RouterStatus status={status.data.i2pRouterStatus} />
-        ) : (
-          t("next.common.loading")
-        )}
-        <SecondaryButton
-          size="compact"
-          testId={testIds.tableAction("i2p-refresh")}
-          onClick={refreshStatus}
-          disabled={status.fetching}
-        >
-          {t("action.refresh")}
-        </SecondaryButton>
+        <div className="min-w-0">
+          {status.error ? (
+            t("next.networking.loadFailed")
+          ) : status.data ? (
+            <RouterStatus status={status.data.i2pRouterStatus} />
+          ) : (
+            t("next.common.loading")
+          )}
+          {enable.error ? (
+            <p role="alert" className="mt-1 text-[13px] text-wv-error-text">
+              {enable.error}
+            </p>
+          ) : null}
+        </div>
+        {!status.error && i2pEnableOffered(status.data?.i2pRouterStatus) ? (
+          <SecondaryButton
+            size="compact"
+            testId={testIds.tableAction("i2p-enable")}
+            onClick={enable.start}
+            disabled={enable.busy}
+          >
+            {t("next.i2p.enableButton")}
+          </SecondaryButton>
+        ) : null}
       </div>
     ),
   };
+  let content: ReactNode;
   if (supported === false) {
-    return <SettingsBlocks blocks={[statusBlock]} />;
-  }
-  if (initial) {
-    return (
+    content = <SettingsBlocks blocks={[statusBlock]} />;
+  } else if (initial) {
+    content = (
       <RouterForm
         profiles={profiles}
         initial={initial}
@@ -201,21 +332,29 @@ export function I2pPanel() {
         statusBlock={statusBlock}
       />
     );
+  } else {
+    content = (
+      <>
+        <SettingsBlocks blocks={[statusBlock]} />
+        {supported === undefined ? null : read.error ? (
+          <div className="px-4 py-3 sm:px-6">
+            <SecondaryButton
+              onClick={() => reload({ requestPolicy: "network-only" })}
+            >
+              {t("next.networking.retry")}
+            </SecondaryButton>
+          </div>
+        ) : (
+          <p className="px-4 py-3 sm:px-6">{t("next.common.loading")}</p>
+        )}
+      </>
+    );
   }
+  // Beside the content, so a choice being made outlives a change of it.
   return (
     <>
-      <SettingsBlocks blocks={[statusBlock]} />
-      {supported === undefined ? null : read.error ? (
-        <div className="px-4 py-3 sm:px-6">
-          <SecondaryButton
-            onClick={() => reload({ requestPolicy: "network-only" })}
-          >
-            {t("next.networking.retry")}
-          </SecondaryButton>
-        </div>
-      ) : (
-        <p className="px-4 py-3 sm:px-6">{t("next.common.loading")}</p>
-      )}
+      {content}
+      {enable.dialog}
     </>
   );
 }
@@ -235,6 +374,13 @@ function RouterForm({
   const dns = useProxyNameProfiles();
   const [saved, setSaved] = useState(initial);
   const [draft, setDraft] = useState(initial);
+  // Settings read again after the router was enabled keep the edits in the form.
+  const [shown, setShown] = useState(initial);
+  if (shown !== initial) {
+    setShown(initial);
+    setSaved(initial);
+    setDraft(draftAfterSave(saved, draft, initial));
+  }
   const [rebind, setRebind] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
