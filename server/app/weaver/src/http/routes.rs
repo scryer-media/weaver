@@ -464,6 +464,11 @@ pub(super) fn with_http_host_validation(router: Router, security: RuntimeSecurit
     }))
 }
 
+// The policy of Weaver's own pages: none is framed, and a frame in one shows
+// Weaver alone, wherever what it shows tries to take it. A browser holds each
+// navigation of a frame to the policy of the page it is in.
+pub(super) const PAGE_POLICY: &str = "frame-ancestors 'none'; frame-src 'self'";
+
 // Browser protections every response carries, including refusals: the UI is
 // never framed, content types are never sniffed, and paths under a base URL
 // never leak to other sites through `Referer`.
@@ -472,7 +477,7 @@ pub(super) fn with_response_hardening(router: Router) -> Router {
         let mut response = next.run(req).await;
         let headers = response.headers_mut();
         for (name, value) in [
-            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+            (header::CONTENT_SECURITY_POLICY, PAGE_POLICY),
             (header::X_FRAME_OPTIONS, "DENY"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "same-origin"),
@@ -735,7 +740,7 @@ mod tests {
             let headers = response.headers();
             assert_eq!(
                 headers[header::CONTENT_SECURITY_POLICY],
-                "frame-ancestors 'none'",
+                "frame-ancestors 'none'; frame-src 'self'",
                 "{host}"
             );
             assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "{host}");

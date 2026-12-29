@@ -111,9 +111,30 @@ const ADDRESSES: [(&str, Use); 8] = [
     ("formaction", Use::Go),
 ];
 
+// What a link asks a browser to make ready. Most of it no policy governs.
+const HINTS: [&str; 5] = [
+    "dns-prefetch",
+    "preconnect",
+    "prefetch",
+    "prerender",
+    "modulepreload",
+];
+
+// Whether `element`, a link, is a hint of somewhere off the site.
+fn hints_off(address: &Address, element: &Element<'_, '_>) -> bool {
+    let hint = element.get_attribute("rel").is_some_and(|rel| {
+        decoded(&rel)
+            .split_ascii_whitespace()
+            .any(|kind| HINTS.iter().any(|hint| kind.eq_ignore_ascii_case(hint)))
+    });
+    hint && element
+        .get_attribute("href")
+        .is_some_and(|to| address.blocks(&decoded(&to), Use::Load))
+}
+
 fn rewrite(address: &Address, element: &mut Element<'_, '_>) -> HandlerResult {
     let tag = element.tag_name();
-    if tag == "base" {
+    if tag == "base" || (tag == "link" && hints_off(address, element)) {
         element.remove();
         return Ok(());
     }

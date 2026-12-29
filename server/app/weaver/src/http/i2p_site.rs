@@ -77,7 +77,8 @@ const ASKED: [HeaderName; 7] = [
     header::IF_MODIFIED_SINCE,
 ];
 // What of a site's answer goes to the browser as it is. A policy, a cookie or
-// a login of the site's own does not, and what a browser may keep of it is
+// a login of the site's own does not, nor does a `Link`, whose hints no policy
+// holds to the site, and what a browser may keep of it is
 // `caching`'s to say.
 const ANSWERED: [HeaderName; 5] = [
     header::CONTENT_TYPE,
@@ -181,6 +182,28 @@ fn parts(path: &str) -> Option<(&str, &str, &str)> {
 
 // The one answer to a pass that is wrong, ended or another site's, and to a
 // host that is none.
+// Where the browser says it shows what it asks for.
+#[derive(Clone, Copy)]
+enum Shows {
+    // In a frame, or as something a framed page loads. One that does not say
+    // is taken so: only a top-level page is refused.
+    InAFrame,
+    // As the page of a tab or window.
+    AsAPage,
+}
+
+impl Shows {
+    fn of(headers: &HeaderMap) -> Self {
+        let dest = headers
+            .get("sec-fetch-dest")
+            .and_then(|dest| dest.to_str().ok());
+        match dest {
+            Some(dest) if dest.eq_ignore_ascii_case("document") => Self::AsAPage,
+            Some(_) | None => Self::InAFrame,
+        }
+    }
+}
+
 fn refused() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
@@ -213,6 +236,12 @@ async fn site_handler(
     shared.failures.record_success_from(&client);
     if let Err(status) = super::i2p_browsing::browsing_on(&auth.db).await {
         return status.into_response();
+    }
+    // A site is shown in Weaver's frame alone. As a page of its own nothing
+    // holds where its scripts take it, so it is not shown as one.
+    match Shows::of(request.headers()) {
+        Shows::InAFrame => {}
+        Shows::AsAPage => return StatusCode::FORBIDDEN.into_response(),
     }
 
     let target = match uri.query() {
@@ -275,7 +304,8 @@ async fn signed_in(auth: &RequestAuthContext, holder: &PassHolder) -> bool {
 
 // What holds a page to its own site through Weaver, whatever its scripts do.
 // A policy names a host, so it is the one this was asked on; one of `http`
-// covers `https` too.
+// covers `https` too. What a page carries itself, as `data:` or `blob:`, it may
+// show and run but not frame, start a worker from or connect to.
 fn policy(headers: &HeaderMap, address: &Address) -> Option<HeaderValue> {
     let asked = super::routes::host_header_authority(headers).ok()??;
     let mut here = super::i2p_browsing::plain_host(asked.host())?;
@@ -286,6 +316,8 @@ fn policy(headers: &HeaderMap, address: &Address) -> Option<HeaderValue> {
     HeaderValue::from_str(&format!(
         "sandbox allow-scripts allow-forms allow-downloads; \
          default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:; \
+         connect-src {site}; frame-src {site}; child-src {site}; worker-src {site}; \
+         object-src 'none'; webrtc 'block'; \
          form-action {site}; frame-ancestors 'self'; base-uri 'none'"
     ))
     .ok()
