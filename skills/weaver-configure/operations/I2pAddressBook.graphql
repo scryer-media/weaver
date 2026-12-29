@@ -1,4 +1,5 @@
 # Read. The I2P sites Weaver knows by name, and the address book they come from.
+# Favourites come first, then the rest, each in order of name.
 # filter: only names that have it in them. first: 50 unless given, 200 at
 # most. after: the nextAfter of the page before. updating: an update asked for
 # has not ended. updateFailure: why the last one gave no book. Empty while
@@ -9,6 +10,7 @@ query I2pAddressBook($filter: String, $first: Int, $after: String) {
     items {
       name
       b32
+      favorite
     }
     nextAfter
     release

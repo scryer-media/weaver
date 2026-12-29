@@ -2346,6 +2346,11 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Öppna proxyinställningar",
   "next.i2p.browsing.setUp": "Konfigurera",
   "next.i2p.browsing.empty": "Inga namn i adressboken.",
+  "next.i2p.browsing.favorite": "Favorit",
+  "next.i2p.browsing.addFavorite": "Lägg till favorit",
+  "next.i2p.browsing.removeFavorite": "Ta bort favorit",
+  "next.i2p.browsing.favoritesFull":
+    "Högst 256 webbplatser kan vara favoriter.",
   "next.i2p.route.noPath":
     "Ingen sparad rutt slutar i en aktiverad proxy med inbyggd I2P.",
   "next.i2p.route.pathsDiffer":

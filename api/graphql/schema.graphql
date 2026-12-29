@@ -3130,6 +3130,10 @@ type I2pAddressBookName {
 	What the site's `.b32.i2p` name has before that ending.
 	"""
 	b32: String!
+	"""
+	Whether the operator marked it as a favourite.
+	"""
+	favorite: Boolean!
 }
 
 """
@@ -4822,6 +4826,13 @@ type MutationRoot {
 	CONFLICT while browsing is off.
 	"""
 	updateI2pAddressBook: Boolean!
+	"""
+	Mark a site of the address book as a favourite, or no longer.
+	`i2pAddressBook` gives favourites first, and a new book keeps them.
+	Refused with NOT_FOUND where the book has no such name, and with
+	INVALID_INPUT past 256 favourites.
+	"""
+	setI2pSiteFavorite(name: String!, favorite: Boolean!): Boolean!
 	clearI2pHistory: Boolean!
 	clearI2pRouters: Boolean!
 	resetI2pIdentity: Boolean!
@@ -7370,9 +7381,9 @@ type QueryRoot {
 	"""
 	i2pBrowsing: I2pBrowsing!
 	"""
-	The I2P sites whose name has `filter` in it, or all of them, in order
-	of name: the `first` (50 when not given, at most 200) past `after`.
-	Empty while browsing is off.
+	The I2P sites whose name has `filter` in it, or all of them, the
+	favourites first and each part in order of name: the `first` (50 when
+	not given, at most 200) past `after`. Empty while browsing is off.
 	"""
 	i2pAddressBook(filter: String, first: Int, after: String): I2pAddressBookPage!
 	bandwidthProviders: [BandwidthProvider!]!

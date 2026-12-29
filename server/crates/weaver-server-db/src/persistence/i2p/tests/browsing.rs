@@ -32,9 +32,16 @@ fn entry(name: &str) -> BookEntry {
     }
 }
 
+fn site(name: &str) -> BookSite {
+    BookSite {
+        entry: entry(name),
+        favorite: false,
+    }
+}
+
 async fn names(s: &BrowsingStore, filter: Option<&str>) -> Vec<String> {
     let page = s.book_page(filter, None, MAX_BOOK_PAGE).await.unwrap();
-    page.rows.into_iter().map(|entry| entry.name).collect()
+    page.rows.into_iter().map(|site| site.entry.name).collect()
 }
 
 #[test]
@@ -124,13 +131,13 @@ async fn a_page_is_bounded_and_a_filter_is_plain_text() {
 
     let first = s.book_page(Some("site"), None, 2).await.unwrap();
     assert!(first.more);
-    assert_eq!(first.rows, [entry("site100.i2p"), entry("site101.i2p")]);
+    assert_eq!(first.rows, [site("site100.i2p"), site("site101.i2p")]);
     let next = s.book_page(Some("site"), Some("site101.i2p"), 2).await;
-    assert_eq!(next.unwrap().rows[0], entry("site102.i2p"));
+    assert_eq!(next.unwrap().rows[0], site("site102.i2p"));
     let last = s.book_page(Some("site"), Some("site398.i2p"), 2).await;
     let last = last.unwrap();
     assert!(!last.more);
-    assert_eq!(last.rows, [entry("site399.i2p")]);
+    assert_eq!(last.rows, [site("site399.i2p")]);
     let most = s.book_page(None, None, usize::MAX).await.unwrap();
     assert_eq!((most.rows.len(), most.more), (MAX_BOOK_PAGE, true));
 

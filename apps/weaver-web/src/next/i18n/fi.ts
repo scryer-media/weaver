@@ -2373,6 +2373,11 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Avaa välityspalvelimen asetukset",
   "next.i2p.browsing.setUp": "Määritä",
   "next.i2p.browsing.empty": "Osoitekirjassa ei ole nimiä.",
+  "next.i2p.browsing.favorite": "Suosikki",
+  "next.i2p.browsing.addFavorite": "Lisää suosikkeihin",
+  "next.i2p.browsing.removeFavorite": "Poista suosikeista",
+  "next.i2p.browsing.favoritesFull":
+    "Suosikkeina voi olla enintään 256 sivustoa.",
   "next.i2p.route.noPath":
     "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
   "next.i2p.route.pathsDiffer":

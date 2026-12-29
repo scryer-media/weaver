@@ -2400,6 +2400,11 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Proxy-instellingen openen",
   "next.i2p.browsing.setUp": "Instellen",
   "next.i2p.browsing.empty": "Geen namen in het adresboek.",
+  "next.i2p.browsing.favorite": "Favoriet",
+  "next.i2p.browsing.addFavorite": "Toevoegen aan favorieten",
+  "next.i2p.browsing.removeFavorite": "Verwijderen uit favorieten",
+  "next.i2p.browsing.favoritesFull":
+    "Er kunnen maximaal 256 sites favoriet zijn.",
   "next.i2p.route.noPath":
     "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",
   "next.i2p.route.pathsDiffer":

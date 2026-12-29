@@ -21,6 +21,8 @@ pub const MAX_BOOK_NAMES: usize = 100_000;
 pub const BOOK_B32_LEN: usize = 52;
 /// The most names of the book one page has.
 pub const MAX_BOOK_PAGE: usize = 200;
+/// The most sites the operator can mark as favourites.
+pub const MAX_SITE_FAVORITES: usize = 256;
 
 /// The interfaces the browser proxy listens on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,6 +103,25 @@ impl Default for BrowsingSettings {
 pub struct BookEntry {
     pub name: String,
     pub b32: String,
+}
+
+/// A site of the book as it is listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookSite {
+    pub entry: BookEntry,
+    /// Whether the operator marked it.
+    pub favorite: bool,
+}
+
+/// How marking a site as a favourite, or no longer, ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetFavorite {
+    /// It is as asked, whether or not it was before.
+    Saved,
+    /// The book has no such name.
+    NotInBook,
+    /// `MAX_SITE_FAVORITES` are held.
+    Full,
 }
 
 /// Which address book is held.
@@ -294,27 +315,104 @@ impl BrowsingStore {
         .map_err(fault_of)
     }
 
-    /// The entries past `after` in order of name, of those whose name has
-    /// `filter` in it: `limit` of them, or `MAX_BOOK_PAGE` where that is
-    /// fewer.
+    /// Mark `name`, a canonical one, as a favourite, or no longer. Marking is
+    /// of a name the book has; one it has no longer can still be unmarked.
+    pub async fn set_favorite(
+        &self,
+        name: &str,
+        favorite: bool,
+        now: UnixSeconds,
+    ) -> I2pResult<SetFavorite> {
+        let wrote = if favorite {
+            self.add_favorite(name, now).await?
+        } else {
+            Sql::execute(
+                self.db.write_exec(),
+                "DELETE FROM i2p_site_favorites WHERE name = {}",
+                &[Arg::Text(name.to_owned())],
+            )
+            .await
+            .map_err(storage)?
+        };
+        if wrote > 0 {
+            return Ok(SetFavorite::Saved);
+        }
+        // Nothing to write: it is so already, or cannot be.
+        let row = Sql::fetch_optional(
+            self.db.read_exec(),
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM i2p_site_favorites WHERE name = {})
+                         THEN 1 ELSE 0 END AS favorite,
+                    CASE WHEN EXISTS (SELECT 1 FROM i2p_address_book WHERE name = {})
+                         THEN 1 ELSE 0 END AS listed",
+            &[Arg::Text(name.to_owned()), Arg::Text(name.to_owned())],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or_else(refused)?;
+        Ok(if favorite && flag(&row, "favorite")? {
+            SetFavorite::Saved
+        } else if !flag(&row, "listed")? {
+            SetFavorite::NotInBook
+        } else if favorite {
+            SetFavorite::Full
+        } else {
+            SetFavorite::Saved
+        })
+    }
+
+    // The rows written: none where the name is a favourite already, the book
+    // does not have it, or as many are held as may be.
+    async fn add_favorite(&self, name: &str, now: UnixSeconds) -> I2pResult<u64> {
+        let args = Arc::new([
+            Arg::I64(i64::try_from(now.0).map_err(|_| refused())?),
+            Arg::Text(name.to_owned()),
+            Arg::I64(i64::try_from(MAX_SITE_FAVORITES).map_err(|_| refused())?),
+        ]);
+        Sql::run_in_transaction(&self.db, WriteLabel::I2pBrowsingSetFavorite, move |tx| {
+            let args = Arc::clone(&args);
+            Box::pin(async move {
+                // Two at once would each count without the other. SQLite has
+                // one writer.
+                if matches!(tx, SqlTx::Postgres(_)) {
+                    tx.execute(
+                        "LOCK TABLE i2p_site_favorites IN SHARE ROW EXCLUSIVE MODE",
+                        &[],
+                    )
+                    .await?;
+                }
+                tx.execute(
+                    "INSERT INTO i2p_site_favorites (name, added_at)
+                     SELECT name, {} FROM i2p_address_book
+                      WHERE name = {} AND (SELECT COUNT(*) FROM i2p_site_favorites) < {}
+                     ON CONFLICT (name) DO NOTHING",
+                    args.as_ref(),
+                )
+                .await
+            })
+        })
+        .await
+        .map_err(fault_of)
+    }
+
+    /// The sites past `after`, of those whose name has `filter` in it: the
+    /// favourites and then the rest, each in order of name. `limit` of them,
+    /// or `MAX_BOOK_PAGE` where that is fewer.
     pub async fn book_page(
         &self,
         filter: Option<&str>,
         after: Option<&str>,
         limit: usize,
-    ) -> I2pResult<Page<BookEntry>> {
+    ) -> I2pResult<Page<BookSite>> {
         let limit = bounded_page_size(limit, MAX_BOOK_PAGE).map_err(|_| refused())?;
-        let mut sql = String::from("SELECT name, b32 FROM i2p_address_book WHERE name > {}");
-        let mut args = vec![Arg::Text(after.unwrap_or_default().to_owned())];
         // Every name is lower case.
-        let filter = filter.map(str::to_ascii_lowercase);
-        if let Some(filter) = filter.as_deref().filter(|filter| !filter.is_empty()) {
-            sql.push_str(" AND name LIKE {} ESCAPE '\\'");
-            args.push(Arg::Text(sql_runtime::contains_pattern(filter)));
-        }
+        let filter = filter
+            .map(str::to_ascii_lowercase)
+            .filter(|filter| !filter.is_empty())
+            .map(|filter| Arg::Text(sql_runtime::contains_pattern(&filter)));
+        let after = after.map(|after| Arg::Text(after.to_owned()));
         // One past the page tells whether there is another.
-        sql.push_str(" ORDER BY name LIMIT {}");
-        args.push(Arg::I64(i64::try_from(limit + 1).map_err(|_| refused())?));
+        let bound = Arg::I64(i64::try_from(limit + 1).map_err(|_| refused())?);
+        let (sql, args) = page_query(filter, after, bound);
         let mut rows = Sql::fetch_all(self.db.read_exec(), &sql, &args)
             .await
             .map_err(storage)?;
@@ -323,12 +421,66 @@ impl BrowsingStore {
         let rows = rows
             .iter()
             .map(|row| {
-                Ok(BookEntry {
-                    name: row.text("name").map_err(storage)?,
-                    b32: row.text("b32").map_err(storage)?,
+                Ok(BookSite {
+                    entry: BookEntry {
+                        name: row.text("name").map_err(storage)?,
+                        b32: row.text("b32").map_err(storage)?,
+                    },
+                    favorite: flag(row, "favorite")?,
                 })
             })
             .collect::<I2pResult<Vec<_>>>()?;
         Ok(Page { rows, more })
     }
+}
+
+// A page of the book in one statement. Its two arms each read `bound` rows by
+// a key, so the sort that joins them is never of the book. `after` being a
+// favourite, the page resumes among them and has the rest from its start;
+// being any other name, the favourites are behind it.
+fn page_query(filter: Option<Arg>, after: Option<Arg>, bound: Arg) -> (String, Vec<Arg>) {
+    const IS_FAVORITE: &str = "EXISTS (SELECT 1 FROM i2p_site_favorites WHERE name = {})";
+    let mut args = Vec::new();
+    let matching = |args: &mut Vec<Arg>| match &filter {
+        Some(filter) => {
+            args.push(filter.clone());
+            " AND b.name LIKE {} ESCAPE '\\'"
+        }
+        None => "",
+    };
+
+    let mut favorites = String::new();
+    if let Some(after) = &after {
+        favorites = format!(" AND f.name > {{}} AND {IS_FAVORITE}");
+        args.extend([after.clone(), after.clone()]);
+    }
+    favorites.push_str(matching(&mut args));
+    args.push(bound.clone());
+
+    let mut rest = String::new();
+    if let Some(after) = after {
+        rest = format!(" AND b.name > CASE WHEN {IS_FAVORITE} THEN '' ELSE {{}} END");
+        args.extend([after.clone(), after]);
+    }
+    rest.push_str(matching(&mut args));
+    args.extend([bound.clone(), bound]);
+
+    // The cross join keeps SQLite to the small table first.
+    let sql = format!(
+        "SELECT name, b32, favorite FROM (
+             SELECT name, b32, favorite FROM (
+                 SELECT b.name, b.b32, 1 AS favorite
+                   FROM i2p_site_favorites f CROSS JOIN i2p_address_book b
+                  WHERE b.name = f.name{favorites}
+                  ORDER BY f.name LIMIT {{}}) AS favorites
+             UNION ALL
+             SELECT name, b32, favorite FROM (
+                 SELECT b.name, b.b32, 0 AS favorite
+                   FROM i2p_address_book b
+                  WHERE NOT EXISTS (SELECT 1 FROM i2p_site_favorites f WHERE f.name = b.name){rest}
+                  ORDER BY b.name LIMIT {{}}) AS rest
+         ) AS page
+         ORDER BY favorite DESC, name LIMIT {{}}"
+    );
+    (sql, args)
 }

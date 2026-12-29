@@ -2351,6 +2351,11 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Åpne proxyinnstillinger",
   "next.i2p.browsing.setUp": "Sett opp",
   "next.i2p.browsing.empty": "Ingen navn i adresseboken.",
+  "next.i2p.browsing.favorite": "Favoritt",
+  "next.i2p.browsing.addFavorite": "Legg til favoritt",
+  "next.i2p.browsing.removeFavorite": "Fjern favoritt",
+  "next.i2p.browsing.favoritesFull":
+    "Høyst 256 nettsteder kan være favoritter.",
   "next.i2p.route.noPath":
     "Ingen lagret rute ender i en aktivert proxy med innebygd I2P.",
   "next.i2p.route.pathsDiffer":

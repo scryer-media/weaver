@@ -2375,6 +2375,10 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Proxybeállítások megnyitása",
   "next.i2p.browsing.setUp": "Beállítás",
   "next.i2p.browsing.empty": "Nincsenek nevek a címjegyzékben.",
+  "next.i2p.browsing.favorite": "Kedvenc",
+  "next.i2p.browsing.addFavorite": "Hozzáadás a kedvencekhez",
+  "next.i2p.browsing.removeFavorite": "Eltávolítás a kedvencek közül",
+  "next.i2p.browsing.favoritesFull": "Legfeljebb 256 webhely lehet kedvenc.",
   "next.i2p.route.noPath":
     "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",
   "next.i2p.route.pathsDiffer":

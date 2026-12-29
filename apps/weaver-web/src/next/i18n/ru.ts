@@ -2428,6 +2428,11 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Открыть настройки прокси",
   "next.i2p.browsing.setUp": "Настроить",
   "next.i2p.browsing.empty": "В адресной книге нет имён.",
+  "next.i2p.browsing.favorite": "Избранное",
+  "next.i2p.browsing.addFavorite": "Добавить в избранное",
+  "next.i2p.browsing.removeFavorite": "Удалить из избранного",
+  "next.i2p.browsing.favoritesFull":
+    "В избранном может быть не более 256 сайтов.",
   "next.i2p.route.noPath":
     "Ни один сохранённый маршрут не заканчивается включённым прокси со встроенным I2P.",
   "next.i2p.route.pathsDiffer":

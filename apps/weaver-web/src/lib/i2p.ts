@@ -411,12 +411,14 @@ export function i2pBrowsingReaches(
   return choices.length > 1 ? choices : [];
 }
 
-/** Why a change to the browsing settings is refused with `INVALID_INPUT`. */
-export type I2pBrowsingRefusal = "I2P_BROWSING_BIND_NOT_OFFERED";
+/** Why a change to browsing I2P sites is refused with `INVALID_INPUT`. */
+export type I2pBrowsingRefusal =
+  "I2P_BROWSING_BIND_NOT_OFFERED" | "I2P_FAVORITES_FULL";
 
 /** The dictionary key that words each of those refusals. */
 export const i2pBrowsingRefusalKey: Record<I2pBrowsingRefusal, string> = {
   I2P_BROWSING_BIND_NOT_OFFERED: "next.i2p.browsing.reachNotOffered",
+  I2P_FAVORITES_FULL: "next.i2p.browsing.favoritesFull",
 };
 
 /** What the browser proxy's port is doing. */
@@ -459,6 +461,56 @@ export interface I2pAddressBookState {
 export interface I2pAddressBookName {
   name: string;
   b32: string;
+  favorite: boolean;
+}
+
+/** What the operator last made of a site, shown before the list says so. */
+export interface I2pFavoriteMark {
+  favorite: boolean;
+  /**
+   * The names shown when the daemon took it, which it stands over until they
+   * are read again. Null while there is no answer.
+   */
+  over: readonly I2pAddressBookName[] | null;
+}
+
+export type I2pFavoriteMarks = ReadonlyMap<string, I2pFavoriteMark>;
+
+const markHolds = (
+  mark: I2pFavoriteMark,
+  items: readonly I2pAddressBookName[] | null,
+) => mark.over === null || mark.over === items;
+
+/** The names of a page, each favourite or not as last marked. */
+export function i2pFavoritesShown(
+  items: readonly I2pAddressBookName[],
+  marks: I2pFavoriteMarks,
+): I2pAddressBookName[] {
+  return items.map((item) => {
+    const mark = marks.get(item.name);
+    return mark !== undefined && markHolds(mark, items)
+      ? { ...item, favorite: mark.favorite }
+      : item;
+  });
+}
+
+/**
+ * The marks with that of `name` set, or dropped when null, and without those
+ * that `items`, the names now shown, have caught up with.
+ */
+export function i2pFavoriteMarked(
+  marks: I2pFavoriteMarks,
+  items: readonly I2pAddressBookName[] | null,
+  name: string,
+  mark: I2pFavoriteMark | null,
+): I2pFavoriteMarks {
+  const next = new Map(
+    [...marks].filter(
+      ([marked, held]) => marked !== name && markHolds(held, items),
+    ),
+  );
+  if (mark !== null) next.set(name, mark);
+  return next;
 }
 
 /** The dictionary keys that word the browser proxy's port, and what is wrong. */

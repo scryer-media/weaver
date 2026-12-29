@@ -2468,6 +2468,11 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Відкрити налаштування проксі",
   "next.i2p.browsing.setUp": "Налаштувати",
   "next.i2p.browsing.empty": "В адресній книзі немає імен.",
+  "next.i2p.browsing.favorite": "Вибране",
+  "next.i2p.browsing.addFavorite": "Додати до вибраного",
+  "next.i2p.browsing.removeFavorite": "Вилучити з вибраного",
+  "next.i2p.browsing.favoritesFull":
+    "У вибраному може бути не більше 256 сайтів.",
   "next.i2p.route.noPath":
     "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",
   "next.i2p.route.pathsDiffer":

@@ -2375,6 +2375,10 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Otevřít nastavení proxy",
   "next.i2p.browsing.setUp": "Nastavit",
   "next.i2p.browsing.empty": "V adresáři nejsou žádné názvy.",
+  "next.i2p.browsing.favorite": "Oblíbené",
+  "next.i2p.browsing.addFavorite": "Přidat k oblíbeným",
+  "next.i2p.browsing.removeFavorite": "Odebrat z oblíbených",
+  "next.i2p.browsing.favoritesFull": "Oblíbených webů může být nejvýše 256.",
   "next.i2p.route.noPath":
     "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
   "next.i2p.route.pathsDiffer":

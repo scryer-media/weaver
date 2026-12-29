@@ -2344,6 +2344,10 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Proksi ayarlarını aç",
   "next.i2p.browsing.setUp": "Yapılandır",
   "next.i2p.browsing.empty": "Adres defterinde ad yok.",
+  "next.i2p.browsing.favorite": "Favori",
+  "next.i2p.browsing.addFavorite": "Favorilere ekle",
+  "next.i2p.browsing.removeFavorite": "Favorilerden kaldır",
+  "next.i2p.browsing.favoritesFull": "En fazla 256 site favori olabilir.",
   "next.i2p.route.noPath":
     "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",
   "next.i2p.route.pathsDiffer":

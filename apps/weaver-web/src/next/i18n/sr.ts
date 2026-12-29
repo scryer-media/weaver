@@ -2384,6 +2384,11 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Отвори подешавања проксија",
   "next.i2p.browsing.setUp": "Подеси",
   "next.i2p.browsing.empty": "Нема имена у адресару.",
+  "next.i2p.browsing.favorite": "Омиљено",
+  "next.i2p.browsing.addFavorite": "Додај у омиљене",
+  "next.i2p.browsing.removeFavorite": "Уклони из омиљених",
+  "next.i2p.browsing.favoritesFull":
+    "Највише 256 сајтова може бити међу омиљенима.",
   "next.i2p.route.noPath":
     "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",
   "next.i2p.route.pathsDiffer":

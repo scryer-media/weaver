@@ -2192,6 +2192,10 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "打开代理设置",
   "next.i2p.browsing.setUp": "设置",
   "next.i2p.browsing.empty": "地址簿中没有名称。",
+  "next.i2p.browsing.favorite": "收藏",
+  "next.i2p.browsing.addFavorite": "添加收藏",
+  "next.i2p.browsing.removeFavorite": "取消收藏",
+  "next.i2p.browsing.favoritesFull": "最多可收藏 256 个网站。",
   "next.i2p.route.noPath": "没有已保存的路由以已启用的内置 I2P 代理结尾。",
   "next.i2p.route.pathsDiffer": "所有使用内置 I2P 的代理必须经由同一路径到达。",
   "next.i2p.route.discoveryNeedsDirectPath":

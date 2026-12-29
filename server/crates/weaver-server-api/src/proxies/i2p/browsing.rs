@@ -5,6 +5,7 @@
 //! give, and the address book.
 
 use super::*;
+use crate::auth::not_found;
 use crate::torrents::cross_seed_controls::left_out;
 use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
@@ -126,6 +127,8 @@ struct I2pAddressBookName {
     name: String,
     /// What the site's `.b32.i2p` name has before that ending.
     b32: String,
+    /// Whether the operator marked it as a favourite.
+    favorite: bool,
 }
 
 // What a page of the book is read for.
@@ -365,6 +368,29 @@ pub(super) async fn update_book(ctx: &Context<'_>) -> Result<bool> {
     Ok(true)
 }
 
+pub(super) async fn set_favorite(ctx: &Context<'_>, name: &str, favorite: bool) -> Result<bool> {
+    let runtime = require_browsing(ctx)?;
+    let name = names::canonical(name)?;
+    let book = runtime.network.i2p_browsing_store();
+    let set = book.set_favorite(&name, favorite, now()?).await;
+    match set.map_err(unavailable)? {
+        store::SetFavorite::Saved => {
+            tracing::info!(favorite, "I2P site favourite saved");
+            Ok(true)
+        }
+        store::SetFavorite::NotInBook => Err(not_found("The address book has no such site.")),
+        store::SetFavorite::Full => {
+            use graphql_turbo::ErrorExtensions;
+            let message = format!(
+                "At most {} sites are favourites.",
+                store::MAX_SITE_FAVORITES
+            );
+            Err(invalid_input(message)
+                .extend_with(|_, extensions| extensions.set("reason", I2pReason::FavoritesFull)))
+        }
+    }
+}
+
 pub(super) async fn book(
     ctx: &Context<'_>,
     filter: Option<String>,
@@ -402,11 +428,15 @@ pub(super) async fn book(
     };
     let next_after = page.rows.last().filter(|_| page.more);
     Ok(I2pAddressBookPage {
-        next_after: next_after.map(|entry| entry.name.clone()),
+        next_after: next_after.map(|site| site.entry.name.clone()),
         items: page
             .rows
             .into_iter()
-            .map(|store::BookEntry { name, b32 }| I2pAddressBookName { name, b32 })
+            .map(|store::BookSite { entry, favorite }| I2pAddressBookName {
+                name: entry.name,
+                b32: entry.b32,
+                favorite,
+            })
             .collect(),
         release: held.map(|held| held.release.get()),
         fetched_at: held.and_then(|held| {

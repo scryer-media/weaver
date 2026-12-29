@@ -2398,6 +2398,11 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Abrir los ajustes del proxy",
   "next.i2p.browsing.setUp": "Configurar",
   "next.i2p.browsing.empty": "No hay nombres en la libreta de direcciones.",
+  "next.i2p.browsing.favorite": "Favorito",
+  "next.i2p.browsing.addFavorite": "Añadir a favoritos",
+  "next.i2p.browsing.removeFavorite": "Quitar de favoritos",
+  "next.i2p.browsing.favoritesFull":
+    "Puede haber como máximo 256 sitios favoritos.",
   "next.i2p.route.noPath":
     "Ninguna ruta guardada termina en un proxy activado con I2P integrado.",
   "next.i2p.route.pathsDiffer":

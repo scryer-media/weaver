@@ -78,6 +78,7 @@ crate::wire_word::wire_words! {
         ChangeInProgress => "I2P_CHANGE_IN_PROGRESS",
         Stopping => "I2P_STOPPING",
         BrowsingOff => "I2P_BROWSING_OFF",
+        FavoritesFull => "I2P_FAVORITES_FULL",
         BrowsingBindNotOffered => "I2P_BROWSING_BIND_NOT_OFFERED",
         NameInvalid => "I2P_NAME_INVALID",
         DestinationInvalid => "I2P_DESTINATION_INVALID",
@@ -435,9 +436,9 @@ impl I2pQuery {
         browsing::read(ctx).await
     }
 
-    /// The I2P sites whose name has `filter` in it, or all of them, in order
-    /// of name: the `first` (50 when not given, at most 200) past `after`.
-    /// Empty while browsing is off.
+    /// The I2P sites whose name has `filter` in it, or all of them, the
+    /// favourites first and each part in order of name: the `first` (50 when
+    /// not given, at most 200) past `after`. Empty while browsing is off.
     #[graphql(name = "i2pAddressBook", guard = "AdminGuard")]
     async fn address_book(
         &self,
@@ -590,6 +591,20 @@ impl I2pMutation {
     #[graphql(name = "updateI2pAddressBook", guard = "AdminGuard")]
     async fn update_address_book(&self, ctx: &Context<'_>) -> Result<bool> {
         browsing::update_book(ctx).await
+    }
+
+    /// Mark a site of the address book as a favourite, or no longer.
+    /// `i2pAddressBook` gives favourites first, and a new book keeps them.
+    /// Refused with NOT_FOUND where the book has no such name, and with
+    /// INVALID_INPUT past 256 favourites.
+    #[graphql(name = "setI2pSiteFavorite", guard = "AdminGuard")]
+    async fn set_site_favorite(
+        &self,
+        ctx: &Context<'_>,
+        name: String,
+        favorite: bool,
+    ) -> Result<bool> {
+        browsing::set_favorite(ctx, &name, favorite).await
     }
 
     #[graphql(name = "clearI2pHistory", guard = "AdminGuard")]
