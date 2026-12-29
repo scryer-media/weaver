@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "Отказано"
   },
+  "catchClicks": {
+    "message": "Шаљи кликове на .i2p сајтовима у Weaver"
+  },
   "category": {
     "message": "Категорија"
   },

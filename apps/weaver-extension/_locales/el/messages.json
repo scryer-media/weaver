@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "Ακυρώθηκε"
   },
+  "catchClicks": {
+    "message": "Αποστολή των κλικ σε ιστότοπους .i2p στο Weaver"
+  },
   "category": {
     "message": "Κατηγορία"
   },

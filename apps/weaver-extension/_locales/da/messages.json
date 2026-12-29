@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "Annulleret"
   },
+  "catchClicks": {
+    "message": "Send klik på .i2p-websteder til Weaver"
+  },
   "category": {
     "message": "Kategori"
   },

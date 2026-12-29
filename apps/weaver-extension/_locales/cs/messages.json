@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "Zrušeno"
   },
+  "catchClicks": {
+    "message": "Odesílat kliknutí na webech .i2p do Weaveru"
+  },
   "category": {
     "message": "Kategorie"
   },

@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "취소됨"
   },
+  "catchClicks": {
+    "message": ".i2p 사이트에서 클릭한 링크를 Weaver로 보내기"
+  },
   "category": {
     "message": "카테고리"
   },

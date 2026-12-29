@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "Peruttu"
   },
+  "catchClicks": {
+    "message": "Lähetä .i2p-sivustojen napsautukset Weaveriin"
+  },
   "category": {
     "message": "Kategoria"
   },

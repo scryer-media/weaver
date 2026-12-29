@@ -4,6 +4,7 @@
 import { requestSites } from "./access.ts";
 import { parseAddress, sitePattern } from "./address.ts";
 import { api, local } from "./api.ts";
+import { catchingWanted } from "./catching.ts";
 import { linkWeaver } from "./linking.ts";
 import { call } from "./messages.ts";
 import {
@@ -28,6 +29,7 @@ const save = byId("save", HTMLButtonElement);
 const newPassword = byId("new-password", HTMLButtonElement);
 const proxyState = byId("proxy-state", HTMLElement);
 const askFirst = byId("ask-first", HTMLInputElement);
+const catchClicks = byId("catch-clicks", HTMLInputElement);
 
 const fields: Record<ProxyField, HTMLInputElement> = {
   host: byId("host", HTMLInputElement),
@@ -220,10 +222,15 @@ askFirst.addEventListener("change", () => {
   void local.set({ askFirst: askFirst.checked });
 });
 
+catchClicks.addEventListener("change", () => {
+  void local.set({ catchClicks: catchClicks.checked });
+});
+
 // ── Start ──
 
 async function start(): Promise<void> {
   askFirst.checked = (await local.get("askFirst")) === true;
+  catchClicks.checked = catchingWanted(await local.get("catchClicks"));
   await showLink();
   await showProxy();
   await prefill();
