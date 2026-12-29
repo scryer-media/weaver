@@ -11,6 +11,7 @@ import {
 import { useMutation } from "urql";
 import { I2P_SITE_OPEN_MUTATION } from "@/graphql/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
+import { LoadingMark } from "@/lib/loading-mark";
 import {
   i2pChangeFailure,
   i2pSiteFrameUrl,
@@ -92,6 +93,18 @@ function Site({
   return (
     <NextShell
       title={host}
+      titleTag={
+        loaded || error !== undefined ? null : (
+          <span
+            role="status"
+            aria-label={t("next.common.loading")}
+            data-testid={testIds.sectionNote("i2p-site-loading")}
+            className="flex-none self-center"
+          >
+            <LoadingMark className="h-5" />
+          </span>
+        )
+      }
       controls={
         <>
           <SecondaryButton
@@ -131,9 +144,6 @@ function Site({
               action={reload}
             />
           </div>
-        )}
-        {loaded || error !== undefined ? null : (
-          <EmptyState loading title={t("next.common.loading")} />
         )}
         {address === null ? null : (
           <iframe
