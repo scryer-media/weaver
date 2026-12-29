@@ -14,8 +14,7 @@ use crate::core::lengths::ChunkInfo;
 use tracing::{debug, error};
 
 use crate::{
-    disk::DiskJob, file_ops::Verdict, peer_connection::WriterRequest, session_stats::disk::DiskOp,
-    type_aliases::PeerHandle,
+    disk::DiskJob, file_ops::Verdict, session_stats::disk::DiskOp, type_aliases::PeerHandle,
 };
 
 use super::peer::PeerTx;
@@ -146,9 +145,9 @@ impl WriteJob {
 // The connection that sent the block ends for its error.
 fn chunk_failed(tx: &PeerTx, addr: PeerHandle, chunk: &ChunkInfo, e: anyhow::Error) {
     debug!(?addr, "error processing received chunk {chunk:?}: {e:#}");
-    let _ = tx.send(WriterRequest::Disconnect(Err(
+    tx.disconnect(Err(
         e.context(format!("error processing received chunk {chunk:?}"))
-    )));
+    ));
 }
 
 impl PieceCheck {

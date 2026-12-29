@@ -194,7 +194,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
         };
         // The fetch writes to its peers through its own channels; the
         // list only needs to know the peer is connected.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::peer_connection::PeerTx::channel();
         match peers.add_for_fetch(&checked, tx, our_port) {
             Ok(counters) => {
                 if checked.opened_by_peer {
@@ -383,7 +383,7 @@ pub(crate) async fn keep_late_incoming(
                     stats.incoming.ended(kind, IncomingEnd::TorrentLimit);
                     continue;
                 }
-                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let (tx, _rx) = crate::peer_connection::PeerTx::channel();
                 match peers.add_for_fetch(&checked, tx, our_port) {
                     Ok(counters) => {
                         if checked.opened_by_peer { crate::torrent_state::utils::atomic_inc(&counters.incoming_connections); }

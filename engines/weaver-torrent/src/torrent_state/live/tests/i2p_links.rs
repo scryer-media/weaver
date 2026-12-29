@@ -104,7 +104,7 @@ async fn a_second_link_in_the_direction_of_the_one_held_is_refused() {
     assert_eq!(h.connection_count(), 1);
 
     let (dialled, mut dialled_rx) = h.i2p_dialled(destination(3));
-    let (tx, _rx) = unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert!(h.peers.add_handed_outgoing(dialled.addr, tx).is_err());
     assert_eq!(h.connection_at(dialled.addr), dialled.connection);
     assert!(!asked_to_close(&mut dialled_rx));
@@ -149,7 +149,7 @@ async fn a_peer_at_an_address_refuses_a_second_link_either_way() {
     let (checked, slot, _tcp_again) = h.incoming("192.0.2.9:6881");
     let added = h.live.add_incoming_peer(checked, slot, None).unwrap();
     assert!(matches!(added, AddIncomingPeerResult::AlreadyActive(_)));
-    let (tx, _rx) = unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert!(h.peers.add_handed_outgoing(handle, tx).is_err());
     assert_eq!(h.connection_at(handle), first);
 }
@@ -212,7 +212,7 @@ async fn a_handed_link_of_ours_replaces_a_live_incoming_one() {
     let net = FakeI2p::default();
     let h = on_i2p("i2p_links_handed", &net.endpoint(1), false, false).await;
     let (old, mut old_rx) = h.i2p_peer(destination(2), true);
-    let (tx, _rx) = unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     let attached = h.peers.add_handed_outgoing(old.addr, tx).unwrap();
     h.live
         .replaced(old.addr, attached.replaced.unwrap(), &attached.counters);
@@ -222,7 +222,7 @@ async fn a_handed_link_of_ours_replaces_a_live_incoming_one() {
         h.held_at(old.addr),
         Some(crate::session_stats::incoming::Held::Dialling)
     );
-    let (tx, _rx) = unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert!(h.peers.add_handed_outgoing(old.addr, tx).is_err());
 }
 
@@ -245,7 +245,7 @@ async fn the_replaced_links_pieces_and_slot_pass_and_its_late_close_changes_noth
     h.take(&old, 0);
     assert!(!h.queued_pieces().contains(&0));
 
-    let (tx, _new_rx) = unbounded_channel();
+    let (tx, _new_rx) = PeerTx::channel();
     let attached = h
         .peers
         .attach_incoming(

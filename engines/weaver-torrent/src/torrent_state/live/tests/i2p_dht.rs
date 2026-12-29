@@ -36,7 +36,7 @@ fn names_i2p_dht() -> ExtendedHandshake<ByteBuf<'static>> {
 fn told_ports(rx: &mut PeerRx) -> Vec<I2pDhtPorts> {
     let mut told = Vec::new();
     while let Ok(request) = rx.try_recv() {
-        if let WriterRequest::Message(Message::Extended(ExtendedMessage::I2pDht(ports))) = request {
+        if let WriterRequest::Answer(crate::peer_connection::Answer::I2pDht(ports)) = request {
             told.push(ports);
         }
     }

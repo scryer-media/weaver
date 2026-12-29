@@ -700,7 +700,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn answers(&self) -> Option<&AnswerBacklog> {
-        Some(&self.answers)
+        Some(self.tx.answers())
     }
 }
 

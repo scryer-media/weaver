@@ -47,7 +47,7 @@ fn the_connected_addresses_kept_empty_once_every_connection_closes() {
                 }
                 3 => {
                     if let Ok(rx) = connected_to_us(&peers, a) {
-                        keep.push((a.into(), rx, unbounded_channel().0));
+                        keep.push((a.into(), rx, PeerTx::channel().0));
                         // Half tell us the port they listen on.
                         if r & 2 == 0 {
                             peers.with_peer_mut(a.into(), "test", |peer| {
@@ -288,7 +288,7 @@ fn index_run(seed: u64) {
             }
             10 => {
                 if let Ok(rx) = connected_to_us(&peers, a) {
-                    conns.push((a.into(), rx, unbounded_channel().0));
+                    conns.push((a.into(), rx, PeerTx::channel().0));
                     if r & 0x100 == 0 {
                         peers.with_peer_mut(a.into(), "test", |peer| {
                             peer.listens_at(SocketAddr::new(a.ip(), 7000), &peers);
@@ -645,7 +645,7 @@ fn a_dropped_peer_is_revived_when_it_connects_to_us() {
     peers.add_peer(a, PeerSourceFlag::Tracker);
     fail_out(&peers, a, Instant::now());
 
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(a),
@@ -1122,7 +1122,7 @@ fn a_later_entry_gives_a_listed_peer_where_it_listens() {
             crate::peer_handle::PeerHandle::from(from),
             None,
             crate::core::hash_id::Id20::new([1; 20]),
-            tokio::sync::mpsc::unbounded_channel().0,
+            PeerTx::channel().0,
             crate::stream_connect::ConnectionKind::Tcp,
             Default::default(),
         )

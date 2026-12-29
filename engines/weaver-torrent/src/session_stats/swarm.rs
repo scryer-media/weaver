@@ -139,12 +139,22 @@ impl WriterRequest {
         match self {
             Self::Message(message) => Some(MessageKind::of(message)),
             Self::UtPex(_) | Self::I2pPex(_) => Some(MessageKind::Pex),
-            Self::Answer(Answer::Reject(_)) | Self::ReadChunkRequest(_) => {
-                Some(MessageKind::Reject)
-            }
-            Self::Answer(Answer::HashReject(_)) => Some(MessageKind::HashReject),
-            Self::Answer(Answer::Hashes(_)) => Some(MessageKind::Hashes),
-            Self::Answer(Answer::Metadata(_)) => Some(MessageKind::Metadata),
+            Self::ReadChunkRequest(_) => Some(MessageKind::Reject),
+            Self::Answer(answer) => Some(match answer {
+                Answer::Reject(_) => MessageKind::Reject,
+                Answer::HashReject(_) => MessageKind::HashReject,
+                Answer::Hashes(_) => MessageKind::Hashes,
+                Answer::Metadata(_) => MessageKind::Metadata,
+                Answer::Choke => MessageKind::Choke,
+                Answer::Unchoke => MessageKind::Unchoke,
+                Answer::AllowedFast(_) => MessageKind::AllowedFast,
+                Answer::Interested => MessageKind::Interested,
+                Answer::NotInterested => MessageKind::NotInterested,
+                Answer::SuperSeed(_) => MessageKind::Have,
+                // The I2P DHT's PORT message too.
+                Answer::Port(_) | Answer::I2pDht(_) => MessageKind::Port,
+                Answer::Holepunch(_) | Answer::Introduction { .. } => MessageKind::Holepunch,
+            }),
             // Told apart once it is written: a bitfield, Have All or
             // Have None.
             Self::Bitfield | Self::Disconnect(_) | Self::HandOver | Self::ReadTurns(_) => None,

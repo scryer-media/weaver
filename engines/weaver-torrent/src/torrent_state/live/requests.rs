@@ -12,14 +12,13 @@ use std::{
 };
 
 use crate::core::lengths::{ChunkInfo, ValidPieceIndex};
-use crate::peer_protocol::{Message, Request};
+use crate::peer_protocol::Request;
 use parking_lot::MutexGuard;
 use tokio::sync::Notify;
 use tracing::{debug, trace};
 
 use crate::{
     Error,
-    peer_connection::WriterRequest,
     piece_tracker::{AcquireRequest, AcquireResult, Ask, PickOptions},
     session_stats::swarm::{self},
     type_aliases::PeerHandle,
@@ -431,10 +430,9 @@ impl PeerHandler {
                     self.let_go_in_upload_mode
                         .store(epoch + 1, Ordering::Relaxed);
                 }
-                self.tx
-                    .send(WriterRequest::Disconnect(Ok(())))
-                    .ok()
-                    .ok_or(Error::PeerTaskDead)?;
+                if !self.tx.disconnect(Ok(())) {
+                    return Err(Error::PeerTaskDead);
+                }
                 // The writer sends what was queued before, NotInterested
                 // among it, then closes the connection, which ends this
                 // task.
@@ -595,11 +593,7 @@ impl PeerHandler {
                     None => return Ok(()),
                 };
 
-                if self
-                    .tx
-                    .send(WriterRequest::Message(Message::Request(request)))
-                    .is_err()
-                {
+                if !self.tx.request(request) {
                     return Ok(());
                 }
             }

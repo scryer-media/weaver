@@ -221,7 +221,7 @@ fn a_connected_peer_is_never_forgotten() {
     let peers = make_peer_states();
     let mut channels = Vec::new();
     for i in 0..MAX_PEERLIST_SIZE - 1 {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         peers
             .add_incoming(
                 crate::peer_handle::PeerHandle::from(peer_addr(i)),
@@ -238,7 +238,7 @@ fn a_connected_peer_is_never_forgotten() {
 
     // An incoming peer holding a slot pushes out the one idle peer.
     let first = peer_addr(MAX_PEERLIST_SIZE);
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(first),
@@ -252,7 +252,7 @@ fn a_connected_peer_is_never_forgotten() {
     assert_eq!(state_of(&peers, first), Some("live"));
 
     // Then the list holds connected peers only, and nobody gets in.
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     let second = peer_addr(MAX_PEERLIST_SIZE + 1);
     assert_eq!(
         peers
@@ -968,7 +968,7 @@ fn a_banned_address_is_disconnected_and_never_admitted_again_on_any_port() {
     assert_eq!(state_of(&peers, at_port(banned, 6882)), None);
     assert_eq!(state_of(&peers, at_port(banned, 6883)), None);
     for addr in [live, at_port(banned, 50001)] {
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         assert_eq!(
             peers
                 .add_incoming(
@@ -1206,7 +1206,7 @@ fn incoming(
     addr: SocketAddr,
     our_port: u16,
 ) -> Result<PeerRx, IncomingRefused> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(addr),
@@ -1435,7 +1435,7 @@ fn a_give_back_closes_the_tcp_peers_worth_least() {
     let mut utp = Vec::new();
     for i in 5..=6 {
         let addr: SocketAddr = format!("10.0.0.{i}:6881").parse().unwrap();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         peers
             .add_incoming(
                 crate::peer_handle::PeerHandle::from(addr),
@@ -2266,7 +2266,7 @@ fn a_saved_ban_refuses_the_peer() {
     assert!(peers.is_address_banned(banned.ip()));
     peers.add_peer(banned, PeerSourceFlag::ResumeData);
     assert_eq!(state_of(&peers, banned), None);
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert_eq!(
         peers
             .add_incoming(

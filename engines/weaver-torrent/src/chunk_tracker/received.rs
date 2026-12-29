@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bitvec::{order::Msb0, vec::BitVec};
 
-use crate::type_aliases::{BF, BS};
+use crate::type_aliases::BF;
 
 pub(crate) struct Received {
     bytes: Box<[AtomicU8]>,
@@ -27,22 +27,29 @@ fn place(at: usize) -> (usize, u8) {
 }
 
 impl Received {
-    pub(crate) fn from_bits(bits: &BS) -> Self {
-        let bytes = (0..bits.len().div_ceil(8))
-            .map(|byte| {
-                let mut value = 0u8;
-                for bit in 0..8 {
-                    if bits.get(byte * 8 + bit).is_some_and(|b| *b) {
-                        value |= 0x80 >> bit;
-                    }
-                }
-                AtomicU8::new(value)
-            })
-            .collect();
+    /// `bytes` bytes of blocks, none received. The zeroed allocation is
+    /// taken over as it is, its bytes neither read nor copied.
+    pub(crate) fn none(bytes: usize) -> Self {
         Self {
-            bytes,
-            len: bits.len(),
+            bytes: vec![0u8; bytes].into_iter().map(AtomicU8::new).collect(),
+            len: bytes * 8,
         }
+    }
+
+    /// Every block of `range` was received: a byte at a time, for a build
+    /// no other thread sees yet. False, and nothing done, for a range past
+    /// the end.
+    #[must_use]
+    pub(crate) fn fill(&mut self, range: Range<usize>) -> bool {
+        let Some(range) = self.within(range) else {
+            return false;
+        };
+        for (byte, mask) in self.bytes_of(range) {
+            #[cfg(test)]
+            tests::FILLED.with(|filled| filled.set(filled.get() + 1));
+            byte.fetch_or(mask, Ordering::Relaxed);
+        }
+        true
     }
 
     /// Whether block `at` was received; false past the end.
@@ -137,9 +144,46 @@ impl Received {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::type_aliases::BS;
     use bitvec::prelude::*;
+
+    thread_local! {
+        /// The bytes [`Received::fill`] wrote on this thread.
+        pub(crate) static FILLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    // The set bits of `bits`, each set on its own.
+    fn received_of(bits: &BS) -> Received {
+        let received = Received {
+            len: bits.len(),
+            ..Received::none(bits.len().div_ceil(8))
+        };
+        for at in bits.iter_ones() {
+            received.set(at, true);
+        }
+        received
+    }
+
+    // Every range filled reads as the bitfield's slice of it filled does.
+    #[test]
+    fn a_range_filled_a_byte_at_a_time_matches_the_bitfield() {
+        for start in 0..=24usize {
+            for end in start..=24 {
+                let mut received = Received::none(3);
+                received.set(5, true);
+                assert!(received.fill(start..end));
+                let mut want: BitVec<u8, Msb0> = BitVec::repeat(false, 24);
+                want.set(5, true);
+                want[start..end].fill(true);
+                assert_eq!(received.to_bits(), want.into_boxed_bitslice());
+            }
+        }
+        let mut received = Received::none(3);
+        assert!(!received.fill(20..25));
+        assert_eq!(received.count(0..24), 0);
+    }
 
     #[test]
     fn the_bits_keep_the_bitfield_layout_and_ranges_read_as_its_slices_do() {
@@ -148,7 +192,7 @@ mod tests {
         bits.set(9, true);
         bits.set(12, true);
         let bits = bits.into_boxed_bitslice();
-        let received = Received::from_bits(&bits);
+        let received = received_of(&bits);
         assert_eq!(received.to_bits(), bits);
         assert_eq!(received.count(8..13), 2);
         assert_eq!(received.count(8..14), 0);
@@ -177,14 +221,14 @@ mod tests {
                     bits.set(at, seed.rotate_left(u32::try_from(at).unwrap()) & 1 == 1);
                 }
                 let bits = bits.into_boxed_bitslice();
-                let received = Received::from_bits(&bits);
+                let received = received_of(&bits);
                 for start in 0..=len {
                     for end in start..=len {
                         let slice = &bits[start..end];
                         assert_eq!(received.count(start..end), slice.count_ones());
                         assert_eq!(received.any(start..end), Some(slice.any()));
                         assert_eq!(received.all(start..end), Some(slice.all()));
-                        let cleared = Received::from_bits(&bits);
+                        let cleared = received_of(&bits);
                         cleared.clear(start..end);
                         let mut want = bits.to_bitvec();
                         want[start..end].fill(false);

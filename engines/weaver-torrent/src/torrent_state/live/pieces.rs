@@ -8,11 +8,10 @@
 use std::sync::atomic::Ordering;
 
 use crate::core::lengths::ValidPieceIndex;
-use crate::peer_protocol::Message;
 use tracing::{debug, info};
 
 use crate::{
-    peer_connection::WriterRequest,
+    peer_connection::Answer,
     piece_priority::{FilePriority, PiecePriority},
     type_aliases::PeerHandle,
 };
@@ -47,12 +46,11 @@ impl TorrentStateLive {
             })
         };
         if live.interest(interesting, tokio::time::Instant::now()) {
-            let message = if interesting {
-                Message::Interested
+            live.tx.answer(if interesting {
+                Answer::Interested
             } else {
-                Message::NotInterested
-            };
-            let _ = live.tx.send(WriterRequest::Message(message));
+                Answer::NotInterested
+            });
         }
         interesting
     }

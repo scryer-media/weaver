@@ -426,8 +426,10 @@ impl HaveNeededSelected {
 
 // Compute the have-status of chunks.
 //
-// Save as "have_pieces", but there's one bit per chunk (not per piece).
-fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Result<BF> {
+// Same as "have_pieces", but there's one bit per chunk (not per piece). Only
+// the chunks of the pieces had are touched: with none, the one zeroed
+// allocation is all the work, however many chunks the torrent has.
+fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Result<Received> {
     if have_pieces.len() < lengths.total_pieces() as usize {
         anyhow::bail!(
             "bug: have_pieces.len() < lengths.total_pieces(); {} < {}",
@@ -436,24 +438,17 @@ fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Res
         );
     }
 
-    let required_size = lengths.chunk_bitfield_bytes();
-    let vec = vec![0u8; required_size];
-    let mut chunk_bf = BF::from_boxed_slice(vec.into_boxed_slice());
-
-    for piece in lengths.iter_piece_infos() {
-        let chunks = lengths.chunks_per_piece(piece.piece_index) as usize;
-        let offset = (lengths.default_chunks_per_piece() * piece.piece_index.get()) as usize;
-        let range = offset..(offset + chunks);
-        if have_pieces[piece.piece_index.get() as usize] {
-            chunk_bf
-                .get_mut(range.clone())
-                .with_context(|| {
-                    format!("bug in bitvec: error getting range {range:?} from chunk_bf")
-                })?
-                .fill(true);
+    let mut received = Received::none(lengths.chunk_bitfield_bytes());
+    for piece in have_pieces
+        .iter_ones()
+        .map_while(|id| lengths.validate_piece_index(id.try_into().ok()?))
+    {
+        let range = lengths.chunk_range(piece);
+        if !received.fill(range.clone()) {
+            anyhow::bail!("bug: the chunks {range:?} of piece {piece} are past the last");
         }
     }
-    Ok(chunk_bf)
+    Ok(received)
 }
 
 fn compute_queued_pieces_unchecked(have_pieces: &BS, selected_pieces: &BS) -> BF {
@@ -561,10 +556,10 @@ impl ChunkTracker {
         let mut priority_counts = [0; PiecePriority::COUNT];
         priority_counts[PiecePriority::Normal as usize] = total_pieces;
         let mut ct = Self {
-            chunk_status: Arc::new(Received::from_bits(
-                &compute_chunk_have_status(&lengths, have_pieces.as_slice())
+            chunk_status: Arc::new(
+                compute_chunk_have_status(&lengths, have_pieces.as_slice())
                     .context("error computing chunk status")?,
-            )),
+            ),
             queue_pieces: needed_pieces,
             taken: BF::from_boxed_slice(
                 vec![0u8; lengths.piece_bitfield_bytes()].into_boxed_slice(),
@@ -589,7 +584,9 @@ impl ChunkTracker {
         };
         ct.recalculate_per_file_bytes(file_infos);
         ct.hns = ct.calc_hns();
-        ct.recount_queue();
+        // No piece queued is started: the only blocks received are those of
+        // the pieces had, and none of these is queued.
+        ct.count_queue();
         Ok(ct)
     }
 
@@ -817,11 +814,16 @@ impl ChunkTracker {
         );
     }
 
-    // The counts of the queue, after a change to all of it.
-    fn recount_queue(&mut self) {
+    // How many pieces are queued, after a change to all of the queue.
+    fn count_queue(&mut self) {
         self.index.dirty = true;
         self.queued =
             u32::try_from(self.queue_pieces.count_ones()).expect("piece indexes fit in u32");
+    }
+
+    // The counts of the queue, after a change to all of it.
+    fn recount_queue(&mut self) {
+        self.count_queue();
         let lengths = self.lengths;
         let chunk_status = &self.chunk_status;
         self.started = self
@@ -1315,6 +1317,102 @@ mod tests {
         }
     }
 
+    // The received bits as they were first built: a bit a chunk, walked over
+    // every piece.
+    fn chunk_status_walked(l: &Lengths, have: &crate::type_aliases::BS) -> BF {
+        let mut bits = BF::from_boxed_slice(vec![0u8; l.chunk_bitfield_bytes()].into_boxed_slice());
+        for piece in l.iter_piece_infos() {
+            if have[piece.piece_index.get_usize()] {
+                bits[l.chunk_range(piece.piece_index)].fill(true);
+            }
+        }
+        bits
+    }
+
+    // A tracker of one file of `l`, all of it wanted, with `have`.
+    fn tracker_of(l: Lengths, have: BF) -> ChunkTracker {
+        let files = vec![FileInfo {
+            relative_filename: "1".into(),
+            offset_in_torrent: 0,
+            piece_range: 0..l.total_pieces(),
+            len: l.total_length(),
+            attrs: Default::default(),
+        }];
+        let selected = compute_selected_bytes(&l, |_| true, &files);
+        ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap()
+    }
+
+    // Whatever pieces are had, spare bits past the last among them, the
+    // blocks received and the pieces started are what a walk of every piece
+    // gives.
+    #[test]
+    fn a_new_tracker_has_the_blocks_of_its_pieces_and_none_started() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut byte = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for (piece_length, total) in [
+            (CHUNK_SIZE, u64::from(CHUNK_SIZE) * 21),
+            (CHUNK_SIZE * 2 + 1, u64::from(CHUNK_SIZE) * 77 + 5),
+            (CHUNK_SIZE * 16, u64::from(CHUNK_SIZE) * 16 * 43 + 1),
+        ] {
+            let l = Lengths::new(total, piece_length).unwrap();
+            for round in 0..8 {
+                let have: Vec<u8> = (0..l.piece_bitfield_bytes())
+                    .map(|_| match round {
+                        0 => 0,
+                        1 => u8::MAX,
+                        _ => byte(),
+                    })
+                    .collect();
+                let have = BF::from_boxed_slice(have.into_boxed_slice());
+                let want = chunk_status_walked(&l, &have);
+                let mut ct = tracker_of(l, have);
+                assert_eq!(ct.chunk_status.to_bits(), want);
+                assert!(ct.started.is_empty());
+                let queued = ct.queued;
+                ct.recount_queue();
+                assert!(ct.started.is_empty());
+                assert_eq!(ct.queued, queued);
+            }
+        }
+    }
+
+    // A torrent of vast pieces with nothing had writes no block's bit as it
+    // is added, however many blocks it has. The four files of
+    // 17,592,186,011,648 bytes a peer may offer hold the most blocks there
+    // can be; here a sixty-fourth of them is built.
+    #[test]
+    fn a_new_tracker_with_no_piece_had_touches_no_block() {
+        const PIECE: u32 = 536_854_528;
+        const FILE: u64 = 17_592_186_011_648;
+        let whole = Lengths::new(FILE * 4, PIECE).unwrap();
+        assert_eq!(whole.total_pieces(), 131_076);
+        assert_eq!(whole.total_chunks(), 4_294_967_288);
+        assert_eq!(whole.chunk_bitfield_bytes(), 536_870_911);
+
+        let l = Lengths::new(FILE / 16, PIECE).unwrap();
+        let none = BF::from_boxed_slice(vec![0u8; l.piece_bitfield_bytes()].into_boxed_slice());
+        let filled = || super::received::tests::FILLED.with(std::cell::Cell::get);
+        let before = filled();
+        let ct = tracker_of(l, none.clone());
+        assert_eq!(filled(), before);
+        assert_eq!(ct.queued, l.total_pieces());
+        assert!(ct.started.is_empty());
+        assert_eq!(ct.have_count, 0);
+
+        // One piece had costs its own blocks alone.
+        let mut one = none;
+        one.set(0, true);
+        let ct = tracker_of(l, one);
+        assert_eq!(
+            filled() - before,
+            l.default_chunks_per_piece().div_ceil(8) as usize
+        );
+        assert_eq!(ct.have_count, 1);
+    }
+
     #[test]
     fn test_compute_chunk_status() {
         // Create the most obnoxious lengths, and ensure it doesn't break in that case.
@@ -1330,7 +1428,9 @@ mod tests {
                 BF::from_boxed_slice(vec![u8::MAX; l.piece_bitfield_bytes()].into_boxed_slice());
             have_pieces.set(0, false);
 
-            let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+            let chunks = compute_chunk_have_status(&l, &have_pieces)
+                .unwrap()
+                .to_bits();
             assert!(!chunks[0]);
             assert!(!chunks[1]);
             assert!(!chunks[2]);
@@ -1345,7 +1445,9 @@ mod tests {
                 BF::from_boxed_slice(vec![u8::MAX; l.piece_bitfield_bytes()].into_boxed_slice());
             have_pieces.set(1, false);
 
-            let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+            let chunks = compute_chunk_have_status(&l, &have_pieces)
+                .unwrap()
+                .to_bits();
             dbg!(&chunks);
             assert!(chunks[0]);
             assert!(chunks[1]);
@@ -1361,7 +1463,9 @@ mod tests {
                 BF::from_boxed_slice(vec![u8::MAX; l.piece_bitfield_bytes()].into_boxed_slice());
             have_pieces.set(2, false);
 
-            let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+            let chunks = compute_chunk_have_status(&l, &have_pieces)
+                .unwrap()
+                .to_bits();
             dbg!(&chunks);
             assert!(chunks[0]);
             assert!(chunks[1]);
@@ -1387,7 +1491,9 @@ mod tests {
                 );
                 have_pieces.set(1, false);
 
-                let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+                let chunks = compute_chunk_have_status(&l, &have_pieces)
+                    .unwrap()
+                    .to_bits();
                 dbg!(&chunks);
                 assert!(chunks[0]);
                 assert!(chunks[1]);
@@ -1402,7 +1508,9 @@ mod tests {
                 );
                 have_pieces.set(2, false);
 
-                let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+                let chunks = compute_chunk_have_status(&l, &have_pieces)
+                    .unwrap()
+                    .to_bits();
                 dbg!(&chunks);
                 assert!(chunks[0]);
                 assert!(chunks[1]);
