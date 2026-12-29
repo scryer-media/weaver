@@ -1706,7 +1706,6 @@ test("back and forward on a site wait for the page that was kept", () => {
     { kind: "RELOAD" },
     { kind: "GO", tab, host: "a.i2p", path: "/a" },
     { kind: "GO", tab, host: "b.i2p", path: "/a" },
-    { kind: "HELD", tab },
     { kind: "REOPEN", host: "a.i2p" },
   ] as const) {
     for (const from of [on, back]) {
@@ -1821,13 +1820,24 @@ test("a held torrent takes the frame back to its page", () => {
     i2pLive(live, { kind: "HELD", tab: activeOf(live).id });
   const on = browsed("/a", "/b");
   const back = held(on);
-  const to = (path: string) => ({ kind: "RETURN", path, starts: false });
+  // It waits for the daemon to be asked for the page as it kept it, as a
+  // step back does: the site is not asked for the page again.
+  const to = (path: string) => ({
+    kind: "RETURN",
+    path,
+    starts: false,
+    waits: true,
+  });
   assert.deepEqual(siteOf(back).going, to("/b"));
+  assert.equal(i2pRevisits(siteOf(back)), "/b");
+  const asked = i2pLive(back, { kind: "REVISITED", tab: activeOf(back).id });
+  assert.equal(i2pRevisits(siteOf(asked)), null);
+  assert.deepEqual(siteOf(asked).going, { ...to("/b"), waits: false });
   // The daemon knows of no page while its own is shown.
-  assert.deepEqual(history(load(back, null)), ["/a", ">/b"]);
-  assert.deepEqual(history(load(back, "/b")), ["/a", ">/b"]);
+  assert.deepEqual(history(load(asked, null)), ["/a", ">/b"]);
+  assert.deepEqual(history(load(asked, "/b")), ["/a", ">/b"]);
   // The next one does the same.
-  assert.deepEqual(siteOf(held(load(back, "/b"))).going, to("/b"));
+  assert.deepEqual(siteOf(held(load(asked, "/b"))).going, to("/b"));
   // Where an address or an entry leads to it, the page before is returned to.
   for (const led of [go(on, "a.i2p", "/t"), i2pLive(on, { kind: "BACK" })]) {
     assert.deepEqual(siteOf(held(led)).going, to("/b"));
@@ -1837,7 +1847,8 @@ test("a held torrent takes the frame back to its page", () => {
   const front = held(answer(after(NO_I2P_LIVE, show("a.i2p", "/t"))));
   assert.deepEqual(siteOf(front).going, to("/"));
   assert.equal(i2pTabPlace(activeOf(front))?.path, "/");
-  assert.deepEqual(history(load(front, "/")), [">/"]);
+  const sent = i2pLive(front, { kind: "REVISITED", tab: activeOf(front).id });
+  assert.deepEqual(history(load(sent, "/")), [">/"]);
   // A page that leads to one itself is left for the front page, and no more.
   const again = held(back);
   assert.deepEqual(siteOf(again).going, to("/"));

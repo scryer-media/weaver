@@ -46,9 +46,24 @@ export type I2pGoing = {
     }
     /** To an address the operator gave. */
   | { kind: "ADDRESS" }
-  /** Off a page of Weaver's own, which is none of the site's. */
-  | { kind: "RETURN" }
+  /**
+   * Off a page of Weaver's own, which is none of the site's, to the page it
+   * was on: as the daemon kept it, so `waits` as an entry's does.
+   */
+  | { kind: "RETURN"; waits: boolean }
 );
+
+/** Whether the daemon is still to be asked for the page it kept, before the frame is sent. */
+function waitsOn(going: I2pGoing | null): boolean {
+  switch (going?.kind) {
+    case "ENTRY":
+    case "RETURN":
+      return going.waits;
+    case "ADDRESS":
+    case undefined:
+      return false;
+  }
+}
 
 /** The I2P site that a tab is on, whether or not the tab is the one shown. */
 export interface I2pLiveSite {
@@ -542,13 +557,20 @@ function asked(site: I2pLiveSite, turn: number): I2pLiveSite {
 /** `site` with its frame waiting for nothing before it is sent. */
 function sentOn(site: I2pLiveSite): I2pLiveSite {
   const { going } = site;
-  return going?.kind === "ENTRY" && going.waits
-    ? { ...site, going: { ...going, waits: false } }
-    : site;
+  switch (going?.kind) {
+    case "ENTRY":
+    case "RETURN":
+      return going.waits
+        ? { ...site, going: { ...going, waits: false } }
+        : site;
+    case "ADDRESS":
+    case undefined:
+      return site;
+  }
 }
 
 function i2pSiteWaits({ going }: I2pLiveSite): boolean {
-  return going?.kind === "ENTRY" && going.waits;
+  return waitsOn(going);
 }
 
 /** Whether `tab` or a move of it waits. None other starts then. */
@@ -631,7 +653,7 @@ function returned(tab: I2pTab): I2pTab {
     ...(site.arrived ? {} : entered(tab, tab.index, { host: on.host, path })),
     site: {
       ...site,
-      going: { kind: "RETURN", path, starts: false },
+      going: { kind: "RETURN", path, starts: false, waits: true },
       returned: path,
       loading: false,
       unread: false,
@@ -872,7 +894,7 @@ export function i2pTabStarts({ site }: I2pTab): boolean {
 
 /** The page that the daemon is asked to show as it kept it, before `site` moves. */
 export function i2pRevisits({ going, opened }: I2pLiveSite): string | null {
-  return going?.kind === "ENTRY" && going.waits && opened !== null
+  return going !== null && waitsOn(going) && opened !== null
     ? going.path
     : null;
 }
