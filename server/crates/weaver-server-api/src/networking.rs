@@ -517,27 +517,40 @@ impl From<weaver_server_core::bandwidth::BandwidthSplit> for BandwidthSplitGql {
 pub struct BandwidthSplitInput {
     pub usenet_pct: u8,
 }
+impl From<BandwidthSplitInput> for weaver_server_core::bandwidth::BandwidthSplit {
+    fn from(value: BandwidthSplitInput) -> Self {
+        Self {
+            usenet_pct: value.usenet_pct,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, InputObject)]
 pub struct BandwidthInput {
-    pub download_bps: Option<u64>,
-    pub upload_bps: Option<u64>,
+    /// Left out keeps the limit; null clears it.
+    pub download_bps: graphql_turbo::MaybeUndefined<u64>,
+    /// Left out keeps the limit; null clears it.
+    pub upload_bps: graphql_turbo::MaybeUndefined<u64>,
     /// Left out keeps the split; null clears it.
     pub split: graphql_turbo::MaybeUndefined<BandwidthSplitInput>,
 }
 impl BandwidthInput {
     fn into_bandwidth(self, stored: core::Bandwidth) -> core::Bandwidth {
-        core::Bandwidth {
-            download_bps: self.download_bps,
-            upload_bps: self.upload_bps,
-            split: match self.split {
-                graphql_turbo::MaybeUndefined::Undefined => stored.split,
+        // Each part left out stays as it is stored: a client that knows one
+        // limit does not clear the others.
+        fn kept<T, S>(given: graphql_turbo::MaybeUndefined<T>, stored: Option<S>) -> Option<S>
+        where
+            T: Into<S>,
+        {
+            match given {
+                graphql_turbo::MaybeUndefined::Undefined => stored,
                 graphql_turbo::MaybeUndefined::Null => None,
-                graphql_turbo::MaybeUndefined::Value(split) => {
-                    Some(weaver_server_core::bandwidth::BandwidthSplit {
-                        usenet_pct: split.usenet_pct,
-                    })
-                }
-            },
+                graphql_turbo::MaybeUndefined::Value(value) => Some(value.into()),
+            }
+        }
+        core::Bandwidth {
+            download_bps: kept(self.download_bps, stored.download_bps),
+            upload_bps: kept(self.upload_bps, stored.upload_bps),
+            split: kept(self.split, stored.split),
         }
     }
 }

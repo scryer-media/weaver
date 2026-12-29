@@ -464,7 +464,7 @@ impl TorrentsMutation {
     }
 
     /// Set both of the torrent's own limits in bytes per second, in force on
-    /// its peers at once. As `setBandwidth`: null or left out is no limit, 0
+    /// its peers at once. Null or left out is no limit, 0
     /// lets nothing through, and a value past the largest stored one is
     /// refused.
     #[graphql(guard = "ControlGuard")]
