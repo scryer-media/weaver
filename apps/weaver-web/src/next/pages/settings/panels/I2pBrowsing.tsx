@@ -12,6 +12,7 @@ import {
   I2P_BROWSING_SETTINGS_QUERY,
 } from "@/graphql/i2p";
 import { androidApp } from "@/lib/android-bridge";
+import { browserFamily, extensionStoreHref } from "@/lib/browser-extension";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   I2P_BROWSING_DEFAULT_PORT,
@@ -36,12 +37,16 @@ import {
 import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { CopyButton } from "@/next/components/CopyButton";
-import { I2pBrowserMark } from "@/next/components/I2pBrowserMark";
+import {
+  BrowserExtensionMark,
+  I2pBrowserMark,
+} from "@/next/components/I2pBrowserMark";
 import { SecondaryButton, SecondaryLink } from "@/next/components/controls";
 import { RevealField } from "@/next/components/RevealField";
 import { EM_DASH, formatDate } from "@/next/data/format";
 import { useNextDataSelector } from "@/next/data/next-data";
 import { useVisibleInterval } from "@/next/data/timers";
+import { useBrowserExtension } from "@/next/data/use-browser-extension";
 import {
   useI2pBrowserCheck,
   useI2pBrowsingInBuild,
@@ -100,6 +105,11 @@ export function useI2pBrowsingSection(): {
     androidApp() === null
       ? proxySettingsHref[browserPlatform(navigator)]
       : null;
+  const extension = useBrowserExtension();
+  const extensionStore = extensionStoreHref(
+    extension,
+    browserFamily(navigator.userAgent),
+  );
   const check = useI2pBrowserCheck(
     read.data?.i2pBrowsing.enabled ? read.data.i2pBrowsing.checkHost : null,
   );
@@ -361,6 +371,30 @@ export function useI2pBrowsingSection(): {
         ),
       },
     });
+    // The Android app's own window takes no extension.
+    if (androidApp() === null) {
+      fields.push({
+        id: "i2p-browsing-extension",
+        label: t("next.i2p.browsing.extension"),
+        control: {
+          kind: "custom",
+          control: (
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <BrowserExtensionMark extension={extension} />
+              {extensionStore === null ? null : (
+                <SecondaryLink
+                  href={extensionStore}
+                  newTab
+                  testId={testIds.tableAction("i2p-browsing-get-extension")}
+                >
+                  {t("next.i2p.browsing.getExtension")}
+                </SecondaryLink>
+              )}
+            </div>
+          ),
+        },
+      });
+    }
     fields.push({
       id: "i2p-browsing-this-browser",
       label: t("next.security.thisBrowser"),
