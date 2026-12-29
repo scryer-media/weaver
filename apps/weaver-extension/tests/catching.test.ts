@@ -52,7 +52,7 @@ test("every other click is the browser's", () => {
   assert.equal(ignored({ href: null }), "noLink");
   for (const href of [
     "",
-    "http://files.i2p/download?file=a.torrent",
+    "http://files.i2p/download?next=a.torrent.html",
     "http://files.i2p/download/17",
     "http://files.i2p/a.torrent/",
     "http://files.i2p/a.torrent.html",
