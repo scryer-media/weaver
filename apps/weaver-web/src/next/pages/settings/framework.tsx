@@ -1262,13 +1262,13 @@ export function useSettingsPanelActive(): boolean {
 }
 
 /**
- * How wide what a panel draws may get, from the left edge: each part of its
+ * How wide what a panel draws may get, in the middle of the page: each part of its
  * page takes up to 720px, and one marked `data-wv-wide` up to 960px, one marked `data-wv-full` all of it. It goes
  * on whatever holds the parts, so a panel says nothing of it. The TV app lays
  * its panels out itself.
  */
 const PANEL_COLUMN =
-  "[&>*]:max-w-[720px] [&>.contents>*]:max-w-[720px] [&>[data-wv-wide]]:max-w-[960px] [&>[data-wv-full]]:max-w-none";
+  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[720px] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[720px] [&>[data-wv-wide]]:max-w-[960px] [&>[data-wv-full]]:max-w-none";
 
 /**
  * One panel's place in the settings area.
@@ -1317,7 +1317,7 @@ export function SettingsPanelScope({
           <div
             className={cn(
               "flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6",
-              !onTv() && "max-w-[720px]",
+              !onTv() && "mx-auto w-full max-w-[720px]",
             )}
           >
             {active ? (
