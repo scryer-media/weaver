@@ -1172,7 +1172,7 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.i2pMode": "Δρομολογητής",
   "next.proxies.i2pModeExternal": "Εξωτερικός",
   "next.proxies.i2pModeBuiltIn": "Ενσωματωμένος",
-  "next.i2p.shared": "Κοινόχρηστος δρομολογητής I2P",
+  "next.i2p.shared": "Δρομολογητής I2P",
   "next.i2p.list": "Αρχική λίστα I2P",
   "next.i2p.autoUpdate": "Αυτόματη ενημέρωση λίστας",
   "next.i2p.enableButton": "Ενεργοποίηση I2P",

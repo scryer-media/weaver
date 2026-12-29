@@ -1159,7 +1159,7 @@ export const nextFr: LocaleDictionary = {
   "next.proxies.i2pMode": "Routeur",
   "next.proxies.i2pModeExternal": "Externe",
   "next.proxies.i2pModeBuiltIn": "Intégré",
-  "next.i2p.shared": "Routeur I2P partagé",
+  "next.i2p.shared": "Routeur I2P",
   "next.i2p.list": "Liste de démarrage I2P",
   "next.i2p.autoUpdate": "Mettre à jour la liste automatiquement",
   "next.i2p.enableButton": "Activer I2P",

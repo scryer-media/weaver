@@ -1202,7 +1202,7 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.i2pMode": "Маршрутизатор",
   "next.proxies.i2pModeExternal": "Внешний",
   "next.proxies.i2pModeBuiltIn": "Встроенный",
-  "next.i2p.shared": "Общий маршрутизатор I2P",
+  "next.i2p.shared": "Маршрутизатор I2P",
   "next.i2p.list": "Начальный список I2P",
   "next.i2p.autoUpdate": "Автоматически обновлять список",
   "next.i2p.enableButton": "Включить I2P",

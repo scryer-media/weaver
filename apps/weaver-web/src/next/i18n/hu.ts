@@ -1153,7 +1153,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Külső",
   "next.proxies.i2pModeBuiltIn": "Beépített",
-  "next.i2p.shared": "Közös I2P-útválasztó",
+  "next.i2p.shared": "I2P-útválasztó",
   "next.i2p.list": "I2P-indítólista",
   "next.i2p.autoUpdate": "Lista automatikus frissítése",
   "next.i2p.enableButton": "I2P engedélyezése",

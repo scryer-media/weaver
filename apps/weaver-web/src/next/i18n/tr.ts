@@ -1142,7 +1142,7 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.i2pMode": "Yönlendirici",
   "next.proxies.i2pModeExternal": "Harici",
   "next.proxies.i2pModeBuiltIn": "Yerleşik",
-  "next.i2p.shared": "Paylaşılan I2P yönlendiricisi",
+  "next.i2p.shared": "I2P yönlendiricisi",
   "next.i2p.list": "I2P başlangıç listesi",
   "next.i2p.autoUpdate": "Listeyi otomatik güncelle",
   "next.i2p.enableButton": "I2P'yi etkinleştir",
