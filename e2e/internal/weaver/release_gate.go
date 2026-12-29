@@ -2953,8 +2953,9 @@ func runWeaverReleasePulls(pulls []func() error) error {
 	return errors.Join(errs...)
 }
 
-// Weaver's Prometheus page, when it answers. A Weaver that is down leaves
-// no metrics file and no error: the compose log says why.
+// Weaver's Prometheus page, when it answers. A Weaver that does not answer
+// fails no stage, since some stages leave it down: what was read, how the
+// read failed and how long it took go to weaver-metrics.error.txt.
 func captureWeaverReleaseMetrics(dir string) error {
 	basePath := strings.Trim(strings.TrimSpace(os.Getenv("E2E_WEAVER_BASE_URL")), "/")
 	metricsURL := strings.TrimRight(defaultWeaverURL(), "/")
@@ -2962,17 +2963,31 @@ func captureWeaverReleaseMetrics(dir string) error {
 		metricsURL += "/" + basePath
 	}
 	metricsURL += "/metrics"
-	client := &http.Client{Timeout: 5 * time.Second}
-	response, err := client.Get(metricsURL)
+	asked := time.Now()
+	body, err := readWeaverReleaseMetrics(metricsURL)
 	if err != nil {
-		return nil
+		text := fmt.Sprintf("GET %s at %s failed after %s: %v\n",
+			metricsURL, asked.Format(time.RFC3339), time.Since(asked).Round(time.Millisecond), err)
+		return os.WriteFile(filepath.Join(dir, "weaver-metrics.error.txt"), []byte(text), 0o644)
+	}
+	return os.WriteFile(filepath.Join(dir, "weaver-metrics.prom"), body, 0o644)
+}
+
+func readWeaverReleaseMetrics(url string) ([]byte, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get(url)
+	if err != nil {
+		return nil, err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return os.WriteFile(filepath.Join(dir, "weaver-metrics.prom"), body, 0o644)
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("answered %s", response.Status)
+	}
+	return body, nil
 }
 
 // The fake NNTP server's counters, asked one after another on its own

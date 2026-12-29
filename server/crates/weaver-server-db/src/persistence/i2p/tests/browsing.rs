@@ -7,7 +7,7 @@ use weaver_server_base::runtime::environment::DeploymentEnvironment;
 
 async fn browsing() -> (SqlRouterStore, BrowsingStore) {
     let router = store().await;
-    let browsing = BrowsingStore::new(router.db.clone());
+    let browsing = BrowsingStore::new(router.sql.db.clone());
     (router, browsing)
 }
 
@@ -156,7 +156,7 @@ async fn a_name_the_routers_own_table_has_is_not_the_books_to_answer() {
         .unwrap();
     // One the operator took out of a list keeps its row there.
     Sql::execute(
-        router.db.write_exec(),
+        router.sql.db.write_exec(),
         "INSERT INTO i2p_name (name, destination, target, origin) VALUES ('a.i2p', {}, {}, 3)",
         &[Arg::Text("a".repeat(516)), Arg::Text("a".repeat(44))],
     )

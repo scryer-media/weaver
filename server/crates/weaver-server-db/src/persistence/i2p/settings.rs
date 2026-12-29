@@ -272,7 +272,8 @@ const READ_SETTINGS: &str =
 
 impl SqlRouterStore {
     pub async fn settings(&self) -> I2pResult<Settings> {
-        Sql::fetch_optional(self.db.read_exec(), READ_SETTINGS, &[])
+        self.sql
+            .fetch_optional(READ_SETTINGS, vec![])
             .await
             .map_err(storage)?
             .map(Settings::decode)
@@ -283,9 +284,7 @@ impl SqlRouterStore {
     pub async fn save_settings(&self, value: &Settings) -> I2pResult<()> {
         value.validate()?;
         let (sql, args) = upsert(value);
-        Sql::execute(self.db.write_exec(), &sql, &args)
-            .await
-            .map_err(storage)?;
+        self.sql.execute(sql, args).await.map_err(storage)?;
         Ok(())
     }
 }

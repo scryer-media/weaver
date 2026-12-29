@@ -137,20 +137,23 @@ async fn number(db: &StoreDatastore, sql: &str, column: &str) -> i64 {
 async fn identity_authenticates_metadata_and_resets_block_queued_writes() {
     let s = store().await;
     check_identity(&s).await;
-    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
+    assert_eq!(
+        number(&s.sql.db, "PRAGMA synchronous", "synchronous").await,
+        1
+    );
 }
 
 async fn check_identity(s: &SqlRouterStore) {
     assert!(s.load_identity().await.unwrap().is_none());
     assert!(matches!(
-        SqlRouterStore::new(s.db.clone(), &EncryptionKey::generate().ephemeral()),
+        SqlRouterStore::new(s.sql.db.clone(), &EncryptionKey::generate().ephemeral()),
         Err(StoreFault::EphemeralKey)
     ));
     let id = identity();
     s.commit_identity(&id).await.unwrap();
     assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
     let row = Sql::fetch_optional(
-        s.db.read_exec(),
+        s.sql.db.read_exec(),
         "SELECT sealed_keys FROM i2p_router WHERE router_id=1",
         &[],
     )
@@ -164,7 +167,7 @@ async fn check_identity(s: &SqlRouterStore) {
             .windows(id.keys.len())
             .any(|w| w == id.keys.as_slice())
     );
-    let wrong = SqlRouterStore::new(s.db.clone(), &EncryptionKey::generate()).unwrap();
+    let wrong = SqlRouterStore::new(s.sql.db.clone(), &EncryptionKey::generate()).unwrap();
     assert!(matches!(
         wrong.load_identity().await,
         Err(IdentityError::Unreadable)
@@ -176,7 +179,7 @@ async fn check_identity(s: &SqlRouterStore) {
     assert_eq!(refused.to_string(), "the I2P router state is invalid");
     assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "UPDATE i2p_router SET listen_port=24000 WHERE router_id=1",
         &[],
     )
@@ -285,7 +288,7 @@ async fn failed_identity_commit_preserves_old_keys_and_restores_sync_policy() {
     id.last_shutdown_at = None;
     s.commit_identity(&id).await.unwrap();
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "CREATE TRIGGER reject_identity BEFORE UPDATE ON i2p_router
         BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END",
         &[],
@@ -296,19 +299,22 @@ async fn failed_identity_commit_preserves_old_keys_and_restores_sync_policy() {
     other.keys[0] = 0;
     assert!(s.commit_identity(&other).await.is_err());
     assert!(s.load_identity().await.unwrap().as_ref() == Some(&id));
-    assert_eq!(number(&s.db, "PRAGMA synchronous", "synchronous").await, 1);
+    assert_eq!(
+        number(&s.sql.db, "PRAGMA synchronous", "synchronous").await,
+        1
+    );
 }
 
 #[tokio::test]
 async fn directory_uses_keyset_pages_date_order_and_a_shared_prune_bound() {
     let s = store().await;
     let prune = check_pruning(&s).await;
-    let changes = number(&s.db, "SELECT total_changes() AS changes", "changes").await;
+    let changes = number(&s.sql.db, "SELECT total_changes() AS changes", "changes").await;
     assert!(!s.prune(prune).await.unwrap());
     s.save(Delta::default()).await.unwrap();
     assert_eq!(
         changes,
-        number(&s.db, "SELECT total_changes() AS changes", "changes").await
+        number(&s.sql.db, "SELECT total_changes() AS changes", "changes").await
     );
 }
 
@@ -372,7 +378,7 @@ async fn directory_checkpoint_order_and_cross_batch_rollback() {
 
 fn history_batch(s: &SqlRouterStore) -> usize {
     use crate::persistence::sql_runtime::max_rows_for_engine;
-    HISTORY_CHECKPOINT_BATCH.min(max_rows_for_engine(s.db.engine(), 4))
+    HISTORY_CHECKPOINT_BATCH.min(max_rows_for_engine(s.sql.db.engine(), 4))
 }
 
 async fn check_checkpoint(s: &SqlRouterStore) {
@@ -561,7 +567,7 @@ async fn automatic_memory_retains_a_dormant_limit_from_a_wider_host() {
     let mut saved = Settings::default();
     saved.router.memory_mib = 4096;
     store.save_settings(&saved).await.unwrap();
-    Sql::run_in_transaction(&store.db, WriteLabel::Test, |tx| {
+    Sql::run_in_transaction(&store.sql.db, WriteLabel::Test, |tx| {
         Box::pin(async move { Settings::validate_restored(&mut tx.conn()).await })
     })
     .await
@@ -650,7 +656,7 @@ async fn check_settings(s: &SqlRouterStore) {
     let mut settings = s.settings().await.unwrap();
     assert_eq!(settings.automatic, Automatic::default());
     assert_eq!(
-        Settings::i2p_memory(&s.db).await.unwrap(),
+        Settings::i2p_memory(&s.sql.db).await.unwrap(),
         I2pMemory::Automatic
     );
     let policy = I2pAllowance {
@@ -716,7 +722,7 @@ async fn check_settings(s: &SqlRouterStore) {
         weaver_i2p_router::budget::MAX_MEMORY_MIB
     );
     assert_eq!(
-        Settings::i2p_memory(&s.db).await.unwrap(),
+        Settings::i2p_memory(&s.sql.db).await.unwrap(),
         I2pMemory::Manual(restored.router.memory_mib)
     );
     let mixed = restored.with_allowance(policy).router;
@@ -770,7 +776,7 @@ async fn check_upload(s: &SqlRouterStore) {
             .unwrap(),
         ListChange::Unchanged
     ));
-    let reopened = SqlRouterStore::new(s.db.clone(), &s.key).unwrap();
+    let reopened = SqlRouterStore::new(s.sql.db.clone(), &s.key).unwrap();
     let sources = reopened.own_list().await.unwrap().sources;
     assert_eq!(sources[0].kind, SourceKind::Upload);
     assert_eq!(sources[0].location, digest);
@@ -789,7 +795,7 @@ async fn check_upload(s: &SqlRouterStore) {
     let mut damaged = file.clone();
     damaged[1] ^= 1;
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "UPDATE i2p_bootstrap_file SET su3 = {} WHERE source_id = 0",
         &[Arg::Bytes(damaged)],
     )
@@ -822,7 +828,12 @@ async fn check_upload(s: &SqlRouterStore) {
         .unwrap();
     assert!(reopened.uploaded_su3(&digest).await.is_err());
     assert_eq!(
-        number(&s.db, "SELECT COUNT(*) AS n FROM i2p_bootstrap_file", "n").await,
+        number(
+            &s.sql.db,
+            "SELECT COUNT(*) AS n FROM i2p_bootstrap_file",
+            "n"
+        )
+        .await,
         0
     );
 }
@@ -941,7 +952,7 @@ async fn check_names(s: &SqlRouterStore) {
         ListChange::Unchanged
     ));
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "WITH RECURSIVE names(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM names WHERE n<999)
          INSERT INTO i2p_name (name, destination, target, origin) SELECT n || '.i2p',{},{},0 FROM names",
         &name_storage::encode(&address, destination(&address).unwrap()),
@@ -971,7 +982,7 @@ async fn check_names(s: &SqlRouterStore) {
 
     // A malformed target can have the correct length.
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "UPDATE i2p_name SET target = {} WHERE name = 'test.i2p'",
         &[Arg::Text("!".repeat(44))],
     )
@@ -989,14 +1000,14 @@ async fn check_names(s: &SqlRouterStore) {
     // A removal that would keep more removed names than the table allows
     // is refused by that cause, and keeps the name.
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "UPDATE i2p_name SET origin = 3 WHERE name <> '1.i2p'",
         &[],
     )
     .await
     .unwrap();
     Sql::execute(
-        s.db.write_exec(),
+        s.sql.db.write_exec(),
         "INSERT INTO i2p_name (name, destination, target, origin)
          SELECT 'x.i2p', destination, target, 3 FROM i2p_name WHERE name = '1.i2p'",
         &[],
@@ -1027,7 +1038,9 @@ async fn schemas_match_and_pruning_uses_the_covering_indexes() {
         let sql = format!(
             "EXPLAIN QUERY PLAN SELECT router_hash FROM {table} ORDER BY {age},router_hash LIMIT 1000"
         );
-        let rows = Sql::fetch_all(s.db.read_exec(), &sql, &[]).await.unwrap();
+        let rows = Sql::fetch_all(s.sql.db.read_exec(), &sql, &[])
+            .await
+            .unwrap();
         assert!(
             rows.iter()
                 .any(|r| r.text("detail").unwrap().contains(&format!("{table}_age")))

@@ -45,7 +45,7 @@ pub(super) const HISTORY: Table = Table {
 impl Table {
     async fn page<T>(
         self,
-        db: &StoreDatastore,
+        sql: &Lane,
         after: Option<RouterHash>,
         limit: usize,
         decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> Result<T, StoreFault>,
@@ -63,9 +63,7 @@ impl Table {
             "SELECT router_hash, {}, format_version, {} FROM {} {filter} ORDER BY router_hash LIMIT {{}}",
             self.age, self.blob, self.name
         );
-        let result = Sql::fetch_all(db.read_exec(), &query, &args)
-            .await
-            .map_err(unavailable)?;
+        let result = sql.fetch_all(query, args).await.map_err(unavailable)?;
         let more = result.len() > limit;
         let rows = result
             .into_iter()
@@ -78,7 +76,7 @@ impl Table {
     // One row by its primary key.
     async fn one<T>(
         self,
-        db: &StoreDatastore,
+        sql: &Lane,
         hash: RouterHash,
         decode: impl Fn(RouterHash, UnixSeconds, u32, Vec<u8>) -> Result<T, StoreFault>,
     ) -> Result<Option<T>, StoreFault> {
@@ -86,15 +84,11 @@ impl Table {
             "SELECT router_hash, {}, format_version, {} FROM {} WHERE router_hash = {{}}",
             self.age, self.blob, self.name
         );
-        Sql::fetch_optional(
-            db.read_exec(),
-            &query,
-            &[Arg::Bytes(hash.as_bytes().to_vec())],
-        )
-        .await
-        .map_err(unavailable)?
-        .map(|row| self.decode(&row, &decode))
-        .transpose()
+        sql.fetch_optional(query, vec![Arg::Bytes(hash.as_bytes().to_vec())])
+            .await
+            .map_err(unavailable)?
+            .map(|row| self.decode(&row, &decode))
+            .transpose()
     }
 
     fn decode<T>(
@@ -259,7 +253,7 @@ impl SqlRouterStore {
         limit: usize,
     ) -> Result<Page<StoredRouter>, StoreFault> {
         INFO.page(
-            &self.db,
+            &self.sql,
             after,
             limit,
             |hash, published_at, format_version, bytes| {
@@ -278,7 +272,7 @@ impl SqlRouterStore {
         hash: RouterHash,
     ) -> Result<Option<StoredRouter>, StoreFault> {
         INFO.one(
-            &self.db,
+            &self.sql,
             hash,
             |hash, published_at, format_version, bytes| {
                 Ok(StoredRouter {
@@ -299,7 +293,7 @@ impl SqlRouterStore {
     ) -> Result<Page<StoredHistory>, StoreFault> {
         HISTORY
             .page(
-                &self.db,
+                &self.sql,
                 after,
                 limit,
                 |hash, last_used_at, format_version, bytes| {
@@ -314,9 +308,9 @@ impl SqlRouterStore {
             .await
     }
 
-    pub(super) async fn save_delta(&self, delta: Delta) -> Result<(), StoreFault> {
+    pub(super) async fn save_delta(&self, sql: &Lane, delta: Delta) -> Result<(), StoreFault> {
         let delta = Arc::new(delta);
-        Sql::run_in_transaction(&self.db, WriteLabel::I2pSaveDirectory, move |tx| {
+        sql.transaction(WriteLabel::I2pSaveDirectory, move |tx| {
             let delta = delta.clone();
             Box::pin(async move {
                 INFO.remove(tx, &delta.routers_removed).await?;
@@ -347,8 +341,8 @@ impl SqlRouterStore {
         .map_err(unavailable)
     }
 
-    pub(super) async fn prune_batch(&self, p: Prune) -> Result<bool, StoreFault> {
-        Sql::run_in_transaction(&self.db, WriteLabel::I2pPruneDirectory, move |tx| {
+    pub(super) async fn prune_batch(&self, sql: &Lane, p: Prune) -> Result<bool, StoreFault> {
+        sql.transaction(WriteLabel::I2pPruneDirectory, move |tx| {
             Box::pin(async move {
                 let mut remaining = PRUNE_BATCH;
                 let more = INFO
@@ -367,16 +361,17 @@ impl SqlRouterStore {
     }
 
     pub(super) async fn clear(&self, table: Table) -> Result<(), StoreFault> {
-        let _guard = self.writer.gate.lock().await;
+        let sql = self.gated().await;
         self.writer.generation.fetch_add(1, Ordering::AcqRel);
-        while Sql::run_in_transaction(&self.db, WriteLabel::I2pClearDirectory, move |tx| {
-            Box::pin(async move {
-                let mut remaining = PRUNE_BATCH;
-                table.prune(tx, UnixSeconds(0), 0, &mut remaining).await
+        while sql
+            .transaction(WriteLabel::I2pClearDirectory, move |tx| {
+                Box::pin(async move {
+                    let mut remaining = PRUNE_BATCH;
+                    table.prune(tx, UnixSeconds(0), 0, &mut remaining).await
+                })
             })
-        })
-        .await
-        .map_err(unavailable)?
+            .await
+            .map_err(unavailable)?
         {}
         Ok(())
     }

@@ -128,7 +128,7 @@ async fn rewrite_history(s: &SqlRouterStore, engine: &str, successes: u32) {
         ..Delta::default()
     };
     let start = Instant::now();
-    s.save_delta(delta).await.unwrap();
+    s.save_delta(&s.sql, delta).await.unwrap();
     let elapsed = start.elapsed();
     let batch = history_batch(s);
     eprintln!(
@@ -151,7 +151,7 @@ async fn rewrite_history(s: &SqlRouterStore, engine: &str, successes: u32) {
 pub(super) async fn profile(s: &SqlRouterStore) {
     // Use the fixture's single SQLite connection or the visible row
     // versions of this PostgreSQL schema, independent of other tests.
-    let (engine, watermark) = match &s.db {
+    let (engine, watermark) = match &s.sql.db {
         StoreDatastore::Sqlite { .. } => ("sqlite_memory", "SELECT total_changes() AS mark"),
         StoreDatastore::Postgres { .. } => (
             "postgres",
@@ -193,13 +193,13 @@ pub(super) async fn profile(s: &SqlRouterStore) {
         elapsed.as_micros()
     );
 
-    let before = number(&s.db, watermark, "mark").await;
+    let before = number(&s.sql.db, watermark, "mark").await;
     let start = Instant::now();
     for _ in 0..IDLE {
         s.save(Delta::default()).await.unwrap();
     }
     let elapsed = start.elapsed();
-    assert_eq!(before, number(&s.db, watermark, "mark").await);
+    assert_eq!(before, number(&s.sql.db, watermark, "mark").await);
     eprintln!(
         "directory_storage engine={engine} phase=idle empty_saves={IDLE} watermark_unchanged=true elapsed_us={}",
         elapsed.as_micros()

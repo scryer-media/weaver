@@ -152,11 +152,14 @@ test("RSS payload ingestion, seen deduplication, and seen controls are visible b
   await ensureDownloadsPaused(page);
 
   await page.goto("/settings/rss");
+  const added = operationResponse(page, "AddRssFeed");
   const feedRow = await addFeed(page, feedName, "http://rss-fixture:8089/feed.xml");
+  const { data } = (await (await added).json()) as { data: { addRssFeed: { id: number } } };
+  const feedId = String(data.addRssFeed.id);
 
   await page.getByTestId(testIds.tableAdd("rules")).click();
   const ruleForm = page.getByTestId(testIds.dialog("rss-rule"));
-  await expect(ruleForm.getByTestId(field("feedId"))).toHaveText(feedName);
+  await expect(ruleForm.getByTestId(testIds.selected(field("feedId"), feedId))).toHaveText(feedName);
   await ruleForm.getByTestId(field("titleRegex")).fill(releaseTitle);
   await ruleForm.getByTestId(testIds.editorSave).click();
   await expect(ruleForm).toBeHidden();
@@ -209,7 +212,7 @@ test("RSS feed CRUD and classified sync errors are visible behavior", async ({ c
 
   await pollFeed(page, feedRow);
   // The report line carries the first classified error after the counts,
-  // named for its feed; the feed's row shows that same error.
+  // named for its feed; the feed's row says why by code.
   const report = page.getByTestId(testIds.shellStatus);
   await expect(report.getByTestId(settingsIds.rssReportCount("polled"))).toHaveText("1");
   await expect(report.getByTestId(settingsIds.rssReportCount("new"))).toHaveText("0");
@@ -219,10 +222,9 @@ test("RSS feed CRUD and classified sync errors are visible behavior", async ({ c
   const reportText = (await reportError.textContent()) ?? "";
   const prefix = `${feedName}: `;
   expect(reportText.startsWith(prefix), reportText).toBe(true);
-  const feedError = reportText.slice(prefix.length);
-  expect(feedError).not.toBe("");
-  // The row's state is that same error, so it is no longer "not polled yet".
-  await expect(feedRow.getByTestId(settingsIds.rssFeedState)).toHaveText(feedError);
+  expect(reportText.slice(prefix.length)).not.toBe("");
+  // Nothing listens on the feed's port.
+  await expect(feedRow.getByTestId(settingsIds.rssFeedState)).toHaveAttribute("data-fault", "CONNECTION_FAILED");
 
   await removeFeed(page, feedName);
 });

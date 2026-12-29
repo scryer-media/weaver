@@ -112,7 +112,7 @@
       "oracle": "browser"
     },
     {
-      "path": "/settings/scripts/secrets",
+      "path": "/settings/secrets",
       "owner": "ui-post-processing",
       "oracle": "browser"
     },
@@ -1568,6 +1568,48 @@
       "owner": "swarm-i2p",
       "oracle": "unit-only",
       "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "saveI2pBrowsing",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "newI2pBrowsingPassword",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "updateI2pAddressBook",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "openI2pSite",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "setI2pSiteFavorite",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "addI2pSiteHeld",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for I2P sites exercise it."
+    },
+    {
+      "name": "dropI2pSiteHeld",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for I2P sites exercise it."
     }
   ],
   "behaviors": [

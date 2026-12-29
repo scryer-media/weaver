@@ -43,13 +43,14 @@ pub struct StoredSignedList {
 
 impl SqlRouterStore {
     pub async fn list_settings(&self) -> I2pResult<ListSettings> {
-        let row = Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT auto_update, built_in_disabled FROM i2p_list_settings WHERE id = 1",
-            &[],
-        )
-        .await
-        .map_err(storage)?;
+        let row = self
+            .sql
+            .fetch_optional(
+                "SELECT auto_update, built_in_disabled FROM i2p_list_settings WHERE id = 1",
+                vec![],
+            )
+            .await
+            .map_err(storage)?;
         let Some(row) = row else {
             return Ok(ListSettings::default());
         };
@@ -60,31 +61,32 @@ impl SqlRouterStore {
     }
 
     pub async fn save_list_settings(&self, settings: ListSettings) -> I2pResult<()> {
-        Sql::execute(
-            self.db.write_exec(),
-            "INSERT INTO i2p_list_settings (id, auto_update, built_in_disabled)
+        self.sql
+            .execute(
+                "INSERT INTO i2p_list_settings (id, auto_update, built_in_disabled)
              VALUES (1, {}, {})
              ON CONFLICT (id) DO UPDATE SET auto_update = excluded.auto_update,
                  built_in_disabled = excluded.built_in_disabled",
-            &[
-                Arg::I32(i32::from(settings.auto_update)),
-                Arg::I32(i32::from(settings.built_in_disabled)),
-            ],
-        )
-        .await
-        .map_err(storage)?;
+                vec![
+                    Arg::I32(i32::from(settings.auto_update)),
+                    Arg::I32(i32::from(settings.built_in_disabled)),
+                ],
+            )
+            .await
+            .map_err(storage)?;
         Ok(())
     }
 
     /// The stored signed list when its release is above `above`.
     pub async fn signed_list(&self, above: NonZeroU32) -> I2pResult<Option<StoredSignedList>> {
-        let row = Sql::fetch_optional(
-            self.db.read_exec(),
-            "SELECT release, list, bundle FROM i2p_signed_list WHERE id = 1 AND release > {}",
-            &[Arg::I64(above.get().into())],
-        )
-        .await
-        .map_err(storage)?;
+        let row = self
+            .sql
+            .fetch_optional(
+                "SELECT release, list, bundle FROM i2p_signed_list WHERE id = 1 AND release > {}",
+                vec![Arg::I64(above.get().into())],
+            )
+            .await
+            .map_err(storage)?;
         row.map(|row| {
             Ok(StoredSignedList {
                 release: u32::try_from(row.i64("release").map_err(storage)?)
@@ -111,22 +113,24 @@ impl SqlRouterStore {
             Arg::Bytes(fetched.list),
             Arg::Bytes(fetched.bundle),
         ]);
-        let written = Sql::run_in_transaction(&self.db, WriteLabel::I2pSaveSignedList, move |tx| {
-            let args = Arc::clone(&args);
-            Box::pin(async move {
-                tx.execute(
-                    "INSERT INTO i2p_signed_list (id, release, list, bundle)
+        let written = self
+            .sql
+            .transaction(WriteLabel::I2pSaveSignedList, move |tx| {
+                let args = Arc::clone(&args);
+                Box::pin(async move {
+                    tx.execute(
+                        "INSERT INTO i2p_signed_list (id, release, list, bundle)
                      VALUES (1, {}, {}, {})
                      ON CONFLICT (id) DO UPDATE SET release = excluded.release,
                          list = excluded.list, bundle = excluded.bundle
                       WHERE i2p_signed_list.release < excluded.release",
-                    args.as_ref(),
-                )
-                .await
+                        args.as_ref(),
+                    )
+                    .await
+                })
             })
-        })
-        .await
-        .map_err(fault_of)?;
+            .await
+            .map_err(fault_of)?;
         Ok(written > 0)
     }
 }
