@@ -818,6 +818,7 @@ export function EmptyState({
     <div
       data-testid={testId}
       role={loading ? "status" : undefined}
+      data-wv-on-its-way={loading ? "" : undefined}
       className={cn(
         "flex gap-4 px-4 sm:px-6 py-10",
         centered
