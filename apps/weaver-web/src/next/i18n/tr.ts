@@ -2355,6 +2355,10 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Favorilerden kaldır",
   "next.i2p.browsing.favoritesFull": "En fazla 256 site favori olabilir.",
   "next.i2p.browsing.scripts": "Site betikleri",
+  "next.i2p.browsing.colors": "Sayfa renkleri",
+  "next.i2p.browsing.colorsSites": "Sitedeki gibi",
+  "next.i2p.browsing.colorsRewritten": "Temaya uygun",
+  "next.i2p.browsing.colorsDarkReader": "Temaya uygun (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Betikler en fazla 1024 site için kapatılabilir.",
   "next.i2p.route.noPath":

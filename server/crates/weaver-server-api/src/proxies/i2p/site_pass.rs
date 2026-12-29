@@ -8,6 +8,7 @@
 //! A site can read its frame's address, so a pass adds nothing: a torrent a
 //! page leads to is held with the pass, and the session itself adds it.
 
+use super::page_look::{I2pColorScheme, I2pSiteColors, PageLook};
 use super::*;
 use crate::auth::types::NetworkRequestSecurityContext;
 use crate::auth::{CallerIdentity, not_found};
@@ -226,6 +227,7 @@ struct Live {
     tab: SiteTab,
     holder: PassHolder,
     scripts: SiteScripts,
+    look: PageLook,
     used: Instant,
     // The path and query of the page its frame was last given.
     at: Option<String>,
@@ -304,7 +306,20 @@ impl I2pSitePasses {
         holder: PassHolder,
         scripts: SiteScripts,
     ) -> Option<String> {
-        Self::give_in(&mut self.live(), host, tab, holder, scripts)
+        self.give_in_look(host, tab, holder, scripts, PageLook::default())
+    }
+
+    /// As [`Self::give`], with the site's pages in `look` for as long as the
+    /// pass lasts. One given in another ends.
+    pub fn give_in_look(
+        &self,
+        host: &str,
+        tab: SiteTab,
+        holder: PassHolder,
+        scripts: SiteScripts,
+        look: PageLook,
+    ) -> Option<String> {
+        Self::give_in(&mut self.live(), host, tab, holder, scripts, look)
     }
 
     fn give_in(
@@ -313,18 +328,20 @@ impl I2pSitePasses {
         tab: SiteTab,
         holder: PassHolder,
         scripts: SiteScripts,
+        look: PageLook,
     ) -> Option<String> {
         let own = live.iter().position(|entry| {
             entry.host == host && entry.tab == tab && entry.holder.identity == holder.identity
         });
         if let Some(own) = own {
             match live.get_mut(own) {
-                Some(entry) if entry.scripts == scripts => {
+                Some(entry) if entry.scripts == scripts && entry.look == look => {
                     entry.holder = holder;
                     entry.used = Instant::now();
                     return Some(entry.pass.clone());
                 }
-                // One of before the site's scripts were set, about to end.
+                // One of before the site's scripts were set, about to end, or
+                // of other colours, whose addresses may hold pages in those.
                 _ => drop(live.swap_remove(own)),
             }
         }
@@ -340,6 +357,7 @@ impl I2pSitePasses {
             tab,
             holder,
             scripts,
+            look,
             used: Instant::now(),
             at: None,
             icon: PageIcon::default(),
@@ -374,6 +392,7 @@ impl I2pSitePasses {
         host: &str,
         tab: SiteTab,
         holder: PassHolder,
+        look: PageLook,
         read: impl Fn() -> R,
     ) -> store::I2pResult<Option<(String, SiteScripts)>>
     where
@@ -384,20 +403,21 @@ impl I2pSitePasses {
             let scripts = read().await?;
             let mut live = self.live();
             if self.sites_ended.load(Ordering::Relaxed) == seen {
-                let pass = Self::give_in(&mut live, host, tab, holder, scripts);
+                let pass = Self::give_in(&mut live, host, tab, holder, scripts, look);
                 return Ok(pass.map(|pass| (pass, scripts)));
             }
         }
     }
 
-    /// Who holds `pass`, if it is one to `host`, and whether the site runs its
-    /// scripts there. Every pass is compared, whichever matches.
-    pub fn holder(&self, pass: &str, host: &str) -> Option<(PassHolder, SiteScripts)> {
+    /// Who holds `pass`, if it is one to `host`, whether the site runs its
+    /// scripts there, and what its pages are shown in. Every pass is compared,
+    /// whichever matches.
+    pub fn holder(&self, pass: &str, host: &str) -> Option<(PassHolder, SiteScripts, PageLook)> {
         let mut held = None;
         for entry in self.live().iter_mut() {
             if verify_api_key_hash(pass, &entry.hash) && entry.host == host {
                 entry.used = Instant::now();
-                held = Some((entry.holder.clone(), entry.scripts));
+                held = Some((entry.holder.clone(), entry.scripts, entry.look));
             }
         }
         held
@@ -705,7 +725,13 @@ async fn asked(
     Ok((runtime, host, tab))
 }
 
-pub(super) async fn open(ctx: &Context<'_>, host: &str, tab: i32) -> Result<I2pSitePass> {
+pub(super) async fn open(
+    ctx: &Context<'_>,
+    host: &str,
+    tab: i32,
+    colors: I2pSiteColors,
+    scheme: I2pColorScheme,
+) -> Result<I2pSitePass> {
     let (runtime, host, tab) = asked(ctx, host, tab).await?;
     let identity = browser(ctx)?;
     let holder = PassHolder {
@@ -716,7 +742,9 @@ pub(super) async fn open(ctx: &Context<'_>, host: &str, tab: i32) -> Result<I2pS
     let passes = ctx.data::<I2pSitePasses>()?;
     let store = runtime.network.i2p_browsing_store();
     let given = passes
-        .give_stored(&host, tab, holder, || store.site_scripts(&host))
+        .give_stored(&host, tab, holder, PageLook { colors, scheme }, || {
+            store.site_scripts(&host)
+        })
         .await
         .map_err(unavailable)?;
     let (pass, scripts) = given.ok_or_else(|| browsing::no_randomness(()))?;

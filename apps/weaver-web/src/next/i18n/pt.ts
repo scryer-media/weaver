@@ -2406,6 +2406,10 @@ export const nextPt: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Remover dos favoritos",
   "next.i2p.browsing.favoritesFull": "No máximo 256 sites podem ser favoritos.",
   "next.i2p.browsing.scripts": "Scripts do site",
+  "next.i2p.browsing.colors": "Cores da página",
+  "next.i2p.browsing.colorsSites": "Como no site",
+  "next.i2p.browsing.colorsRewritten": "De acordo com o tema",
+  "next.i2p.browsing.colorsDarkReader": "De acordo com o tema (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Os scripts podem ficar desativados em no máximo 1024 sites.",
   "next.i2p.route.noPath":

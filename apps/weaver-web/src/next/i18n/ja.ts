@@ -2381,6 +2381,10 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "お気に入りにできるサイトは 256 件までです。",
   "next.i2p.browsing.scripts": "サイトのスクリプト",
+  "next.i2p.browsing.colors": "ページの配色",
+  "next.i2p.browsing.colorsSites": "サイトのまま",
+  "next.i2p.browsing.colorsRewritten": "テーマに合わせる",
+  "next.i2p.browsing.colorsDarkReader": "テーマに合わせる (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "スクリプトをオフにできるサイトは 1024 件までです。",
   "next.i2p.route.noPath":

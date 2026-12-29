@@ -2386,6 +2386,10 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Odebrat z oblíbených",
   "next.i2p.browsing.favoritesFull": "Oblíbených webů může být nejvýše 256.",
   "next.i2p.browsing.scripts": "Skripty webu",
+  "next.i2p.browsing.colors": "Barvy stránek",
+  "next.i2p.browsing.colorsSites": "Podle webu",
+  "next.i2p.browsing.colorsRewritten": "Podle motivu",
+  "next.i2p.browsing.colorsDarkReader": "Podle motivu (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Skripty lze vypnout nejvýše u 1024 webů.",
   "next.i2p.route.noPath":

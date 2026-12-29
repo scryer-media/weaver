@@ -2358,6 +2358,10 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "Högst 256 webbplatser kan vara favoriter.",
   "next.i2p.browsing.scripts": "Webbplatsens skript",
+  "next.i2p.browsing.colors": "Sidfärger",
+  "next.i2p.browsing.colorsSites": "Som webbplatsen",
+  "next.i2p.browsing.colorsRewritten": "Följ temat",
+  "next.i2p.browsing.colorsDarkReader": "Följ temat (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Skript kan vara avstängda för högst 1024 webbplatser.",
   "next.i2p.route.noPath":

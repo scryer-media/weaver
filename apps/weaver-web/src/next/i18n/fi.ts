@@ -2385,6 +2385,10 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "Suosikkeina voi olla enintään 256 sivustoa.",
   "next.i2p.browsing.scripts": "Sivuston skriptit",
+  "next.i2p.browsing.colors": "Sivun värit",
+  "next.i2p.browsing.colorsSites": "Kuten sivustolla",
+  "next.i2p.browsing.colorsRewritten": "Teeman mukaan",
+  "next.i2p.browsing.colorsDarkReader": "Teeman mukaan (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Skriptit voivat olla pois käytöstä enintään 1024 sivustolla.",
   "next.i2p.route.noPath":

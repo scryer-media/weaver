@@ -2346,6 +2346,10 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Fjern favorit",
   "next.i2p.browsing.favoritesFull": "Højst 256 websteder kan være favoritter.",
   "next.i2p.browsing.scripts": "Webstedets scripts",
+  "next.i2p.browsing.colors": "Sidefarver",
+  "next.i2p.browsing.colorsSites": "Som webstedet",
+  "next.i2p.browsing.colorsRewritten": "Følg temaet",
+  "next.i2p.browsing.colorsDarkReader": "Følg temaet (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Scripts kan højst være slået fra for 1024 websteder.",
   "next.i2p.route.noPath":

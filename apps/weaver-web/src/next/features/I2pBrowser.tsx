@@ -125,6 +125,11 @@ export function I2pBrowser({ book }: { book: ReactNode }) {
           {tab === null ? null : (
             <I2pSiteBar
               tab={tab}
+              colors={
+                live.tabs.some(({ site }) => site !== null)
+                  ? live.look.colors
+                  : null
+              }
               setting={setting}
               change={change}
               onScripts={(host, scripts) => void toggleScripts(host, scripts)}

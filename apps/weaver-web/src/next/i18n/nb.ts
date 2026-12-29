@@ -2363,6 +2363,10 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "Høyst 256 nettsteder kan være favoritter.",
   "next.i2p.browsing.scripts": "Nettstedets skript",
+  "next.i2p.browsing.colors": "Sidefarger",
+  "next.i2p.browsing.colorsSites": "Som nettstedet",
+  "next.i2p.browsing.colorsRewritten": "Følg temaet",
+  "next.i2p.browsing.colorsDarkReader": "Følg temaet (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Skript kan være slått av for høyst 1024 nettsteder.",
   "next.i2p.route.noPath":

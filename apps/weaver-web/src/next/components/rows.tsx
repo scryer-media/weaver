@@ -475,6 +475,7 @@ export function RowIconButton({
   danger = false,
   disabled = false,
   pressed,
+  menuOpen,
   className,
   testId,
   onClick,
@@ -486,6 +487,8 @@ export function RowIconButton({
   disabled?: boolean;
   /** Whether what it turns on and off is on; left out of any other action. */
   pressed?: boolean;
+  /** Whether the menu it opens is open; left out of any other action. */
+  menuOpen?: boolean;
   className?: string;
   testId?: string;
   onClick: () => void;
@@ -496,6 +499,9 @@ export function RowIconButton({
       title={label}
       aria-label={label}
       aria-pressed={pressed}
+      aria-haspopup={menuOpen === undefined ? undefined : "menu"}
+      aria-expanded={menuOpen}
+      data-wv-menu-trigger={menuOpen === undefined ? undefined : ""}
       data-testid={testId}
       disabled={disabled}
       onClick={(event) => {

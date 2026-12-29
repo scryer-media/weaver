@@ -2396,6 +2396,10 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "Највише 256 сајтова може бити међу омиљенима.",
   "next.i2p.browsing.scripts": "Скрипте сајта",
+  "next.i2p.browsing.colors": "Боје страница",
+  "next.i2p.browsing.colorsSites": "Као на сајту",
+  "next.i2p.browsing.colorsRewritten": "Према теми",
+  "next.i2p.browsing.colorsDarkReader": "Према теми (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Скрипте могу бити искључене за највише 1024 сајта.",
   "next.i2p.route.noPath":

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "urql";
 import {
   I2P_SITE_FAVORITE_MUTATION,
@@ -11,7 +11,13 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { i2pAddress, i2pFavoriteToggle, i2pSiteHref } from "@/lib/i2p";
 import type { FailedRequest } from "@/lib/refusal";
 import { Toggle, TextField } from "../components/controls";
+import { Menu, MenuItem } from "../components/Menu";
 import { RowIconButton, RowIconLink } from "../components/rows";
+import {
+  I2P_SITE_COLORS,
+  keepI2pColors,
+  type I2pSiteColors,
+} from "../data/i2p-colors";
 import {
   i2pTabAddress,
   i2pTabMoves,
@@ -31,12 +37,15 @@ export type I2pFavoriteAnswer =
 /** The browser's bar over what `tab`, the active one, shows. */
 export function I2pSiteBar({
   tab,
+  colors,
   setting,
   change,
   onScripts,
   onFavorite,
 }: {
   tab: I2pTab;
+  /** What sites are seen in, or null while no tab is on one. */
+  colors: I2pSiteColors | null;
   /** The scripts of a site are being turned on or off. */
   setting: boolean;
   change: (change: I2pLiveChange) => void;
@@ -103,6 +112,7 @@ export function I2pSiteBar({
           }}
         />
       </div>
+      <ColorsMenu colors={colors} change={change} />
       {on === null ? (
         <RowIconButton
           icon="external"
@@ -122,6 +132,66 @@ export function I2pSiteBar({
           testId={testIds.tableAction("i2p-site-new-tab")}
         />
       )}
+    </div>
+  );
+}
+
+const COLORS_LABELS = {
+  SITES: "next.i2p.browsing.colorsSites",
+  REWRITTEN: "next.i2p.browsing.colorsRewritten",
+  DARK_READER: "next.i2p.browsing.colorsDarkReader",
+} as const satisfies Record<I2pSiteColors, string>;
+
+/** Chooses what gives every site's pages their colours. */
+function ColorsMenu({
+  colors,
+  change,
+}: {
+  colors: I2pSiteColors | null;
+  change: (change: I2pLiveChange) => void;
+}) {
+  const t = useTranslate();
+  const [opened, setOpened] = useState(false);
+  const open = opened && colors !== null;
+  // A press in a site's frame is told to nothing here but by this.
+  useEffect(() => {
+    if (!open) return;
+    const shut = () => setOpened(false);
+    window.addEventListener("blur", shut);
+    return () => window.removeEventListener("blur", shut);
+  }, [open]);
+  return (
+    <div className="relative flex-none">
+      <RowIconButton
+        icon="show"
+        label={t("next.i2p.browsing.colors")}
+        menuOpen={open}
+        disabled={colors === null}
+        className={BUTTON}
+        testId={testIds.tableAction("i2p-site-colors")}
+        onClick={() => setOpened(!open)}
+      />
+      <Menu
+        open={open}
+        onDismiss={() => setOpened(false)}
+        label={t("next.i2p.browsing.colors")}
+        className="top-full right-0 w-max max-w-[80vw]"
+      >
+        {I2P_SITE_COLORS.map((choice) => (
+          <MenuItem
+            key={choice}
+            selected={choice === colors}
+            testId={testIds.option("i2p-site-colors", choice)}
+            onSelect={() => {
+              setOpened(false);
+              keepI2pColors(choice);
+              change({ kind: "COLORS", colors: choice });
+            }}
+          >
+            {t(COLORS_LABELS[choice])}
+          </MenuItem>
+        ))}
+      </Menu>
     </div>
   );
 }

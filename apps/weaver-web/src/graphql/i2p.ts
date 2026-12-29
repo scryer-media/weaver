@@ -213,8 +213,13 @@ export const I2P_ADDRESS_BOOK_QUERY = gql`
 
 /** Leave to show one I2P site in a frame here. */
 export const I2P_SITE_OPEN_MUTATION = gql`
-  mutation OpenI2pSite($host: String!, $tab: Int!) {
-    openI2pSite(host: $host, tab: $tab) {
+  mutation OpenI2pSite(
+    $host: String!
+    $tab: Int!
+    $colors: I2pSiteColors!
+    $scheme: I2pColorScheme!
+  ) {
+    openI2pSite(host: $host, tab: $tab, colors: $colors, scheme: $scheme) {
       host
       pass
       scripts

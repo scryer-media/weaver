@@ -2480,6 +2480,10 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "У вибраному може бути не більше 256 сайтів.",
   "next.i2p.browsing.scripts": "Скрипти сайту",
+  "next.i2p.browsing.colors": "Кольори сторінок",
+  "next.i2p.browsing.colorsSites": "Як на сайті",
+  "next.i2p.browsing.colorsRewritten": "За темою",
+  "next.i2p.browsing.colorsDarkReader": "За темою (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Скрипти можна вимкнути щонайбільше для 1024 сайтів.",
   "next.i2p.route.noPath":

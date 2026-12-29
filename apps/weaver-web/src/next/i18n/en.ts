@@ -2328,6 +2328,10 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Remove favourite",
   "next.i2p.browsing.favoritesFull": "At most 256 sites can be favourites.",
   "next.i2p.browsing.scripts": "Site scripts",
+  "next.i2p.browsing.colors": "Page colours",
+  "next.i2p.browsing.colorsSites": "As the site",
+  "next.i2p.browsing.colorsRewritten": "Match theme",
+  "next.i2p.browsing.colorsDarkReader": "Match theme (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "At most 1024 sites can have their scripts off.",
   "next.i2p.route.noPath":

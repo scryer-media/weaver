@@ -3,6 +3,12 @@
 
 import { i2pSiteFrameUrl, i2pSiteRoute } from "../../lib/i2p.ts";
 import type { FailedRequest } from "../../lib/refusal.ts";
+import {
+  I2P_COLORS_DEFAULT,
+  type I2pColorScheme,
+  type I2pLook,
+  type I2pSiteColors,
+} from "./i2p-colors.ts";
 
 /** What the daemon opened a site with. */
 export interface I2pSiteOpened {
@@ -98,6 +104,8 @@ export interface I2pLive {
   ids: number;
   /** How many times the daemon was asked to open a site. */
   turns: number;
+  /** What every site is opened in. */
+  look: I2pLook;
 }
 
 export const NO_I2P_LIVE: I2pLive = {
@@ -106,6 +114,7 @@ export const NO_I2P_LIVE: I2pLive = {
   route: null,
   ids: 0,
   turns: 0,
+  look: { colors: I2P_COLORS_DEFAULT, scheme: "DARK" },
 };
 
 /** How many tabs there can be, as the daemon has it. */
@@ -133,6 +142,9 @@ export type I2pLiveChange =
   | { kind: "CLOSE_ALL" }
   /** Open `host` under other passes, in each tab that is on it. */
   | { kind: "REOPEN"; host: string }
+  /** Open every site under other passes, in other colours. */
+  | { kind: "COLORS"; colors: I2pSiteColors }
+  | { kind: "SCHEME"; scheme: I2pColorScheme }
   /** The operator's moves in the active tab. */
   | { kind: "BACK" }
   | { kind: "FORWARD" }
@@ -198,15 +210,15 @@ export function i2pLive(now: I2pLive, change: I2pLiveChange): I2pLive {
     case "CLOSE_ALL":
       return { ...now, tabs: [], active: null };
     case "REOPEN":
-      return now.tabs.reduce(
-        (live, { id }) =>
-          changedSite(live, id, (site, turn) =>
-            site.host === change.host
-              ? asked({ ...site, opened: null }, turn)
-              : site,
-          ),
-        now,
-      );
+      return reopened(now, ({ host }) => host === change.host);
+    case "COLORS":
+      return now.look.colors === change.colors
+        ? now
+        : seenIn(now, { ...now.look, colors: change.colors });
+    case "SCHEME":
+      return now.look.scheme === change.scheme
+        ? now
+        : seenIn(now, { ...now.look, scheme: change.scheme });
     case "BACK":
     case "FORWARD": {
       const by = change.kind === "BACK" ? -1 : 1;
@@ -306,6 +318,21 @@ function changedSite(
     const site = change(tab.site, turn);
     return site === tab.site ? tab : { ...tab, site };
   });
+}
+
+/** With each site that `is` one to open again asked for anew, where it was. */
+function reopened(now: I2pLive, is: (site: I2pLiveSite) => boolean): I2pLive {
+  return now.tabs.reduce(
+    (live, { id }) =>
+      changedSite(live, id, (site, turn) =>
+        is(site) ? asked({ ...site, opened: null }, turn) : site,
+      ),
+    now,
+  );
+}
+
+function seenIn(now: I2pLive, look: I2pLook): I2pLive {
+  return reopened({ ...now, look }, () => true);
 }
 
 /** With one more tab, which is active: on `to`, or on the address book. */

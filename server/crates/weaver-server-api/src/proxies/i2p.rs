@@ -8,6 +8,7 @@
 
 pub(crate) mod browsing;
 pub(crate) mod names;
+pub(crate) mod page_look;
 mod settings;
 pub(crate) mod site_pass;
 mod starter_list;
@@ -25,6 +26,7 @@ use browsing::{
 };
 use graphql_turbo::{Context, Object, Result, Subscription};
 use names::{I2pNameInput, I2pNamesPage};
+use page_look::{I2pColorScheme, I2pSiteColors};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
 use site_pass::{I2pSiteHeld, I2pSitePage, I2pSitePass};
 use starter_list::{I2pListSettingsInput, I2pStarterList};
@@ -646,16 +648,20 @@ impl I2pMutation {
     /// A pass that shows an I2P site in a frame of the web. Asked for again,
     /// it is the same one while that lasts. Each `tab`, from 0 to 7, has its
     /// own. A session has at most 16: one more ends the one it left unused
-    /// the longest. For a signed-in browser alone, and refused with CONFLICT
-    /// while browsing is off.
+    /// the longest. Its pages are shown in `colors`, brought to `scheme` where
+    /// those are not the site's own: asked for with others, the pass ends and
+    /// another is given. For a signed-in browser alone, and refused with
+    /// CONFLICT while browsing is off.
     #[graphql(name = "openI2pSite", guard = "AdminGuard")]
     async fn open_site(
         &self,
         ctx: &Context<'_>,
         host: String,
         #[graphql(default = 0)] tab: i32,
+        #[graphql(default)] colors: I2pSiteColors,
+        #[graphql(default)] scheme: I2pColorScheme,
     ) -> Result<I2pSitePass> {
-        site_pass::open(ctx, &host, tab).await
+        site_pass::open(ctx, &host, tab, colors, scheme).await
     }
 
     /// Mark that the frame `openI2pSite` let the caller show the site at

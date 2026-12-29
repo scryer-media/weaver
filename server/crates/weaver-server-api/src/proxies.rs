@@ -555,6 +555,7 @@ fn refresh_profile<'a>(
 
 pub(crate) mod i2p;
 pub use i2p::I2pSubscription;
+pub use i2p::page_look::{I2pColorScheme, I2pSiteColors, PageColors, PageLook};
 pub use i2p::site_pass::{
     I2pSitePage, I2pSitePasses, KeptPage, MAX_HOLDER_PASSES, MAX_KEPT_BYTES, MAX_KEPT_PAGE_BYTES,
     MAX_KEPT_PAGES, MAX_SITE_HELD, MAX_SITE_HELD_BYTES, MAX_SITE_PASSES, PageIcon, PassHolder,

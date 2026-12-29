@@ -157,6 +157,19 @@ async fn gzip_copy(path: &str, brotli: Cow<'static, [u8]>) -> Result<Bytes, Asse
 /// A built asset in the best form the request takes, or none when the build
 /// holds no such file.
 async fn asset_response(path: &str, headers: &HeaderMap) -> Option<Response> {
+    match packed(path) {
+        Some(brotli) => Some(packed_response(path, brotli, headers).await),
+        // An image or a font: embedded as it is, and sent as it is.
+        None => FrontendAssets::get(path).map(|file| sent(path, None, file.data.into())),
+    }
+}
+
+/// The Brotli copy of a built text asset, if the build holds it.
+pub(super) fn packed(path: &str) -> Option<Cow<'static, [u8]>> {
+    FrontendAssets::get(&format!("{path}.br")).map(|file| file.data)
+}
+
+fn sent(path: &str, encoding: Option<&'static str>, body: axum::body::Body) -> Response {
     let mime = mime_guess::from_path(path).first_or_octet_stream();
     // Hashed assets (Vite output in assets/) are immutable - cache for 1 year.
     // Everything else (sw.js, manifest, etc.) gets no-cache.
@@ -165,38 +178,38 @@ async fn asset_response(path: &str, headers: &HeaderMap) -> Option<Response> {
     } else {
         "no-cache"
     };
-    let respond = |encoding: Option<&'static str>, body: axum::body::Body| {
-        let mut response = (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                (header::CACHE_CONTROL, cache_control.to_string()),
-            ],
-            body,
-        )
-            .into_response();
-        if let Some(encoding) = encoding {
-            let headers = response.headers_mut();
-            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
-        }
-        response
-    };
+    let mut response = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime.as_ref().to_string()),
+            (header::CACHE_CONTROL, cache_control.to_string()),
+        ],
+        body,
+    )
+        .into_response();
+    if let Some(encoding) = encoding {
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+    }
+    response
+}
 
-    let Some(brotli) = FrontendAssets::get(&format!("{path}.br")) else {
-        // An image or a font: embedded as it is, and sent as it is.
-        return FrontendAssets::get(path).map(|file| respond(None, file.data.into()));
-    };
+/// The text asset at `path`, whose Brotli copy is `brotli`, in the best form
+/// the request takes.
+pub(super) async fn packed_response(
+    path: &str,
+    brotli: Cow<'static, [u8]>,
+    headers: &HeaderMap,
+) -> Response {
     let copy = match preferred_encoding(headers) {
-        AssetEncoding::Brotli => Ok((Some("br"), axum::body::Body::from(brotli.data))),
-        AssetEncoding::Gzip => gzip_copy(path, brotli.data)
+        AssetEncoding::Brotli => Ok((Some("br"), axum::body::Body::from(brotli))),
+        AssetEncoding::Gzip => gzip_copy(path, brotli)
             .await
             .map(|gzip| (Some("gzip"), gzip.into())),
-        AssetEncoding::Identity => plain_copy(brotli.data)
-            .await
-            .map(|plain| (None, plain.into())),
+        AssetEncoding::Identity => plain_copy(brotli).await.map(|plain| (None, plain.into())),
     };
     let mut response = match copy {
-        Ok((encoding, body)) => respond(encoding, body),
+        Ok((encoding, body)) => sent(path, encoding, body),
         Err(cause) => {
             tracing::warn!(
                 ?cause,
@@ -209,7 +222,7 @@ async fn asset_response(path: &str, headers: &HeaderMap) -> Option<Response> {
     response
         .headers_mut()
         .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
-    Some(response)
+    response
 }
 
 #[derive(Clone)]

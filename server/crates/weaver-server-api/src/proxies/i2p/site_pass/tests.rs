@@ -28,7 +28,7 @@ async fn a_pass_is_one_sessions_to_one_site_until_it_ends() {
     let other_session = passes.give("a.i2p", FIRST, session(2), On).unwrap();
     assert!(pass != other_site && pass != other_session && other_site != other_session);
 
-    let (holder, _) = passes.holder(&pass, "a.i2p").unwrap();
+    let (holder, ..) = passes.holder(&pass, "a.i2p").unwrap();
     assert!(holder.identity == CallerIdentity::Jwt([1; 32]));
     assert!(passes.holder(&pass, "b.i2p").is_none());
     assert!(passes.holder("", "a.i2p").is_none());
@@ -55,7 +55,7 @@ fn a_site_ends_with_every_pass_to_it_alone() {
     let mine = passes.give("a.i2p", FIRST, session(1), On).unwrap();
     let theirs = passes.give("a.i2p", FIRST, session(2), On).unwrap();
     let other = passes.give("b.i2p", FIRST, session(1), On).unwrap();
-    let of = |pass: &str, host: &str| passes.holder(pass, host).map(|(_, scripts)| scripts);
+    let of = |pass: &str, host: &str| passes.holder(pass, host).map(|(_, scripts, _)| scripts);
     assert_eq!(of(&mine, "a.i2p"), Some(On));
     assert_eq!(passes.give("a.i2p", FIRST, session(1), On).unwrap(), mine);
 
@@ -84,7 +84,7 @@ fn a_set_site_keeps_the_passes_given_with_what_was_set() {
     let since = passes.give("a.i2p", FIRST, session(2), Off).unwrap();
     let other = passes.give("b.i2p", FIRST, session(1), On).unwrap();
     passes.end_site_but("a.i2p", Off);
-    let of = |pass: &str, host: &str| passes.holder(pass, host).map(|(_, scripts)| scripts);
+    let of = |pass: &str, host: &str| passes.holder(pass, host).map(|(_, scripts, _)| scripts);
     assert_eq!(of(&before, "a.i2p"), None);
     assert_eq!(of(&since, "a.i2p"), Some(Off));
     assert_eq!(of(&other, "b.i2p"), Some(On));
@@ -109,7 +109,9 @@ async fn a_pass_is_not_given_by_what_was_stored_before_the_sites_scripts_were_se
             }
         }
     };
-    let given = passes.give_stored("a.i2p", FIRST, session(1), read).await;
+    let given = passes
+        .give_stored("a.i2p", FIRST, session(1), PageLook::default(), read)
+        .await;
     let (pass, scripts) = given.unwrap().unwrap();
     assert_eq!((scripts, reads.get()), (Off, 2));
     assert_ne!(pass, old);
@@ -120,7 +122,7 @@ async fn a_pass_is_not_given_by_what_was_stored_before_the_sites_scripts_were_se
     let read = async || Err(store::I2pFault::Storage);
     assert!(
         passes
-            .give_stored("b.i2p", FIRST, session(1), read)
+            .give_stored("b.i2p", FIRST, session(1), PageLook::default(), read)
             .await
             .is_err()
     );
@@ -396,4 +398,61 @@ async fn the_torrents_held_for_every_pass_fit_one_bound() {
     hold(1, "third", 1);
     assert_eq!(names(&passes, 1, "a.i2p"), ["third"]);
     assert_eq!(names(&passes, 2, "a.i2p"), ["second"]);
+}
+
+#[test]
+fn a_pass_keeps_its_look_and_one_in_another_ends_it() {
+    let passes = I2pSitePasses::default();
+    let of = |pass: &str| passes.holder(pass, "a.i2p").map(|(_, _, look)| look);
+    let give = |look| {
+        let pass = passes.give_in_look("a.i2p", FIRST, session(1), On, look);
+        pass.unwrap()
+    };
+    let theirs = passes.give("a.i2p", FIRST, session(2), On).unwrap();
+    let mut last = passes.give("a.i2p", FIRST, session(1), On).unwrap();
+    assert_eq!(of(&last), Some(PageLook::default()));
+    assert_eq!(give(PageLook::default()), last);
+    for (colors, scheme) in [
+        (I2pSiteColors::Rewritten, I2pColorScheme::Dark),
+        (I2pSiteColors::Rewritten, I2pColorScheme::Light),
+        (I2pSiteColors::DarkReader, I2pColorScheme::Light),
+        (I2pSiteColors::DarkReader, I2pColorScheme::Dark),
+        (I2pSiteColors::Sites, I2pColorScheme::Dark),
+    ] {
+        let look = PageLook { colors, scheme };
+        let next = give(look);
+        assert_ne!(next, last);
+        assert_eq!((of(&last), of(&next)), (None, Some(look)));
+        assert_eq!(give(look), next);
+        last = next;
+    }
+    assert_eq!(of(&theirs), Some(PageLook::default()));
+}
+
+#[test]
+fn the_library_runs_toward_dark_alone() {
+    use super::super::page_look::PageColors;
+    use {I2pColorScheme as Scheme, I2pSiteColors as Colors};
+    for (colors, scheme, done) in [
+        (Colors::Sites, Scheme::Light, PageColors::Sites),
+        (Colors::Sites, Scheme::Dark, PageColors::Sites),
+        (
+            Colors::Rewritten,
+            Scheme::Light,
+            PageColors::Rewritten(Scheme::Light),
+        ),
+        (
+            Colors::Rewritten,
+            Scheme::Dark,
+            PageColors::Rewritten(Scheme::Dark),
+        ),
+        (
+            Colors::DarkReader,
+            Scheme::Light,
+            PageColors::Rewritten(Scheme::Light),
+        ),
+        (Colors::DarkReader, Scheme::Dark, PageColors::Library),
+    ] {
+        assert_eq!(PageLook { colors, scheme }.page_colors(), done);
+    }
 }

@@ -2468,6 +2468,10 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.favoritesFull":
     "Cel mult 256 de site-uri pot fi favorite.",
   "next.i2p.browsing.scripts": "Scripturile site-ului",
+  "next.i2p.browsing.colors": "Culorile paginii",
+  "next.i2p.browsing.colorsSites": "Ca pe site",
+  "next.i2p.browsing.colorsRewritten": "Conform temei",
+  "next.i2p.browsing.colorsDarkReader": "Conform temei (Dark Reader)",
   "next.i2p.browsing.scriptsOffFull":
     "Scripturile pot fi dezactivate pentru cel mult 1024 de site-uri.",
   "next.i2p.route.noPath":
