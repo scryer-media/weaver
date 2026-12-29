@@ -3363,3 +3363,20 @@ kind = "sql"
 file = "migrations/0211_i2p_site_scripts/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 212
+description = "The icons of the I2P sites shown"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0212_i2p_site_icons/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0212_i2p_site_icons/postgres.sql"
+engine = "postgres"
+scope = "all"

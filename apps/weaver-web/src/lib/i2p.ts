@@ -490,6 +490,8 @@ export interface I2pAddressBookName {
   name: string;
   b32: string | null;
   favorite: boolean;
+  /** Where its saved icon is, beneath Weaver's base URL. Null without one. */
+  icon: string | null;
 }
 
 /** What the operator last made of a site, shown before the list says so. */
@@ -648,6 +650,20 @@ export function i2pSiteFrameUrl(
   return URL.canParse(page) && new URL(page).href.startsWith(root)
     ? new URL(page).href
     : root;
+}
+
+/**
+ * The address of a site's saved icon. Null where it has none, or where the one
+ * at `failed` could not be shown: another stands for it.
+ */
+export function i2pSavedIcon(
+  icon: string | null,
+  baseUri: string,
+  failed: string | null,
+): string | null {
+  if (icon === null) return null;
+  const address = new URL(icon.replace(/^\//, ""), baseUri).href;
+  return address === failed ? null : address;
 }
 
 /** Another site that a page shown here leads to. */

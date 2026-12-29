@@ -30,7 +30,8 @@ use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode};
 
 const INTERNAL_OUTPUT_MARKER_NAME: &str = ".weaver-job-dir";
 
-async fn require_read(
+// Whether the caller of a route that serves a file may read.
+pub(super) async fn require_read(
     db: &Database,
     auth_cache: &LoginAuthCache,
     api_key_cache: &ApiKeyCache,

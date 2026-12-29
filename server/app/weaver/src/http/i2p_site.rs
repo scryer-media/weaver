@@ -15,12 +15,16 @@
 //
 // The pages a frame was last given are kept with its pass as they were sent,
 // and shown again where the web says that it goes back or forward to one.
+//
+// The icon of a page shown is saved for its host, and served to whoever may
+// read at `/i2p/icon/{host}` without asking the site.
 
 mod address;
 mod caching;
 mod coding;
 mod colors;
 mod cookies;
+mod icons;
 mod library;
 mod page;
 mod recolor;
@@ -59,6 +63,7 @@ use super::auth::{BrowserSessionPolicy, LoginRateLimiter, login_client_id, resol
 use address::{ADD, Address, COLORS, LEAVE, Place, Use};
 use coding::{Coding, MAX_STEP_UNPACKED_BYTES, MAX_UNPACKED_BYTES};
 use cookies::Jar;
+use icons::Icons;
 use library::{Library, Script};
 use page::Page;
 use recolor::Recolor;
@@ -122,6 +127,7 @@ struct Shared {
     failures: LoginRateLimiter,
     reading: Semaphore,
     library: Library,
+    icons: Icons,
 }
 
 // Why a frame has no answer of its site's.
@@ -242,6 +248,7 @@ impl I2pSites {
             failures: LoginRateLimiter::default(),
             reading: Semaphore::new(TORRENTS_READ),
             library,
+            icons: Icons::default(),
         }))
     }
 
@@ -258,6 +265,7 @@ pub(super) fn routes(sites: I2pSites) -> Router {
         .route("/i2p/site/{pass}/{host}/", site())
         .route("/i2p/site/{pass}/{host}/{*path}", site())
         .route_layer(RequestBodyLimitLayer::new(REQUEST_BODY_LIMIT_BYTES))
+        .route("/i2p/icon/{host}", get(icons::icon_handler))
         .layer(Extension(sites))
 }
 
@@ -388,6 +396,8 @@ async fn site_handler(
         }
         None => None,
     };
+    // Told as it is asked for: the frame may be on another page once it comes.
+    let icon = gets && place == Place::Site && passes.is_icon(pass, host, &target);
     let own = target.strip_prefix('/').unwrap_or_default();
     let (given, mut response) = if let Some((page, icon)) = kept {
         (Given::KeptPage(icon), page)
@@ -412,6 +422,10 @@ async fn site_handler(
         };
         match answered {
             Ok(Answered::Page(page, icon)) => Ok((Given::SitesPage(icon), page)),
+            Ok(Answered::Shown(shown)) if icon => {
+                let saved = shared.saving_icon(&auth.db, host, shown);
+                Ok((Given::Sites, saved))
+            }
             Ok(Answered::Shown(shown)) => Ok((Given::Sites, shown)),
             Ok(Answered::Torrent(source)) => hold(&passes, pass, host, source)
                 .await

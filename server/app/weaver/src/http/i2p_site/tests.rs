@@ -16,7 +16,10 @@ use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{
     ApiKeyCache, BrowserSession, LoginAuthCache, SignInMethod, hash_api_key,
 };
-use weaver_server_core::persistence::i2p::{BrowsingBind, BrowsingSettings, BrowsingStore};
+use weaver_server_core::persistence::i2p::{
+    BrowsingBind, BrowsingSettings, BrowsingStore, MAX_SITE_ICON_BYTES, SiteIcon, SiteIconKind,
+    UnixSeconds,
+};
 use weaver_server_core::proxies::browsing_proxy::{Sites, Slots, TunnelStream, Unopened};
 use weaver_server_core::security::{CallerScope, RuntimeSecurityConfig};
 
@@ -103,6 +106,7 @@ pub(in crate::http) struct Bench {
     db: Database,
     passes: I2pSitePasses,
     site: Arc<Site>,
+    sites: I2pSites,
     app: Router,
     pass: String,
 }
@@ -184,7 +188,8 @@ async fn bench_with(passes: I2pSitePasses, library: Library) -> Bench {
         .unwrap();
     let site = Arc::new(Site::default());
     let reach = Reach::new(site.clone(), Slots::default());
-    let app = routes(I2pSites::new(move || Some(reach.clone()), library))
+    let sites = I2pSites::new(move || Some(reach.clone()), library);
+    let app = routes(sites.clone())
         .layer(Extension(auth))
         .layer(Extension(passes.clone()))
         .layer(Extension(BaseUrl(Arc::new("/base".to_owned()))));
@@ -192,6 +197,7 @@ async fn bench_with(passes: I2pSitePasses, library: Library) -> Bench {
         db,
         passes,
         site,
+        sites,
         app,
         pass,
     }
@@ -1157,6 +1163,211 @@ async fn an_icon_is_shown_as_an_image_and_leaves_the_frame_be() {
         .unwrap();
     assert!(policy.starts_with("sandbox allow-scripts allow-forms allow-downloads; "));
     assert_eq!((bench.at().as_deref(), bench.turns()), (Some("/on"), 1));
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n fixture";
+
+impl Bench {
+    // What the site answers with at `path` as `head` and `body`, sent whole.
+    async fn image(&self, path: &str, head: &str, body: &[u8]) {
+        let shown = self.packed(path, head, body).await;
+        self.sent_as(shown, body).await;
+    }
+
+    async fn sent_as(&self, shown: Response, body: &[u8]) {
+        let sent = to_bytes(shown.into_body(), usize::MAX).await.unwrap();
+        assert!(sent == body);
+        self.sites.0.icons.saved().await;
+    }
+
+    async fn icon(&self) -> Option<SiteIcon> {
+        let store = BrowsingStore::new(self.db.datastore());
+        store.site_icon(HOST).await.unwrap()
+    }
+
+    async fn icon_saved(&self) -> UnixSeconds {
+        let store = BrowsingStore::new(self.db.datastore());
+        store.site_icons_saved(&[HOST]).await.unwrap()[HOST]
+    }
+
+    // Of `/i2p/icon/`, to the browser that is signed in.
+    async fn saved_icon(&self, host: &str) -> Response {
+        self.asks_icon(host, Some(COOKIE)).await
+    }
+
+    async fn asks_icon(&self, host: &str, cookie: Option<&str>) -> Response {
+        let mut request = Request::get(format!("/i2p/icon/{host}?v=1"))
+            .header(header::HOST, WEAVER)
+            .extension(ConnectInfo(
+                "192.0.2.7:50000".parse::<SocketAddr>().unwrap(),
+            ));
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+}
+
+fn png(bytes: &[u8]) -> Option<SiteIcon> {
+    Some(SiteIcon {
+        kind: SiteIconKind::Png,
+        bytes: bytes.to_vec(),
+    })
+}
+
+#[tokio::test]
+async fn the_icon_of_the_page_shown_is_saved_and_served() {
+    let bench = bench().await;
+    let head = "200 OK\r\nContent-Type: image/png";
+    // No page is in that it could be the icon of.
+    bench.image("/favicon.ico", head, PNG).await;
+    assert_eq!(bench.icon().await, None);
+
+    let page = r#"<link rel="icon" href="/i.png?a=1&amp;b=2">"#;
+    bench.get("/", HTML, page).await;
+    for other in ["/favicon.ico", "/i.png", "/.weaver-frame/i.png?a=1&b=2"] {
+        bench.image(other, head, PNG).await;
+        assert_eq!(bench.icon().await, None, "{other}");
+    }
+    // What is held is what it unpacks to, and what is sent is what came.
+    let gzip = "200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip";
+    let shown = bench
+        .packed("/i.png?a=1&b=2", gzip, &pack(Pack::Gzip, PNG))
+        .await;
+    assert_eq!(shown.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(shown.headers()[header::CONTENT_ENCODING], "gzip");
+    let length = pack(Pack::Gzip, PNG).len().to_string();
+    assert_eq!(shown.headers()[header::CONTENT_LENGTH], length.as_str());
+    bench.sent_as(shown, &pack(Pack::Gzip, PNG)).await;
+    assert_eq!(bench.icon().await, png(PNG));
+
+    let opened = bench.opened();
+    let served = bench.saved_icon(HOST).await;
+    assert_eq!(served.status(), StatusCode::OK);
+    for (name, value) in [
+        (header::CONTENT_TYPE, "image/png"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        ),
+        (header::CACHE_CONTROL, "private, max-age=86400"),
+    ] {
+        assert_eq!(served.headers()[&name], value, "{name}");
+    }
+    let served = to_bytes(served.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(served, PNG);
+    assert_eq!(bench.opened(), opened);
+
+    // A page that names none has the site's own, here of a length untold.
+    bench.get("/plain", HTML, "<p>").await;
+    let ico = b"HTTP/1.1 200 OK\r\nContent-Type: image/vnd.microsoft.icon\r\n\
+        Connection: close\r\n\r\nico";
+    bench.site.answers.lock().unwrap().push_back(ico.to_vec());
+    let uri = format!("{SITES}{}/{HOST}/favicon.ico", bench.pass);
+    let request = Request::get(uri).header(header::HOST, WEAVER);
+    let request = request.body(Body::empty()).unwrap();
+    let shown = bench.app.clone().oneshot(request).await.unwrap();
+    bench.sent_as(shown, b"ico").await;
+    let held = SiteIcon {
+        kind: SiteIconKind::Ico,
+        bytes: b"ico".to_vec(),
+    };
+    assert_eq!(bench.icon().await, Some(held));
+    let served = bench.saved_icon(HOST).await;
+    assert_eq!(served.headers()[header::CONTENT_TYPE], "image/x-icon");
+}
+
+#[tokio::test]
+async fn what_is_no_small_image_is_passed_on_and_not_saved() {
+    let bench = bench().await;
+    bench.get("/", HTML, "<p>").await;
+    let large = vec![7; MAX_SITE_ICON_BYTES + 1];
+    let packed = pack(Pack::Gzip, &large);
+    assert!(packed.len() < MAX_SITE_ICON_BYTES);
+    for (head, body) in [
+        ("200 OK\r\nContent-Type: image/png", &large[..]),
+        (
+            "200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip",
+            &packed,
+        ),
+        // It says it is packed, and is not.
+        (
+            "200 OK\r\nContent-Type: image/png\r\nContent-Encoding: gzip",
+            PNG,
+        ),
+        (
+            "200 OK\r\nContent-Type: image/png\r\nContent-Encoding: other",
+            PNG,
+        ),
+        ("200 OK\r\nContent-Type: image/svg+xml", b"<svg/>"),
+        ("200 OK\r\nContent-Type: text/plain", PNG),
+        ("200 OK", PNG),
+        ("200 OK\r\nContent-Type: image/png", b""),
+        ("404 Not Found\r\nContent-Type: image/png", PNG),
+        (
+            "206 Partial Content\r\nContent-Type: image/png\r\nContent-Range: bytes 0-1/9",
+            PNG,
+        ),
+    ] {
+        bench.image("/favicon.ico", head, body).await;
+        assert_eq!(bench.icon().await, None, "{head}");
+    }
+    // One that does not say how large it is.
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n";
+    let answer = [&head[..], &large].concat();
+    bench.site.answers.lock().unwrap().push_back(answer);
+    let uri = format!("{SITES}{}/{HOST}/favicon.ico", bench.pass);
+    let request = Request::get(uri).header(header::HOST, WEAVER);
+    let request = request.body(Body::empty()).unwrap();
+    let shown = bench.app.clone().oneshot(request).await.unwrap();
+    bench.sent_as(shown, &large).await;
+    assert_eq!(bench.icon().await, None);
+    // The largest there may be.
+    let most = &large[1..];
+    let head = "200 OK\r\nContent-Type: image/png";
+    bench.image("/favicon.ico", head, most).await;
+    assert_eq!(bench.icon().await, png(most));
+}
+
+#[tokio::test]
+async fn an_icon_that_comes_again_is_written_once() {
+    let bench = bench().await;
+    bench.get("/", HTML, "<p>").await;
+    let head = "200 OK\r\nContent-Type: image/png";
+    bench.image("/favicon.ico", head, PNG).await;
+    // Any write moves when it was saved on.
+    let saved = bench.icon_saved().await;
+    bench.image("/favicon.ico", head, PNG).await;
+    assert_eq!(bench.icon_saved().await, saved);
+    bench.image("/favicon.ico", head, b"another").await;
+    assert!(bench.icon_saved().await > saved);
+    assert_eq!(bench.icon().await, png(b"another"));
+}
+
+#[tokio::test]
+async fn a_saved_icon_is_for_who_may_read_while_browsing_is_on() {
+    let bench = bench().await;
+    let icon = png(PNG).unwrap();
+    let store = BrowsingStore::new(bench.db.datastore());
+    store
+        .save_site_icon(HOST, icon, UnixSeconds(1_800_000_000))
+        .await
+        .unwrap();
+    assert_eq!(bench.saved_icon(HOST).await.status(), StatusCode::OK);
+    for cookie in [None, Some("weaver_session=another")] {
+        let refused = bench.asks_icon(HOST, cookie).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{cookie:?}");
+    }
+    for none in ["other.i2p", "Tracker.i2p", "tracker.example", "%2e%2e"] {
+        let answer = bench.saved_icon(none).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{none}");
+    }
+    browse(&bench.db, false).await;
+    let answer = bench.saved_icon(HOST).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    assert_eq!(bench.opened(), 0);
 }
 
 #[tokio::test]

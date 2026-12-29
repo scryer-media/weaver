@@ -780,6 +780,33 @@ mod tests {
         .await;
     }
 
+    // 0212: the icon of a site shown is held as last saved, and the oldest goes
+    // first.
+    #[tokio::test]
+    async fn postgres_0212_holds_the_icons_of_sites_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_site_icons_v212::{
+            an_own_site_takes_its_icon_with_it, icons_are_as_last_saved,
+            the_icon_saved_longest_ago_goes_first,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 211, |_| async {}).await;
+            icons_are_as_last_saved(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 211, |_| async {}).await;
+            the_icon_saved_longest_ago_goes_first(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 211, |_| async {}).await;
+            an_own_site_takes_its_icon_with_it(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

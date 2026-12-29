@@ -209,11 +209,16 @@ fn each_tab_on_a_site_has_a_pass_and_a_page_of_its_own() {
     let icon = PageIcon::default();
     passes.set_page(&one, "a.i2p", Some(("/1", icon.clone())));
     assert_eq!(page(FIRST), on(Some("/1"), None));
+    let is_icon = |pass: &str, at: &str| passes.is_icon(pass, "a.i2p", at);
+    assert!(is_icon(&one, "/favicon.ico") && !is_icon(&one, "/i"));
     // Noted as the page is read on, the first that is not too long.
     icon.note(&"i".repeat(MAX_SITE_PAGE_BYTES + 1));
     icon.note("/i");
     icon.note("/other");
     assert_eq!(page(FIRST), on(Some("/1"), Some("/i")));
+    assert!(is_icon(&one, "/i") && !is_icon(&one, "/favicon.ico"));
+    assert!(!is_icon(&two, "/i") && !is_icon(&two, "/favicon.ico"));
+    assert!(!passes.is_icon(&one, "b.i2p", "/i"));
     assert_eq!(page(second), on(None, None));
     assert_eq!(page(SiteTab(2)), None);
     passes.set_page(&one, "a.i2p", Some(("/2", PageIcon::default())));

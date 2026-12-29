@@ -32,6 +32,7 @@ import { onTv } from "../components/tv-frame";
 import { useDebouncedValue, useVisibleInterval } from "../data/timers";
 import { useI2pBrowsingPresence } from "../data/use-i2p-browsing";
 import { I2pBrowser } from "../features/I2pBrowser";
+import { I2pSiteIcon } from "../features/I2pSiteIcon";
 import { testIds } from "../testids";
 
 const COLUMNS = {
@@ -59,6 +60,8 @@ export function I2pBrowsingPage() {
       return <I2pBrowser book={<AddressBook />} />;
   }
 }
+
+type Tile = Pick<I2pAddressBookName, "name" | "icon">;
 
 /** The I2P sites of the address book, a page at a time. */
 function AddressBook() {
@@ -105,7 +108,7 @@ function AddressBook() {
   const nextAfter = page?.nextAfter ?? null;
 
   const [tiles, rereadTiles] = useQuery<{
-    i2pAddressBook: { items: Pick<I2pAddressBookName, "name">[] };
+    i2pAddressBook: { items: Tile[] };
   }>({
     query: I2P_FAVORITE_TILES_QUERY,
     variables: { first: TILES },
@@ -116,7 +119,7 @@ function AddressBook() {
     // While they are not shown, they are read as they come back.
     if (whole) rereadTiles({ requestPolicy: "network-only" });
   };
-  const tileNames =
+  const tileSites =
     !whole || tiles.error !== undefined
       ? []
       : (tiles.data?.i2pAddressBook.items ?? []);
@@ -193,9 +196,7 @@ function AddressBook() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
       <div className={COLUMN}>
-        {tileNames.length === 0 ? null : (
-          <FavoriteTiles names={tileNames.map(({ name }) => name)} />
-        )}
+        {tileSites.length === 0 ? null : <FavoriteTiles sites={tileSites} />}
         <Eyebrow className="px-4 pt-4 sm:px-[22px]">
           {t("next.i2p.browsing.addressBook")}
         </Eyebrow>
@@ -267,7 +268,7 @@ function AddressBook() {
               ]}
             />
             {i2pFavoritesShown(page.items, marks).map(
-              ({ name, b32, favorite }) => {
+              ({ name, b32, favorite, icon }) => {
                 const address = b32 === null ? null : i2pB32Name(b32);
                 return (
                   <GridRow
@@ -288,16 +289,21 @@ function AddressBook() {
                       testId={testIds.tableAction(`${TABLE}-favorite-${name}`)}
                       onClick={() => void toggleFavorite(name, !favorite)}
                     />
-                    <Link
-                      to={i2pSiteRoute(name)}
-                      // The tab keeps where it was, not the browser.
-                      replace
-                      title={name}
-                      data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
-                      className="min-w-0 justify-self-start truncate text-wv-fg underline-offset-2 hover:underline"
-                    >
-                      {name}
-                    </Link>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <I2pSiteIcon icon={icon} size="row" />
+                      <Link
+                        to={i2pSiteRoute(name)}
+                        // The tab keeps where it was, not the browser.
+                        replace
+                        title={name}
+                        data-testid={testIds.tableAction(
+                          `${TABLE}-here-${name}`,
+                        )}
+                        className="min-w-0 truncate text-wv-fg underline-offset-2 hover:underline"
+                      >
+                        {name}
+                      </Link>
+                    </span>
                     <span className="flex min-w-0 items-center gap-2">
                       {b32 === null || address === null ? null : (
                         <span
@@ -368,7 +374,7 @@ function AddressBook() {
 }
 
 /** The favourites, each opened in the current tab as its name in the list is. */
-function FavoriteTiles({ names }: { names: readonly string[] }) {
+function FavoriteTiles({ sites }: { sites: readonly Tile[] }) {
   const t = useTranslate();
   const label = t("next.i2p.browsing.favoritesOnly");
   return (
@@ -379,7 +385,7 @@ function FavoriteTiles({ names }: { names: readonly string[] }) {
     >
       <Eyebrow>{label}</Eyebrow>
       <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-        {names.map((name) => (
+        {sites.map(({ name, icon }) => (
           <li key={name} className="flex min-w-0">
             <Link
               to={i2pSiteRoute(name)}
@@ -390,11 +396,7 @@ function FavoriteTiles({ names }: { names: readonly string[] }) {
               data-testid={testIds.tableAction(`${TABLE}-tile-${name}`)}
               className="flex h-24 min-w-0 flex-1 flex-col items-center justify-center gap-2 border border-wv-hairline bg-wv-list px-3 text-[12.5px] text-wv-fg hover:bg-wv-row-hover wv-touch:rounded-wv-card"
             >
-              <Icon
-                name="egress"
-                size={24}
-                className="flex-none text-wv-muted"
-              />
+              <I2pSiteIcon icon={icon} size="tile" />
               <span className="max-w-full truncate">{name}</span>
             </Link>
           </li>
