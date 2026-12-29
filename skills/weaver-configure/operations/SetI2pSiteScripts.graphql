@@ -1,6 +1,6 @@
 # Write. Turns the scripts of an I2P site shown in Weaver on or off.
 # A site's scripts are on until this turns them off, and the site need not be in
-# the address book. A page of it that is open follows with its next answer.
+# the address book. A page of it that is open ends, and is opened again.
 # Refused with INVALID_INPUT past 1024 sites with scripts off. Scope: ADMIN.
 # Variables: {"host": "tracker.i2p", "scripts": false}
 mutation SetI2pSiteScripts($host: String!, $scripts: Boolean!) {

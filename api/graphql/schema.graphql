@@ -3644,8 +3644,8 @@ type I2pSitePass {
 	host: String!
 	"""
 	What the frame's address carries, at `/i2p/site/{pass}/{host}/`. It
-	ends with the session that asked for it, after 12 hours unused, and
-	when browsing is turned off.
+	ends with the session that asked for it, after 12 hours unused, when
+	browsing is turned off, and with `setI2pSiteScripts` for its site.
 	"""
 	pass: String!
 	"""
@@ -4910,8 +4910,9 @@ type MutationRoot {
 	"""
 	Whether the I2P site at `host` runs its scripts where `openI2pSite`
 	shows it. A site does until this turns them off, in the address book
-	or not. Frames that show it follow with their next answer. Refused
-	with INVALID_INPUT past 1024 sites with scripts off.
+	or not. Every pass to it ends, and with it each torrent held for it:
+	`openI2pSite` gives one that follows. Refused with INVALID_INPUT past
+	1024 sites with scripts off, which ends none.
 	"""
 	setI2pSiteScripts(host: String!, scripts: Boolean!): Boolean!
 	clearI2pHistory: Boolean!

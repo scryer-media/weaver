@@ -15,6 +15,7 @@ import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
 import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
 import { useI2pBrowsingListed } from "../data/use-i2p-browsing";
+import { useI2pBrowsingTo } from "../data/use-i2p-live-site";
 import { useRssInBuild } from "../data/use-rss-in-build";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import { useTorrentsShown, useTorrentsState } from "../data/use-torrents-shown";
@@ -67,7 +68,13 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
   const settings = useMoreSettings();
   const torrents = useTorrentsShown();
   const browsing = useI2pBrowsingListed();
-  const tools: { to: string; label: string; icon: IconName }[] = [
+  const browsingTo = useI2pBrowsingTo();
+  const tools: {
+    to: string;
+    under?: string;
+    label: string;
+    icon: IconName;
+  }[] = [
     { to: "/upload", label: t("next.nav.upload"), icon: "post" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
     ...(torrents
@@ -82,7 +89,8 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
     ...(browsing
       ? [
           {
-            to: "/i2p-browsing",
+            to: browsingTo,
+            under: "/i2p-browsing",
             label: t("next.nav.i2pBrowsing"),
             icon: "egress" as const,
           },
@@ -157,6 +165,7 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
             <MoreRow
               key={item.to}
               to={item.to}
+              under={item.under}
               icon={item.icon}
               label={item.label}
               testId={testIds.navLink(item.icon)}
@@ -283,6 +292,7 @@ function UpdateCard() {
 
 export function MoreRow({
   to,
+  under = to,
   icon,
   label,
   tag,
@@ -290,6 +300,8 @@ export function MoreRow({
   pane = false,
 }: {
   to: string;
+  /** Marked on every page beneath this, wherever it leads now. */
+  under?: string;
   icon?: IconName;
   label: string;
   tag?: ReactNode;
@@ -298,7 +310,7 @@ export function MoreRow({
   pane?: boolean;
 }) {
   const { pathname } = useLocation();
-  const open = pane && (pathname === to || pathname.startsWith(`${to}/`));
+  const open = pane && (pathname === under || pathname.startsWith(`${under}/`));
   return (
     <Link
       to={to}
