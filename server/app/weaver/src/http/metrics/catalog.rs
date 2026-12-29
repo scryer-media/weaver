@@ -1018,12 +1018,12 @@ metric_families! {
         "Browser connections open on the I2P browsing proxy.");
     I2P_BROWSING_ACCEPTED = ("weaver_i2p_browsing_connections_total", Counter, [],
         "Browser connections the I2P browsing proxy took.");
-    I2P_BROWSING_REQUESTS = ("weaver_i2p_browsing_requests_total", Counter, [],
-        "Requests the I2P browsing proxy opened a stream to a site for.");
+    I2P_BROWSING_REQUESTS = ("weaver_i2p_browsing_requests_total", Counter, ["kind"],
+        "Requests the I2P browsing proxy opened a stream to a site for, by kind.");
     I2P_BROWSING_REFUSALS = ("weaver_i2p_browsing_refusals_total", Counter, ["reason"],
         "Requests and connections the I2P browsing proxy answered itself, by reason.");
     I2P_BROWSING_BYTES = ("weaver_i2p_browsing_bytes_total", Counter, ["direction"],
-        "Body bytes the I2P browsing proxy carried to and from sites.");
+        "Body and tunnel bytes the I2P browsing proxy carried to and from sites.");
 
     // ---- built-in I2P router (counters reset on router restart) -----------------
     I2P_STATE = ("weaver_i2p_router_state", Gauge, ["state"],
