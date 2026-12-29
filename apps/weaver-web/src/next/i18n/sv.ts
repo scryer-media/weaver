@@ -2347,7 +2347,6 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Öppna proxyinställningar",
   "next.i2p.browsing.setUp": "Konfigurera",
   "next.i2p.browsing.empty": "Inga namn i adressboken.",
-  "next.i2p.browsing.openHere": "Öppna här",
   "next.i2p.browsing.openNewTab": "Öppna i ny flik",
   "next.i2p.browsing.heldGone": "Den här torrenten är inte längre tillgänglig.",
   "next.i2p.browsing.siteFailed": "Weaver kunde inte öppna webbplatsen.",

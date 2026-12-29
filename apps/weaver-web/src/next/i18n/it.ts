@@ -2394,7 +2394,6 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Apri impostazioni proxy",
   "next.i2p.browsing.setUp": "Configura",
   "next.i2p.browsing.empty": "Nessun nome nella rubrica.",
-  "next.i2p.browsing.openHere": "Apri qui",
   "next.i2p.browsing.openNewTab": "Apri in una nuova scheda",
   "next.i2p.browsing.heldGone": "Questo torrent non è più disponibile.",
   "next.i2p.browsing.siteFailed": "Weaver non ha potuto aprire questo sito.",

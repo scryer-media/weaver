@@ -57,6 +57,7 @@ fn rss_feed_and_rule_roundtrip() {
 
     let mut updated = feed.clone();
     updated.last_error = Some("boom".to_string());
+    updated.last_fault = Some(crate::rss::FeedFetchFault::NotAFeed);
     updated.consecutive_failures = 2;
     db.update_rss_feed(&updated).unwrap();
     assert_eq!(db.get_rss_feed(1).unwrap(), Some(updated));

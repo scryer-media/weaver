@@ -307,17 +307,14 @@ function AddressBook() {
                       testId={testIds.tableAction(`${TABLE}-favorite-${name}`)}
                       onClick={() => void toggleFavorite(name, !favorite)}
                     />
-                    <a
-                      href={i2pSiteHref(name)}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <Link
+                      to={i2pSiteRoute(name)}
                       title={name}
-                      data-testid={testIds.tableAction(`${TABLE}-open-${name}`)}
-                      className="inline-flex min-w-0 items-center gap-[5px] justify-self-start text-wv-fg underline-offset-2 hover:underline"
+                      data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
+                      className="min-w-0 justify-self-start truncate text-wv-fg underline-offset-2 hover:underline"
                     >
-                      <span className="truncate">{name}</span>
-                      <Icon name="external" size={13} className="flex-none" />
-                    </a>
+                      {name}
+                    </Link>
                     <span className="flex min-w-0 items-center gap-2">
                       <span
                         title={address}
@@ -341,15 +338,18 @@ function AddressBook() {
                           }}
                         />
                       )}
-                      <Link
-                        to={i2pSiteRoute(name)}
+                      <a
+                        href={i2pSiteHref(name)}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         data-testid={testIds.tableAction(
-                          `${TABLE}-here-${name}`,
+                          `${TABLE}-open-${name}`,
                         )}
-                        className="ml-auto flex-none whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+                        className="ml-auto inline-flex flex-none items-center gap-[5px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
                       >
-                        {t("next.i2p.browsing.openHere")}
-                      </Link>
+                        {t("next.i2p.browsing.openNewTab")}
+                        <Icon name="external" size={13} className="flex-none" />
+                      </a>
                     </span>
                   </GridRow>
                 );
