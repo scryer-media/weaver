@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "已取消"
   },
+  "catchClicks": {
+    "message": "将 .i2p 网站上的点击发送到 Weaver"
+  },
+  "catching": {
+    "message": "点击捕获"
+  },
+  "catchingNotLinked": {
+    "message": "未关联"
+  },
+  "catchingSwitchedOff": {
+    "message": "已停用"
+  },
   "category": {
     "message": "分类"
   },

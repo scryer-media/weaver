@@ -23,6 +23,8 @@ import {
   draftAfterSave,
   i2pChangeFailure,
   i2pChangeOutcome,
+  i2pFavoriteMarked,
+  i2pFavoritesShown,
   i2pEnableOffered,
   i2pEnableStep,
   I2pBrowsingSaver,
@@ -64,6 +66,7 @@ import {
   I2pSettingsSaver,
   type I2pBrowsingSettings,
   type I2pChangeOutcome,
+  type I2pFavoriteMarks,
   type I2pSaveCalls,
   type I2pSettings,
   type I2pState,
@@ -855,6 +858,60 @@ test("the reach is offered only where there is more than one", () => {
   assert.equal(
     i2pChangeFailure(englishTranslate, refusal, "fallback"),
     nextEn["next.i2p.browsing.reachNotOffered"],
+  );
+});
+
+test("a favourite shows at once and until the names are read again", () => {
+  const site = (name: string, favorite: boolean) => ({
+    name,
+    b32: "a".repeat(52),
+    favorite,
+  });
+  const items = [site("a.i2p", false), site("b.i2p", true)];
+  const none: I2pFavoriteMarks = new Map();
+  assert.deepEqual(i2pFavoritesShown(items, none), items);
+
+  // Without an answer it stands over whatever is read meanwhile.
+  const asked = i2pFavoriteMarked(none, items, "a.i2p", {
+    favorite: true,
+    over: null,
+  });
+  const both = [site("a.i2p", true), site("b.i2p", true)];
+  assert.deepEqual(i2pFavoritesShown(items, asked), both);
+  assert.deepEqual(i2pFavoritesShown([...items], asked), both);
+
+  // Refused, the row is as it was.
+  const refused = i2pFavoriteMarked(asked, items, "a.i2p", null);
+  assert.deepEqual(i2pFavoritesShown(items, refused), items);
+
+  // Taken, it stands until the names come again, and they are right.
+  const taken = i2pFavoriteMarked(asked, items, "a.i2p", {
+    favorite: true,
+    over: items,
+  });
+  assert.deepEqual(i2pFavoritesShown(items, taken), both);
+  const later = [...items];
+  assert.deepEqual(i2pFavoritesShown(later, taken), later);
+  const next = i2pFavoriteMarked(taken, later, "b.i2p", {
+    favorite: false,
+    over: null,
+  });
+  assert.deepEqual([...next.keys()], ["b.i2p"]);
+});
+
+test("a favourite past the most is refused in the page's own words", () => {
+  const refusal = {
+    message: "request words",
+    graphQLErrors: [
+      {
+        message: "daemon words",
+        extensions: { code: "INVALID_INPUT", reason: "I2P_FAVORITES_FULL" },
+      },
+    ],
+  };
+  assert.equal(
+    i2pChangeFailure(englishTranslate, refusal, "fallback"),
+    nextEn["next.i2p.browsing.favoritesFull"],
   );
 });
 

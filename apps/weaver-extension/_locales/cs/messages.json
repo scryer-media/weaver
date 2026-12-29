@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "Zrušeno"
   },
+  "catchClicks": {
+    "message": "Odesílat kliknutí na webech .i2p do Weaveru"
+  },
+  "catching": {
+    "message": "Zachytávání kliknutí"
+  },
+  "catchingNotLinked": {
+    "message": "Nepropojeno"
+  },
+  "catchingSwitchedOff": {
+    "message": "Vypnuto v nastavení"
+  },
   "category": {
     "message": "Kategorie"
   },

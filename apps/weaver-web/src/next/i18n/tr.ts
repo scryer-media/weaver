@@ -2349,6 +2349,10 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.openNewTab": "Yeni sekmede aç",
   "next.i2p.browsing.heldGone": "Bu torrent artık kullanılamıyor.",
   "next.i2p.browsing.siteFailed": "Weaver bu siteyi açamadı.",
+  "next.i2p.browsing.favorite": "Favori",
+  "next.i2p.browsing.addFavorite": "Favorilere ekle",
+  "next.i2p.browsing.removeFavorite": "Favorilerden kaldır",
+  "next.i2p.browsing.favoritesFull": "En fazla 256 site favori olabilir.",
   "next.i2p.route.noPath":
     "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",
   "next.i2p.route.pathsDiffer":

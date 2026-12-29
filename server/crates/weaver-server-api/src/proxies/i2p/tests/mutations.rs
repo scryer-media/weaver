@@ -647,10 +647,14 @@ async fn a_container_offers_and_takes_all_interfaces_alone() {
 
 const UPDATE: &str = "mutation {updateI2pAddressBook}";
 
+fn mark(name: &str, favorite: bool) -> String {
+    format!("mutation {{setI2pSiteFavorite(name:\"{name}\",favorite:{favorite})}}")
+}
+
 fn book(after: &str) -> String {
     format!(
         "{{i2pAddressBook(filter:\"site\",first:2{after}) \
-         {{items {{name b32}} nextAfter release fetchedAt updating updateFailure}}}}"
+         {{items {{name b32 favorite}} nextAfter release fetchedAt updating updateFailure}}}}"
     )
 }
 
@@ -683,7 +687,8 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
         b32: "a".repeat(52),
     });
     store.replace_book(held, entries.into()).await.unwrap();
-    let name = |name: &str| serde_json::json!({"name": name, "b32": "a".repeat(52)});
+    let name =
+        |name: &str| serde_json::json!({"name": name, "b32": "a".repeat(52), "favorite": false});
     let first = data(&schema, &book(""), "i2pAddressBook").await;
     assert_eq!(
         first,
@@ -696,6 +701,35 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
     let last = data(&schema, &book(",after:\"site2.i2p\""), "i2pAddressBook").await;
     assert_eq!(last["items"], serde_json::json!([name("site3.i2p")]));
     assert!(last["nextAfter"].is_null());
+
+    // Marked twice is marked, by any spelling of its name, and comes first.
+    for name in ["site3.i2p", "SITE3.i2p"] {
+        let set = data(&schema, &mark(name, true), "setI2pSiteFavorite").await;
+        assert_eq!(set, true);
+    }
+    let first = data(&schema, &book(""), "i2pAddressBook").await;
+    let marked = serde_json::json!({"name": "site3.i2p", "b32": "a".repeat(52), "favorite": true});
+    assert_eq!(
+        first["items"],
+        serde_json::json!([marked, name("site1.i2p")])
+    );
+    let last = data(&schema, &book(",after:\"site1.i2p\""), "i2pAddressBook").await;
+    assert_eq!(last["items"], serde_json::json!([name("site2.i2p")]));
+    for favorite in [true, false] {
+        let refused = schema.execute(mark("unknown.i2p", favorite)).await;
+        assert_eq!(code(&refused), Some(&"NOT_FOUND".into()));
+    }
+    let refused = schema.execute(mark("site.example", true)).await;
+    assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
+    assert_eq!(reason(&refused), Some(&"I2P_NAME_INVALID".into()));
+    let set = data(&schema, &mark("site3.i2p", false), "setI2pSiteFavorite").await;
+    assert_eq!(set, true);
+    let first = data(&schema, &book(""), "i2pAddressBook").await;
+    assert_eq!(
+        first["items"],
+        serde_json::json!([name("site1.i2p"), name("site2.i2p")])
+    );
+
     let long = format!(
         "{{i2pAddressBook(filter:\"{}\") {{release}}}}",
         "a".repeat(256)
@@ -711,6 +745,44 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
     let asked = data(&schema, &book(""), "i2pAddressBook").await;
     assert_eq!(asked["updating"], true);
     assert_eq!(asked["updateFailure"], "UNKNOWN_VERSION");
+    runtime.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_favorite_past_the_most_is_refused_by_its_reason() {
+    use weaver_server_db::persistence::i2p::{
+        BookEntry, BookRelease, BrowsingSettings, MAX_SITE_FAVORITES, SetFavorite, UnixSeconds,
+    };
+
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let store = runtime.network.i2p_browsing_store();
+    let settings = BrowsingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    store.save_settings(&settings).await.unwrap();
+    let held = BookRelease {
+        release: 7.try_into().unwrap(),
+        fetched_at: UnixSeconds(1_800_000_000),
+    };
+    let entries: Vec<_> = (0..=MAX_SITE_FAVORITES)
+        .map(|n| BookEntry {
+            name: format!("site{n}.i2p"),
+            b32: "a".repeat(52),
+        })
+        .collect();
+    store.replace_book(held, entries).await.unwrap();
+    for n in 0..MAX_SITE_FAVORITES {
+        let name = format!("site{n}.i2p");
+        let set = store.set_favorite(&name, true, held.fetched_at).await;
+        assert_eq!(set, Ok(SetFavorite::Saved));
+    }
+    let past = format!("site{MAX_SITE_FAVORITES}.i2p");
+    let refused = schema.execute(mark(&past, true)).await;
+    assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
+    assert_eq!(reason(&refused), Some(&"I2P_FAVORITES_FULL".into()));
     runtime.stop_all().await;
 }
 
@@ -736,6 +808,7 @@ async fn a_build_without_browsing_changes_nothing_and_answers_as_off() {
         "mutation {newI2pBrowsingPassword {username}}",
         UPDATE,
         r#"mutation {openI2pSite(host:"x.i2p") {pass}}"#,
+        &mark("site1.i2p", true),
     ] {
         let refused = schema.execute(document).await;
         assert_eq!(code(&refused), Some(&"NOT_IN_BUILD".into()), "{document}");

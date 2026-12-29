@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Target } from "./api.ts";
-import { I2P_ORIGINS } from "./hosts.ts";
+import { I2P_ORIGINS, I2P_SITES } from "./hosts.ts";
 
 /** The manifest of each browser's build. */
 
@@ -16,6 +16,8 @@ const PERMISSIONS = [
   "notifications",
   "activeTab",
   "scripting",
+  // A torrent a site hands over is taken from the browser's downloads.
+  "downloads",
 ];
 
 const ICONS = {
@@ -42,6 +44,13 @@ export function manifest(target: Target, version: string) {
     omnibox: { keyword: "weaver" },
     host_permissions: I2P_ORIGINS,
     optional_host_permissions: ["http://*/*", "https://*/*"],
+    content_scripts: [
+      {
+        matches: [I2P_SITES],
+        js: ["catch-clicks.js"],
+        run_at: "document_start",
+      },
+    ],
     // Said in full: Firefox's own turns http into https, and many a Weaver on
     // a home network has only http.
     content_security_policy: {

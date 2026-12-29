@@ -58,6 +58,7 @@ test("the two manifests", () => {
     "notifications",
     "activeTab",
     "scripting",
+    "downloads",
   ];
   const chrome = manifest("chrome", "1.2.3");
   const firefox = manifest("firefox", "1.2.3");
@@ -75,7 +76,13 @@ test("the two manifests", () => {
       "*://*.i2p/*",
       "http://weaver-i2p-check.invalid/*",
     ]);
-    assert.ok(!("content_scripts" in held));
+    assert.deepEqual(held.content_scripts, [
+      {
+        matches: ["*://*.i2p/*"],
+        js: ["catch-clicks.js"],
+        run_at: "document_start",
+      },
+    ]);
     assert.ok(!("web_accessible_resources" in held));
   }
 });

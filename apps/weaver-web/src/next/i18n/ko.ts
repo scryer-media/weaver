@@ -2316,6 +2316,10 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.openNewTab": "새 탭에서 열기",
   "next.i2p.browsing.heldGone": "이 토렌트는 더 이상 사용할 수 없습니다.",
   "next.i2p.browsing.siteFailed": "Weaver가 이 사이트를 열지 못했습니다.",
+  "next.i2p.browsing.favorite": "즐겨찾기",
+  "next.i2p.browsing.addFavorite": "즐겨찾기에 추가",
+  "next.i2p.browsing.removeFavorite": "즐겨찾기에서 제거",
+  "next.i2p.browsing.favoritesFull": "즐겨찾기는 사이트 256개까지 가능합니다.",
   "next.i2p.route.noPath":
     "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",
   "next.i2p.route.pathsDiffer":

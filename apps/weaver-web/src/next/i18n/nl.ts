@@ -2405,6 +2405,11 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.openNewTab": "Openen in nieuw tabblad",
   "next.i2p.browsing.heldGone": "Deze torrent is niet meer beschikbaar.",
   "next.i2p.browsing.siteFailed": "Weaver kon deze site niet openen.",
+  "next.i2p.browsing.favorite": "Favoriet",
+  "next.i2p.browsing.addFavorite": "Toevoegen aan favorieten",
+  "next.i2p.browsing.removeFavorite": "Verwijderen uit favorieten",
+  "next.i2p.browsing.favoritesFull":
+    "Er kunnen maximaal 256 sites favoriet zijn.",
   "next.i2p.route.noPath":
     "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",
   "next.i2p.route.pathsDiffer":

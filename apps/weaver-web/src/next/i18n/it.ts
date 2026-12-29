@@ -2398,6 +2398,11 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.browsing.openNewTab": "Apri in una nuova scheda",
   "next.i2p.browsing.heldGone": "Questo torrent non è più disponibile.",
   "next.i2p.browsing.siteFailed": "Weaver non ha potuto aprire questo sito.",
+  "next.i2p.browsing.favorite": "Preferito",
+  "next.i2p.browsing.addFavorite": "Aggiungi ai preferiti",
+  "next.i2p.browsing.removeFavorite": "Rimuovi dai preferiti",
+  "next.i2p.browsing.favoritesFull":
+    "I siti preferiti possono essere al massimo 256.",
   "next.i2p.route.noPath":
     "Nessun percorso salvato termina in un proxy attivo con I2P integrato.",
   "next.i2p.route.pathsDiffer":

@@ -86,6 +86,7 @@ is shown to the operator first and waits for a yes.
 | `SaveI2pBrowsing` | `saveI2pBrowsing` | ADMIN |
 | `NewI2pBrowsingPassword` | `newI2pBrowsingPassword` | ADMIN |
 | `UpdateI2pAddressBook` | `updateI2pAddressBook` | ADMIN |
+| `SetI2pSiteFavorite` | `setI2pSiteFavorite` | ADMIN |
 | `ListSmbShares` | `smbShares` | ADMIN |
 | `AddSmbShare` | `addSmbShare` | ADMIN |
 | `UpdateSmbShare` | `updateSmbShare` | ADMIN |
@@ -541,6 +542,9 @@ names only, and refuses every other host with 403.
    browsing is turned on, with the I2P starter list's own automatic update
    where that is on, and by `UpdateI2pAddressBook`, after a yes. Names set by
    the operator, and those of the starter list, go before it.
+   Each site has `favorite`; `SetI2pSiteFavorite` marks one or unmarks it, at
+   most 256, and the favourites are listed first. They stay through an update
+   of the book and while browsing is off.
    `updateFailure`: `UNREACHABLE` (the outbound route did not reach the host),
    `NOT_PUBLISHED`, `STATUS` (an unexpected answer), `SIGNATURE` (it is not
    signed for its release), `MALFORMED`, `UNKNOWN_VERSION` (it needs a newer

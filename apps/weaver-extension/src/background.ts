@@ -5,10 +5,16 @@ import { requestSites, sitesOf } from "./access.ts";
 import { api, local, session } from "./api.ts";
 import { freshCategories } from "./ask.ts";
 import { applyBrowsing, type BrowsingState } from "./browsing.ts";
+import {
+  catchingInEffect,
+  decideDownload,
+  type CatchingChanged,
+  type Download,
+} from "./catching.ts";
 import { fetchFile, fetchInTab } from "./fetching.ts";
-import { CHECK_HOST, I2P_ORIGINS } from "./hosts.ts";
-import { classifyLink, linkName, parseTyped } from "./links.ts";
-import { serve } from "./messages.ts";
+import { CHECK_HOST, I2P_ORIGINS, I2P_SITES } from "./hosts.ts";
+import { classifyLink, linkName, pageLinks, parseTyped } from "./links.ts";
+import { serve, type SiteHandlers } from "./messages.ts";
 import {
   newBrowsingPassword,
   readBrowsing,
@@ -238,6 +244,118 @@ api.contextMenus.onClicked.addListener(({ linkUrl }, tab) => {
   );
 });
 
+// ── Clicks on I2P sites ──
+
+async function catching(): Promise<boolean> {
+  const linked = (await local.get("link")) !== null;
+  return catchingInEffect(linked, await local.get("catchClicks"));
+}
+
+async function tellSites(): Promise<void> {
+  const changed: CatchingChanged = { inEffect: await catching() };
+  for (const { id } of await api.tabs.query({ url: I2P_SITES })) {
+    if (id === undefined) continue;
+    // A page from before the extension has no script to hear it.
+    api.tabs.sendMessage(id, changed).catch(() => undefined);
+  }
+}
+
+api.storage.local.onChanged.addListener(({ link, catchClicks }) => {
+  // A link is also written with each new token: that changes nothing here.
+  const linking =
+    link !== undefined &&
+    (link.oldValue === undefined) !== (link.newValue === undefined);
+  if (linking || catchClicks !== undefined) void tellSites();
+});
+
+async function caught(found: unknown, tabId: number | null): Promise<void> {
+  const [link] = pageLinks([found]);
+  if (link !== undefined)
+    await sendOne({ url: link.url, name: link.name }, tabId);
+}
+
+async function sendOne(item: SendItem, tabId: number | null): Promise<void> {
+  const items = [item];
+  const origins = sitesOf(items);
+  // The browser would not ask from here: the view that asks can.
+  const allowed =
+    origins.length === 0 || (await api.permissions.contains({ origins }));
+  await start({ items, tabId }, allowed || null);
+}
+
+// ── Downloads from I2P sites ──
+
+// A link whose address names no file is known for a torrent only once the
+// site answers. The browser's download is then ended and Weaver sent the link.
+// True when it was taken: the browser's own is ended, and Weaver is sent it.
+async function downloadBegan(id: number, download: Download): Promise<boolean> {
+  const decision = decideDownload(download, await catching());
+  if (decision.kind === "ignore") return false;
+  await api.downloads.cancel(id).catch(() => undefined);
+  await api.downloads.erase({ id }).catch(() => undefined);
+  // The site said what it is, so its address need not.
+  const name = decision.name || linkName(decision.url);
+  void sendOne({ url: decision.url, name }, null);
+  return true;
+}
+
+const began = (item: {
+  id: number;
+  url: string;
+  finalUrl?: string;
+  mime?: string;
+  filename?: string;
+}): Promise<boolean> =>
+  downloadBegan(item.id, {
+    url: item.finalUrl || item.url,
+    mime: item.mime || null,
+    filename: item.filename || null,
+  });
+
+// Looked at once each, whichever of the browser's events comes first. It
+// holds the downloads under way, so it stays as small as they are few.
+const looked = new Map<number, Promise<boolean>>();
+
+function look(item: Parameters<typeof began>[0]): Promise<boolean> {
+  const first = looked.get(item.id) ?? began(item);
+  looked.set(item.id, first);
+  return first;
+}
+
+// Chrome asks where to save only once this is answered, and it is not
+// answered for one that is taken: that one is ended first, so nothing is
+// asked. Not every download comes this way, so the next two look as well.
+api.downloads.onDeterminingFilename?.addListener((item, suggest) => {
+  void look(item).then(
+    (taken) => taken || suggest(),
+    () => suggest(),
+  );
+  return true;
+});
+api.downloads.onCreated.addListener((item) => void look(item));
+api.downloads.onChanged.addListener(({ id, filename, state }) => {
+  if (state?.current !== undefined && state.current !== "in_progress") {
+    looked.delete(id);
+    return;
+  }
+  // A site that names only the file is known once the browser has its name.
+  if (filename?.current === undefined) return;
+  void api.downloads.search({ id }).then(([item]) => {
+    if (item === undefined || item.state !== "in_progress") return;
+    looked.delete(id);
+    void look(item);
+  });
+});
+api.downloads.onErased.addListener((id) => void looked.delete(id));
+
+const site: SiteHandlers = {
+  catching,
+  async caught(found, tabId) {
+    void caught(found, tabId);
+    return null;
+  },
+};
+
 // ── The address bar ──
 
 /** The suggestion is read as XML. */
@@ -281,7 +399,7 @@ async function glance() {
 
 // ── What the pages ask ──
 
-serve({
+serve(site, {
   async refresh({ retryLogin }) {
     await refresh(retryLogin);
     return null;

@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "Peruttu"
   },
+  "catchClicks": {
+    "message": "Lähetä .i2p-sivustojen napsautukset Weaveriin"
+  },
+  "catching": {
+    "message": "Napsautusten sieppaus"
+  },
+  "catchingNotLinked": {
+    "message": "Ei yhdistetty"
+  },
+  "catchingSwitchedOff": {
+    "message": "Kytketty pois"
+  },
   "category": {
     "message": "Kategoria"
   },

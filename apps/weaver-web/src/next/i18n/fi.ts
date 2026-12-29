@@ -2378,6 +2378,11 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.openNewTab": "Avaa uudessa välilehdessä",
   "next.i2p.browsing.heldGone": "Tämä torrent ei ole enää saatavilla.",
   "next.i2p.browsing.siteFailed": "Weaver ei voinut avata tätä sivustoa.",
+  "next.i2p.browsing.favorite": "Suosikki",
+  "next.i2p.browsing.addFavorite": "Lisää suosikkeihin",
+  "next.i2p.browsing.removeFavorite": "Poista suosikeista",
+  "next.i2p.browsing.favoritesFull":
+    "Suosikkeina voi olla enintään 256 sivustoa.",
   "next.i2p.route.noPath":
     "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
   "next.i2p.route.pathsDiffer":

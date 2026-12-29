@@ -31,6 +31,8 @@ export interface LocalItems {
   /** On when it was never switched. */
   switchedOn: boolean;
   askFirst: boolean;
+  /** On when it was never switched. */
+  catchClicks: boolean;
   /** The proxy in use. */
   proxy: ProxyConfig;
 }

@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "Скасовано"
   },
+  "catchClicks": {
+    "message": "Надсилати кліки на сайтах .i2p у Weaver"
+  },
+  "catching": {
+    "message": "Перехоплення кліків"
+  },
+  "catchingNotLinked": {
+    "message": "Не пов'язано"
+  },
+  "catchingSwitchedOff": {
+    "message": "Вимкнено"
+  },
   "category": {
     "message": "Категорія"
   },

@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "中止"
   },
+  "catchClicks": {
+    "message": ".i2p サイトでのクリックを Weaver に送信"
+  },
+  "catching": {
+    "message": "クリックの捕捉"
+  },
+  "catchingNotLinked": {
+    "message": "未連携"
+  },
+  "catchingSwitchedOff": {
+    "message": "無効に設定"
+  },
   "category": {
     "message": "カテゴリ"
   },

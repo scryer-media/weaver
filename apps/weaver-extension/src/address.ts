@@ -30,5 +30,7 @@ export function isWeb(url: URL): boolean {
 export function sitePattern(address: string): string | null {
   if (!URL.canParse(address)) return null;
   const url = new URL(address);
-  return isWeb(url) ? `*://${url.hostname}/*` : null;
+  // Its own scheme: the browser grants one only within a pattern the manifest
+  // lists, and that lists `http` and `https` apart.
+  return isWeb(url) ? `${url.protocol}//${url.hostname}/*` : null;
 }

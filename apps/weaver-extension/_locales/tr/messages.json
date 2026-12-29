@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "İptal edildi"
   },
+  "catchClicks": {
+    "message": ".i2p sitelerindeki tıklamaları Weaver'a gönder"
+  },
+  "catching": {
+    "message": "Tıklama yakalama"
+  },
+  "catchingNotLinked": {
+    "message": "Bağlı değil"
+  },
+  "catchingSwitchedOff": {
+    "message": "Devre dışı"
+  },
   "category": {
     "message": "Kategori"
   },

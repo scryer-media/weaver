@@ -4,19 +4,28 @@
 import { requestSites, sitesOf } from "./access.ts";
 import { api, local, session } from "./api.ts";
 import type { BrowsingState } from "./browsing.ts";
+import { catchingState } from "./catching.ts";
 import { I2P_ORIGINS } from "./hosts.ts";
 import { linkName, pageLinks, type PageLink } from "./links.ts";
 import { LOCAL_PROXY } from "./proxy-form.ts";
 import { call } from "./messages.ts";
 import { collectLinks } from "./page.ts";
 import type { SendItem, SendResult } from "./send.ts";
-import { failureText, outcomeText, stateText, text } from "./texts.ts";
+import {
+  catchingText,
+  failureText,
+  outcomeText,
+  stateText,
+  text,
+} from "./texts.ts";
 import { busy, byId, translate } from "./ui.ts";
 
 translate();
 
 const state = byId("state", HTMLElement);
 const toggle = byId("toggle", HTMLInputElement);
+const catchingOn = byId("catching-on", HTMLElement);
+const catchingOff = byId("catching-off", HTMLButtonElement);
 const queue = byId("queue", HTMLElement);
 const active = byId("active", HTMLElement);
 const queued = byId("queued", HTMLElement);
@@ -61,6 +70,20 @@ toggle.addEventListener("change", () => {
     .then(() => call("refresh", { retryLogin: true }))
     .then(async () => showState(await session.get("state")));
 });
+
+// ── Clicks on I2P sites ──
+
+async function showCatching(): Promise<void> {
+  const [link, held] = await Promise.all([
+    local.get("link"),
+    local.get("catchClicks"),
+  ]);
+  const catching = catchingState(link !== null, held);
+  const on = catching.kind === "on";
+  catchingOn.hidden = !on;
+  catchingOff.hidden = on;
+  (on ? catchingOn : catchingOff).textContent = catchingText(catching);
+}
 
 // ── The queue ──
 
@@ -216,9 +239,13 @@ openLinks.addEventListener("click", () => {
 });
 back.addEventListener("click", () => showView("home"));
 
-byId("options", HTMLButtonElement).addEventListener("click", () => {
+function openOptions(): void {
   void api.runtime.openOptionsPage().then(() => window.close());
-});
+}
+
+byId("options", HTMLButtonElement).addEventListener("click", openOptions);
+catchingOff.title = text("options");
+catchingOff.addEventListener("click", openOptions);
 
 // ── Start ──
 
@@ -229,7 +256,12 @@ api.storage.session.onChanged.addListener((changes) => {
   }
 });
 
+api.storage.local.onChanged.addListener(({ link, catchClicks }) => {
+  if (link !== undefined || catchClicks !== undefined) void showCatching();
+});
+
 async function start(): Promise<void> {
+  void showCatching();
   tab = await openTab;
   sendTab.disabled = tab?.url === undefined;
   showState(await session.get("state"));

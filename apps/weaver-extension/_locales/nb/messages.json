@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "Avbrutt"
   },
+  "catchClicks": {
+    "message": "Send klikk på .i2p-nettsteder til Weaver"
+  },
+  "catching": {
+    "message": "Fanging av klikk"
+  },
+  "catchingNotLinked": {
+    "message": "Ikke koblet til"
+  },
+  "catchingSwitchedOff": {
+    "message": "Slått av"
+  },
   "category": {
     "message": "Kategori"
   },

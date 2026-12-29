@@ -35,6 +35,18 @@
   "cancelled": {
     "message": "Cancelled"
   },
+  "catchClicks": {
+    "message": "Send clicks on .i2p sites to Weaver"
+  },
+  "catching": {
+    "message": "Click catching"
+  },
+  "catchingNotLinked": {
+    "message": "Not linked"
+  },
+  "catchingSwitchedOff": {
+    "message": "Switched off"
+  },
   "category": {
     "message": "Category"
   },

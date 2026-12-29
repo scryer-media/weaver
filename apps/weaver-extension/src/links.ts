@@ -23,9 +23,20 @@ export function classifyLink(address: string): LinkKind | null {
   const url = new URL(address);
   if (url.protocol === "magnet:") return "magnet";
   if (!isWeb(url)) return null;
-  const path = url.pathname.toLowerCase();
-  if (path.endsWith(".torrent")) return "torrent";
-  return /\.nzb(?:\.(?:gz|xz|zst|bz2))?$/.test(path) ? "nzb" : "unknown";
+  // The path names the file, or a value of the query does: `get?name=a.torrent`.
+  const named = [url.pathname, ...url.searchParams.values()];
+  for (const name of named) {
+    const kind = fileNamed(name);
+    if (kind !== null) return kind;
+  }
+  return "unknown";
+}
+
+/** The kind a file's name says it is. */
+export function fileNamed(name: string): FileKind | null {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".torrent")) return "torrent";
+  return /\.nzb(?:\.(?:gz|xz|zst|bz2))?$/.test(lower) ? "nzb" : null;
 }
 
 /** What was typed after the address bar's keyword. */

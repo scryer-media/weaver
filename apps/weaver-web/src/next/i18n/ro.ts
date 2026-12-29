@@ -2461,6 +2461,11 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.openNewTab": "Deschide într-o filă nouă",
   "next.i2p.browsing.heldGone": "Acest torrent nu mai este disponibil.",
   "next.i2p.browsing.siteFailed": "Weaver nu a putut deschide acest site.",
+  "next.i2p.browsing.favorite": "Favorit",
+  "next.i2p.browsing.addFavorite": "Adaugă la favorite",
+  "next.i2p.browsing.removeFavorite": "Elimină din favorite",
+  "next.i2p.browsing.favoritesFull":
+    "Cel mult 256 de site-uri pot fi favorite.",
   "next.i2p.route.noPath":
     "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
   "next.i2p.route.pathsDiffer":
