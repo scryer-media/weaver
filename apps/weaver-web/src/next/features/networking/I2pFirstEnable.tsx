@@ -8,6 +8,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import { dnsProfileName } from "@/lib/dns";
 import {
   EMPTY_FIRST_ENABLE,
+  i2pFirstEnableFilled,
   i2pFirstEnableInput,
   type I2pFirstEnable,
   type I2pFirstEnableDraft,
@@ -33,8 +34,8 @@ const BENEATH = { end: "CLEAR" } as const;
 
 /**
  * The route and the DNS profile the built-in I2P router runs on, asked the
- * first time it is enabled. Nothing is chosen beforehand, and it is turned on
- * only once each is.
+ * first time it is enabled. Each starts on what is offered first, and it is
+ * turned on with what the dialog shows.
  */
 export function I2pFirstEnableDialog({
   busy,
@@ -53,13 +54,19 @@ export function I2pFirstEnableDialog({
     proxyProfiles: Pick<ProxyProfile, "id" | "name" | "kind" | "enabled">[];
   }>({ query: I2P_FIRST_ENABLE_QUERY, requestPolicy: "cache-and-network" });
   const dns = useProxyNameProfiles();
-  const [draft, setDraft] = useState<I2pFirstEnableDraft>(EMPTY_FIRST_ENABLE);
+  const [chosen, setDraft] = useState<I2pFirstEnableDraft>(EMPTY_FIRST_ENABLE);
   const patch = (change: Partial<I2pFirstEnableDraft>) =>
     setDraft((current) => ({ ...current, ...change }));
-  const choice = i2pFirstEnableInput(draft);
   const egresses = (data?.egressInterfaces ?? []).filter(
     ({ enabled }) => enabled,
   );
+  // Each part starts on what is offered first, shown before it is turned on.
+  const draft = i2pFirstEnableFilled(
+    chosen,
+    egresses.map(({ id }) => id),
+    (dns ?? []).map(({ id }) => id),
+  );
+  const choice = i2pFirstEnableInput(draft);
   const proxies = (data?.proxyProfiles ?? []).filter(({ enabled }) => enabled);
   const chain = draft.proxyIds ?? [];
   const hopOptions = (hop: number) =>
