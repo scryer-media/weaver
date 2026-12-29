@@ -16,6 +16,7 @@ use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::watch_folder::WatchFolderService;
 
 use crate::auth::LoginAuthCache;
+use crate::auth::guards::ScriptRunOperations;
 use crate::jobs::replay::QueueEventReplay;
 use crate::jobs::staging::StagedUploadManager;
 use crate::rss::RssService;
@@ -24,6 +25,13 @@ use crate::schema::{MutationRoot, QueryRoot, SubscriptionRoot};
 pub type WeaverSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 pub const GRAPHQL_MAX_COMPLEXITY: usize = 512;
 pub const GRAPHQL_MAX_DEPTH: usize = 16;
+
+// What one request may take, as released. The library's own defaults are lower
+// and would refuse requests that Weaver answers.
+const GRAPHQL_MAX_SELECTIONS: usize = 250_000;
+const GRAPHQL_MAX_INPUT_VALUES: usize = 10_000_000;
+const GRAPHQL_MAX_EXECUTION_ERRORS: usize = 100_000;
+const GRAPHQL_MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct SystemRuntimeContext {
@@ -73,8 +81,15 @@ pub fn apply_graphql_query_guards<Query, Mutation, Subscription>(
     let builder = builder
         .int_width(IntWidth::Bits64)
         .extension(UncodedRefusedDocuments)
+        .extension(ScriptRunOperations)
         .limit_complexity(GRAPHQL_MAX_COMPLEXITY)
-        .limit_depth(GRAPHQL_MAX_DEPTH);
+        .limit_depth(GRAPHQL_MAX_DEPTH)
+        .limit_selections(GRAPHQL_MAX_SELECTIONS)
+        // What a document holds was bounded only as the values it brings.
+        .limit_document_items(GRAPHQL_MAX_INPUT_VALUES)
+        .limit_input_values(GRAPHQL_MAX_INPUT_VALUES)
+        .limit_execution_errors(GRAPHQL_MAX_EXECUTION_ERRORS)
+        .limit_response_bytes(GRAPHQL_MAX_RESPONSE_BYTES);
 
     if std::env::var("WEAVER_E2E_MODE").as_deref() == Ok("1") {
         builder

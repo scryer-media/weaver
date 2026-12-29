@@ -677,6 +677,70 @@ async fn a_refused_operation_is_an_error_message_and_a_foreign_message_closes() 
     assert_eq!(frame.code, CloseCode::Library(4400));
 }
 
+// The first message has to be `connection_init`. Any other closes the socket
+// with 4403, in either protocol.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_that_does_not_open_with_connection_init_is_closed() {
+    let server = SocketServer::start(
+        Database::open_in_memory().unwrap(),
+        LoginAuthCache::default(),
+    )
+    .await;
+    for (protocol, first) in [
+        (
+            "graphql-transport-ws",
+            serde_json::json!({ "type": "ping" }),
+        ),
+        (
+            "graphql-transport-ws",
+            serde_json::json!({ "id": "1", "type": "subscribe", "payload": { "query": "{ ready }" } }),
+        ),
+        (
+            "graphql-transport-ws",
+            serde_json::json!({ "type": "unheard_of" }),
+        ),
+        (
+            "graphql-ws",
+            serde_json::json!({ "id": "1", "type": "start", "payload": { "query": "{ ready }" } }),
+        ),
+        (
+            "graphql-ws",
+            serde_json::json!({ "type": "connection_terminate" }),
+        ),
+    ] {
+        let mut client = server.open_as(protocol, &[]).await.unwrap();
+        send(&mut client, first).await;
+        assert_closed_forbidden(&mut client).await;
+    }
+}
+
+// A socket that offers both protocols is served the one its answer names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_that_offers_both_protocols_is_served_the_one_it_is_told() {
+    let server = SocketServer::start(
+        Database::open_in_memory().unwrap(),
+        LoginAuthCache::default(),
+    )
+    .await;
+    insert_read_key(&server, "both-protocols-key");
+    for offered in [
+        "graphql-transport-ws, graphql-ws",
+        "graphql-ws, graphql-transport-ws",
+    ] {
+        let mut client = server.open_as(offered, &[]).await.unwrap();
+        send(
+            &mut client,
+            serde_json::json!({
+                "type": "connection_init",
+                "payload": { "api_key": "both-protocols-key" },
+            }),
+        )
+        .await;
+        assert_eq!(receive(&mut client).await["type"], "connection_ack");
+        assert_answers(&mut client, "first").await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_credential_holds_at_most_8_open_sockets() {
     let server = SocketServer::start(

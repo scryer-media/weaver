@@ -278,11 +278,11 @@ async fn the_items_asked_for_are_paged_newest_first() {
         serde_json::json!({
             "state": "SKIPPED",
             "decision": "NO_SIZE_ALIKE",
-            "at": "1970-01-01T00:16:42+00:00",
+            "at": "1970-01-01T00:16:42Z",
             "origin": "FEED",
             "feedId": 5,
             "attempts": 0,
-            "nextAttemptAt": "1970-01-01T00:31:40+00:00",
+            "nextAttemptAt": "1970-01-01T00:31:40Z",
             "madeJobId": null,
         })
     );

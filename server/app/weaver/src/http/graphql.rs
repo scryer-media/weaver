@@ -8,11 +8,26 @@ use axum::extract::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
 use graphql_turbo::http::{
-    ClientMessage, MultipartOptions, RequestOptions, WebSocketProtocols, WsMessage,
+    AcceptedWebSocket, Bytes, MessageTransport, MultipartOptions, OriginPolicy, RequestHead,
+    RequestOptions, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage,
 };
-use graphql_turbo::{Data, Executor, ParseRequestError, Value, futures_util::StreamExt, value};
-use std::{net::SocketAddr, str::FromStr, time::Duration};
-use tokio::sync::watch;
+use graphql_turbo::{
+    BatchRequest, BatchResponse, Data, Executor, LimitMode, ParseRequestError, Response,
+    ServerError, Value,
+    futures_util::{
+        StreamExt,
+        future::BoxFuture,
+        stream::{self, BoxStream},
+    },
+    runtime::Runtime,
+};
+use std::{
+    future::{Future, ready},
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Semaphore, mpsc, watch};
 use weaver_server_core::security::HttpAuthority;
 
 use weaver_server_api::WeaverSchema;
@@ -29,6 +44,13 @@ const WEBSOCKET_AUTH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// subscription frees its place when its stream ends, when the client stops
 /// it, or when the socket closes.
 const MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET: usize = 32;
+
+/// The most operations of any kind one GraphQL socket may hold at once.
+const MAX_OPERATIONS_PER_SOCKET: usize = 10_000;
+
+/// The most messages of a client that wait for the protocol. A socket past it
+/// is closed with 4429.
+const MAX_PENDING_MESSAGES: usize = 32;
 
 /// The most GraphQL sockets one caller may hold open at once, counted per
 /// credential: one API key, one login or browser session, or the one local
@@ -83,34 +105,6 @@ impl Drop for SocketPlace {
     }
 }
 
-// The live subscriptions of one socket, by operation id. Each start of an id
-// gets a new generation, so a stream replaced under a reused id cannot free
-// the place of the one that replaced it.
-#[derive(Default)]
-struct LiveSubscriptions {
-    ids: std::collections::HashMap<String, u64>,
-    next_generation: u64,
-}
-
-// A live subscription's place on its socket. It travels in the request's
-// data, which the subscription's stream holds for as long as it runs, so the
-// place is given back whenever the stream is dropped: it ended by itself, it
-// failed, the client stopped it, or the socket went away.
-struct SubscriptionPlace {
-    live: std::sync::Arc<std::sync::Mutex<LiveSubscriptions>>,
-    id: String,
-    generation: u64,
-}
-
-impl Drop for SubscriptionPlace {
-    fn drop(&mut self) {
-        let mut live = lock(&self.live);
-        if live.ids.get(&self.id) == Some(&self.generation) {
-            live.ids.remove(&self.id);
-        }
-    }
-}
-
 // Whether `request` runs a subscription. A request that does not parse, or
 // does not name one operation, is left to the schema to refuse.
 fn starts_subscription(request: &mut graphql_turbo::Request) -> bool {
@@ -132,49 +126,71 @@ fn starts_subscription(request: &mut graphql_turbo::Request) -> bool {
     })
 }
 
-// Counts a subscribe against the socket's live subscriptions. `false` when the
-// socket is full and the operation must be refused.
-fn admit_operation(
-    live: &std::sync::Arc<std::sync::Mutex<LiveSubscriptions>>,
-    id: &str,
-    request: &mut graphql_turbo::Request,
-) -> bool {
-    let subscription = starts_subscription(request);
-    let mut state = lock(live);
-    if !subscription {
-        // In the older protocol a query under a live id replaces that
-        // subscription's stream. In the newer one it closes the socket.
-        state.ids.remove(id);
-        return true;
-    }
-    if !state.ids.contains_key(id) && state.ids.len() >= MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET {
-        return false;
-    }
-    state.next_generation += 1;
-    let generation = state.next_generation;
-    state.ids.insert(id.to_owned(), generation);
-    request.data.insert(SubscriptionPlace {
-        live: live.clone(),
-        id: id.to_owned(),
-        generation,
-    });
-    true
+// The schema as one socket asks it: a subscribe past the socket's places is
+// refused for that operation alone. A place is held by the subscription's
+// stream, so it is given back whenever that is dropped: it ended by itself, it
+// failed, the client stopped it, or the socket went away.
+#[derive(Clone)]
+struct SocketExecutor<E> {
+    schema: E,
+    places: Arc<Semaphore>,
 }
 
-// The protocol's `error` message refusing operation `id`.
-fn too_many_subscriptions(protocol: WebSocketProtocols, id: &str) -> String {
-    let error = value!({
-        "message": (format!(
+impl<E: Executor> SocketExecutor<E> {
+    fn new(schema: E) -> Self {
+        Self {
+            schema,
+            places: Arc::new(Semaphore::new(MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET)),
+        }
+    }
+}
+
+impl<E: Executor> Executor for SocketExecutor<E> {
+    fn execute(&self, request: graphql_turbo::Request) -> impl Future<Output = Response> + Send {
+        self.schema.execute(request)
+    }
+
+    fn execute_batch(
+        &self,
+        batch_request: BatchRequest,
+    ) -> impl Future<Output = BatchResponse> + Send {
+        self.schema.execute_batch(batch_request)
+    }
+
+    fn execute_stream(
+        &self,
+        mut request: graphql_turbo::Request,
+        session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        if !starts_subscription(&mut request) {
+            return self.schema.execute_stream(request, session_data);
+        }
+        let Ok(place) = self.places.clone().try_acquire_owned() else {
+            return stream::once(ready(too_many_subscriptions())).boxed();
+        };
+        self.schema
+            .execute_stream(request, session_data)
+            .map(move |response| {
+                let _held = &place;
+                response
+            })
+            .boxed()
+    }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.schema.limit_mode()
+    }
+}
+
+// The answer to a subscribe that finds the socket full, which the protocol
+// sends as its one `error` message.
+fn too_many_subscriptions() -> Response {
+    Response::from_request_errors(vec![ServerError::new(
+        format!(
             "Too many live subscriptions on this connection (limit {MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET})"
-        )),
-    });
-    let payload = match protocol {
-        WebSocketProtocols::GraphQLWS => value!([error]),
-        WebSocketProtocols::SubscriptionsTransportWS => error,
-    };
-    let mut message = Vec::new();
-    value!({ "type": "error", "id": id, "payload": payload }).write_json(&mut message);
-    String::from_utf8_lossy(&message).into_owned()
+        ),
+        None,
+    )])
 }
 
 #[derive(Clone)]
@@ -369,6 +385,9 @@ fn request_options(limit: u64) -> RequestOptions {
         .max_json_size(limit)
         .max_json_values(limit)
         .allow_batch(false)
+        // An upload needs no header beside its content type. Who may send one
+        // is checked by the credential, not by this.
+        .preflight_check(false)
         .multipart(
             MultipartOptions::default()
                 .max_file_size(limit)
@@ -613,8 +632,16 @@ pub(super) async fn ws_handler<E: Executor>(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<axum::response::Response, StatusCode> {
-    let protocol = websocket_protocol(&headers)?;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    let handshake = Arc::new(Mutex::new(Handshake::default()));
+    let accepted = socket_options(
+        handshake.clone(),
+        request_auth.clone(),
+        peer,
+        headers.clone(),
+    )
+    .accept(&RequestHead::new("GET", "", &headers))
+    .map_err(|refusal| refusal.status())?;
     // Authenticated sessions bind an exact Origin and CSRF token at init.
     // Legacy browser sessions still need the upgrade Host/origin defense.
     if !request_auth.security.authenticated_access_mode()
@@ -626,15 +653,13 @@ pub(super) async fn ws_handler<E: Executor>(
     Ok(ws
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
-        .protocols(graphql_turbo::http::ALL_WEBSOCKET_PROTOCOLS)
+        .protocols([accepted.protocol().sec_websocket_protocol()])
         .on_upgrade(move |socket| async move {
             serve_authenticated_websocket(
                 socket,
-                schema,
+                GraphqlConnection::new(schema, accepted, handshake),
                 request_auth,
                 peer,
-                headers,
-                protocol,
                 changes,
             )
             .await;
@@ -642,25 +667,156 @@ pub(super) async fn ws_handler<E: Executor>(
         .into_response())
 }
 
-fn websocket_protocol(headers: &HeaderMap) -> Result<WebSocketProtocols, StatusCode> {
-    headers
-        .get(header::SEC_WEBSOCKET_PROTOCOL)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|protocols| {
-            protocols
-                .split(',')
-                .find_map(|protocol| WebSocketProtocols::from_str(protocol.trim()).ok())
-        })
-        .ok_or(StatusCode::BAD_REQUEST)
+// How far the caller of a socket is known. The protocol hands over what
+// `connection_init` carries and is told whether the socket goes on; what the
+// client is told when it does not is decided here.
+#[derive(Default)]
+enum Handshake {
+    // Nothing has asked to open the connection.
+    #[default]
+    Waiting,
+    // `connection_init` came.
+    Asked,
+    Rejected,
+    // The credential has as many sockets open as it may.
+    Full,
+    Admitted {
+        authorization: WebSocketAuthorization,
+        place: SocketPlace,
+    },
 }
 
-async fn serve_authenticated_websocket<E: Executor>(
-    mut socket: WebSocket,
-    schema: E,
+// The library's part of a socket. The page a socket comes from and the time it
+// takes to open are Weaver's to check, and a client is neither pinged nor
+// timed.
+fn socket_options(
+    handshake: Arc<Mutex<Handshake>>,
     request_auth: super::RequestAuthContext,
     peer: Option<SocketAddr>,
     headers: HeaderMap,
-    protocol: WebSocketProtocols,
+) -> WebSocketOptions {
+    WebSocketOptions::default()
+        .origin_policy(OriginPolicy::any())
+        .connection_init_timeout(None::<Duration>)
+        .keepalive_interval(None::<Duration>)
+        .write_timeout(None::<Duration>)
+        .max_operations(MAX_OPERATIONS_PER_SOCKET)
+        .on_connection_init(move |payload| {
+            *lock(&handshake) = Handshake::Asked;
+            let handshake = handshake.clone();
+            let request_auth = request_auth.clone();
+            let headers = headers.clone();
+            async move {
+                let (outcome, answer) = match WebSocketAuthorization::from_connection_init(
+                    &request_auth,
+                    peer,
+                    &headers,
+                    Some(&payload),
+                )
+                .await
+                {
+                    Err(error) => (Handshake::Rejected, Err(error)),
+                    Ok(authorization) => match SocketPlace::claim(&authorization.identity) {
+                        None => (
+                            Handshake::Full,
+                            Err(graphql_turbo::Error::new("Too many open connections")),
+                        ),
+                        Some(place) => {
+                            let data = authorization.data(peer, &headers);
+                            (
+                                Handshake::Admitted {
+                                    authorization,
+                                    place,
+                                },
+                                Ok(data),
+                            )
+                        }
+                    },
+                };
+                *lock(&handshake) = outcome;
+                answer
+            }
+        })
+}
+
+// The protocol of one socket, which the library runs. It is given the client's
+// messages and gives the answers, and never has the socket itself: that stays
+// with the loop that watches the credential.
+struct GraphqlConnection {
+    handshake: Arc<Mutex<Handshake>>,
+    messages: mpsc::Sender<WsFrame>,
+    answers: mpsc::Receiver<WsMessage>,
+    // Gone once the protocol has ended.
+    serving: Option<BoxFuture<'static, ()>>,
+}
+
+impl GraphqlConnection {
+    fn new(
+        schema: impl Executor,
+        accepted: AcceptedWebSocket,
+        handshake: Arc<Mutex<Handshake>>,
+    ) -> Self {
+        let (messages, received) = mpsc::channel(MAX_PENDING_MESSAGES);
+        let (sender, answers) = mpsc::channel(1);
+        // The first message has to open the connection. Asked for a second one
+        // when it did not, the client has no more to say.
+        let first = (received, handshake.clone(), true);
+        let frames = stream::unfold(first, |(mut received, handshake, is_first)| async move {
+            if !is_first && matches!(*lock(&handshake), Handshake::Waiting) {
+                return None;
+            }
+            let frame = received.recv().await?;
+            Some((frame, (received, handshake, false)))
+        });
+        let transport = MessageTransport::new(
+            frames,
+            sender,
+            |sender: mpsc::Sender<WsMessage>, message| async move {
+                match sender.send(message).await {
+                    Ok(()) => Ok(sender),
+                    Err(_) => Err(WsClosed),
+                }
+            },
+        );
+        let serving = WebSocketConnection::new(SocketExecutor::new(schema), accepted)
+            .serve(transport, &Runtime::tokio());
+        Self {
+            handshake,
+            messages,
+            answers,
+            serving: Some(Box::pin(serving)),
+        }
+    }
+
+    // `false` when more messages wait than may.
+    fn receive(&self, message: Bytes) -> bool {
+        self.messages.try_send(WsFrame::Message(message)).is_ok()
+    }
+
+    // The next answer, or `None` once the protocol has ended and all of its
+    // answers were taken. Nothing is lost when this is dropped while it waits.
+    async fn next(&mut self) -> Option<WsMessage> {
+        if let Some(serving) = &mut self.serving {
+            tokio::select! {
+                biased;
+                answer = self.answers.recv() => return answer,
+                () = serving => {}
+            }
+            self.serving = None;
+        }
+        self.answers.recv().await
+    }
+
+    fn outcome(&self) -> Handshake {
+        std::mem::replace(&mut *lock(&self.handshake), Handshake::Asked)
+    }
+}
+
+async fn serve_authenticated_websocket(
+    mut socket: WebSocket,
+    mut graphql: GraphqlConnection,
+    request_auth: super::RequestAuthContext,
+    peer: Option<SocketAddr>,
     mut changes: RevocationWatch,
 ) {
     let initial = match tokio::time::timeout(
@@ -683,24 +839,22 @@ async fn serve_authenticated_websocket<E: Executor>(
     let Some(initial) = initial else {
         return;
     };
-    let Ok(initial) = initial else {
-        close_unauthorized(&mut socket).await;
+    if !graphql.receive(initial) {
         return;
-    };
-    let ClientMessage::ConnectionInit { ref payload } = initial else {
-        close_unauthorized(&mut socket).await;
-        return;
-    };
-    let authorization = match WebSocketAuthorization::from_connection_init(
-        &request_auth,
-        peer,
-        &headers,
-        payload.as_ref(),
-    )
-    .await
-    {
-        Ok(authorization) => authorization,
-        Err(_) => {
+    }
+    let answer = graphql.next().await;
+    // The place is held while the socket is served; every way out of this
+    // function gives it back.
+    let (authorization, place) = match graphql.outcome() {
+        Handshake::Admitted {
+            authorization,
+            place,
+        } => (authorization, place),
+        Handshake::Waiting | Handshake::Asked => {
+            close_unauthorized(&mut socket).await;
+            return;
+        }
+        Handshake::Rejected => {
             if request_auth.security.authenticated_access_mode() {
                 close_unauthorized(&mut socket).await;
             } else {
@@ -714,33 +868,28 @@ async fn serve_authenticated_websocket<E: Executor>(
             }
             return;
         }
-    };
-    // Held while the socket is served; every way out of this function gives
-    // the place back.
-    let Some(place) = SocketPlace::claim(&authorization.identity) else {
-        let _ = socket
-            .send(Message::Close(Some(CloseFrame {
-                code: CLOSE_TOO_MANY,
-                reason: format!(
-                    "Too many open connections for this credential (limit {MAX_SOCKETS_PER_CALLER})"
-                )
-                .into(),
-            })))
-            .await;
-        return;
+        Handshake::Full => {
+            let _ = socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: CLOSE_TOO_MANY,
+                    reason: format!(
+                        "Too many open connections for this credential (limit {MAX_SOCKETS_PER_CALLER})"
+                    )
+                    .into(),
+                })))
+                .await;
+            return;
+        }
     };
     let mut place = Some(place);
-    let live = std::sync::Arc::new(std::sync::Mutex::new(LiveSubscriptions::default()));
-
-    let (input_sender, input_receiver) = tokio::sync::mpsc::channel(32);
-    let input = graphql_turbo::futures_util::stream::unfold(input_receiver, |mut receiver| async {
-        receiver.recv().await.map(|message| (message, receiver))
-    });
-    let mut graphql = Box::pin(
-        graphql_turbo::http::WebSocket::from_message_stream(schema, input, protocol)
-            .connection_data(authorization.data(peer, &headers)),
-    );
-    if input_sender.try_send(Ok(initial)).is_err() {
+    if !authorization.remains_active(&request_auth, peer).await {
+        close_unauthorized(&mut socket).await;
+        return;
+    }
+    let Some(accepted) = answer else {
+        return;
+    };
+    if !send_answer(&mut socket, accepted).await {
         return;
     }
 
@@ -764,74 +913,53 @@ async fn serve_authenticated_websocket<E: Executor>(
                 }
             }
             message = receive_graphql_message(&mut socket, &mut place) => {
-                let Some(mut message) = message else {
+                let Some(message) = message else {
                     return;
                 };
                 if !authorization.remains_active(&request_auth, peer).await {
                     close_unauthorized(&mut socket).await;
                     return;
                 }
-                match &mut message {
-                    // Each protocol has its own name for the start of an
-                    // operation, and for its end.
-                    Ok(
-                        ClientMessage::Start { id, payload }
-                        | ClientMessage::Subscribe { id, payload },
-                    ) => {
-                        if !admit_operation(&live, id, payload) {
-                            let refusal = too_many_subscriptions(protocol, id);
-                            if socket.send(Message::Text(refusal.into())).await.is_err() {
-                                return;
-                            }
-                            continue;
-                        }
-                    }
-                    // The place is free from the moment the client stops
-                    // the subscription, not when the protocol handler next
-                    // runs, so a stop followed by a subscribe always fits.
-                    Ok(ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
-                        lock(&live).ids.remove(id.as_str());
-                    }
-                    Ok(
-                        ClientMessage::ConnectionInit { .. }
-                        | ClientMessage::ConnectionTerminate
-                        | ClientMessage::Ping { .. }
-                        | ClientMessage::Pong { .. },
-                    )
-                    | Err(_) => {}
-                }
-                if input_sender.try_send(message).is_err() {
+                if !graphql.receive(message) {
                     let _ = socket.send(Message::Close(Some(CloseFrame {
-                        code: 4429, reason: "Too many pending operations".into(),
+                        code: CLOSE_TOO_MANY, reason: "Too many pending operations".into(),
                     }))).await;
                     return;
                 }
             }
-            response = graphql.next() => {
-                let Some(response) = response else {
+            answer = graphql.next() => {
+                let Some(answer) = answer else {
                     return;
                 };
                 if !authorization.remains_active(&request_auth, peer).await {
                     close_unauthorized(&mut socket).await;
                     return;
                 }
-                match response {
-                    WsMessage::Text(text) => {
-                        if socket.send(Message::Text(text.into())).await.is_err() {
-                            return;
-                        }
-                    }
-                    WsMessage::Close(code, reason) => {
-                        let _ = socket.send(Message::Close(Some(CloseFrame {
-                            code,
-                            reason: reason.into(),
-                        }))).await;
-                        return;
-                    }
+                if !send_answer(&mut socket, answer).await {
+                    return;
                 }
             }
         }
     }
+}
+
+// Whether the socket goes on after `answer`.
+async fn send_answer(socket: &mut WebSocket, answer: WsMessage) -> bool {
+    let (message, goes_on) = match answer {
+        WsMessage::Text(text) => (Message::Text(text.into()), true),
+        WsMessage::Ping => (Message::Ping(Bytes::new()), true),
+        WsMessage::Pong(payload) => (Message::Pong(payload), true),
+        WsMessage::Close(code, reason) => (
+            Message::Close(Some(CloseFrame {
+                code: code.code(),
+                reason: reason.into(),
+            })),
+            false,
+        ),
+        // Only a transport that says it takes parts is given one.
+        WsMessage::Part { .. } => return false,
+    };
+    socket.send(message).await.is_ok() && goes_on
 }
 
 // `place` is given back before a client's close is answered, so a client that
@@ -839,12 +967,12 @@ async fn serve_authenticated_websocket<E: Executor>(
 async fn receive_graphql_message(
     socket: &mut WebSocket,
     place: &mut Option<SocketPlace>,
-) -> Option<graphql_turbo::json::Result<ClientMessage>> {
+) -> Option<Bytes> {
     loop {
         let message = socket.recv().await?.ok()?;
         match message {
-            Message::Text(text) => return Some(ClientMessage::from_bytes(text.as_bytes())),
-            Message::Binary(bytes) => return Some(ClientMessage::from_bytes(bytes)),
+            Message::Text(text) => return Some(text.into()),
+            Message::Binary(bytes) => return Some(bytes),
             Message::Ping(payload) => {
                 socket.send(Message::Pong(payload)).await.ok()?;
             }
@@ -870,7 +998,7 @@ async fn close_unauthorized(socket: &mut WebSocket) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use graphql_turbo::value;
     use weaver_server_core::Database;
     use weaver_server_core::auth::repository::AuthRepositoryQueries;
     use weaver_server_core::auth::{ApiKeyCache, BrowserSession, LoginAuthCache, hash_api_key};

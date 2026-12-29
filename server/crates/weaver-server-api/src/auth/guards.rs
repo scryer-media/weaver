@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use graphql_turbo::parser::types::OperationType;
-use graphql_turbo::{Context, Error, ErrorExtensions, Guard, Result};
+use std::sync::{Arc, OnceLock};
+
+use graphql_turbo::extensions::{
+    Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
+};
+use graphql_turbo::parser::types::{ExecutableDocument, OperationType};
+use graphql_turbo::{
+    BoxFuture, Context, Data, Error, ErrorExtensions, Guard, Response, Result, ServerResult,
+    Variables,
+};
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
 
@@ -21,20 +29,103 @@ crate::selected_field::selected_fields! {
     }
 }
 
+/// The kind of the operation a script run asks, for [`script_run_verdict`]. A
+/// guard is not told it by the library. Without it a run is refused.
+struct ScriptRunOperation(OperationType);
+
+/// Gives the guards the [`ScriptRunOperation`] of a script run's request. Every
+/// other request is passed on as it came.
+pub(crate) struct ScriptRunOperations;
+
+impl ExtensionFactory for ScriptRunOperations {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(RequestDocument::default())
+    }
+}
+
+// The document of one request, once it is parsed.
+#[derive(Default)]
+struct RequestDocument(OnceLock<Arc<ExecutableDocument>>);
+
+impl RequestDocument {
+    // The kind of the operation that runs. It is validated by then, so a
+    // request that names none has only one.
+    fn operation(&self, name: Option<&str>) -> Option<OperationType> {
+        let mut operations = self.0.get()?.operations.iter();
+        let (_, operation) = match name {
+            Some(name) => operations.find(|(candidate, _)| {
+                candidate.is_some_and(|candidate| candidate.as_str() == name)
+            }),
+            None => match (operations.next(), operations.next()) {
+                (Some(only), None) => Some(only),
+                (Some(_), Some(_)) | (None, _) => None,
+            },
+        }?;
+        Some(operation.node.ty)
+    }
+}
+
+fn is_script_run(ctx: &ExtensionContext<'_>) -> bool {
+    matches!(ctx.data_opt::<CallerScope>(), Some(CallerScope::ScriptRun))
+}
+
+impl Extension for RequestDocument {
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let document = next.run(ctx, query, variables).await?;
+            if is_script_run(ctx) {
+                self.0.get_or_init(|| document.clone());
+            }
+            Ok(document)
+        })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        operation_name: Option<&'a str>,
+        next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            match self.operation(operation_name) {
+                Some(kind) => {
+                    let mut data = Data::default();
+                    data.insert(ScriptRunOperation(kind));
+                    next.run_with_data(ctx, operation_name, data).await
+                }
+                None => next.run(ctx, operation_name).await,
+            }
+        })
+    }
+
+    // So no field pays for a hook that does nothing.
+    fn has_resolve(&self) -> bool {
+        false
+    }
+}
+
 // The only general queries exposed to run credentials: the two lists, and
 // the details of the one job the run is about. The unguarded `scriptRun`
 // field separately checks the live run and scopes its callbacks.
 fn script_run_verdict(ctx: &Context<'_>) -> Result<()> {
-    let allowed = ctx.query_env.prepared.operation.node.ty == OperationType::Query
-        && match ScriptRunQuery::named(ctx.field().name()) {
-            Some(ScriptRunQuery::QueueItems | ScriptRunQuery::HistoryItems) => true,
-            Some(
-                ScriptRunQuery::JobDetailSnapshot
-                | ScriptRunQuery::JobTimeline
-                | ScriptRunQuery::JobEvents,
-            ) => asks_for_own_job(ctx),
-            None => false,
-        };
+    let allowed = matches!(
+        ctx.data_opt::<ScriptRunOperation>(),
+        Some(ScriptRunOperation(OperationType::Query))
+    ) && match ScriptRunQuery::named(ctx.field().name()) {
+        Some(ScriptRunQuery::QueueItems | ScriptRunQuery::HistoryItems) => true,
+        Some(
+            ScriptRunQuery::JobDetailSnapshot
+            | ScriptRunQuery::JobTimeline
+            | ScriptRunQuery::JobEvents,
+        ) => asks_for_own_job(ctx),
+        None => false,
+    };
     if allowed {
         Ok(())
     } else {
