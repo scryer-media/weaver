@@ -950,7 +950,7 @@ const discard = async (page) => {
   await question(page).waitFor({ state: "detached" });
 };
 
-test("the I2P router's settings, with a Save of their own, are not left edited without a question", async () => {
+test("I2P router settings that cannot be saved are not left without a question", async () => {
   const { page, close } = await open();
   await page.evaluate(() => {
     const { answer } = window.androidFixture;
@@ -1002,21 +1002,21 @@ test("the I2P router's settings, with a Save of their own, are not left edited w
   await page.evaluate(() =>
     window.androidFixture.navigate("/settings/torrents/i2p"),
   );
-  const ipv6 = page.getByTestId("field-ipv6");
-  await ipv6.focus();
+  const ipv4 = page.getByTestId("field-ipv4");
+  await ipv4.focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(
     () =>
       document
-        .querySelector("[data-testid='field-ipv6']")
-        .getAttribute("aria-checked") === "true",
+        .querySelector("[data-testid='field-ipv4']")
+        .getAttribute("aria-checked") === "false",
   );
-  // The panel's own button is the one that saves.
+  // With both families off nothing is written, and the page has no Save.
   assert.equal(await page.getByTestId("settings-save").count(), 0);
   await backAsks(page);
   await page.keyboard.press("Enter");
   await question(page).waitFor({ state: "detached" });
-  assert.equal(await ipv6.getAttribute("aria-checked"), "true");
+  assert.equal(await ipv4.getAttribute("aria-checked"), "false");
   await backAsks(page);
   await press(page, "ArrowLeft", "confirm-accept");
   await page.keyboard.press("Enter");

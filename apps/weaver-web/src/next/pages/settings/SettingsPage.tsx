@@ -232,6 +232,7 @@ export function SettingsScreen({
       current.saves === next.saves &&
       current.dirty === next.dirty &&
       current.edited === next.edited &&
+      current.reverts === next.reverts &&
       current.fate === next.fate &&
       current.busy === next.busy &&
       current.status === next.status &&
@@ -362,7 +363,7 @@ export function SettingsScreen({
                 }}
                 testId={settingsIds.searchOpen}
               />
-              {flags.dirty ? (
+              {flags.dirty || flags.reverts ? (
                 <PhoneIconButton
                   icon="revert"
                   label={t("next.settings.revert")}
@@ -438,7 +439,7 @@ export function SettingsScreen({
             <SecondaryButton
               icon="revert"
               testId={settingsIds.revert}
-              disabled={!flags.dirty || flags.busy}
+              disabled={!(flags.dirty || flags.reverts) || flags.busy}
               onClick={() => actionsRef.current?.revert()}
               title={t("next.settings.revert")}
               className="wv-bar-tight:px-[9px] wv-bar-tight:[&>svg]:mx-0"

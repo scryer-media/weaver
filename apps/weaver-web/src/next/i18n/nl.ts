@@ -1212,6 +1212,7 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.issue.limit": "Archief overschrijdt de grootte- of recordlimiet",
   "next.i2p.issue.empty": "Geen bruikbare routerrecords",
   "next.i2p.issue.duplicate": "Geen nieuwe routerrecords",
+  "next.i2p.needsFamily": "Schakel IPv4 of IPv6 in.",
   "next.i2p.dnsHelp":
     "De proxy en de router moeten hetzelfde DNS-profiel gebruiken.",
   "next.i2p.nameAdd": "Toegevoegd",

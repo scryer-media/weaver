@@ -1222,6 +1222,7 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.issue.limit": "Archiv überschreitet Größen- oder Eintragsgrenze",
   "next.i2p.issue.empty": "Keine verwendbaren Router-Einträge",
   "next.i2p.issue.duplicate": "Keine neuen Router-Einträge",
+  "next.i2p.needsFamily": "Aktiviere IPv4 oder IPv6.",
   "next.i2p.dnsHelp": "Proxy und Router müssen dasselbe DNS-Profil verwenden.",
   "next.i2p.nameAdd": "Hinzugefügt",
   "next.i2p.invalid": "Wähle eine gültige UTF-8-JSON-Liste bis 1 MiB.",

@@ -1216,6 +1216,7 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.issue.limit": "Archiv překračuje limit velikosti nebo záznamů",
   "next.i2p.issue.empty": "Žádné použitelné záznamy routerů",
   "next.i2p.issue.duplicate": "Žádné nové záznamy routerů",
+  "next.i2p.needsFamily": "Zapněte IPv4 nebo IPv6.",
   "next.i2p.dnsHelp": "Proxy i směrovač musí používat stejný profil DNS.",
   "next.i2p.nameAdd": "Přidáno",
   "next.i2p.invalid": "Vyberte platný seznam JSON v UTF-8 do 1 MiB.",

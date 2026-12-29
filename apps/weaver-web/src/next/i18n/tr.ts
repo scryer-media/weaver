@@ -1192,6 +1192,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.issue.limit": "Arşiv boyut veya kayıt sınırını aşıyor",
   "next.i2p.issue.empty": "Kullanılabilir yönlendirici kaydı yok",
   "next.i2p.issue.duplicate": "Yeni yönlendirici kaydı yok",
+  "next.i2p.needsFamily": "IPv4 veya IPv6'yı açın.",
   "next.i2p.dnsHelp":
     "Vekil sunucu ve yönlendirici aynı DNS profilini kullanmalıdır.",
   "next.i2p.nameAdd": "Eklendi",

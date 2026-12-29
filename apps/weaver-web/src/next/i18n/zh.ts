@@ -1140,6 +1140,7 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.issue.limit": "归档超出大小或记录数限制",
   "next.i2p.issue.empty": "没有可用的路由器记录",
   "next.i2p.issue.duplicate": "没有新的路由器记录",
+  "next.i2p.needsFamily": "请启用 IPv4 或 IPv6。",
   "next.i2p.dnsHelp": "代理和路由器必须使用同一个 DNS 配置。",
   "next.i2p.nameAdd": "已添加",
   "next.i2p.invalid": "请选择不超过 1 MiB 的有效 UTF-8 JSON 列表。",

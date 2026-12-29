@@ -1253,6 +1253,7 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.issue.limit": "Архив превышает предел размера или числа записей",
   "next.i2p.issue.empty": "Нет пригодных записей маршрутизаторов",
   "next.i2p.issue.duplicate": "Нет новых записей маршрутизаторов",
+  "next.i2p.needsFamily": "Включите IPv4 или IPv6.",
   "next.i2p.dnsHelp":
     "Прокси и маршрутизатор должны использовать один и тот же профиль DNS.",
   "next.i2p.nameAdd": "Добавлено",

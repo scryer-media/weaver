@@ -1202,6 +1202,7 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.issue.limit": "L'archivio supera il limite di dimensione o di voci",
   "next.i2p.issue.empty": "Nessuna voce router utilizzabile",
   "next.i2p.issue.duplicate": "Nessuna nuova voce router",
+  "next.i2p.needsFamily": "Attiva IPv4 o IPv6.",
   "next.i2p.dnsHelp":
     "Il proxy e il router devono usare lo stesso profilo DNS.",
   "next.i2p.nameAdd": "Aggiunto",

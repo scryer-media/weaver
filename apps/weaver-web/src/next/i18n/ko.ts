@@ -1170,6 +1170,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.issue.limit": "아카이브가 크기 또는 레코드 한도를 초과함",
   "next.i2p.issue.empty": "사용할 수 있는 라우터 레코드 없음",
   "next.i2p.issue.duplicate": "새 라우터 레코드 없음",
+  "next.i2p.needsFamily": "IPv4 또는 IPv6을 켜세요.",
   "next.i2p.dnsHelp": "프록시와 라우터는 같은 DNS 프로필을 사용해야 합니다.",
   "next.i2p.nameAdd": "추가됨",
   "next.i2p.invalid": "1 MiB 이하의 올바른 UTF-8 JSON 목록을 선택하세요.",

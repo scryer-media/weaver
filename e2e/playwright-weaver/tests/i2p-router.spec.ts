@@ -3,9 +3,10 @@
 
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { Page } from "@playwright/test";
 import { expect, graphql, test } from "./helpers";
 import { PROXIES_PAGE, savedId } from "./support/dns-page";
-import { operationResponse } from "./support/graphql-operations";
+import { isOperation, operationResponse } from "./support/graphql-operations";
 import {
   deleteDnsProfile, deleteDnsServerList, deleteProxyProfile,
   plainDnsServers, saveDnsProfile, saveDnsServerList,
@@ -21,6 +22,22 @@ interface ListState {
 }
 const LIST_STATE = "{ i2pStarterList { autoUpdate builtInDisabled ownList builtInRelease } }";
 const SAVE_LIST_SETTINGS = "mutation($input:I2pListSettingsInput!){ saveI2pListSettings(input:$input) }";
+
+/** Commit one edit on the I2P page, which writes that edit alone, and wait until the router has applied it. */
+async function commitEdit(page: Page, input: Record<string, unknown>, commit: () => Promise<unknown>) {
+  const save = operationResponse(page, "SaveI2pSettings");
+  await commit();
+  const response = await save;
+  expect((response.request().postDataJSON() as { variables: unknown }).variables, "only the edit is sent").toEqual({ input });
+  const answer = await response.json() as { errors?: unknown };
+  expect(answer.errors, "the edit was saved").toBeUndefined();
+  // Only a status asked for after the answer tells whether that change is applied.
+  for (let pending = true; pending;) {
+    const read = await page.waitForRequest((request) => isOperation(request, "I2pStatus"));
+    const status = await (await read.response())?.json() as { data?: { i2pRouterStatus?: { changePending: boolean } } } | undefined;
+    pending = status?.data?.i2pRouterStatus?.changePending ?? true;
+  }
+}
 
 // The list belongs to the whole instance. Only run against a disposable, unconfigured daemon.
 test("the built-in I2P list is in use at first and survives the router's settings", async ({ cleanPage: page, request }) => {
@@ -69,7 +86,6 @@ test("the built-in I2P list is in use at first and survives the router's setting
     await expect(page).toHaveURL(new RegExp(I2P_PAGE + "$"));
     const section = (id: string) => page.getByTestId(testIds.section(id));
     const list = section("i2p-list");
-    const action = (id: string) => page.getByTestId(testIds.tableAction(id));
     await expect(list.getByTestId(field("i2p-built-in-release")), "the release Weaver was built with is told")
       .toContainText(`v${before.i2pStarterList.builtInRelease}`); // copy-is-claim: the release number in use
     await expect(list.getByTestId(field("i2p-enable-built-in")), "the built-in list is on at first").toBeChecked();
@@ -81,7 +97,7 @@ test("the built-in I2P list is in use at first and survives the router's setting
     const memory = resources.getByTestId(field("memoryMib"));
     const relay = section("i2p-relay").getByTestId(field("relay"));
     await expect(relay, "a fresh router is client-only").not.toBeChecked();
-    await choose(page, addresses, field("reachability"), "FIREWALLED");
+    await commitEdit(page, { reachability: "FIREWALLED" }, () => choose(page, addresses, field("reachability"), "FIREWALLED"));
     if (before.i2pRouterSettings.autoMemory) {
       await expect(memory, "automatic memory is an empty field").toHaveValue("");
       await expect(memory, "automatic memory shows what the hardware profile gives").toHaveAttribute("placeholder", String(before.i2pRouterSettings.memoryMib));
@@ -89,32 +105,21 @@ test("the built-in I2P list is in use at first and survives the router's setting
       await expect(memory, "a manual limit shows as saved").toHaveValue(String(before.i2pRouterSettings.memoryMib));
     }
     const changed = before.i2pRouterSettings.memoryMib === 128 ? "192" : "128";
-    await memory.fill(changed);
-    await memory.blur();
-    const save = operationResponse(page, "SaveI2pSettings");
-    const refreshed = operationResponse(page, "I2pStatus");
-    await action("i2p-save").click();
-    await save;
-    await refreshed;
-    await expect(action("i2p-save"), "no changes left to save").toBeDisabled();
+    await commitEdit(page, { memoryMib: Number(changed) }, async () => {
+      await memory.fill(changed);
+      await memory.blur();
+    });
     await page.reload();
     await expect(memory, "the shared memory limit survived a reload").toHaveValue(changed);
     await expect(relay, "a firewalled client stays out of transit service").not.toBeChecked();
     await expect(addresses.getByTestId(testIds.selected(field("reachability"), "FIREWALLED")), "the saved reachability policy survived a reload").toBeVisible();
     await expect(settings.getByTestId(testIds.selected(field("routerDns"), String(profileId))), "the DNS binding survived a reload").toBeVisible();
-    await memory.fill(String(before.i2pRouterSettings.memoryMib));
-    await memory.blur();
-    await expect(action("i2p-save"), "a new memory limit can be saved").toBeEnabled();
-    await memory.fill(changed);
-    await memory.blur();
-    await expect(action("i2p-save"), "reverting the edit leaves the running configuration alone").toBeDisabled();
-    await memory.fill("");
-    await memory.blur();
+    await commitEdit(page, { memoryMib: null }, async () => {
+      await memory.fill("");
+      await memory.blur();
+    });
+    await page.reload();
     await expect(memory, "an emptied field is automatic memory again").toHaveValue("");
-    const resumed = operationResponse(page, "SaveI2pSettings");
-    await action("i2p-save").click();
-    await resumed;
-    await expect(action("i2p-save"), "automatic mode was saved").toBeDisabled();
     await expect(list.getByTestId(field("i2p-enable-built-in")), "the built-in list is still in use").toBeChecked();
   } finally {
     if (proxyId !== undefined) await deleteProxyProfile(request, proxyId);

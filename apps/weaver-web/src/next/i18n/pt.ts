@@ -1213,6 +1213,7 @@ export const nextPt: LocaleDictionary = {
   "next.i2p.issue.limit": "O arquivo excede o limite de tamanho ou de registos",
   "next.i2p.issue.empty": "Nenhum registo de router utilizável",
   "next.i2p.issue.duplicate": "Nenhum registo de router novo",
+  "next.i2p.needsFamily": "Ative o IPv4 ou o IPv6.",
   "next.i2p.dnsHelp": "O proxy e o roteador devem usar o mesmo perfil DNS.",
   "next.i2p.nameAdd": "Adicionado",
   "next.i2p.invalid": "Escolha uma lista JSON UTF-8 válida de até 1 MiB.",

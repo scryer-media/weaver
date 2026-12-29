@@ -572,6 +572,230 @@ export function settingsPatch(
   return changes;
 }
 
+/** The settings held as a number, and the relay's own. */
+export type I2pNumber =
+  | "inboundKib"
+  | "outboundKib"
+  | I2pResource
+  | "listenPort"
+  | "sharePercent"
+  | "maxTunnels"
+  | "stopAfterMs";
+
+/** What each number may be. */
+export function i2pRanges(
+  settings: Pick<I2pSettings, "maxMemoryMib">,
+): Record<I2pNumber, { min: number; max: number }> {
+  const rate = { min: 5, max: 10_000_000 };
+  return {
+    inboundKib: rate,
+    outboundKib: rate,
+    memoryMib: { min: 64, max: settings.maxMemoryMib },
+    tcpMaxLinks: { min: 8, max: 2000 },
+    udpMaxLinks: { min: 8, max: 4000 },
+    maxAddresses: { min: 1, max: 64 },
+    listenPort: { min: 1024, max: 65535 },
+    sharePercent: { min: 10, max: 90 },
+    maxTunnels: { min: 0, max: 25_000 },
+    stopAfterMs: { min: 0, max: 600_000 },
+  };
+}
+
+/** Why settings as they stand are not sent. */
+export type I2pUnsavable =
+  | { kind: "noFamily" }
+  | { kind: "dnsMismatch" }
+  | { kind: "range"; field: I2pNumber; min: number; max: number };
+
+/** Whether the DNS profile chosen fits the proxies the router runs for. */
+export type I2pDnsFits = (id: number | null) => boolean;
+
+/** Why `draft` cannot replace `saved`, or null when it can. */
+export function i2pUnsavable(
+  saved: I2pSettings,
+  draft: I2pSettings,
+  dnsFits: I2pDnsFits,
+): I2pUnsavable | null {
+  if (!draft.ipv4 && !draft.ipv6) return { kind: "noFamily" };
+  if (!dnsFits(draft.dnsProfileId)) return { kind: "dnsMismatch" };
+  const { relay, ...rest } = settingsPatch(saved, draft, false);
+  const sent: Partial<Record<I2pNumber, unknown>> = { ...rest, ...relay };
+  const ranges = i2pRanges(draft);
+  for (const field of Object.keys(ranges) as I2pNumber[]) {
+    const value = sent[field];
+    const { min, max } = ranges[field];
+    if (typeof value === "number" && !(value >= min && value <= max)) {
+      return { kind: "range", field, min, max };
+    }
+  }
+  return null;
+}
+
+/** Why the last save did not finish. */
+export type I2pSaveFailure =
+  /** Nothing was written: the daemon refused it, or did not answer. */
+  | { kind: "refused"; error: FailedRequest | undefined }
+  /** It was written, and the settings could not be read back. */
+  | { kind: "unread" };
+
+export interface I2pSaveCalls {
+  write: (
+    input: ReturnType<typeof settingsPatch>,
+  ) => Promise<{ ok: true } | { ok: false; error: FailedRequest | undefined }>;
+  /** The settings as the daemon holds them, or null when they cannot be read. */
+  read: () => Promise<I2pSettings | null>;
+  /** How the router took the last change, once it has. */
+  applied: () => Promise<I2pChangeOutcome>;
+}
+
+export interface I2pSaveState {
+  saved: I2pSettings;
+  draft: I2pSettings;
+  /** The endpoint is to be bound to the current route with the next save. */
+  rebind: boolean;
+  /** What was written and not read back yet; it is never written again. */
+  written: I2pSettings | null;
+  saving: boolean;
+  failure: I2pSaveFailure | null;
+  /** The router has applied the last save. */
+  done: boolean;
+}
+
+/** What is still to be written. */
+export function i2pUnsent({
+  saved,
+  draft,
+  rebind,
+  written,
+}: Pick<I2pSaveState, "saved" | "draft" | "rebind" | "written">) {
+  return settingsPatch(written ?? saved, draft, rebind);
+}
+
+const isEmpty = (patch: object) => Object.keys(patch).length === 0;
+
+/**
+ * Writes the router's settings as each is committed, one save at a time. An
+ * edit committed during a save is written once that save has finished, with
+ * every other edit not written yet.
+ */
+export class I2pSettingsSaver {
+  #state: I2pSaveState;
+  #calls: I2pSaveCalls;
+  #dnsFits: I2pDnsFits = () => true;
+  #again = false;
+  #listeners = new Set<() => void>();
+
+  constructor(saved: I2pSettings, calls: I2pSaveCalls) {
+    this.#calls = calls;
+    this.#state = {
+      saved,
+      draft: saved,
+      rebind: false,
+      written: null,
+      saving: false,
+      failure: null,
+      done: false,
+    };
+  }
+
+  readonly state = (): I2pSaveState => this.#state;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+
+  judgeDns(fits: I2pDnsFits): void {
+    this.#dnsFits = fits;
+  }
+
+  /** Settings read elsewhere take the place of the saved ones, under the edits. */
+  adopt(next: I2pSettings): void {
+    const { saved, draft, written } = this.#state;
+    if (next === saved) return;
+    this.#set({
+      saved: next,
+      draft: draftAfterSave(written ?? saved, draft, next),
+      written: null,
+    });
+  }
+
+  /** Take an edit and write it. The endpoint is bound again only with `rebind`. */
+  commit(edit: Partial<I2pSettings>, rebind = this.#state.rebind): void {
+    this.#set({ draft: { ...this.#state.draft, ...edit }, rebind });
+    if (this.#state.saving) {
+      this.#again = true;
+      return;
+    }
+    if (this.#state.written === null && isEmpty(i2pUnsent(this.#state))) {
+      this.#set({ failure: null });
+      return;
+    }
+    void this.#run();
+  }
+
+  /** Drop the edits not written. One being written is past dropping. */
+  revert(): void {
+    const { saved, written, saving, failure } = this.#state;
+    if (saving) return;
+    this.#set({
+      draft: written ?? saved,
+      rebind: false,
+      failure: written === null ? null : failure,
+    });
+  }
+
+  #set(change: Partial<I2pSaveState>): void {
+    this.#state = { ...this.#state, ...change };
+    for (const listener of this.#listeners) listener();
+  }
+
+  async #run(): Promise<void> {
+    this.#set({ saving: true, failure: null, done: false });
+    try {
+      do {
+        this.#again = false;
+        const failure = await this.#save();
+        this.#set({ failure });
+      } while (this.#again);
+    } finally {
+      this.#set({ saving: false });
+    }
+  }
+
+  async #save(): Promise<I2pSaveFailure | null> {
+    // A failed read must never replay a successful endpoint rebind.
+    if (this.#state.written !== null) {
+      const unread = await this.#readBack();
+      if (unread) return unread;
+    }
+    const { saved, draft, rebind } = this.#state;
+    const input = settingsPatch(saved, draft, rebind);
+    if (isEmpty(input) || i2pUnsavable(saved, draft, this.#dnsFits)) {
+      return null;
+    }
+    this.#set({ done: false });
+    const answer = await this.#calls.write(input);
+    if (!answer.ok) return { kind: "refused", error: answer.error };
+    this.#set({
+      written: draft,
+      // One asked for since this save was sent is still to be written.
+      rebind: !rebind && this.#state.rebind,
+    });
+    return this.#readBack();
+  }
+
+  async #readBack(): Promise<I2pSaveFailure | null> {
+    const applied = this.#calls.applied();
+    const next = await this.#calls.read();
+    if (next === null) return { kind: "unread" };
+    this.adopt(next);
+    // The router refuses a change while it still applies the last one.
+    this.#set({ done: (await applied) === "done" });
+    return null;
+  }
+}
+
 export async function readI2pList(file: Blob): Promise<string> {
   if (!file.size || file.size > 1024 * 1024) throw new RangeError();
   const bytes = await file.arrayBuffer();

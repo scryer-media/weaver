@@ -398,25 +398,25 @@ function PanelBarControls({
         ref={setControlsHost}
         className="flex flex-wrap items-center gap-2.5 empty:hidden"
       />
+      {flags.saves || flags.reverts ? (
+        <SecondaryButton
+          icon="revert"
+          testId={settingsIds.revert}
+          disabled={!(flags.dirty || flags.reverts) || flags.busy}
+          onClick={onRevert}
+        >
+          {t("next.settings.revert")}
+        </SecondaryButton>
+      ) : null}
       {flags.saves ? (
-        <>
-          <SecondaryButton
-            icon="revert"
-            testId={settingsIds.revert}
-            disabled={!flags.dirty || flags.busy}
-            onClick={onRevert}
-          >
-            {t("next.settings.revert")}
-          </SecondaryButton>
-          <PrimaryButton
-            icon="save"
-            testId={saveTestId}
-            disabled={!flags.dirty || flags.busy}
-            onClick={onSave}
-          >
-            {saveLabel}
-          </PrimaryButton>
-        </>
+        <PrimaryButton
+          icon="save"
+          testId={saveTestId}
+          disabled={!flags.dirty || flags.busy}
+          onClick={onSave}
+        >
+          {saveLabel}
+        </PrimaryButton>
       ) : null}
     </>
   );
