@@ -2451,6 +2451,8 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver не вдалося відкрити цей порт.",
   "next.i2p.browsing.title": "Перегляд сайтів",
   "next.i2p.browsing.reach": "Доступ",
+  "next.i2p.browsing.reachNotOffered":
+    "Це встановлення не пропонує такий доступ.",
   "next.i2p.browsing.thisDevice": "Лише цей пристрій",
   "next.i2p.browsing.otherDevices": "Інші пристрої",
   "next.i2p.browsing.listening": "Прослуховується",

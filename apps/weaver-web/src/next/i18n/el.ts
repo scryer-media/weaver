@@ -2425,6 +2425,8 @@ export const nextEl: LocaleDictionary = {
     "Το Weaver δεν μπόρεσε να ακούσει σε αυτή τη θύρα.",
   "next.i2p.browsing.title": "Περιήγηση",
   "next.i2p.browsing.reach": "Πρόσβαση",
+  "next.i2p.browsing.reachNotOffered":
+    "Αυτή η εγκατάσταση δεν προσφέρει αυτήν την πρόσβαση.",
   "next.i2p.browsing.thisDevice": "Μόνο αυτή η συσκευή",
   "next.i2p.browsing.otherDevices": "Άλλες συσκευές",
   "next.i2p.browsing.listening": "Σε ακρόαση",

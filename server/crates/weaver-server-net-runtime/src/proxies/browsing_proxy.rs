@@ -89,10 +89,7 @@ async fn ended(running: &mut Option<Running>) {
 impl NetworkRuntime {
     // The settings to listen on, when browsing can be served.
     async fn browsing_wanted(&self) -> I2pResult<Option<BrowsingSettings>> {
-        if !self.i2p_browsing_built() {
-            return Ok(None);
-        }
-        let settings = self.i2p_browsing_store().settings().await?;
+        let settings = self.i2p_browsing_settings().await?;
         Ok((settings.enabled && self.i2p_browsing_routed().is_ok()).then_some(settings))
     }
 

@@ -8,6 +8,7 @@
 use super::*;
 use crate::persistence::{WriteLabel, sql_runtime};
 use std::num::{NonZeroU16, NonZeroU32};
+use weaver_server_base::runtime::environment::DeploymentEnvironment;
 
 /// Where the browser proxy listens until the operator says.
 pub const BROWSING_PORT: NonZeroU16 = match NonZeroU16::new(4444) {
@@ -31,6 +32,27 @@ pub enum BrowsingBind {
 }
 
 impl BrowsingBind {
+    /// What an install offers, the first being its own choice. No browser
+    /// reaches the loopback of a container.
+    pub const fn offered(deployment: DeploymentEnvironment) -> &'static [Self] {
+        match deployment {
+            DeploymentEnvironment::Native => &[Self::Loopback, Self::AllInterfaces],
+            DeploymentEnvironment::Docker | DeploymentEnvironment::Container => {
+                &[Self::AllInterfaces]
+            }
+        }
+    }
+
+    /// What is listened on where this is stored: itself if the install offers
+    /// it, else the first it offers.
+    pub fn in_effect(self, deployment: DeploymentEnvironment) -> Self {
+        let offered = Self::offered(deployment);
+        if offered.contains(&self) {
+            return self;
+        }
+        offered.first().copied().unwrap_or(self)
+    }
+
     const fn code(self) -> i32 {
         match self {
             Self::Loopback => 0,

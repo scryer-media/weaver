@@ -2293,6 +2293,8 @@ export const nextKo: LocaleDictionary = {
     "Weaver가 이 포트에서 수신 대기하지 못했습니다.",
   "next.i2p.browsing.title": "탐색",
   "next.i2p.browsing.reach": "접근 범위",
+  "next.i2p.browsing.reachNotOffered":
+    "이 설치에서는 이 접근 범위를 사용할 수 없습니다.",
   "next.i2p.browsing.thisDevice": "이 기기만",
   "next.i2p.browsing.otherDevices": "다른 기기",
   "next.i2p.browsing.listening": "수신 중",

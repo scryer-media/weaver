@@ -2375,6 +2375,8 @@ export const nextIt: LocaleDictionary = {
     "Weaver non è riuscito a mettersi in ascolto su questa porta.",
   "next.i2p.browsing.title": "Navigazione",
   "next.i2p.browsing.reach": "Raggiungibilità",
+  "next.i2p.browsing.reachNotOffered":
+    "Questa installazione non offre questa raggiungibilità.",
   "next.i2p.browsing.thisDevice": "Solo questo dispositivo",
   "next.i2p.browsing.otherDevices": "Altri dispositivi",
   "next.i2p.browsing.listening": "In ascolto",

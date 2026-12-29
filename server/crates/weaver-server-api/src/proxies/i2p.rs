@@ -78,6 +78,7 @@ crate::wire_word::wire_words! {
         ChangeInProgress => "I2P_CHANGE_IN_PROGRESS",
         Stopping => "I2P_STOPPING",
         BrowsingOff => "I2P_BROWSING_OFF",
+        BrowsingBindNotOffered => "I2P_BROWSING_BIND_NOT_OFFERED",
         NameInvalid => "I2P_NAME_INVALID",
         DestinationInvalid => "I2P_DESTINATION_INVALID",
         ListTooLarge => "I2P_LIST_TOO_LARGE",

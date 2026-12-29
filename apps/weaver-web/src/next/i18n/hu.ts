@@ -2357,6 +2357,8 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "A Weaver nem tudott figyelni ezen a porton.",
   "next.i2p.browsing.title": "Böngészés",
   "next.i2p.browsing.reach": "Elérhetőség",
+  "next.i2p.browsing.reachNotOffered":
+    "Ez a telepítés nem kínálja ezt az elérhetőséget.",
   "next.i2p.browsing.thisDevice": "Csak ez az eszköz",
   "next.i2p.browsing.otherDevices": "Más eszközök",
   "next.i2p.browsing.listening": "Figyel",

@@ -2176,6 +2176,7 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver 无法监听此端口。",
   "next.i2p.browsing.title": "浏览",
   "next.i2p.browsing.reach": "访问范围",
+  "next.i2p.browsing.reachNotOffered": "此安装不提供该访问范围。",
   "next.i2p.browsing.thisDevice": "仅此设备",
   "next.i2p.browsing.otherDevices": "其他设备",
   "next.i2p.browsing.listening": "正在监听",

@@ -525,8 +525,9 @@ only, and refuses everything else, `https` included, with 403.
    the port is not opened.
 2. `SaveI2pBrowsing`, after a yes. Say that turning it on contacts GitHub for
    the address book. `bind` `LOOPBACK` takes browsers on Weaver's own host
-   only; `ALL_INTERFACES` takes those of other hosts too, on IPv4. The Android
-   app takes them only once **Allow other devices** is on.
+   only; `ALL_INTERFACES` takes those of other hosts too, on IPv4. `bindChoices`
+   lists what this install takes: a container has `ALL_INTERFACES` alone. The
+   Android app takes other hosts only once **Allow other devices** is on.
 3. A browser on Weaver's own host needs no login. Any other gives the username
    and password that the first save returned. Never print the password: write
    the answer to a private file, and tell the operator where it is. Lost, it

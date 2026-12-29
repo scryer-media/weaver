@@ -474,6 +474,9 @@ async fn async_main() {
     db.set_rss_feeds(RSS_FEEDS);
     db.set_search_sources(SEARCH_SOURCES);
     db.set_i2p_browsing(I2P_BROWSING);
+    db.set_deployment(
+        weaver_server_core::runtime::environment::detect_runtime_environment().deployment,
+    );
     let (mut db, mut config) = if let Some(outcome) = restore_outcome {
         tracing::info!(
             restore_id = %outcome.restore_id,

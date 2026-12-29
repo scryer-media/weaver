@@ -383,9 +383,20 @@ export const i2pBrowsingBindKey: Record<I2pBrowsingBind, string> = {
   ALL_INTERFACES: "next.i2p.browsing.otherDevices",
 };
 
-export const I2P_BROWSING_BINDS = Object.keys(
-  i2pBrowsingBindKey,
-) as I2pBrowsingBind[];
+/** The interfaces to choose among: none where the install offers only one. */
+export function i2pBrowsingReaches(
+  choices: readonly I2pBrowsingBind[],
+): readonly I2pBrowsingBind[] {
+  return choices.length > 1 ? choices : [];
+}
+
+/** Why a change to the browsing settings is refused with `INVALID_INPUT`. */
+export type I2pBrowsingRefusal = "I2P_BROWSING_BIND_NOT_OFFERED";
+
+/** The dictionary key that words each of those refusals. */
+export const i2pBrowsingRefusalKey: Record<I2pBrowsingRefusal, string> = {
+  I2P_BROWSING_BIND_NOT_OFFERED: "next.i2p.browsing.reachNotOffered",
+};
 
 /** What the browser proxy's port is doing. */
 export type I2pBrowsingListener = "OFF" | "LISTENING" | "FAILED";
@@ -399,6 +410,8 @@ export const i2pBrowsingListenerKey: Record<I2pBrowsingListener, string> = {
 
 /** Browsing I2P sites, as the settings page reads it. */
 export interface I2pBrowsing extends I2pBrowsingSettings {
+  /** What `bind` can be on this install. */
+  bindChoices: I2pBrowsingBind[];
   /** Null until browsing is first enabled. */
   username: string | null;
   listener: I2pBrowsingListener;
@@ -590,7 +603,9 @@ export function i2pChangeFailure(
     code === "CONFLICT"
       ? keyFor(i2pConflictKey, reason)
       : code === "INVALID_INPUT"
-        ? (keyFor(i2pRouteKey, reason) ?? keyFor(i2pListFaultKey, reason))
+        ? (keyFor(i2pRouteKey, reason) ??
+          keyFor(i2pListFaultKey, reason) ??
+          keyFor(i2pBrowsingRefusalKey, reason))
         : undefined;
   if (key) return t(key);
   if (!refusal) return fallback;

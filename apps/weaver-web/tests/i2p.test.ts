@@ -23,7 +23,6 @@ import {
   i2pChangeOutcome,
   i2pEnableOffered,
   i2pEnableStep,
-  I2P_BROWSING_BINDS,
   I2pBrowsingSaver,
   i2pB32Name,
   i2pB32Short,
@@ -32,6 +31,7 @@ import {
   i2pBrowsingListenerKey,
   i2pBrowsingPatch,
   i2pBrowsingPortFits,
+  i2pBrowsingReaches,
   i2pBrowsingStatusKeys,
   i2pBrowsingUnroutedKey,
   browserPlatform,
@@ -816,7 +816,6 @@ test("only the browsing settings that changed are sent", () => {
     }),
     { port: 8080, bind: "ALL_INTERFACES" },
   );
-  assert.deepEqual(I2P_BROWSING_BINDS, ["LOOPBACK", "ALL_INTERFACES"]);
   assert.deepEqual([0, 1, 65535, 65536, 1.5].map(i2pBrowsingPortFits), [
     false,
     true,
@@ -824,6 +823,30 @@ test("only the browsing settings that changed are sent", () => {
     false,
     false,
   ]);
+});
+
+test("the reach is offered only where there is more than one", () => {
+  assert.deepEqual(i2pBrowsingReaches(["ALL_INTERFACES"]), []);
+  assert.deepEqual(i2pBrowsingReaches(["LOOPBACK", "ALL_INTERFACES"]), [
+    "LOOPBACK",
+    "ALL_INTERFACES",
+  ]);
+  const refusal = {
+    message: "request words",
+    graphQLErrors: [
+      {
+        message: "daemon words",
+        extensions: {
+          code: "INVALID_INPUT",
+          reason: "I2P_BROWSING_BIND_NOT_OFFERED",
+        },
+      },
+    ],
+  };
+  assert.equal(
+    i2pChangeFailure(englishTranslate, refusal, "fallback"),
+    nextEn["next.i2p.browsing.reachNotOffered"],
+  );
 });
 
 test("a browsing edit made during a save is kept and sent after it", async () => {

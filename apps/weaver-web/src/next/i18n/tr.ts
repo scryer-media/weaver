@@ -2328,6 +2328,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver bu bağlantı noktasını dinleyemedi.",
   "next.i2p.browsing.title": "Gezinme",
   "next.i2p.browsing.reach": "Erişim",
+  "next.i2p.browsing.reachNotOffered": "Bu kurulum bu erişimi sunmuyor.",
   "next.i2p.browsing.thisDevice": "Yalnızca bu cihaz",
   "next.i2p.browsing.otherDevices": "Diğer cihazlar",
   "next.i2p.browsing.listening": "Dinliyor",

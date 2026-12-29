@@ -2358,6 +2358,8 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.portFailed": "Weaver nemohl na tomto portu naslouchat.",
   "next.i2p.browsing.title": "Procházení",
   "next.i2p.browsing.reach": "Dostupnost",
+  "next.i2p.browsing.reachNotOffered":
+    "Tato instalace tuto dostupnost nenabízí.",
   "next.i2p.browsing.thisDevice": "Jen toto zařízení",
   "next.i2p.browsing.otherDevices": "Další zařízení",
   "next.i2p.browsing.listening": "Naslouchá",
