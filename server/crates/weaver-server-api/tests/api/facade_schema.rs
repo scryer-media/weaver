@@ -101,6 +101,10 @@ fn no_output_field_returns_a_password() {
         // a time. And a fresh one for the form, kept nowhere.
         let upload_password = (name == "archivePassword" && owner == "UploadJob")
             || (name == "newArchivePassword" && owner == "QueryRoot");
+        // The browsing proxy's password, on the answer of the change that
+        // made it: shown once, kept only hashed.
+        let browsing_password = (name == "password" && owner == "I2pBrowsingLogin")
+            || (name == "newI2pBrowsingPassword" && owner == "MutationRoot");
         if name.to_ascii_lowercase().contains("password")
             && returns != "Boolean!"
             && returns != "ArchivePasswordOrigin"
@@ -109,6 +113,7 @@ fn no_output_field_returns_a_password() {
             && !password_count
             && !password_place
             && !upload_password
+            && !browsing_password
             && !matches!(
                 name,
                 "passwordFile" | "archivePasswordSettings" | "updateArchivePasswordSettings"
