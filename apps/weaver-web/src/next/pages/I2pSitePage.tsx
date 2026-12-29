@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Navigate,
+  useHref,
   useNavigate,
   useParams,
   useSearchParams,
@@ -91,6 +92,9 @@ function Site({
     site === undefined
       ? null
       : i2pSiteFrameUrl(document.baseURI, site.pass, site.host, path);
+  // This page again, not the frame's address: a site is held to itself only
+  // while Weaver's page frames it.
+  const own = useHref(i2pSiteRoute(host, path));
   const reload = (
     <SecondaryButton
       testId={testIds.tableAction("i2p-site-reload")}
@@ -127,7 +131,7 @@ function Site({
           {reload}
           {address === null ? null : (
             <SecondaryLink
-              href={address}
+              href={own}
               newTab
               testId={testIds.tableAction("i2p-site-new-tab")}
             >

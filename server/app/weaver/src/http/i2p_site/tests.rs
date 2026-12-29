@@ -406,6 +406,8 @@ async fn an_answer_is_held_to_its_site() {
         format!(
             "sandbox allow-scripts allow-forms allow-downloads; \
              default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:; \
+             connect-src {site}; frame-src {site}; child-src {site}; worker-src {site}; \
+             object-src 'none'; webrtc 'block'; \
              form-action {site}; frame-ancestors 'self'; base-uri 'none'"
         )
     );
@@ -421,6 +423,81 @@ async fn an_answer_is_held_to_its_site() {
             .contains_key(header::STRICT_TRANSPORT_SECURITY)
     );
     assert_eq!(shown.body, "text");
+}
+
+#[tokio::test]
+async fn a_hint_of_another_host_does_not_reach_the_browser() {
+    let bench = bench().await;
+    let hints: String = [
+        "dns-prefetch",
+        "preconnect",
+        "prefetch",
+        "prerender",
+        "modulepreload",
+        "icon PreConnect",
+        "pre&#99;onnect",
+    ]
+    .iter()
+    .flat_map(|rel| {
+        ["//example.com", "https://example.com/a", "http://other.i2p"]
+            .map(|to| format!(r#"<link rel="{rel}" href="{to}">"#))
+    })
+    .collect();
+    let page = format!(r#"{hints}<link rel=prefetch href="/next"><p>end"#);
+    let head = "200 OK\r\nContent-Type: text/html\r\n\
+                Link: <https://example.com>; rel=preconnect\r\n\
+                Link: <//other.i2p>; rel=dns-prefetch, </a.css>; rel=preload";
+    let shown = bench.get("/", head, &page).await;
+    let root = bench.root();
+    assert_eq!(
+        shown.body,
+        format!(r#"<link rel=prefetch href="{root}/next"><p>end"#)
+    );
+    assert!(!shown.headers.contains_key(header::LINK));
+}
+
+#[tokio::test]
+async fn a_page_refreshes_to_its_own_site_alone() {
+    let bench = bench().await;
+    let root = bench.root();
+    for (given, held) in [
+        ("5", "5".to_owned()),
+        ("5; url=", "5".to_owned()),
+        ("0;url=/a", format!("0; url={root}/a")),
+        ("0 /a", format!("0; url={root}/a")),
+        ("0 , URL = '/a' b", format!("0; url={root}/a")),
+        ("0;/a?url=b", format!("0; url={root}/a?url=b")),
+        (
+            "0;url=http://other.i2p/a",
+            format!("0; url={root}/{LEAVE}/other.i2p/a"),
+        ),
+        (
+            "0;http://example.com/",
+            format!("0; url={}", address::BLOCKED),
+        ),
+        (
+            "0 http://example.com/",
+            format!("0; url={}", address::BLOCKED),
+        ),
+        (
+            " 0 url=http://example.com/;a",
+            format!("0; url={}", address::BLOCKED),
+        ),
+        (
+            "0;url='http://example.com/'a",
+            format!("0; url={}", address::BLOCKED),
+        ),
+    ] {
+        let page = format!(r#"<meta http-equiv=refresh content="{given}">"#);
+        let head = format!("200 OK\r\nContent-Type: text/html\r\nRefresh: {given}");
+        let shown = bench.get("/", &head, &page).await;
+        assert_eq!(shown.headers[REFRESH], held, "{given}");
+        assert_eq!(
+            shown.body,
+            format!(r#"<meta http-equiv=refresh content="{held}">"#),
+            "{given}"
+        );
+    }
 }
 
 #[test]
@@ -656,6 +733,71 @@ async fn another_site_is_left_for_without_being_asked() {
         .await;
     assert_eq!(shown.status, StatusCode::NOT_FOUND);
     assert_eq!(bench.opened(), 0);
+}
+
+#[tokio::test]
+async fn a_site_is_not_shown_as_a_page_of_its_own() {
+    let bench = bench().await;
+    let uri = format!("{SITES}{}/{HOST}/a", bench.pass);
+    let top = Request::get(&uri).header("sec-fetch-dest", "document");
+    let shown = bench.send(top, "").await;
+    assert_eq!(shown.status, StatusCode::FORBIDDEN);
+    assert_eq!(bench.opened(), 0);
+    // In the frame, and what a framed page loads, it is.
+    for dest in ["iframe", "image", "empty"] {
+        bench.answer("200 OK\r\nContent-Type: text/plain", b"a");
+        let framed = Request::get(&uri).header("sec-fetch-dest", dest);
+        assert_eq!(bench.send(framed, "").await.status, StatusCode::OK, "{dest}");
+    }
+}
+
+#[tokio::test]
+async fn a_pass_to_one_site_shows_no_other() {
+    let bench = bench().await;
+    let other = bench.passes.give("other.i2p", holder(identity())).unwrap();
+    let pass = &bench.pass;
+    bench.refused(format!("{SITES}{pass}/other.i2p/a")).await;
+    bench.refused(format!("{SITES}{other}/{HOST}/a")).await;
+    // Each is a live one to its own.
+    assert!(bench.passes.holder(pass, HOST).is_some());
+    assert!(bench.passes.holder(&other, "other.i2p").is_some());
+}
+
+#[tokio::test]
+async fn a_redirect_off_the_site_is_not_followed_in_its_frame() {
+    let bench = bench().await;
+    let left = format!("/{LEAVE}/other.i2p/a?b");
+    for status in [
+        "301 Moved",
+        "302 Found",
+        "303 Other",
+        "307 Again",
+        "308 Moved",
+    ] {
+        for (to, held) in [
+            ("http://other.i2p/a?b", format!("{}{left}", bench.root())),
+            ("//other.i2p/a?b", format!("{}{left}", bench.root())),
+            ("https://other.i2p/", address::BLOCKED.to_owned()),
+            ("http://example.com/", address::BLOCKED.to_owned()),
+            ("https://example.com/", address::BLOCKED.to_owned()),
+            ("//example.com/", address::BLOCKED.to_owned()),
+            ("http://192.0.2.1/", address::BLOCKED.to_owned()),
+            ("ftp://example.com/", address::BLOCKED.to_owned()),
+        ] {
+            let head = format!("{status}\r\nLocation: {to}");
+            let shown = bench.get("/", &head, "").await;
+            assert!(status.starts_with(shown.status.as_str()), "{status}");
+            assert_eq!(shown.headers[header::LOCATION], held, "{status} {to}");
+        }
+    }
+    // Weaver's own page is what the frame is taken to, and it asks the web.
+    let shown = bench.own(&left).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    let told = r#"window.parent.postMessage({"host":"other.i2p","path":"/a?b"}, "*")"#;
+    assert!(shown.body.contains(told), "{}", shown.body);
+    // Weaver asked the site it shows and no other.
+    let opened = bench.site.opened.lock().unwrap();
+    assert!(opened.iter().all(|(host, _)| host == HOST), "{opened:?}");
 }
 
 #[tokio::test]

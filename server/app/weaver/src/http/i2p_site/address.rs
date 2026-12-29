@@ -129,19 +129,36 @@ impl Address {
         Some(mapped.replace('\\', "%5C"))
     }
 
-    // `Refresh`, as a header or in a page: seconds, then where to.
+    // Whether `given` leads somewhere that is not shown.
+    pub(super) fn blocks(&self, given: &str, usage: Use) -> bool {
+        self.map(given, usage).as_deref() == Some(BLOCKED)
+    }
+
+    // `Refresh`, as a header or in a page: seconds, then where to. It is read
+    // as a browser reads it, to which a blank alone parts the two, and is
+    // written one way whatever it was.
     pub(super) fn refresh(&self, given: &str) -> String {
-        let Some((wait, to)) = given.split_once([';', ',']) else {
-            return given.to_owned();
-        };
-        let to = to.trim();
-        let to = match to.split_once('=') {
-            Some((name, to)) if name.trim().eq_ignore_ascii_case("url") => to.trim(),
-            Some(_) | None => to,
-        };
-        let to = to.trim_matches(['"', '\'']);
+        let blank = |c: char| c.is_ascii_whitespace();
+        let given = given.trim_start_matches(blank);
+        let end = given.find(|c: char| blank(c) || matches!(c, ';' | ','));
+        let (wait, to) = given.split_at(end.unwrap_or(given.len()));
+        let to = to.trim_start_matches(blank);
+        let to = to.strip_prefix([';', ',']).unwrap_or(to);
+        let to = to.trim_matches(blank);
+        let named = to
+            .split_once('=')
+            .filter(|(name, _)| name.trim_end_matches(blank).eq_ignore_ascii_case("url"));
+        let to = named.map_or(to, |(_, to)| to.trim_start_matches(blank));
+        // What follows the closing quote is not read.
+        let to = ['"', '\'']
+            .into_iter()
+            .find_map(|quote| to.strip_prefix(quote)?.split(quote).next())
+            .unwrap_or(to);
+        if to.is_empty() {
+            return wait.to_owned();
+        }
         let mapped = self.map(to, Use::Go);
-        format!("{}; url={}", wait.trim(), mapped.as_deref().unwrap_or(to))
+        format!("{wait}; url={}", mapped.as_deref().unwrap_or(to))
     }
 
     // Each candidate of a `srcset`: an address, then what it is for.
