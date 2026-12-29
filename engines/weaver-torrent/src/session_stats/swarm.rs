@@ -157,7 +157,11 @@ impl WriterRequest {
             }),
             // Told apart once it is written: a bitfield, Have All or
             // Have None.
-            Self::Bitfield | Self::Disconnect(_) | Self::HandOver | Self::ReadTurns(_) => None,
+            Self::Bitfield
+            | Self::TakenBack { .. }
+            | Self::Disconnect(_)
+            | Self::HandOver
+            | Self::ReadTurns(_) => None,
         }
     }
 }

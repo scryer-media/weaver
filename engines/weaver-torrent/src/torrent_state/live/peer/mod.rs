@@ -2373,10 +2373,10 @@ impl LivePeerState {
                 self.refused.insert(piece);
             }
         }
-        self.take_inflight_requests_for_piece(piece);
+        let others = self.take_inflight_requests_for_piece(piece).len();
         self.requests_changed();
         self.request_slots_changed.notify_waiters();
-        RejectedRequest::Outstanding
+        RejectedRequest::Outstanding { taken: 1 + others }
     }
 
     /// Whether the peer refuses `piece`.
@@ -2925,8 +2925,9 @@ fn wire_request(chunk: &ChunkInfo) -> Request {
 /// The request a Reject answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RejectedRequest {
-    /// The one outstanding for the block.
-    Outstanding,
+    /// The one outstanding for the block: `taken` requests stopped being in
+    /// flight, it and the others for its piece.
+    Outstanding { taken: usize },
     /// One we had stopped waiting for.
     Withdrawn,
     /// None: we never asked for the block.

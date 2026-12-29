@@ -425,7 +425,7 @@ impl Answer {
             Self::Choke | Self::Unchoke | Self::Interested | Self::NotInterested => 5,
             Self::Port(_) => 7,
             Self::AllowedFast(_) | Self::SuperSeed(_) => 9,
-            Self::Reject(_) => 17,
+            Self::Reject(_) => REQUEST_LEN,
             Self::Holepunch(_) => HOLEPUNCH_LEN,
             Self::I2pDht(_) => 36,
             Self::HashReject(_) => 53,
@@ -478,13 +478,17 @@ impl Answer {
 // an IPv6 address and its kind, a port and an error code.
 const HOLEPUNCH_LEN: usize = 6 + 2 + 16 + 2 + 4;
 
-/// What an answer queued on one connection takes of another's backlog, given
-/// back once it is dropped: taken by the writer it waited for, or left in
-/// the queue of a connection that ended.
+// A request for a block, and the Reject of one: the frame and message ids,
+// the piece, the offset and the length.
+const REQUEST_LEN: usize = 4 + 1 + 3 * 4;
+
+/// What something queued takes of a connection's backlog, another's or its
+/// own, given back once it is dropped: taken by the writer it waited for, or
+/// left in the queue of a connection that ended.
 #[derive(Debug)]
 pub struct Charge {
-    // Weak, so an answer waiting on one connection does not hold another's
-    // queue open.
+    // Weak, so what waits in a queue holds neither that queue nor another's
+    // open.
     to: Weak<Outgoing>,
     bytes: usize,
 }
@@ -572,6 +576,26 @@ impl PeerTx {
         self.send(WriterRequest::Message(Message::Cancel(request)))
     }
 
+    /// The peer's Choke or Reject took `requests` of ours back, and room was
+    /// made for as many new ones, while those taken back may wait to be
+    /// written still. They count as answers from now until the writer is
+    /// past all that is queued: a peer that takes requests back over and
+    /// over, reading none, is read no further. A request is counted nowhere
+    /// else, as the peer's request window bounds those outstanding.
+    pub(crate) fn requests_taken_back(&self, requests: usize) -> bool {
+        if requests == 0 {
+            return true;
+        }
+        let bytes = requests.saturating_mul(REQUEST_LEN);
+        self.0.answers.queued(bytes);
+        self.send(WriterRequest::TakenBack {
+            _charge: Charge {
+                to: Arc::downgrade(&self.0),
+                bytes,
+            },
+        })
+    }
+
     /// We ask for hashes.
     pub(crate) fn request_hashes(&self, request: HashRequest) -> bool {
         self.send(WriterRequest::Message(Message::HashRequest(request)))
@@ -643,6 +667,12 @@ pub enum WriterRequest {
     I2pPex(I2pPex<ByteBufOwned>),
     /// An answer to a message of the peer's; see [`AnswerBacklog`].
     Answer(Answer),
+    /// Requests queued before this were taken back by the peer; see
+    /// [`PeerTx::requests_taken_back`]. Nothing is written for it.
+    TakenBack {
+        // Kept for its drop alone.
+        _charge: Charge,
+    },
     ReadChunkRequest(ChunkInfo),
     /// What we have, written again as the connection's first message is
     /// ([`PeerConnectionHandler::should_send_bitfield`],
@@ -1864,6 +1894,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                             tokio::select! {
                                 biased;
                                 msg = outgoing_chan.recv() => match msg {
+                                    // Nothing is written for it, so it does
+                                    // not put the keepalive off.
+                                    Some(WriterRequest::TakenBack { .. }) => {}
                                     Some(msg) => break msg,
                                     None => return Err(Error::TorrentIsNotLive),
                                 },
@@ -1917,7 +1950,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         WriterRequest::ReadChunkRequest(chunk) => {
                             PIECE_MESSAGE_PREAMBLE_LEN + chunk.size as usize
                         }
-                        WriterRequest::Disconnect(_) | WriterRequest::HandOver => 0,
+                        WriterRequest::Disconnect(_)
+                        | WriterRequest::HandOver
+                        | WriterRequest::TakenBack { .. } => 0,
                         // New turns are taken between two batches: the
                         // blocks framed before them read on the old ones.
                         WriterRequest::ReadTurns(_) if batch.iter().any(|framed| framed.read) => {
@@ -1950,6 +1985,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                             answered += answer.wire_len();
                             addressed(answer.serialize(out, ext_msg_ids))?
                         }
+                        // The requests before it are framed.
+                        WriterRequest::TakenBack { .. } => None,
                         WriterRequest::ReadChunkRequest(chunk) => {
                             if !self.handler.claim_upload(&chunk) {
                                 trace!(?chunk, "upload taken off the queue before it was sent");
@@ -2738,6 +2775,44 @@ mod tests {
             }
             task.abort();
         }
+    }
+
+    // Requests the peer took back leave nothing to write, so the keepalive
+    // goes out when it would have without them.
+    #[tokio::test(start_paused = true)]
+    async fn requests_taken_back_do_not_put_a_keepalive_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut connection, mut dialed) = connection(EncryptionPolicy::Disabled).await;
+        connection.options.keep_alive_interval = Some(Duration::from_secs(30));
+        let (tx, rx) = super::PeerTx::channel();
+        let task = tokio::spawn(async move { connection.manage_peer_outgoing(rx).await });
+        let (_, mut peer) = dialed.recv().await.unwrap();
+        peer.read_exact(&mut [0; 68]).await.unwrap();
+        let mut ours = [0; 68];
+        let len =
+            Handshake::new(Id20::new(HASH), Id20::new([2; 20])).serialize_unchecked_len(&mut ours);
+        peer.write_all(&ours[..len]).await.unwrap();
+        let start = Instant::now();
+        // What goes out first is read, up to the first keepalive.
+        loop {
+            let frame = peer.read_u32().await.unwrap();
+            if frame == 0 {
+                break;
+            }
+            let mut body = vec![0; frame as usize];
+            peer.read_exact(&mut body).await.unwrap();
+        }
+        assert_eq!(start.elapsed(), Duration::from_secs(30));
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(tx.requests_taken_back(4));
+        assert_eq!(tx.answers().held(), 4 * super::REQUEST_LEN);
+        while tx.answers().held() > 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(peer.read_u32().await.unwrap(), 0);
+        assert_eq!(start.elapsed(), Duration::from_secs(60));
+        task.abort();
     }
 
     #[tokio::test(start_paused = true)]

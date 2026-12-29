@@ -48,13 +48,25 @@ impl<'a, R> Flood<'a, R> {
         theirs: tokio::io::DuplexStream,
         asks: Vec<u8>,
     ) -> Self {
-        let (reading, mut writing) = tokio::io::split(theirs);
+        Self::asking(connection, answers, theirs, async move |mut writing| {
+            tokio::io::AsyncWriteExt::write_all(&mut writing, &asks).await
+        })
+    }
+
+    /// The peer at the far end of `theirs` writes what `ask` does.
+    pub(crate) fn asking(
+        connection: impl Future<Output = crate::Result<R>> + 'a,
+        answers: &'a crate::peer_connection::AnswerBacklog,
+        theirs: tokio::io::DuplexStream,
+        ask: impl AsyncFnOnce(tokio::io::WriteHalf<tokio::io::DuplexStream>) -> io::Result<()> + 'a,
+    ) -> Self {
+        let (reading, writing) = tokio::io::split(theirs);
         Self {
             connection: Box::pin(connection),
             answers,
             reading,
             asking: Box::pin(async move {
-                tokio::io::AsyncWriteExt::write_all(&mut writing, &asks).await?;
+                ask(writing).await?;
                 // The peer keeps its side open.
                 std::future::pending().await
             }),
@@ -129,6 +141,19 @@ impl<'a, R> Flood<'a, R> {
         }
         while self.answers.held() > 0 {
             self.turn().await;
+        }
+    }
+
+    /// The peer reads whatever it is sent, until `done` holds and the backlog
+    /// is empty.
+    pub(crate) async fn read_until(&mut self, done: impl Fn() -> bool) {
+        let mut sink = vec![0; 1 << 16];
+        while !done() || self.answers.held() > 0 {
+            self.turn().await;
+            let read = tokio::io::AsyncReadExt::read(&mut self.reading, &mut sink);
+            if let Some(read) = futures::FutureExt::now_or_never(read) {
+                assert!(read.unwrap() > 0, "our side closed");
+            }
         }
     }
 
