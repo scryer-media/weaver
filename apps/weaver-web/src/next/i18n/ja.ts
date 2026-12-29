@@ -2379,6 +2379,9 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "お気に入りから削除",
   "next.i2p.browsing.favoritesFull":
     "お気に入りにできるサイトは 256 件までです。",
+  "next.i2p.browsing.scripts": "サイトのスクリプト",
+  "next.i2p.browsing.scriptsOffFull":
+    "スクリプトをオフにできるサイトは 1024 件までです。",
   "next.i2p.route.noPath":
     "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
   "next.i2p.route.pathsDiffer":
@@ -3127,6 +3130,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "{{key}} のシークレットがありません",
   "next.crossSeed.status.UNAUTHORIZED": "シークレットが拒否されました",
   "next.crossSeed.status.NOT_A_FEED": "フィードではありません",
+  "next.rss.fault.SCRIPT_FAILED": "フィードのスクリプトが失敗しました",
   "next.crossSeed.status.REFUSED": "検索元が拒否しました",
   "next.crossSeed.results": "結果: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "名前が無効です",

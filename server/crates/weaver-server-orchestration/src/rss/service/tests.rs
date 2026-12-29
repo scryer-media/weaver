@@ -199,6 +199,28 @@ fn feed_item_text_keeps_every_piece_around_its_references() {
     );
 }
 
+// Every failed read has a cause by code, and a feed's report gives it.
+#[test]
+fn a_feed_that_was_not_read_reports_its_cause() {
+    let status = || {
+        RssServiceError::Http(FeedUnfetched::Status {
+            feed_id: 1,
+            status: StatusCode::NOT_FOUND,
+        })
+    };
+    assert_eq!(status().fetch_fault(), FeedFetchFault::HttpStatus);
+    assert_eq!(
+        RssServiceError::Http(FeedUnfetched::NoRoute).fetch_fault(),
+        FeedFetchFault::NoRoute
+    );
+    assert_eq!(RssFeedSyncReport::default().fault(), None);
+    let report = RssFeedSyncReport {
+        errors: vec![SyncFault::Feed(Arc::new(status()))],
+        ..Default::default()
+    };
+    assert_eq!(report.fault(), Some(FeedFetchFault::HttpStatus));
+}
+
 #[test]
 fn first_matching_rule_wins() {
     let item = FeedItem {

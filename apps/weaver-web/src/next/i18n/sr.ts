@@ -2394,6 +2394,9 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Уклони из омиљених",
   "next.i2p.browsing.favoritesFull":
     "Највише 256 сајтова може бити међу омиљенима.",
+  "next.i2p.browsing.scripts": "Скрипте сајта",
+  "next.i2p.browsing.scriptsOffFull":
+    "Скрипте могу бити искључене за највише 1024 сајта.",
   "next.i2p.route.noPath":
     "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",
   "next.i2p.route.pathsDiffer":
@@ -3132,6 +3135,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Нема тајне за {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Тајна је одбијена",
   "next.crossSeed.status.NOT_A_FEED": "Није фид",
+  "next.rss.fault.SCRIPT_FAILED": "Скрипта фида није успела",
   "next.crossSeed.status.REFUSED": "Извор је одбио",
   "next.crossSeed.results": "Резултати: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Назив није исправан",

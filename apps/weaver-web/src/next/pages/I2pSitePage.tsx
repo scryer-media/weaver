@@ -10,7 +10,10 @@ import {
   useSearchParams,
 } from "react-router";
 import { useMutation } from "urql";
-import { I2P_SITE_OPEN_MUTATION } from "@/graphql/i2p";
+import {
+  I2P_SITE_OPEN_MUTATION,
+  I2P_SITE_SCRIPTS_MUTATION,
+} from "@/graphql/i2p";
 import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import {
@@ -21,7 +24,7 @@ import {
   i2pSiteSaid,
 } from "@/lib/i2p";
 import { EmptyState } from "../components/chrome";
-import { SecondaryButton, SecondaryLink } from "../components/controls";
+import { SecondaryButton, SecondaryLink, Toggle } from "../components/controls";
 import { useI2pBrowsingPresence } from "../data/use-i2p-browsing";
 import { I2pHeldDialog, useI2pSiteHeld } from "../features/I2pSiteHeld";
 import { NextShell } from "../shell/NextShell";
@@ -63,12 +66,22 @@ function Site({
   const frame = useRef<HTMLIFrameElement>(null);
   const [loaded, setLoaded] = useState(false);
   const [{ data, error }, open] = useMutation<
-    { openI2pSite: { host: string; pass: string } },
+    { openI2pSite: { host: string; pass: string; scripts: boolean } },
     { host: string }
   >(I2P_SITE_OPEN_MUTATION);
   useEffect(() => {
     void open({ host });
   }, [open, host]);
+  const [{ fetching: setting, error: unset }, setScripts] = useMutation<
+    { setI2pSiteScripts: boolean },
+    { host: string; scripts: boolean }
+  >(I2P_SITE_SCRIPTS_MUTATION);
+  const toggleScripts = async (scripts: boolean) => {
+    const { data: done, error: refused } = await setScripts({ host, scripts });
+    if (done && !refused) {
+      onReload();
+    }
+  };
   const { held, look, answered } = useI2pSiteHeld(host);
   useEffect(() => {
     const onMessage = ({ source, data: message }: MessageEvent<unknown>) => {
@@ -129,6 +142,19 @@ function Site({
             {t("next.firstRun.back")}
           </SecondaryButton>
           {reload}
+          {site === undefined ? null : (
+            <div className="flex items-center gap-2 whitespace-nowrap text-[13px] text-wv-muted">
+              <span aria-hidden="true">{t("next.i2p.browsing.scripts")}</span>
+              <Toggle
+                size="table"
+                checked={site.scripts}
+                disabled={setting}
+                label={t("next.i2p.browsing.scripts")}
+                testId={testIds.tableAction("i2p-site-scripts")}
+                onChange={(scripts) => void toggleScripts(scripts)}
+              />
+            </div>
+          )}
           {address === null ? null : (
             <SecondaryLink
               href={own}
@@ -145,6 +171,15 @@ function Site({
         className="flex min-h-0 min-w-0 flex-1 flex-col bg-wv-list"
         aria-busy={!loaded && error === undefined}
       >
+        {unset === undefined ? null : (
+          <div
+            role="alert"
+            data-testid={testIds.sectionNote("i2p-site-scripts")}
+            className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
+          >
+            {i2pChangeFailure(t, unset, t("next.settings.saveFailed"))}
+          </div>
+        )}
         {error === undefined ? null : (
           <div role="alert" className="flex flex-1">
             <EmptyState

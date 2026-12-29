@@ -2815,11 +2815,17 @@ func runWeaverReleasePlaywright(ctx context.Context, script string) (err error) 
 	defer endWeaverReleaseStage("playwright "+stage, weaverReleaseStagePlaywright,
 		beginWeaverReleaseStage("playwright "+stage, weaverReleaseStagePlaywright), &err)
 	err = runWeaverReleasePlaywrightOnce(ctx, script)
-	if err == nil || !isWeaverBrowserCrash(err) {
+	if err == nil {
+		return nil
+	}
+	switch playwrightFailureOf(err) {
+	case playwrightBrowserCrashed:
+		log.Printf("browser infrastructure failed for %s; retrying once: %v", script, err)
+		return runWeaverReleasePlaywrightOnce(ctx, script)
+	case playwrightTestFailed:
 		return err
 	}
-	log.Printf("browser infrastructure failed for %s; retrying once: %v", script, err)
-	return runWeaverReleasePlaywrightOnce(ctx, script)
+	return err
 }
 
 // weaverReleaseFlowDeadlineEnv carries the instant the gate kills a flow's
@@ -2873,10 +2879,20 @@ func runWeaverReleasePlaywrightOnce(ctx context.Context, script string) error {
 	return runExternalCommand(cmd, "docker compose run weaver-playwright "+script)
 }
 
-func isWeaverBrowserCrash(err error) bool {
-	if err == nil {
-		return false
-	}
+// playwrightFailure is why a Playwright run failed.
+type playwrightFailure int
+
+const (
+	// A test failed: the run's own result.
+	playwrightTestFailed playwrightFailure = iota
+	// The browser itself went down: the run is tried once more.
+	playwrightBrowserCrashed
+)
+
+// playwrightFailureOf reads the cause of a failed run from Playwright's
+// output, which says it in words alone. It is the one place those words are
+// read.
+func playwrightFailureOf(err error) playwrightFailure {
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{
 		"browser closed unexpectedly",
@@ -2885,15 +2901,18 @@ func isWeaverBrowserCrash(err error) bool {
 		"browser crashed",
 	} {
 		if strings.Contains(message, marker) {
-			return true
+			return playwrightBrowserCrashed
 		}
 	}
 	// Playwright closes a timed-out test's context, so a call still in flight
 	// reports the browser as closed. That is the test failing, not the browser.
 	if strings.Contains(message, "test timeout of") {
-		return false
+		return playwrightTestFailed
 	}
-	return strings.Contains(message, "browser has been closed")
+	if strings.Contains(message, "browser has been closed") {
+		return playwrightBrowserCrashed
+	}
+	return playwrightTestFailed
 }
 
 type weaverReleaseNntpConnections struct {

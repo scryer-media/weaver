@@ -292,7 +292,7 @@ pub trait RssPersistenceQueries {
         feed_id: u32,
         polled_at: i64,
         error: &str,
-        fault: Option<FeedFetchFault>,
+        fault: FeedFetchFault,
     ) -> Result<(), StateError>;
 }
 
@@ -745,7 +745,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         feed_id: u32,
         polled_at: i64,
         error: &str,
-        fault: Option<FeedFetchFault>,
+        fault: FeedFetchFault,
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         let error = error.to_string();
@@ -761,7 +761,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                 &[
                     SqlArg::I64(polled_at),
                     SqlArg::Text(error),
-                    SqlArg::OptText(fault.map(|fault| fault.code().to_owned())),
+                    SqlArg::OptText(Some(fault.code().to_owned())),
                     SqlArg::I64(i64::from(feed_id)),
                 ],
             )

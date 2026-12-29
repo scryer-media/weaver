@@ -160,9 +160,7 @@ async fn a_routes_rows_go_with_the_route() {
         .save_at(upsert(vec![node(2, 0)]), NOW)
         .await
         .unwrap();
-    forget_routes(&db.datastore(), &[route(OTHER)].into())
-        .await
-        .unwrap();
+    forget_routes(&db, &[route(OTHER)].into()).await.unwrap();
     assert!(
         store(&db, ROUTE)
             .load_at(NOW)
@@ -172,7 +170,7 @@ async fn a_routes_rows_go_with_the_route() {
             .is_empty()
     );
     assert_eq!(store(&db, OTHER).load_at(NOW).await.unwrap().nodes.len(), 1);
-    forget_route(&db.datastore(), &route(OTHER)).await.unwrap();
+    forget_route(&db, &route(OTHER)).await.unwrap();
     assert!(
         store(&db, OTHER)
             .load_at(NOW)

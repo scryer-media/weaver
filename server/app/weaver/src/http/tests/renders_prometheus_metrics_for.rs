@@ -844,6 +844,10 @@ fn renders_collected_instrumentation_snapshots() {
         let line = format!("weaver_i2p_browsing_requests_total{{kind=\"{kind}\"}} {count}");
         assert!(rendered.contains(&line), "{line}");
     }
+    for (used, count) in [("opened", 8), ("reused", 4), ("silent", 2)] {
+        let line = format!("weaver_i2p_browsing_streams_total{{use=\"{used}\"}} {count}");
+        assert!(rendered.contains(&line), "{line}");
+    }
 
     // Per-server attempts: 6 outcomes x recovery true/false, all present.
     assert_label_set(

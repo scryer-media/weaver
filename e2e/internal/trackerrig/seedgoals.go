@@ -587,6 +587,10 @@ func (g *goalRunner) run() error {
 func (g *goalRunner) ratio() (announceLine, error) {
 	r, res, s := g.r, g.res, g.r.state
 	goal := res.Goal.Ratio
+	l1Mark, err := r.announceMark()
+	if err != nil {
+		return announceLine{}, err
+	}
 	if _, err := g.leech(g.leecher, "leecher", "leecher 1", s.Torrents["leecher"], filepath.Join(r.runDir, "leecher", "downloads", s.Payload)); err != nil {
 		return announceLine{}, err
 	}
@@ -596,15 +600,23 @@ func (g *goalRunner) ratio() (announceLine, error) {
 	}
 	// A client's own count trails the transfer (qBittorrent's by up to its
 	// statistics tick): the read waits for it to hold what leecher 1 took,
-	// or for the client to have stopped, which the check below fails.
+	// for the client to have stopped, or for the client's announces to have
+	// reported it all (uploadAnnounced), after which a count still short
+	// stays short. The check below fails the last two.
 	var st clientStatus
 	if err := r.within(func(ctx context.Context) error {
 		return pollEvery(ctx, g.c.name()+" counts what leecher 1 took", time.Second, func() (bool, error) {
-			var err error
+			// The log before the client's count: the count is then read
+			// after the announces that settle it.
+			lines, err := r.tracker.announces(ctx)
+			if err != nil {
+				return false, err
+			}
+			announced := uploadAnnounced(lines, l1Mark, g.key, s.Keys["leecher"], s.Size)
 			if st, err = g.c.status(ctx); err != nil {
 				return false, err
 			}
-			return st.Stopped || st.Uploaded >= s.Size, fmt.Errorf("uploaded %d of %d", st.Uploaded, s.Size)
+			return st.Stopped || st.Uploaded >= s.Size || announced, fmt.Errorf("uploaded %d of %d", st.Uploaded, s.Size)
 		})
 	}); err != nil {
 		return announceLine{}, err

@@ -2326,6 +2326,9 @@ export const nextEn: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "Add favourite",
   "next.i2p.browsing.removeFavorite": "Remove favourite",
   "next.i2p.browsing.favoritesFull": "At most 256 sites can be favourites.",
+  "next.i2p.browsing.scripts": "Site scripts",
+  "next.i2p.browsing.scriptsOffFull":
+    "At most 1024 sites can have their scripts off.",
   "next.i2p.route.noPath":
     "No saved route ends in an enabled built-in I2P proxy.",
   "next.i2p.route.pathsDiffer":
@@ -3047,6 +3050,7 @@ export const nextEn: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "No secret for {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Secret refused",
   "next.crossSeed.status.NOT_A_FEED": "Not a feed",
+  "next.rss.fault.SCRIPT_FAILED": "Feed script failed",
   "next.crossSeed.status.REFUSED": "Refused by the source",
   "next.crossSeed.results": "Results: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Name not valid",

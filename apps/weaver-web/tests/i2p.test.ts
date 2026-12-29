@@ -899,20 +899,25 @@ test("a favourite shows at once and until the names are read again", () => {
   assert.deepEqual([...next.keys()], ["b.i2p"]);
 });
 
-test("a favourite past the most is refused in the page's own words", () => {
-  const refusal = {
-    message: "request words",
-    graphQLErrors: [
-      {
-        message: "daemon words",
-        extensions: { code: "INVALID_INPUT", reason: "I2P_FAVORITES_FULL" },
-      },
-    ],
-  };
-  assert.equal(
-    i2pChangeFailure(englishTranslate, refusal, "fallback"),
-    nextEn["next.i2p.browsing.favoritesFull"],
-  );
+test("a site past the most is refused in the page's own words", () => {
+  for (const [reason, words] of [
+    ["I2P_FAVORITES_FULL", "next.i2p.browsing.favoritesFull"],
+    ["I2P_SCRIPTS_OFF_FULL", "next.i2p.browsing.scriptsOffFull"],
+  ] as const) {
+    const refusal = {
+      message: "request words",
+      graphQLErrors: [
+        {
+          message: "daemon words",
+          extensions: { code: "INVALID_INPUT", reason },
+        },
+      ],
+    };
+    assert.equal(
+      i2pChangeFailure(englishTranslate, refusal, "fallback"),
+      nextEn[words],
+    );
+  }
 });
 
 test("a browsing edit made during a save is kept and sent after it", async () => {

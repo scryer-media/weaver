@@ -3648,6 +3648,10 @@ type I2pSitePass {
 	when browsing is turned off.
 	"""
 	pass: String!
+	"""
+	Whether the site runs its scripts there, as `setI2pSiteScripts` has it.
+	"""
+	scripts: Boolean!
 }
 
 type I2pSourceIssue {
@@ -4903,6 +4907,13 @@ type MutationRoot {
 	INVALID_INPUT past 256 favourites.
 	"""
 	setI2pSiteFavorite(name: String!, favorite: Boolean!): Boolean!
+	"""
+	Whether the I2P site at `host` runs its scripts where `openI2pSite`
+	shows it. A site does until this turns them off, in the address book
+	or not. Frames that show it follow with their next answer. Refused
+	with INVALID_INPUT past 1024 sites with scripts off.
+	"""
+	setI2pSiteScripts(host: String!, scripts: Boolean!): Boolean!
 	clearI2pHistory: Boolean!
 	clearI2pRouters: Boolean!
 	resetI2pIdentity: Boolean!
@@ -8805,8 +8816,7 @@ type RssFeed {
 	lastSuccessAt: Float
 	lastError: String
 	"""
-	Why the last poll got no answer, when it was for the feed's route, its
-	address or the connection. `lastError` words any failure.
+	Why the last poll failed, by its cause; null when it did not.
 	"""
 	lastFault: RssFeedFault
 	consecutiveFailures: Int!
@@ -8858,7 +8868,31 @@ enum RssFeedFault {
 	"""
 	HTTPS_ON_I2P
 	"""
-	A cause this build does not know.
+	What it answered is no feed.
+	"""
+	NOT_A_FEED
+	"""
+	It answered with a status that is no success.
+	"""
+	HTTP_STATUS
+	"""
+	Its answer was not read to its end, or is too large.
+	"""
+	UNREAD
+	"""
+	A secret its URL or password names cannot be used.
+	"""
+	SECRET_UNAVAILABLE
+	"""
+	One of its feed scripts failed.
+	"""
+	SCRIPT_FAILED
+	"""
+	Weaver's own store did not answer.
+	"""
+	STORAGE_FAILED
+	"""
+	A cause with no code of its own, or one this build does not know.
 	"""
 	UNKNOWN
 }
@@ -8904,6 +8938,10 @@ type RssFeedSyncResult {
 	itemsSubmitted: Int!
 	itemsIgnored: Int!
 	errors: [String!]!
+	"""
+	Why the feed was not read; null when it was.
+	"""
+	fault: RssFeedFault
 }
 
 type RssRule {

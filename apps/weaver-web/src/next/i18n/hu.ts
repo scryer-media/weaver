@@ -2385,6 +2385,9 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "Hozzáadás a kedvencekhez",
   "next.i2p.browsing.removeFavorite": "Eltávolítás a kedvencek közül",
   "next.i2p.browsing.favoritesFull": "Legfeljebb 256 webhely lehet kedvenc.",
+  "next.i2p.browsing.scripts": "A webhely szkriptjei",
+  "next.i2p.browsing.scriptsOffFull":
+    "A szkriptek legfeljebb 1024 webhelyen lehetnek kikapcsolva.",
   "next.i2p.route.noPath":
     "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",
   "next.i2p.route.pathsDiffer":
@@ -3129,6 +3132,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Nincs titok ehhez: {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "A titok elutasítva",
   "next.crossSeed.status.NOT_A_FEED": "Nem hírcsatorna",
+  "next.rss.fault.SCRIPT_FAILED": "A hírcsatorna szkriptje hibát jelzett",
   "next.crossSeed.status.REFUSED": "A forrás elutasította",
   "next.crossSeed.results": "Találatok: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Érvénytelen név",

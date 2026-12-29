@@ -2384,6 +2384,9 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "Přidat k oblíbeným",
   "next.i2p.browsing.removeFavorite": "Odebrat z oblíbených",
   "next.i2p.browsing.favoritesFull": "Oblíbených webů může být nejvýše 256.",
+  "next.i2p.browsing.scripts": "Skripty webu",
+  "next.i2p.browsing.scriptsOffFull":
+    "Skripty lze vypnout nejvýše u 1024 webů.",
   "next.i2p.route.noPath":
     "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
   "next.i2p.route.pathsDiffer":
@@ -3124,6 +3127,7 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Chybí tajný údaj pro {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Tajný údaj odmítnut",
   "next.crossSeed.status.NOT_A_FEED": "Není to feed",
+  "next.rss.fault.SCRIPT_FAILED": "Skript kanálu selhal",
   "next.crossSeed.status.REFUSED": "Odmítnuto zdrojem",
   "next.crossSeed.results": "Výsledky: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Neplatný název",

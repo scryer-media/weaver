@@ -2344,6 +2344,9 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "Tilføj favorit",
   "next.i2p.browsing.removeFavorite": "Fjern favorit",
   "next.i2p.browsing.favoritesFull": "Højst 256 websteder kan være favoritter.",
+  "next.i2p.browsing.scripts": "Webstedets scripts",
+  "next.i2p.browsing.scriptsOffFull":
+    "Scripts kan højst være slået fra for 1024 websteder.",
   "next.i2p.route.noPath":
     "Ingen gemt rute ender i en aktiveret proxy med indbygget I2P.",
   "next.i2p.route.pathsDiffer":
@@ -3081,6 +3084,7 @@ export const nextDa: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Ingen hemmelighed til {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Hemmeligheden blev afvist",
   "next.crossSeed.status.NOT_A_FEED": "Ikke et feed",
+  "next.rss.fault.SCRIPT_FAILED": "Feed-script mislykkedes",
   "next.crossSeed.status.REFUSED": "Afvist af kilden",
   "next.crossSeed.results": "Resultater: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Ugyldigt navn",

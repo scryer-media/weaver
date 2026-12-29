@@ -2383,6 +2383,9 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Poista suosikeista",
   "next.i2p.browsing.favoritesFull":
     "Suosikkeina voi olla enintään 256 sivustoa.",
+  "next.i2p.browsing.scripts": "Sivuston skriptit",
+  "next.i2p.browsing.scriptsOffFull":
+    "Skriptit voivat olla pois käytöstä enintään 1024 sivustolla.",
   "next.i2p.route.noPath":
     "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",
   "next.i2p.route.pathsDiffer":
@@ -3135,6 +3138,7 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Ei salaisuutta kohteelle {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Salaisuus hylättiin",
   "next.crossSeed.status.NOT_A_FEED": "Ei syöte",
+  "next.rss.fault.SCRIPT_FAILED": "Syötteen komentosarja epäonnistui",
   "next.crossSeed.status.REFUSED": "Lähde hylkäsi",
   "next.crossSeed.results": "Tuloksia: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Nimi ei kelpaa",

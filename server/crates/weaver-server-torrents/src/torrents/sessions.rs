@@ -1430,7 +1430,7 @@ impl Sessions {
         if swept().as_ref() == Some(&existing) {
             return;
         }
-        match i2p_dht_nodes::forget_routes(&self.db.datastore(), &existing).await {
+        match i2p_dht_nodes::forget_routes(&self.db, &existing).await {
             Ok(()) => *swept() = Some(existing),
             Err(error) => {
                 tracing::warn!(error = %error, "could not drop gone routes' I2P DHT nodes");
@@ -1446,7 +1446,7 @@ impl Sessions {
         route: &RouteKey,
     ) -> Option<Arc<dyn I2pDhtNodeStore>> {
         if leg.factory.i2p().is_none() {
-            if let Err(error) = i2p_dht_nodes::forget_route(&self.db.datastore(), route).await {
+            if let Err(error) = i2p_dht_nodes::forget_route(&self.db, route).await {
                 tracing::warn!(error = %error, "could not drop a route's I2P DHT nodes");
             }
             return None;

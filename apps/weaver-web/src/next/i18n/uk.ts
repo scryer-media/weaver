@@ -2478,6 +2478,9 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Вилучити з вибраного",
   "next.i2p.browsing.favoritesFull":
     "У вибраному може бути не більше 256 сайтів.",
+  "next.i2p.browsing.scripts": "Скрипти сайту",
+  "next.i2p.browsing.scriptsOffFull":
+    "Скрипти можна вимкнути щонайбільше для 1024 сайтів.",
   "next.i2p.route.noPath":
     "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",
   "next.i2p.route.pathsDiffer":
@@ -3229,6 +3232,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Немає секрету для {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Секрет відхилено",
   "next.crossSeed.status.NOT_A_FEED": "Це не стрічка",
+  "next.rss.fault.SCRIPT_FAILED": "Скрипт стрічки завершився з помилкою",
   "next.crossSeed.status.REFUSED": "Відхилено джерелом",
   "next.crossSeed.results": "Результатів: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Хибна назва",

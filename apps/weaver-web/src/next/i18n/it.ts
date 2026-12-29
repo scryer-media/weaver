@@ -2403,6 +2403,9 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Rimuovi dai preferiti",
   "next.i2p.browsing.favoritesFull":
     "I siti preferiti possono essere al massimo 256.",
+  "next.i2p.browsing.scripts": "Script del sito",
+  "next.i2p.browsing.scriptsOffFull":
+    "Gli script possono essere disattivati per 1024 siti al massimo.",
   "next.i2p.route.noPath":
     "Nessun percorso salvato termina in un proxy attivo con I2P integrato.",
   "next.i2p.route.pathsDiffer":
@@ -3151,6 +3154,7 @@ export const nextIt: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Nessun segreto per {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Segreto rifiutato",
   "next.crossSeed.status.NOT_A_FEED": "Non è un feed",
+  "next.rss.fault.SCRIPT_FAILED": "Script del feed non riuscito",
   "next.crossSeed.status.REFUSED": "Rifiutato dalla fonte",
   "next.crossSeed.results": "Risultati: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Nome non valido",

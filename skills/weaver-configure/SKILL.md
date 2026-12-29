@@ -87,6 +87,7 @@ is shown to the operator first and waits for a yes.
 | `NewI2pBrowsingPassword` | `newI2pBrowsingPassword` | ADMIN |
 | `UpdateI2pAddressBook` | `updateI2pAddressBook` | ADMIN |
 | `SetI2pSiteFavorite` | `setI2pSiteFavorite` | ADMIN |
+| `SetI2pSiteScripts` | `setI2pSiteScripts` | ADMIN |
 | `ListSmbShares` | `smbShares` | ADMIN |
 | `AddSmbShare` | `addSmbShare` | ADMIN |
 | `UpdateSmbShare` | `updateSmbShare` | ADMIN |
@@ -545,6 +546,9 @@ names only, and refuses every other host with 403.
    Each site has `favorite`; `SetI2pSiteFavorite` marks one or unmarks it, at
    most 256, and the favourites are listed first. They stay through an update
    of the book and while browsing is off.
+   A site opened in Weaver runs its scripts there. `SetI2pSiteScripts` turns
+   them off for one site by its host, or on again, at most 1024 off; it need
+   not be in the book, and a site not named has them on.
    `updateFailure`: `UNREACHABLE` (the outbound route did not reach the host),
    `NOT_PUBLISHED`, `STATUS` (an unexpected answer), `SIGNATURE` (it is not
    signed for its release), `MALFORMED`, `UNKNOWN_VERSION` (it needs a newer

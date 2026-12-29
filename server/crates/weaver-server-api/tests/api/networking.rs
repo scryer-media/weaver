@@ -281,7 +281,7 @@ async fn a_feeds_address_and_its_route_are_saved_only_together() {
         feed as u32,
         10,
         "not fetched",
-        Some(weaver_server_core::rss::FeedFetchFault::I2pHostOffI2p),
+        weaver_server_core::rss::FeedFetchFault::I2pHostOffI2p,
     )
     .unwrap();
     let shown = h.execute("{rssFeeds{lastError lastFault}}").await;

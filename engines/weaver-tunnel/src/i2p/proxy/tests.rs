@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 use parking_lot::Mutex;
 use tokio::io::DuplexStream;
+use tokio::time::{Instant, advance};
 
 use super::*;
 use crate::TunnelProvider;
@@ -73,7 +74,12 @@ fn bench(says: Admission) -> Bench {
 impl Bench {
     // The far end of the next site's stream.
     fn site(&self) -> DuplexStream {
-        let (near, far) = tokio::io::duplex(64 * 1024);
+        self.site_with_room(64 * 1024)
+    }
+
+    // One that holds `room` bytes unread each way.
+    fn site_with_room(&self, room: usize) -> DuplexStream {
+        let (near, far) = tokio::io::duplex(room);
         self.sites.streams.lock().push_back(Ok(near));
         far
     }
@@ -305,7 +311,7 @@ async fn what_tells_of_the_browser_is_taken_off_a_request() {
         lines,
         [
             "Accept: text/html",
-            "Connection: close",
+            "Connection: keep-alive",
             "Cookie: a=b",
             "Host: site.i2p",
             "Referer: http://site.i2p/before",
@@ -535,11 +541,11 @@ async fn a_tunnel_ends_once_no_byte_moves_either_way() {
     granted(&mut browser).await;
     // A byte one way alone keeps it, past the bound of the silent way.
     for _ in 0..3 {
-        tokio::time::advance(IDLE_TIMEOUT * 3 / 4).await;
+        advance(IDLE_TIMEOUT * 3 / 4).await;
         passes(&mut browser, &mut site, b"a").await;
     }
     for _ in 0..3 {
-        tokio::time::advance(IDLE_TIMEOUT * 3 / 4).await;
+        advance(IDLE_TIMEOUT * 3 / 4).await;
         passes(&mut site, &mut browser, b"b").await;
     }
     let still = tokio::time::Instant::now();
@@ -608,6 +614,418 @@ async fn past_the_most_connections_a_browser_is_told_so() {
     for mut browser in held {
         assert!(matches!(browser.read(&mut [0]).await, Ok(0) | Err(_)));
     }
+}
+
+// What a site is sent, answered with `answer`. The site stays.
+async fn serves(site: &mut DuplexStream, answer: &str) -> String {
+    let head = head(site).await;
+    site.write_all(answer.as_bytes()).await.unwrap();
+    head
+}
+
+fn get(host: &str) -> String {
+    format!("GET http://{host}/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+}
+
+impl Bench {
+    fn opened(&self) -> usize {
+        self.sites.asked.lock().len()
+    }
+
+    // The hosts of the streams that wait, that longest unused first.
+    fn waiting(&self) -> Vec<String> {
+        let places = self.proxy.reach.idle.places();
+        places.into_iter().map(|place| place.host).collect()
+    }
+
+    // The streams of requests to `hosts` that were all asked before the first
+    // was answered, each answered in turn.
+    async fn at_once(&self, hosts: &[String]) -> Vec<DuplexStream> {
+        let mut asked = Vec::new();
+        for host in hosts {
+            let (mut site, mut browser) = (self.site(), self.browser());
+            browser.write_all(get(host).as_bytes()).await.unwrap();
+            head(&mut site).await;
+            asked.push((site, browser));
+        }
+        let mut sites = Vec::new();
+        for (mut site, mut browser) in asked {
+            site.write_all(PAGE.as_bytes()).await.unwrap();
+            assert!(all(&mut browser).await.ends_with("page"));
+            sites.push(site);
+        }
+        sites
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_read_to_the_end_of_its_answer_carries_the_sites_next_request() {
+    for (request, answer) in [
+        ("GET", PAGE),
+        (
+            "GET",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\npage\r\n0\r\n\r\n",
+        ),
+        ("GET", "HTTP/1.1 304 Not Modified\r\n\r\n"),
+        ("GET", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+        ("HEAD", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"),
+        ("HEAD", "HTTP/1.1 200 OK\r\n\r\n"),
+    ] {
+        let bench = bench(Admission::Granted);
+        let mut site = bench.site();
+        let request = get("site.i2p").replace("GET", request);
+        for _ in 0..2 {
+            let (told, sent) = tokio::join!(bench.asks(&request), serves(&mut site, answer));
+            assert_eq!(status(&told), status(answer), "{answer}");
+            assert!(sent.contains("Connection: keep-alive\r\n"), "{sent}");
+            assert_eq!(bench.waiting(), ["site.i2p"], "{answer}");
+        }
+        assert_eq!(bench.opened(), 1, "{answer}");
+        // One that waits takes no browser's room.
+        assert_eq!(bench.proxy.slots().available_permits(), CONNECTIONS);
+        // Another port is another site.
+        let mut other = bench.site();
+        let request = get("site.i2p:8080");
+        tokio::join!(bench.asks(&request), serves(&mut other, PAGE));
+        assert_eq!(bench.opened(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_stream_that_may_not_carry_another_request_is_closed() {
+    let upload = "Host: a\r\nConnection: close\r\nContent-Length: 2\r\n\r\nup";
+    for (request, sent, answer) in [
+        (
+            get("site.i2p"),
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: x, Close\r\n\r\npage",
+        ),
+        (
+            get("site.i2p"),
+            "",
+            "HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\npage",
+        ),
+        // More than the answer came.
+        (
+            get("site.i2p"),
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npagemore",
+        ),
+        (
+            format!("POST http://site.i2p/ HTTP/1.1\r\n{upload}"),
+            "up",
+            PAGE,
+        ),
+        (
+            format!("GET http://site.i2p/ HTTP/1.1\r\n{upload}"),
+            "up",
+            PAGE,
+        ),
+        (get("site.i2p").replace("GET", "OPTIONS"), "", PAGE),
+    ] {
+        let bench = bench(Admission::Granted);
+        let mut site = bench.site();
+        let (told, _) = tokio::join!(bench.asks(&request), serves(&mut site, answer));
+        assert!(told.ends_with("page"), "{request}{answer}: {told}");
+        assert_eq!(all(&mut site).await, sent, "{request}{answer}");
+        assert!(bench.waiting().is_empty(), "{request}{answer}");
+    }
+
+    // And a request with a body leaves one that waits where it is.
+    let bench = bench(Admission::Granted);
+    let (mut waits, mut fresh) = (bench.site(), bench.site());
+    tokio::join!(bench.asks(GET), serves(&mut waits, PAGE));
+    let post = format!("POST http://site.i2p/ HTTP/1.1\r\n{upload}");
+    let (told, _) = tokio::join!(bench.asks(&post), serves(&mut fresh, PAGE));
+    assert_eq!(status(&told), "200");
+    assert_eq!((bench.opened(), bench.waiting().len()), (2, 1));
+}
+
+#[tokio::test]
+async fn an_answer_that_ends_with_its_stream_is_passed_on_whole() {
+    let bench = bench(Admission::Granted);
+    let site = bench.site();
+    let answer = "HTTP/1.1 200 OK\r\n\r\npage";
+    let (told, _) = tokio::join!(bench.asks(GET), answers(site, answer));
+    assert!(told.contains("page"), "{told}");
+    assert!(bench.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_left_unread_closes_its_stream() {
+    let bench = bench(Admission::Granted);
+    let (mut site, mut browser) = (bench.site(), bench.browser());
+    browser.write_all(GET.as_bytes()).await.unwrap();
+    serves(&mut site, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nuvw").await;
+    head(&mut browser).await;
+    browser.read_exact(&mut [0; 3]).await.unwrap();
+    drop(browser);
+    assert_eq!(all(&mut site).await, "");
+    assert!(bench.waiting().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_on_a_stream_found_dead_is_asked_once_more_on_a_fresh_one() {
+    // The stream dies before the request, or once the site has it.
+    for site_reads in [false, true] {
+        // And the fresh one answers, or dies as well.
+        for answered in [true, false] {
+            let bench = bench(Admission::Granted);
+            let (mut dies, mut fresh) = (bench.site(), bench.site());
+            tokio::join!(bench.asks(GET), serves(&mut dies, PAGE));
+            let site = async {
+                if site_reads {
+                    head(&mut dies).await;
+                }
+                drop(dies);
+                let asked = head(&mut fresh).await;
+                if answered {
+                    fresh.write_all(PAGE.as_bytes()).await.unwrap();
+                }
+                (asked, answered.then_some(fresh))
+            };
+            let (told, (asked, _fresh)) = tokio::join!(bench.asks(GET), site);
+            assert!(asked.starts_with("GET / HTTP/1.1\r\n"), "{asked}");
+            assert_eq!(status(&told), if answered { "200" } else { "502" });
+            assert_eq!(told.matches("HTTP/1.1").count(), 1, "{told}");
+            assert_eq!(bench.opened(), 2);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_whose_answer_began_is_not_asked_again() {
+    let bench = bench(Admission::Granted);
+    let mut site = bench.site();
+    tokio::join!(bench.asks(GET), serves(&mut site, PAGE));
+    let (told, _) = tokio::join!(bench.asks(GET), answers(site, "H"));
+    assert_eq!(status(&told), "502");
+    assert_eq!(bench.opened(), 1);
+}
+
+#[test]
+fn a_streams_first_byte_limit_is_a_multiple_of_the_last_one_within_bounds() {
+    let ms = Duration::from_millis;
+    for (took, limit) in [
+        (Some(Duration::ZERO), FIRST_BYTE_LEAST),
+        (Some(ms(750)), FIRST_BYTE_LEAST),
+        (Some(ms(751)), ms(3004)),
+        (Some(ms(2000)), ms(8000)),
+        (Some(ms(7499)), ms(29_996)),
+        (Some(ms(7500)), FIRST_BYTE_MOST),
+        (Some(ms(7501)), FIRST_BYTE_MOST),
+        (Some(Duration::MAX), FIRST_BYTE_MOST),
+        (None, FIRST_BYTE_MOST),
+    ] {
+        assert_eq!(first_byte_limit(took), limit, "{took:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_used_again_is_given_up_once_silent_past_its_own_limit() {
+    let secs = Duration::from_secs;
+    for (answers, limit) in [
+        (vec![Duration::ZERO], FIRST_BYTE_LEAST),
+        (vec![secs(2)], secs(8)),
+        // The latest answer is the one that counts.
+        (vec![secs(2), secs(7)], secs(28)),
+        (vec![secs(40)], FIRST_BYTE_MOST),
+    ] {
+        let bench = bench(Admission::Granted);
+        let (mut silent, mut fresh) = (bench.site(), bench.site());
+        for &took in &answers {
+            tokio::join!(bench.asks(GET), async {
+                head(&mut silent).await;
+                advance(took).await;
+                silent.write_all(PAGE.as_bytes()).await.unwrap();
+            });
+        }
+        assert_eq!(bench.opened(), 1);
+
+        let asked = Instant::now();
+        let (told, (), after) = tokio::join!(
+            bench.asks(GET),
+            async {
+                head(&mut silent).await;
+                // Its stream is closed, with nothing more sent on it.
+                assert_eq!(all(&mut silent).await, "");
+            },
+            async {
+                let sent = head(&mut fresh).await;
+                assert!(sent.starts_with("GET / HTTP/1.1\r\n"), "{sent}");
+                let after = asked.elapsed();
+                fresh.write_all(PAGE.as_bytes()).await.unwrap();
+                after
+            }
+        );
+        assert_eq!(after.as_secs(), limit.as_secs(), "{answers:?}");
+        assert_eq!(status(&told), "200");
+        assert_eq!(told.matches("HTTP/1.1").count(), 1, "{told}");
+        assert_eq!((bench.opened(), bench.waiting().len()), (2, 1));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_began_in_time_may_come_slowly() {
+    let bench = bench(Admission::Granted);
+    // Two bytes are taken off the test only once the first was read.
+    let mut site = bench.site_with_room(1);
+    let took = Duration::from_secs(2);
+    let limit = first_byte_limit(Some(took));
+    tokio::join!(bench.asks(GET), async {
+        head(&mut site).await;
+        advance(took).await;
+        site.write_all(PAGE.as_bytes()).await.unwrap();
+    });
+    let (told, ()) = tokio::join!(bench.asks(GET), async {
+        head(&mut site).await;
+        advance(limit - Duration::from_millis(1)).await;
+        for bytes in PAGE.as_bytes().chunks(2) {
+            site.write_all(bytes).await.unwrap();
+            advance(limit).await;
+        }
+    });
+    assert_eq!(status(&told), "200");
+    assert!(told.ends_with("page"), "{told}");
+    assert_eq!(told.matches("HTTP/1.1").count(), 1, "{told}");
+    assert_eq!((bench.opened(), bench.waiting().len()), (1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fresh_stream_may_be_silent_past_the_limit_of_one_used_again() {
+    let bench = bench(Admission::Granted);
+    let mut site = bench.site();
+    let (told, ()) = tokio::join!(bench.asks(GET), async {
+        head(&mut site).await;
+        advance(FIRST_BYTE_MOST * 2).await;
+        site.write_all(PAGE.as_bytes()).await.unwrap();
+    });
+    assert!(told.ends_with("page"), "{told}");
+    assert_eq!(bench.opened(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_stream_longest_unused_gives_way_to_a_site_that_has_its_most() {
+    let bench = bench(Admission::Granted);
+    let hosts = vec!["site.i2p".to_owned(); idle::MOST_OF_A_SITE + 1];
+    let mut sites = bench.at_once(&hosts).await;
+    assert_eq!(bench.waiting().len(), idle::MOST_OF_A_SITE);
+    assert_eq!(all(&mut sites[0]).await, "");
+    // The one used last is used next.
+    let last = sites.last_mut().unwrap();
+    let (told, _) = tokio::join!(bench.asks(GET), serves(last, PAGE));
+    assert!(told.ends_with("page"), "{told}");
+    assert_eq!(bench.opened(), hosts.len());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_stream_longest_unused_gives_way_once_the_most_wait() {
+    let bench = bench(Admission::Granted);
+    let hosts: Vec<_> = (0..=idle::MOST).map(|n| format!("site{n}.i2p")).collect();
+    let mut sites = bench.at_once(&hosts).await;
+    assert_eq!(bench.waiting(), hosts[1..]);
+    assert_eq!(all(&mut sites[0]).await, "");
+
+    // One that is used again is no longer the longest unused.
+    let request = get(&hosts[1]);
+    tokio::join!(bench.asks(&request), serves(&mut sites[1], PAGE));
+    assert_eq!(bench.opened(), hosts.len());
+    let _new = bench.at_once(&["new.i2p".to_owned()]).await;
+    let mut wait = hosts[3..].to_vec();
+    wait.extend([hosts[1].clone(), "new.i2p".to_owned()]);
+    assert_eq!(bench.waiting(), wait);
+    assert_eq!(all(&mut sites[2]).await, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_is_closed_once_it_has_waited_its_time() {
+    let bench = bench(Admission::Granted);
+    let mut site = bench.site();
+    tokio::join!(bench.asks(GET), serves(&mut site, PAGE));
+    advance(idle::IDLE_FOR * 3 / 4).await;
+    // Each use gives it its time anew.
+    tokio::join!(bench.asks(GET), serves(&mut site, PAGE));
+    advance(idle::IDLE_FOR * 3 / 4).await;
+    assert_eq!(bench.waiting().len(), 1);
+    advance(idle::IDLE_FOR / 4).await;
+    let mut fresh = bench.site();
+    tokio::join!(bench.asks(GET), serves(&mut fresh, PAGE));
+    assert_eq!(bench.opened(), 2);
+    assert_eq!(all(&mut site).await, "");
+
+    // With no request to find it.
+    let waits = Instant::now();
+    assert_eq!(all(&mut fresh).await, "");
+    assert_eq!(waits.elapsed().as_secs(), idle::IDLE_FOR.as_secs());
+    assert!(bench.waiting().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn all_that_browse_share_the_streams_that_wait_until_the_last_is_gone() {
+    let sites = Arc::new(Given::default());
+    let slots = Slots::default();
+    let (near, mut site) = tokio::io::duplex(1024);
+    sites.streams.lock().push_back(Ok(near));
+    let kept = Reach::new(sites.clone(), slots.clone());
+    for _ in 0..2 {
+        let reach = Reach::new(sites.clone(), slots.clone());
+        let mut request = Request::new(NoBody);
+        *request.uri_mut() = Uri::from_static("http://site.i2p/");
+        let (answer, _) = tokio::join!(reach.fetch(request), serves(&mut site, PAGE));
+        let mut body = answer.unwrap().into_body();
+        drop(reach);
+        let mut page = Vec::new();
+        while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+        {
+            page.extend_from_slice(&frame.unwrap().into_data().unwrap());
+        }
+        assert_eq!(page, b"page");
+    }
+    assert_eq!(sites.asked.lock().len(), 1);
+    drop(kept);
+    assert_eq!(all(&mut site).await, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn streams_opened_and_used_again_are_counted() {
+    let counts = || {
+        let now = metrics::browsing_snapshot();
+        let of = |stream| now.streams.iter().find(|(of, _)| *of == stream).unwrap().1;
+        let requests = now.requests[BrowsingRequest::Http as usize].1;
+        (
+            of(BrowsingStream::Opened),
+            of(BrowsingStream::Reused),
+            of(BrowsingStream::Silent),
+            requests,
+        )
+    };
+    let start = counts();
+    let since = || {
+        let now = counts();
+        (
+            now.0 - start.0,
+            now.1 - start.1,
+            now.2 - start.2,
+            now.3 - start.3,
+        )
+    };
+    let bench = bench(Admission::Granted);
+    let mut site = bench.site();
+    tokio::join!(bench.asks(GET), serves(&mut site, PAGE));
+    assert_eq!(since(), (1, 0, 0, 1));
+    tokio::join!(bench.asks(GET), serves(&mut site, PAGE));
+    assert_eq!(since(), (1, 1, 0, 2));
+    // One found dead was used again, and one is opened in its place.
+    let mut fresh = bench.site();
+    tokio::join!(bench.asks(GET), serves(&mut fresh, PAGE), async {
+        head(&mut site).await;
+        drop(site);
+    });
+    assert_eq!(since(), (2, 2, 0, 3));
+    // So is one that stays silent, and it is counted as that too.
+    let mut last = bench.site();
+    tokio::join!(bench.asks(GET), serves(&mut last, PAGE), head(&mut fresh));
+    assert_eq!(since(), (3, 3, 1, 4));
 }
 
 struct OverSam(I2pTunnelProvider);

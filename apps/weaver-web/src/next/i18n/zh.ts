@@ -2201,6 +2201,8 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "添加收藏",
   "next.i2p.browsing.removeFavorite": "取消收藏",
   "next.i2p.browsing.favoritesFull": "最多可收藏 256 个网站。",
+  "next.i2p.browsing.scripts": "网站脚本",
+  "next.i2p.browsing.scriptsOffFull": "最多可关闭 1024 个网站的脚本。",
   "next.i2p.route.noPath": "没有已保存的路由以已启用的内置 I2P 代理结尾。",
   "next.i2p.route.pathsDiffer": "所有使用内置 I2P 的代理必须经由同一路径到达。",
   "next.i2p.route.discoveryNeedsDirectPath":
@@ -2871,6 +2873,7 @@ export const nextZh: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "缺少 {{key}} 的机密",
   "next.crossSeed.status.UNAUTHORIZED": "机密被拒绝",
   "next.crossSeed.status.NOT_A_FEED": "不是订阅源",
+  "next.rss.fault.SCRIPT_FAILED": "订阅源脚本失败",
   "next.crossSeed.status.REFUSED": "被搜索源拒绝",
   "next.crossSeed.results": "结果：{{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "名称无效",

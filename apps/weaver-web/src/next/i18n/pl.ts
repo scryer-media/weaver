@@ -2494,6 +2494,9 @@ export const nextPl: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "Dodaj do ulubionych",
   "next.i2p.browsing.removeFavorite": "Usuń z ulubionych",
   "next.i2p.browsing.favoritesFull": "Ulubionych witryn może być najwyżej 256.",
+  "next.i2p.browsing.scripts": "Skrypty witryny",
+  "next.i2p.browsing.scriptsOffFull":
+    "Skrypty można wyłączyć najwyżej dla 1024 witryn.",
   "next.i2p.route.noPath":
     "Żadna zapisana trasa nie kończy się włączonym proxy z wbudowanym I2P.",
   "next.i2p.route.pathsDiffer":
@@ -3248,6 +3251,7 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Brak sekretu dla {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Sekret odrzucony",
   "next.crossSeed.status.NOT_A_FEED": "To nie jest kanał",
+  "next.rss.fault.SCRIPT_FAILED": "Skrypt kanału nie powiódł się",
   "next.crossSeed.status.REFUSED": "Odrzucone przez źródło",
   "next.crossSeed.results": "Wyniki: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Nieprawidłowa nazwa",
