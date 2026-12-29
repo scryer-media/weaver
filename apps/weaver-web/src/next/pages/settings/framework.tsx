@@ -1268,7 +1268,7 @@ export function useSettingsPanelActive(): boolean {
  * its panels out itself.
  */
 const PANEL_COLUMN =
-  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[720px] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[720px] [&>[data-wv-wide]]:max-w-[960px] [&>[data-wv-full]]:max-w-none";
+  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[960px] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[960px] [&>[data-wv-wide]]:max-w-[1200px] [&>[data-wv-full]]:max-w-none";
 
 /**
  * One panel's place in the settings area.
@@ -1317,7 +1317,7 @@ export function SettingsPanelScope({
           <div
             className={cn(
               "flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6",
-              !onTv() && "mx-auto w-full max-w-[720px]",
+              !onTv() && "mx-auto w-full max-w-[960px]",
             )}
           >
             {active ? (
