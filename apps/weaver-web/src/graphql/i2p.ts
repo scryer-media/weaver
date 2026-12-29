@@ -203,6 +203,7 @@ export const I2P_ADDRESS_BOOK_QUERY = gql`
       items {
         name
         b32
+        favorite
       }
       nextAfter
       updating
@@ -217,6 +218,12 @@ export const I2P_SITE_OPEN_MUTATION = gql`
       host
       pass
     }
+  }
+`;
+
+export const I2P_SITE_FAVORITE_MUTATION = gql`
+  mutation SetI2pSiteFavorite($name: String!, $favorite: Boolean!) {
+    setI2pSiteFavorite(name: $name, favorite: $favorite)
   }
 `;
 

@@ -730,6 +730,26 @@ mod tests {
         .await;
     }
 
+    // 0209: I2P sites marked as favourites come first, and are bounded.
+    #[tokio::test]
+    async fn postgres_0209_favorites_come_first_and_are_bounded_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_site_favorites_v209::{
+            favorites_are_bounded, favorites_come_first_and_outlast_the_book,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 208, |_| async {}).await;
+            favorites_come_first_and_outlast_the_book(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 208, |_| async {}).await;
+            favorites_are_bounded(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

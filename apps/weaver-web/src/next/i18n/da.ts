@@ -2339,6 +2339,10 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.openHere": "Åbn her",
   "next.i2p.browsing.openNewTab": "Åbn i ny fane",
   "next.i2p.browsing.siteFailed": "Weaver kunne ikke åbne webstedet.",
+  "next.i2p.browsing.favorite": "Favorit",
+  "next.i2p.browsing.addFavorite": "Tilføj favorit",
+  "next.i2p.browsing.removeFavorite": "Fjern favorit",
+  "next.i2p.browsing.favoritesFull": "Højst 256 websteder kan være favoritter.",
   "next.i2p.route.noPath":
     "Ingen gemt rute ender i en aktiveret proxy med indbygget I2P.",
   "next.i2p.route.pathsDiffer":

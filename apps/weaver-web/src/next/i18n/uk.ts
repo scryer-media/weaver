@@ -2472,6 +2472,11 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.openHere": "Відкрити тут",
   "next.i2p.browsing.openNewTab": "Відкрити в новій вкладці",
   "next.i2p.browsing.siteFailed": "Weaver не вдалося відкрити цей сайт.",
+  "next.i2p.browsing.favorite": "Вибране",
+  "next.i2p.browsing.addFavorite": "Додати до вибраного",
+  "next.i2p.browsing.removeFavorite": "Вилучити з вибраного",
+  "next.i2p.browsing.favoritesFull":
+    "У вибраному може бути не більше 256 сайтів.",
   "next.i2p.route.noPath":
     "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",
   "next.i2p.route.pathsDiffer":

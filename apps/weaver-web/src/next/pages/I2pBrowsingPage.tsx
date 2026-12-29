@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate } from "react-router";
-import { useQuery } from "urql";
+import { useMutation, useQuery } from "urql";
 import {
   I2P_ADDRESS_BOOK_QUERY,
   I2P_BROWSING_CHECK_QUERY,
+  I2P_SITE_FAVORITE_MUTATION,
 } from "@/graphql/i2p";
 import { androidApp } from "@/lib/android-bridge";
 import { copyText } from "@/lib/clipboard";
@@ -16,11 +17,14 @@ import {
   i2pB32Name,
   i2pB32Short,
   i2pChangeFailure,
+  i2pFavoriteMarked,
+  i2pFavoritesShown,
   i2pProxyConfigUrl,
   i2pSiteHref,
   i2pSiteRoute,
   proxySettingsHref,
   type I2pAddressBookName,
+  type I2pFavoriteMarks,
 } from "@/lib/i2p";
 import { usePageVisible } from "@/lib/page-visible";
 import { EmptyState } from "../components/chrome";
@@ -46,8 +50,8 @@ import { AttentionBlock, UptimeBlock } from "../shell/rail-blocks";
 import { testIds } from "../testids";
 
 const COLUMNS = {
-  base: "minmax(0,1fr) minmax(0,1.2fr)",
-  sm: "minmax(0,1fr) minmax(0,1fr)",
+  base: "28px minmax(0,1fr) minmax(0,1.2fr)",
+  sm: "28px minmax(0,1fr) minmax(0,1fr)",
 };
 const PAGE_SIZE = 50;
 const SEARCH_SETTLE_MS = 300;
@@ -151,6 +155,51 @@ function AddressBook() {
   useVisibleInterval(refresh, updating ? UPDATING_REFRESH_MS : null);
   const nextAfter = page?.nextAfter ?? null;
   const [copied, setCopied] = useState<string | null>(null);
+
+  const [marks, setMarks] = useState<I2pFavoriteMarks>(() => new Map());
+  const [markFailure, setMarkFailure] = useState<string | null>(null);
+  const [, setFavorite] = useMutation<{ setI2pSiteFavorite: boolean }>(
+    I2P_SITE_FAVORITE_MUTATION,
+  );
+  // An answer comes to the page as it is then, not as it was when asked.
+  const current = useRef({ items: page?.items ?? null, readFirst: refresh });
+  useEffect(() => {
+    current.current = {
+      items: page?.items ?? null,
+      readFirst: starts.length === 1 ? refresh : () => turn([null]),
+    };
+  });
+  const toggleFavorite = async (name: string, favorite: boolean) => {
+    if (marks.get(name)?.over === null) return;
+    setMarkFailure(null);
+    setMarks((held) =>
+      i2pFavoriteMarked(held, current.current.items, name, {
+        favorite,
+        over: null,
+      }),
+    );
+    const { data: done, error: refused } = await setFavorite({
+      name,
+      favorite,
+    });
+    const { items, readFirst } = current.current;
+    if (refused || !done) {
+      setMarks((held) => i2pFavoriteMarked(held, items, name, null));
+      setMarkFailure(
+        i2pChangeFailure(t, refused, t("next.settings.saveFailed")),
+      );
+      return;
+    }
+    setMarks((held) =>
+      i2pFavoriteMarked(held, items, name, { favorite, over: items }),
+    );
+    readFirst();
+  };
+  const failure =
+    markFailure ??
+    (error === undefined
+      ? null
+      : i2pChangeFailure(t, error, t("next.networking.loadFailed")));
   const label = t("next.completed.filterPlaceholder");
   const filterId = testIds.field(`${TABLE}-filter`);
 
@@ -197,13 +246,13 @@ function AddressBook() {
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-wv-list">
         <ThisBrowser />
-        {error === undefined ? null : (
+        {failure === null ? null : (
           <div
             role="alert"
             data-testid={testIds.sectionNote(TABLE)}
             className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
           >
-            {i2pChangeFailure(t, error, t("next.networking.loadFailed"))}
+            {failure}
           </div>
         )}
         {page === undefined ? (
@@ -228,63 +277,84 @@ function AddressBook() {
             <GridHeader
               columns={COLUMNS}
               gap={14}
-              cells={[t("next.files.name"), t("next.dns.address")]}
+              cells={[
+                <span key="favorite" className="sr-only">
+                  {t("next.i2p.browsing.favorite")}
+                </span>,
+                t("next.files.name"),
+                t("next.dns.address"),
+              ]}
             />
-            {page.items.map(({ name, b32 }) => {
-              const address = i2pB32Name(b32);
-              return (
-                <GridRow
-                  key={name}
-                  testId={testIds.row(TABLE, name)}
-                  columns={COLUMNS}
-                  gap={14}
-                  className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
-                >
-                  <a
-                    href={i2pSiteHref(name)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={name}
-                    data-testid={testIds.tableAction(`${TABLE}-open-${name}`)}
-                    className="inline-flex min-w-0 items-center gap-[5px] justify-self-start text-wv-fg underline-offset-2 hover:underline"
+            {i2pFavoritesShown(page.items, marks).map(
+              ({ name, b32, favorite }) => {
+                const address = i2pB32Name(b32);
+                return (
+                  <GridRow
+                    key={name}
+                    testId={testIds.row(TABLE, name)}
+                    columns={COLUMNS}
+                    gap={14}
+                    className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
                   >
-                    <span className="truncate">{name}</span>
-                    <Icon name="external" size={13} className="flex-none" />
-                  </a>
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      title={address}
-                      className="truncate font-wv-mono text-[12px] text-wv-muted"
+                    <RowIconButton
+                      icon="favorite"
+                      label={t(
+                        favorite
+                          ? "next.i2p.browsing.removeFavorite"
+                          : "next.i2p.browsing.addFavorite",
+                      )}
+                      pressed={favorite}
+                      testId={testIds.tableAction(`${TABLE}-favorite-${name}`)}
+                      onClick={() => void toggleFavorite(name, !favorite)}
+                    />
+                    <a
+                      href={i2pSiteHref(name)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={name}
+                      data-testid={testIds.tableAction(`${TABLE}-open-${name}`)}
+                      className="inline-flex min-w-0 items-center gap-[5px] justify-self-start text-wv-fg underline-offset-2 hover:underline"
                     >
-                      {i2pB32Short(b32)}
-                    </span>
-                    {onTv() ? null : (
-                      <RowIconButton
-                        icon={copied === name ? "copied" : "copy"}
-                        label={t(
-                          copied === name
-                            ? "next.security.copied"
-                            : "next.oidc.copyAddress",
+                      <span className="truncate">{name}</span>
+                      <Icon name="external" size={13} className="flex-none" />
+                    </a>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        title={address}
+                        className="truncate font-wv-mono text-[12px] text-wv-muted"
+                      >
+                        {i2pB32Short(b32)}
+                      </span>
+                      {onTv() ? null : (
+                        <RowIconButton
+                          icon={copied === name ? "copied" : "copy"}
+                          label={t(
+                            copied === name
+                              ? "next.security.copied"
+                              : "next.oidc.copyAddress",
+                          )}
+                          testId={testIds.tableAction(`${TABLE}-copy-${name}`)}
+                          onClick={() => {
+                            void copyText(address).then((taken) =>
+                              setCopied(taken ? name : null),
+                            );
+                          }}
+                        />
+                      )}
+                      <Link
+                        to={i2pSiteRoute(name)}
+                        data-testid={testIds.tableAction(
+                          `${TABLE}-here-${name}`,
                         )}
-                        testId={testIds.tableAction(`${TABLE}-copy-${name}`)}
-                        onClick={() => {
-                          void copyText(address).then((taken) =>
-                            setCopied(taken ? name : null),
-                          );
-                        }}
-                      />
-                    )}
-                    <Link
-                      to={i2pSiteRoute(name)}
-                      data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
-                      className="ml-auto flex-none whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
-                    >
-                      {t("next.i2p.browsing.openHere")}
-                    </Link>
-                  </span>
-                </GridRow>
-              );
-            })}
+                        className="ml-auto flex-none whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+                      >
+                        {t("next.i2p.browsing.openHere")}
+                      </Link>
+                    </span>
+                  </GridRow>
+                );
+              },
+            )}
             {starts.length === 1 && nextAfter === null ? null : (
               <div className="flex items-center justify-end gap-3 px-4 py-3 sm:px-[22px]">
                 <CursorPager

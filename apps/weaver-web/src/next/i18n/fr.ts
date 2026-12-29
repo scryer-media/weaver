@@ -2418,6 +2418,11 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.browsing.openHere": "Ouvrir ici",
   "next.i2p.browsing.openNewTab": "Ouvrir dans un nouvel onglet",
   "next.i2p.browsing.siteFailed": "Weaver n’a pas pu ouvrir ce site.",
+  "next.i2p.browsing.favorite": "Favori",
+  "next.i2p.browsing.addFavorite": "Ajouter aux favoris",
+  "next.i2p.browsing.removeFavorite": "Retirer des favoris",
+  "next.i2p.browsing.favoritesFull":
+    "256 sites au maximum peuvent être des favoris.",
   "next.i2p.route.noPath":
     "Aucune route enregistrée ne se termine par un proxy activé utilisant le routeur I2P intégré.",
   "next.i2p.route.pathsDiffer":

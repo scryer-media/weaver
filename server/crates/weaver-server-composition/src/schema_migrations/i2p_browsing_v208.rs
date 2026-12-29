@@ -41,7 +41,8 @@ pub(crate) async fn browsing_starts_off_and_is_held(db: &StoreDatastore) {
     assert_eq!(store.book_release().await.unwrap(), Some(held));
     // An underscore of the filter is one of the name's.
     let page = store.book_page(Some("a_b"), None, 10).await.unwrap();
-    assert_eq!(page.rows, entries[..1]);
+    let listed: Vec<_> = page.rows.into_iter().map(|site| site.entry).collect();
+    assert_eq!(listed, entries[..1]);
     assert!(store.book_b32("acb.i2p").await.unwrap().is_some());
     for refused in [
         "INSERT INTO i2p_browsing_settings (id, enabled, port, bind) VALUES (2, 0, 4444, 0)",
