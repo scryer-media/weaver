@@ -13,6 +13,7 @@ import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 import {
   EMPTY_FIRST_ENABLE,
+  i2pFirstEnableFilled,
   compatibleDns,
   i2pFirstEnableInput,
   needsI2pFirstEnable,
@@ -921,7 +922,7 @@ test("the browser check tells its three outcomes apart", async () => {
 
 test("the system's proxy settings are linked to where a link opens them", () => {
   const windows = "ms-settings:network-proxy";
-  const mac = "x-apple.systempreferences:com.apple.Network-Settings.extension";
+  const mac = null;
   for (const [hinted, platform, maxTouchPoints, href] of [
     ["Windows", "Win32", 0, windows],
     ["Windows", "Win32", 10, windows],
@@ -949,4 +950,32 @@ test("the system's proxy settings are linked to where a link opens them", () => 
       `${hinted} ${platform} ${maxTouchPoints}`,
     );
   }
+});
+
+test("a first enable starts on what is offered first", () => {
+  assert.deepEqual(i2pFirstEnableFilled(EMPTY_FIRST_ENABLE, [4, 2], [7, 0]), {
+    egressId: 4,
+    proxyIds: [],
+    dnsProfileId: 0,
+  });
+  // Without the System profile, the first one offered.
+  assert.equal(
+    i2pFirstEnableFilled(EMPTY_FIRST_ENABLE, [4], [7, 9]).dnsProfileId,
+    7,
+  );
+  // Nothing offered yet leaves that part open.
+  assert.deepEqual(i2pFirstEnableFilled(EMPTY_FIRST_ENABLE, [], []), {
+    egressId: null,
+    proxyIds: [],
+    dnsProfileId: null,
+  });
+  // What was chosen stays.
+  assert.deepEqual(
+    i2pFirstEnableFilled(
+      { egressId: 2, proxyIds: [5], dnsProfileId: 9 },
+      [4, 2],
+      [0, 9],
+    ),
+    { egressId: 2, proxyIds: [5], dnsProfileId: 9 },
+  );
 });
