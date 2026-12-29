@@ -608,6 +608,15 @@ function useMeasurements(legs: LegFlow[]) {
     ) {
       return;
     }
+    // The first measurements have nothing to move from.
+    if (values.every((value) => value.from === value.to)) {
+      const held = Object.fromEntries(
+        values.map((value) => [value.key, value.to]),
+      );
+      current.current = held;
+      setCounts(held);
+      return;
+    }
     let start: number | undefined;
     let frame: number;
     const step = (now: number) => {

@@ -488,8 +488,14 @@
     var(--color-wv-hairline) 0 calc(50% + var(--wv-sheet) + 1px),
     var(--color-wv-rail) 0
   );
-  /* Held a moment first: a page on its way has no width of its own yet. */
-  transition: --wv-sheet 220ms cubic-bezier(0.2, 0, 0, 1) 200ms;
+  transition: --wv-sheet 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+/*
+ * A page on its way has no width of its own yet: the column stays as it is
+ * until the page is here, and moves then only if the page's width differs.
+ */
+.wv-sheet:has([data-wv-on-its-way]) {
+  transition-delay: 1000000s;
 }
 @media (prefers-reduced-motion: reduce) {
   .wv-sheet {
