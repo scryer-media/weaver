@@ -44,7 +44,21 @@ test("the categories are listed in order, up to the bound", () => {
   assert.deepEqual(listed(100), names(MAX_MENU_CATEGORIES));
   const kinds = (linked: boolean, count: number) =>
     menuEntries(menuOf(linked, names(count))).map(({ id }) => id.kind);
-  assert.deepEqual(kinds(true, 0), ["parent", "send", "paused", "ask"]);
+  assert.deepEqual(kinds(true, 0), ["parent", "send", "paused", "gap", "ask"]);
+  // The categories are in the menu itself, between two lines.
+  assert.deepEqual(kinds(true, 2), [
+    "parent",
+    "send",
+    "paused",
+    "gap",
+    "category",
+    "category",
+    "gap",
+    "ask",
+  ]);
+  for (const { id, under } of menuEntries(menuOf(true, names(2)))) {
+    if (id.kind === "category") assert.deepEqual(under, { kind: "parent" });
+  }
   assert.deepEqual(kinds(false, 3), ["send"]);
 });
 

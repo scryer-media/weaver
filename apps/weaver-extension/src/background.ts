@@ -291,7 +291,7 @@ api.permissions.onAdded.addListener(() => {
 
 // ── The menu on a link ──
 
-function menuTitle(title: MenuTitle): string {
+function menuTitle(title: Exclude<MenuTitle, { kind: "line" }>): string {
   switch (title.kind) {
     case "text":
       return text(title.key);
@@ -327,7 +327,9 @@ function bringMenu(ask: { fresh: boolean; anew: boolean }): Promise<void> {
     for (const { id, under, title } of menuEntries(menu)) {
       api.contextMenus.create({
         id: menuIdText(id),
-        title: menuTitle(title),
+        ...(title.kind === "line"
+          ? { type: "separator" as const }
+          : { title: menuTitle(title) }),
         contexts: ["link"],
         ...(under === null ? {} : { parentId: menuIdText(under) }),
       });
@@ -378,10 +380,11 @@ api.contextMenus.onClicked.addListener(
     const allowed = () => requestSites(sitesOf(batch.items));
     switch (chosen.kind) {
       case "parent":
-      case "categories":
+      case "gap":
         return;
+      // The menu is the choice: it sends at once, whatever "ask first" says.
       case "send":
-        void allowed().then((may) => start(batch, may));
+        void allowed().then((may) => sendChosen(batch, DEFAULT_OPTIONS, may));
         return;
       case "paused":
         void allowed().then((may) =>

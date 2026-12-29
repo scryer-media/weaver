@@ -11,7 +11,8 @@ export const MAX_MENU_CATEGORIES = 30;
 export type MenuId =
   /** Its entries are below it. */
   | { kind: "parent" }
-  | { kind: "categories" }
+  /** A line between groups of entries: 0 before the categories, 1 after. */
+  | { kind: "gap"; at: 0 | 1 }
   | { kind: "send" }
   | { kind: "paused" }
   /** Its place in the list the menu was made of. */
@@ -21,11 +22,12 @@ export type MenuId =
 export function menuIdText(id: MenuId): string {
   switch (id.kind) {
     case "parent":
-    case "categories":
     case "send":
     case "paused":
     case "ask":
       return id.kind;
+    case "gap":
+      return `gap:${id.at}`;
     case "category":
       return `category:${id.at}`;
   }
@@ -35,11 +37,14 @@ export function menuIdText(id: MenuId): string {
 export function parseMenuId(text: string | number): MenuId | null {
   switch (text) {
     case "parent":
-    case "categories":
     case "send":
     case "paused":
     case "ask":
       return { kind: text };
+    case "gap:0":
+      return { kind: "gap", at: 0 };
+    case "gap:1":
+      return { kind: "gap", at: 1 };
   }
   const [, digits] = /^category:(0|[1-9]\d?)$/.exec(String(text)) ?? [];
   const at = Number(digits);
@@ -67,7 +72,10 @@ export function sameMenu(one: Menu | null, other: Menu): boolean {
 }
 
 export type MenuTitle =
-  { kind: "text"; key: TextKey } | { kind: "name"; name: string };
+  | { kind: "text"; key: TextKey }
+  | { kind: "name"; name: string }
+  /** A line, which has no words. */
+  | { kind: "line" };
 
 export interface MenuEntry {
   id: MenuId;
@@ -85,17 +93,23 @@ export function menuEntries(menu: Menu): MenuEntry[] {
       ];
     case "linked": {
       const parent: MenuId = { kind: "parent" };
-      const group: MenuId = { kind: "categories" };
+      const line = (at: 0 | 1): MenuEntry => ({
+        id: { kind: "gap", at },
+        under: parent,
+        title: { kind: "line" },
+      });
+      // Each sends at once in that category: the menu is where it is chosen.
       const categories: MenuEntry[] =
         menu.categories.length === 0
-          ? []
+          ? [line(1)]
           : [
-              { id: group, under: parent, title: words("category") },
+              line(0),
               ...menu.categories.map((name, at): MenuEntry => ({
                 id: { kind: "category", at },
-                under: group,
+                under: parent,
                 title: { kind: "name", name },
               })),
+              line(1),
             ];
       return [
         { id: parent, under: null, title: words("sendToWeaver") },
