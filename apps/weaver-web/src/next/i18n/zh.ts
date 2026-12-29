@@ -1095,6 +1095,7 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.list": "I2P 初始列表",
   "next.i2p.autoUpdate": "自动更新列表",
   "next.i2p.enableButton": "启用 I2P",
+  "next.i2p.viewList": "查看",
   "next.i2p.enableBuiltIn": "启用内置列表",
   "next.i2p.builtInList": "内置列表",
   "next.i2p.updatedList": "已更新的列表",

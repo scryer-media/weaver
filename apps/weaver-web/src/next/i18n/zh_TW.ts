@@ -1101,6 +1101,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.i2p.list": "I2P 初始清單",
   "next.i2p.autoUpdate": "自動更新清單",
   "next.i2p.enableButton": "啟用 I2P",
+  "next.i2p.viewList": "檢視",
   "next.i2p.enableBuiltIn": "啟用內建清單",
   "next.i2p.builtInList": "內建清單",
   "next.i2p.updatedList": "已更新的清單",

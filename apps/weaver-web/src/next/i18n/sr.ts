@@ -1172,6 +1172,7 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.list": "Почетни I2P списак",
   "next.i2p.autoUpdate": "Аутоматски ажурирај списак",
   "next.i2p.enableButton": "Укључи I2P",
+  "next.i2p.viewList": "Прикажи",
   "next.i2p.enableBuiltIn": "Укључи уграђени списак",
   "next.i2p.builtInList": "Уграђени списак",
   "next.i2p.updatedList": "Ажурирани списак",

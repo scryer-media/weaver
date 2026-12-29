@@ -1139,6 +1139,7 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.list": "I2P-startlista",
   "next.i2p.autoUpdate": "Uppdatera listan automatiskt",
   "next.i2p.enableButton": "Aktivera I2P",
+  "next.i2p.viewList": "Visa",
   "next.i2p.enableBuiltIn": "Aktivera den inbyggda listan",
   "next.i2p.builtInList": "Inbyggd lista",
   "next.i2p.updatedList": "Uppdaterad lista",

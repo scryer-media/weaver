@@ -1146,6 +1146,7 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.list": "I2P başlangıç listesi",
   "next.i2p.autoUpdate": "Listeyi otomatik güncelle",
   "next.i2p.enableButton": "I2P'yi etkinleştir",
+  "next.i2p.viewList": "Görüntüle",
   "next.i2p.enableBuiltIn": "Yerleşik listeyi etkinleştir",
   "next.i2p.builtInList": "Yerleşik liste",
   "next.i2p.updatedList": "Güncellenmiş liste",

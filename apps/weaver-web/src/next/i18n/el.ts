@@ -1176,6 +1176,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.list": "Αρχική λίστα I2P",
   "next.i2p.autoUpdate": "Αυτόματη ενημέρωση λίστας",
   "next.i2p.enableButton": "Ενεργοποίηση I2P",
+  "next.i2p.viewList": "Προβολή",
   "next.i2p.enableBuiltIn": "Ενεργοποίηση ενσωματωμένης λίστας",
   "next.i2p.builtInList": "Ενσωματωμένη λίστα",
   "next.i2p.updatedList": "Ενημερωμένη λίστα",
