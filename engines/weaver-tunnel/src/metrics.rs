@@ -368,7 +368,7 @@ pub fn record_socket_idle_retired(connections: u64) {
     SOCKET_IDLE_RETIRED.fetch_add(connections, Ordering::Relaxed);
 }
 
-// What the browser proxy opened a site's stream for.
+// What the browser proxy used a site's stream for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowsingRequest {
     Http,
@@ -383,6 +383,29 @@ impl BrowsingRequest {
         match self {
             Self::Http => "http",
             Self::Tunnel => "tunnel",
+        }
+    }
+}
+
+// How a request of the browser proxy came by its site's stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingStream {
+    Opened,
+    // One that carried a request before. A request sent again after such a
+    // stream was found dead counts here and as `Opened`.
+    Reused,
+    // One of those that brought no byte of its answer in time, and was given up.
+    Silent,
+}
+
+impl BrowsingStream {
+    pub const ALL: [Self; 3] = [Self::Opened, Self::Reused, Self::Silent];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Reused => "reused",
+            Self::Silent => "silent",
         }
     }
 }
@@ -410,6 +433,8 @@ static BROWSING_ACCEPTED: AtomicU64 = AtomicU64::new(0);
 static BROWSING_OPEN: AtomicU64 = AtomicU64::new(0);
 static BROWSING_REQUESTS: [AtomicU64; BrowsingRequest::ALL.len()] =
     [const { AtomicU64::new(0) }; BrowsingRequest::ALL.len()];
+static BROWSING_STREAMS: [AtomicU64; BrowsingStream::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingStream::ALL.len()];
 static BROWSING_REFUSALS: [AtomicU64; BrowsingRefusal::ALL.len()] =
     [const { AtomicU64::new(0) }; BrowsingRefusal::ALL.len()];
 static BROWSING_BYTES: [AtomicU64; BrowsingBytes::ALL.len()] =
@@ -425,9 +450,13 @@ pub fn record_browsing_closed() {
     BROWSING_OPEN.fetch_sub(1, Ordering::Relaxed);
 }
 
-// A site's stream opened for a request.
+// A request had a site's stream, opened for it or used before.
 pub fn record_browsing_request(request: BrowsingRequest) {
     BROWSING_REQUESTS[request as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn record_browsing_stream(stream: BrowsingStream) {
+    BROWSING_STREAMS[stream as usize].fetch_add(1, Ordering::Relaxed);
 }
 
 pub fn record_browsing_refusal(refusal: BrowsingRefusal) {
@@ -445,6 +474,7 @@ pub struct BrowsingMetricsSnapshot {
     pub accepted: u64,
     pub open: u64,
     pub requests: Vec<(BrowsingRequest, u64)>,
+    pub streams: Vec<(BrowsingStream, u64)>,
     pub refusals: Vec<(BrowsingRefusal, u64)>,
     pub bytes: Vec<(BrowsingBytes, u64)>,
 }
@@ -457,6 +487,10 @@ pub fn browsing_snapshot() -> BrowsingMetricsSnapshot {
         requests: BrowsingRequest::ALL
             .into_iter()
             .map(|request| (request, load(&BROWSING_REQUESTS[request as usize])))
+            .collect(),
+        streams: BrowsingStream::ALL
+            .into_iter()
+            .map(|stream| (stream, load(&BROWSING_STREAMS[stream as usize])))
             .collect(),
         refusals: BrowsingRefusal::ALL
             .into_iter()
