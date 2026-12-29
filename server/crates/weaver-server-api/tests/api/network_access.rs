@@ -348,3 +348,84 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
         &graphql_turbo::Value::String("AUTHENTICATED_NETWORK_ACCESS".into())
     );
 }
+
+// What each caller with full access is told by a change that needs a recent
+// password check, before and after sign-in is required. Only a linked app's
+// answer is the same: what it made would outlive its link.
+#[tokio::test]
+async fn a_linked_app_is_refused_in_every_access_mode_and_the_others_as_before() {
+    const CREATE: &str = r#"mutation { createApiKey(name: "made", scope: READ) { rawKey } }"#;
+    const POLICY: &str = r#"mutation { setAccessPolicy(mode: "nonsense") }"#;
+    let legacy = RuntimeSecurityConfig::default();
+    assert!(!legacy.authenticated_access_mode());
+    let authenticated = RuntimeSecurityConfig::default();
+    authenticated.apply_stored_access_policy_revision(
+        None,
+        Some(AUTHENTICATED_POLICY_REVISION),
+        true,
+    );
+    assert!(authenticated.authenticated_access_mode());
+
+    for security in [legacy, authenticated] {
+        let sign_in_required = security.authenticated_access_mode();
+        let harness = TestHarness::new_with_security(security).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        for (hash, created_at) in [([7; 32], now), ([8; 32], now - 3600)] {
+            harness
+                .db
+                .create_browser_session(&weaver_server_core::auth::BrowserSession {
+                    token_hash: hash.iter().map(|byte: &u8| format!("{byte:02x}")).collect(),
+                    csrf_verifier: format!("verifier-{created_at}"),
+                    origin: "https://test".into(),
+                    client_ip: None,
+                    remembered: false,
+                    created_at,
+                    expires_at: now + 3600,
+                    revoked_at: None,
+                    sign_in: weaver_server_core::auth::SignInMethod::Password,
+                })
+                .unwrap();
+        }
+        let ask = async |document: &str, scope: CallerScope, identity: CallerIdentity| {
+            let request = Request::new(document).data(scope).data(identity);
+            let response = harness.schema.execute(request).await;
+            response
+                .errors
+                .first()
+                .map(|error| match error.extensions().get("code") {
+                    Some(graphql_turbo::Value::String(code)) => code.clone(),
+                    other => panic!("a code, not {other:?}"),
+                })
+        };
+        let due = sign_in_required.then_some("REAUTH_REQUIRED");
+        for (identity, scope, refused) in [
+            (
+                CallerIdentity::OauthGrant(1),
+                CallerScope::Admin,
+                Some("FORBIDDEN"),
+            ),
+            (CallerIdentity::ApiKey([9; 32]), CallerScope::Admin, None),
+            (CallerIdentity::Device, CallerScope::Admin, None),
+            (CallerIdentity::PairedDevice(1), CallerScope::Admin, None),
+            (CallerIdentity::Jwt([7; 32]), CallerScope::Admin, None),
+            (CallerIdentity::Jwt([8; 32]), CallerScope::Admin, due),
+            (CallerIdentity::Local([7; 32]), CallerScope::Local, due),
+            (
+                CallerIdentity::ScriptRun("run".into()),
+                CallerScope::ScriptRun,
+                Some("NOT_ALLOWED_FOR_SCRIPT_RUN"),
+            ),
+        ] {
+            let told = ask(CREATE, scope, identity.clone()).await;
+            assert_eq!(told.as_deref(), refused, "{identity:?} {sign_in_required}");
+        }
+        // Another such change, and one refused before it looks at its input.
+        let told = ask(POLICY, CallerScope::Admin, CallerIdentity::OauthGrant(1)).await;
+        assert_eq!(told.as_deref(), Some("FORBIDDEN"), "{sign_in_required}");
+        let told = ask(POLICY, CallerScope::Admin, CallerIdentity::ApiKey([9; 32])).await;
+        assert_ne!(told.as_deref(), Some("FORBIDDEN"), "{sign_in_required}");
+    }
+}

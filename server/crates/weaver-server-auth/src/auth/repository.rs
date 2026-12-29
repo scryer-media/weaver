@@ -116,6 +116,17 @@ impl SignInMethod {
         }
     }
 
+    // Whether a session signed in so begins as one whose password was just
+    // checked. The provider's word is not the operator's password. The app's
+    // own session and a paired device's are never stored, and have no password
+    // to have typed.
+    const fn starts_verified(&self) -> bool {
+        match self {
+            Self::Password | Self::Passkey => true,
+            Self::Oidc { .. } | Self::Device | Self::Paired => false,
+        }
+    }
+
     // The method a stored row names. `None` for a value this version does not
     // know, for a provider session that names no account, and for the app's own
     // and a paired device's, which are never stored as sessions.
@@ -191,6 +202,42 @@ pub trait AuthRepositoryQueries {
         token_hash: &str,
         now: i64,
     ) -> Result<Option<i64>, StateError>;
+}
+
+// Stores a new session, with its password check when signing in was one.
+async fn insert_browser_session(
+    tx: &mut SqlTx<'_>,
+    session: BrowserSession,
+) -> Result<(), StateError> {
+    let verified = session.sign_in.starts_verified();
+    tx.execute(
+        "INSERT INTO browser_sessions (token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at, sign_in, sign_in_subject)
+         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+        &[
+            SqlArg::Text(session.token_hash.clone()),
+            SqlArg::Text(session.csrf_verifier),
+            SqlArg::Text(session.origin),
+            SqlArg::OptText(session.client_ip),
+            SqlArg::Bool(session.remembered),
+            SqlArg::I64(session.created_at),
+            SqlArg::I64(session.expires_at),
+            SqlArg::OptI64(session.revoked_at),
+            SqlArg::Text(session.sign_in.as_str().to_string()),
+            SqlArg::OptText(session.sign_in.subject().map(str::to_owned)),
+        ],
+    )
+    .await?;
+    if verified {
+        tx.execute(
+            "INSERT INTO browser_session_verifications (token_hash, verified_at) VALUES ({}, {})",
+            &[
+                SqlArg::Text(session.token_hash),
+                SqlArg::I64(session.created_at),
+            ],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 // The one writer of the completion mark, in epoch seconds. False when the
@@ -288,15 +335,7 @@ impl AuthRepositoryQueries for Database {
                         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         &[SqlArg::Text(weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION.to_string()), SqlArg::Text(weaver_server_base::security::PolicyRevision::Authenticated.as_str().to_string())],
                     ).await?;
-                    let session = setup.browser_session;
-                    tx.execute(
-                        "INSERT INTO browser_sessions (token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at, sign_in, sign_in_subject) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                        &[SqlArg::Text(session.token_hash.clone()), SqlArg::Text(session.csrf_verifier), SqlArg::Text(session.origin), SqlArg::OptText(session.client_ip), SqlArg::Bool(session.remembered), SqlArg::I64(session.created_at), SqlArg::I64(session.expires_at), SqlArg::OptI64(session.revoked_at), SqlArg::Text(session.sign_in.as_str().to_string()), SqlArg::OptText(session.sign_in.subject().map(str::to_owned))],
-                    ).await?;
-                    tx.execute(
-                        "INSERT INTO browser_session_verifications (token_hash, verified_at) VALUES ({}, {})",
-                        &[SqlArg::Text(session.token_hash), SqlArg::I64(session.created_at)],
-                    ).await?;
+                    insert_browser_session(tx, setup.browser_session).await?;
                     tx.execute(
                         "DELETE FROM settings WHERE key = {}",
                         &[SqlArg::Text(SETUP_PENDING_SETTING_KEY.to_string())],
@@ -459,33 +498,7 @@ impl AuthRepositoryQueries for Database {
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateBrowserSession, |tx| {
                 let session = session.clone();
-                Box::pin(async move {
-                    let token_hash = session.token_hash.clone();
-                    let verified_at = session.created_at;
-                    tx.execute(
-                        "INSERT INTO browser_sessions (token_hash, csrf_verifier, origin, client_ip, remembered, created_at, expires_at, revoked_at, sign_in, sign_in_subject)
-                         VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                        &[
-                            SqlArg::Text(session.token_hash),
-                            SqlArg::Text(session.csrf_verifier),
-                            SqlArg::Text(session.origin),
-                            SqlArg::OptText(session.client_ip),
-                            SqlArg::Bool(session.remembered),
-                            SqlArg::I64(session.created_at),
-                            SqlArg::I64(session.expires_at),
-                            SqlArg::OptI64(session.revoked_at),
-                            SqlArg::Text(session.sign_in.as_str().to_string()),
-                            SqlArg::OptText(session.sign_in.subject().map(str::to_owned)),
-                        ],
-                    )
-                    .await?;
-                    tx.execute(
-                        "INSERT INTO browser_session_verifications (token_hash, verified_at) VALUES ({}, {})",
-                        &[SqlArg::Text(token_hash), SqlArg::I64(verified_at)],
-                    )
-                    .await?;
-                    Ok(())
-                })
+                Box::pin(insert_browser_session(tx, session))
             })
             .await
         })

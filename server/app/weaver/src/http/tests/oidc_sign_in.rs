@@ -56,6 +56,7 @@ struct Server {
     key: EcKey,
     down: Arc<AtomicBool>,
     service: OidcSignIn,
+    security: RuntimeSecurityConfig,
     app: Router,
 }
 
@@ -109,6 +110,7 @@ impl Server {
             .route("/api/auth/status", get(auth::auth_status_handler))
             .route("/api/auth/csrf", get(auth::csrf_handler))
             .route("/api/auth/signout-all", post(auth::sign_out_all_handler))
+            .route("/api/auth/verify", post(auth::verify_password_handler))
             .layer(axum::middleware::from_fn(auth::enforce_browser_csrf))
             .layer(Extension(Some(service.clone())))
             .layer(Extension(RequestAuthContext {
@@ -120,7 +122,7 @@ impl Server {
                 oauth: Default::default(),
             }))
             .layer(Extension(db.clone()))
-            .layer(Extension(security))
+            .layer(Extension(security.clone()))
             .layer(Extension(auth::LoginRateLimiter::default()))
             .layer(Extension(ApiKeyCache::default()))
             .layer(Extension(assets::BaseUrl(Arc::new(BASE.to_owned()))))
@@ -135,6 +137,7 @@ impl Server {
             key,
             down,
             service,
+            security,
         };
         let mut draft = server.draft();
         edit(&mut draft);
@@ -500,6 +503,72 @@ async fn linking_stores_the_account_and_signs_nobody_in() {
     assert!(back.cookie("weaver_session").is_none());
     let stored = server.db.oidc_provider().unwrap().unwrap();
     assert_eq!(stored.allowed_subject.as_deref(), Some("the-operator"));
+}
+
+// The provider's word is not the operator's password: a change that needs a
+// recent password check asks a provider session for it, also when the password
+// signs nobody in, and is allowed until the check is fifteen minutes old. A
+// password sign-in is such a check.
+#[tokio::test]
+async fn a_provider_session_is_asked_for_the_password_before_a_security_change() {
+    let _turn = login_turn().await;
+    for provider_only in [false, true] {
+        let server = Server::start(|draft| draft.password_login_disabled = provider_only).await;
+        let session = server.sign_in().await;
+        let refused = async || key_refused(&server.db, &server.security, &session).await;
+        assert_eq!(refused().await.as_deref(), Some("REAUTH_REQUIRED"));
+        let csrf = server
+            .get(
+                "/api/auth/csrf",
+                &[("cookie", &session), ("referer", ORIGIN)],
+            )
+            .await;
+        let csrf = csrf.body["csrfToken"].as_str().unwrap().to_owned();
+        let everywhere = "/api/auth/signout-all";
+        assert_eq!(
+            server.post_as(everywhere, &session, ORIGIN, &csrf).await,
+            StatusCode::PRECONDITION_REQUIRED
+        );
+
+        let verify = async |password: String| {
+            server
+                .send(
+                    "POST",
+                    "/api/auth/verify",
+                    &[
+                        ("cookie", &session),
+                        ("origin", ORIGIN),
+                        ("x-weaver-csrf", &csrf),
+                        ("content-type", "application/json"),
+                    ],
+                    json!({"password": password}).to_string(),
+                )
+                .await
+                .status
+        };
+        let wrong = verify("wrong-password".to_owned()).await;
+        assert_eq!(wrong, StatusCode::UNAUTHORIZED);
+        assert_eq!(refused().await.as_deref(), Some("REAUTH_REQUIRED"));
+        assert_eq!(verify(test_password()).await, StatusCode::OK);
+        assert_eq!(refused().await, None);
+
+        // The same check, fifteen minutes ago.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let then = i64::try_from(now.as_secs()).unwrap() - 15 * 60;
+        let hash = auth::hash_to_hex(session_hash(&session));
+        server
+            .db
+            .verify_browser_session_password(&hash, then)
+            .unwrap();
+        assert_eq!(refused().await.as_deref(), Some("REAUTH_REQUIRED"));
+
+        if !provider_only {
+            let login = server.password_login().await;
+            let (password, _) = login.cookie("weaver_session").unwrap();
+            let refused = key_refused(&server.db, &server.security, password).await;
+            assert_eq!(refused, None);
+        }
+    }
 }
 
 #[tokio::test]

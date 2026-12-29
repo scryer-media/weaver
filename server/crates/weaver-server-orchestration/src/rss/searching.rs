@@ -1767,10 +1767,11 @@ fn host_of(source: &SearchSource) -> Option<String> {
     Url::parse(&source.url).ok()?.host_str().map(str::to_owned)
 }
 
-// Whether `url` is at the host and the port `source` is asked at.
+// Whether `url` is at the scheme, the host and the port `source` is asked at.
 fn is_at(source: &SearchSource, url: &Url) -> bool {
     Url::parse(&source.url).is_ok_and(|asked| {
-        asked.host_str() == url.host_str()
+        asked.scheme() == url.scheme()
+            && asked.host_str() == url.host_str()
             && asked.port_or_known_default() == url.port_or_known_default()
     })
 }
@@ -1845,5 +1846,59 @@ mod tests {
         searching.open_gate(1, next);
         assert_eq!(taken(1, next), Err(next + 1));
         assert_eq!(taken(1, next + 1), Ok(next + 1 + SEARCH_SPACING_SECS));
+    }
+
+    // The source's own headers, the secret in them, go with a .torrent only to
+    // the scheme, the host and the port it is asked at.
+    #[tokio::test]
+    async fn a_result_at_another_scheme_is_asked_without_the_sources_headers() {
+        use crate::torrents::search_sources::{
+            SearchHeader, SearchMethod, SearchSourceEdit, SecretEdit,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let service = super::super::service::test_fixture::build_service(temp.path(), db.clone());
+        for (id, asked, result, handed) in [
+            (
+                1,
+                "https://files.test:8443",
+                "http://files.test:8443",
+                false,
+            ),
+            (
+                2,
+                "http://files.test:8443",
+                "https://files.test:8443",
+                false,
+            ),
+            (3, "https://files.test", "https://files.test:443", true),
+            (4, "http://files.test:8080", "http://files.test:8080", true),
+            (5, "https://files.test", "https://files.test:8443", false),
+            (6, "https://files.test", "https://other.test", false),
+        ] {
+            db.add_cross_seed_search_source(SearchSourceEdit {
+                name: format!("Source {id}"),
+                enabled: true,
+                method: SearchMethod::Get,
+                url: format!("{asked}/api?q={{query}}"),
+                headers: vec![SearchHeader {
+                    name: "X-Key".to_owned(),
+                    value: "{key}".to_owned(),
+                }],
+                body: None,
+                secret: SecretEdit::Set("s0urcesecret".to_owned()),
+                needs_secret: true,
+                linked: Vec::new(),
+            })
+            .unwrap();
+            let source = db.cross_seed_search_source(id).unwrap().unwrap();
+            let url = Url::parse(&format!("{result}/get/1.torrent")).unwrap();
+            let Ok(request) = service.torrent_request(&source, url).await else {
+                panic!("a request is made for {result}");
+            };
+            let key = request.first.headers.get("x-key");
+            assert_eq!(key.is_some(), handed, "{asked} {result}");
+        }
     }
 }

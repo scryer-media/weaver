@@ -2441,3 +2441,42 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
         serde_json::from_slice(&to_bytes(expired.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(payload["code"], "REAUTH_REQUIRED");
 }
+
+// The code `createApiKey` is refused with for the browser that holds `cookie`,
+// and none when the key is made.
+async fn key_refused(
+    db: &Database,
+    security: &RuntimeSecurityConfig,
+    cookie: &str,
+) -> Option<String> {
+    let schema =
+        weaver_server_api::context::apply_graphql_query_guards(graphql_turbo::Schema::build(
+            weaver_server_api::QueryRoot::default(),
+            weaver_server_api::MutationRoot::default(),
+            weaver_server_api::SubscriptionRoot::default(),
+        ))
+        .data(db.clone())
+        .data(security.clone())
+        .data(ApiKeyCache::default())
+        .finish()
+        .unwrap();
+    let request = graphql_turbo::Request::new(
+        r#"mutation { createApiKey(name: "made", scope: READ) { rawKey } }"#,
+    )
+    .data(CallerScope::Admin)
+    .data(weaver_server_api::auth::CallerIdentity::Jwt(session_hash(
+        cookie,
+    )));
+    let response = schema.execute(request).await;
+    response
+        .errors
+        .first()
+        .map(|error| match error.extensions().get("code") {
+            Some(graphql_turbo::Value::String(code)) => code.clone(),
+            other => panic!("a code, not {other:?}"),
+        })
+}
+
+fn session_hash(cookie: &str) -> [u8; 32] {
+    hash_api_key(cookie.strip_prefix("weaver_session=").unwrap())
+}

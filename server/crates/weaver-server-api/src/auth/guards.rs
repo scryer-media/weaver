@@ -26,6 +26,7 @@ crate::selected_field::selected_fields! {
         JobDetailSnapshot => "jobDetailSnapshot",
         JobTimeline => "jobTimeline",
         JobEvents => "jobEvents",
+        JobOutputFiles => "jobOutputFiles",
     }
 }
 
@@ -122,7 +123,8 @@ fn script_run_verdict(ctx: &Context<'_>) -> Result<()> {
         Some(
             ScriptRunQuery::JobDetailSnapshot
             | ScriptRunQuery::JobTimeline
-            | ScriptRunQuery::JobEvents,
+            | ScriptRunQuery::JobEvents
+            | ScriptRunQuery::JobOutputFiles,
         ) => asks_for_own_job(ctx),
         None => false,
     };
@@ -231,6 +233,13 @@ impl Guard for FreshAdminGuard {
     }
 }
 
+fn linked_app_refused() -> graphql_turbo::Error {
+    graphql_error(
+        RefusalCode::Forbidden,
+        "a linked app cannot make this change",
+    )
+}
+
 // An administrator who typed the password lately. For a change that needs it
 // only for what it holds, its resolver asks this once it knows.
 pub(crate) async fn require_fresh_admin(ctx: &Context<'_>) -> Result<()> {
@@ -238,27 +247,32 @@ pub(crate) async fn require_fresh_admin(ctx: &Context<'_>) -> Result<()> {
     let security = ctx
         .data::<weaver_server_core::security::RuntimeSecurityConfig>()
         .map_err(|_| internal_error("missing runtime security"))?;
+    let identity = ctx.data_opt::<CallerIdentity>();
+    match identity {
+        // A linked app never passes, whatever the access mode: what it made
+        // here, an API key above all, would outlive the removal of its link.
+        Some(CallerIdentity::OauthGrant(_)) => return Err(linked_app_refused()),
+        Some(
+            CallerIdentity::Local(_)
+            | CallerIdentity::Jwt(_)
+            | CallerIdentity::ApiKey(_)
+            | CallerIdentity::ScriptRun(_)
+            | CallerIdentity::Device
+            | CallerIdentity::PairedDevice(_),
+        )
+        | None => {}
+    }
     if !security.authenticated_access_mode() {
         return Ok(());
     }
-    let identity = ctx
-        .data::<CallerIdentity>()
-        .map_err(|_| internal_error("missing caller identity"))?;
-    let hash = match identity {
+    let hash = match identity.ok_or_else(|| internal_error("missing caller identity"))? {
         // A machine credential, and the app this server runs in, have no
         // password to have typed recently. Nor does a device paired with
         // that app.
         CallerIdentity::ApiKey(_) | CallerIdentity::Device | CallerIdentity::PairedDevice(_) => {
             return Ok(());
         }
-        // A linked app never passes: what it made here, an API key above
-        // all, would outlive the removal of its link.
-        CallerIdentity::OauthGrant(_) => {
-            return Err(graphql_error(
-                RefusalCode::Forbidden,
-                "a linked app cannot make this change",
-            ));
-        }
+        CallerIdentity::OauthGrant(_) => return Err(linked_app_refused()),
         CallerIdentity::Local(_) | CallerIdentity::ScriptRun(_) => {
             return Err(graphql_error(
                 RefusalCode::ReauthRequired,
