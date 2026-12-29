@@ -9,6 +9,7 @@ import { call } from "./messages.ts";
 import {
   checkProxyFields,
   DEFAULT_PORT,
+  LOCAL_PROXY,
   parsePrefill,
   type ProxyField,
 } from "./proxy-form.ts";
@@ -131,6 +132,7 @@ async function showProxy(): Promise<void> {
   const login = await local.get("login");
   fields.host.readOnly = linked;
   fields.port.readOnly = linked;
+  fields.host.placeholder = linked ? "" : LOCAL_PROXY.host;
   fields.port.placeholder = linked ? "" : String(DEFAULT_PORT);
   fields.host.value = at?.host ?? "";
   fields.port.value = at === null ? "" : String(at.port);

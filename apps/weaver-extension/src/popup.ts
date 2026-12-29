@@ -6,6 +6,7 @@ import { api, local, session } from "./api.ts";
 import type { BrowsingState } from "./browsing.ts";
 import { I2P_ORIGINS } from "./hosts.ts";
 import { linkName, pageLinks, type PageLink } from "./links.ts";
+import { LOCAL_PROXY } from "./proxy-form.ts";
 import { call } from "./messages.ts";
 import { collectLinks } from "./page.ts";
 import type { SendItem, SendResult } from "./send.ts";
@@ -42,7 +43,6 @@ function showState(held: BrowsingState | null): void {
   state.dataset.state = held?.kind ?? "";
   if (held !== null) {
     toggle.checked = held.kind !== "off" && held.kind !== "notConfigured";
-    toggle.disabled = held.kind === "notConfigured";
   }
 }
 
@@ -50,8 +50,13 @@ toggle.addEventListener("change", () => {
   const on = toggle.checked;
   // Asked from the click itself. Nothing is asked when it is allowed already.
   const allowed = on ? requestSites(I2P_ORIGINS) : Promise.resolve(true);
+  // With no proxy typed and no Weaver linked, it starts on one on this machine.
+  const start =
+    on && state.dataset.state === "notConfigured"
+      ? { manual: { ...LOCAL_PROXY } }
+      : {};
   void local
-    .set({ switchedOn: on })
+    .set({ ...start, switchedOn: on })
     .then(() => allowed)
     .then(() => call("refresh", { retryLogin: true }))
     .then(async () => showState(await session.get("state")));
