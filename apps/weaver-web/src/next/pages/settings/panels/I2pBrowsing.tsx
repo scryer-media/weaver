@@ -33,6 +33,7 @@ import {
 import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { SecondaryButton } from "@/next/components/controls";
+import { RevealField } from "@/next/components/RevealField";
 import { onTv } from "@/next/components/tv-frame";
 import { EM_DASH, formatDate } from "@/next/data/format";
 import { useNextDataSelector } from "@/next/data/next-data";
@@ -137,6 +138,7 @@ export function useI2pBrowsingSection(): {
 
   const [asking, setAsking] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordShown, setPasswordShown] = useState(false);
   const [{ fetching: making }, makePassword] = useMutation<{
     newI2pBrowsingPassword: I2pBrowsingLogin;
   }>(I2P_BROWSING_NEW_PASSWORD_MUTATION);
@@ -151,6 +153,7 @@ export function useI2pBrowsingSection(): {
       );
       return;
     }
+    setPasswordShown(false);
     setLogin(data.newI2pBrowsingPassword);
     refresh();
   };
@@ -292,11 +295,24 @@ export function useI2pBrowsingSection(): {
                     {t("next.i2p.browsing.passwordSet")}
                   </span>
                 ) : (
-                  <CopyValue
-                    // Another password is not copied yet.
+                  <RevealField
+                    // Another password starts hidden again.
                     key={login.password}
-                    id="i2p-browsing-password"
                     value={login.password}
+                    onChange={() => {}}
+                    shown={passwordShown}
+                    onShown={setPasswordShown}
+                    label={t("next.proxies.password")}
+                    words={{
+                      show: t("next.posting.showPassword"),
+                      hide: t("next.posting.hidePassword"),
+                      copy: t("next.posting.copyPassword"),
+                    }}
+                    testIds={{
+                      field: testIds.field("i2p-browsing-password"),
+                      show: testIds.tableAction("i2p-browsing-password-show"),
+                      copy: testIds.tableAction("i2p-browsing-password-copy"),
+                    }}
                   />
                 )}
                 <SecondaryButton
