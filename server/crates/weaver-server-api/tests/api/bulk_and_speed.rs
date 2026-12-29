@@ -89,7 +89,9 @@ async fn set_bandwidth_round_trips_and_keeps_a_true_zero() {
     // A limit left out stays as it is: a client that sets one does not clear
     // the other.
     let resp = h
-        .execute(r#"mutation { setBandwidth(input: { downloadBps: 2048 }) { downloadBps uploadBps } }"#)
+        .execute(
+            r#"mutation { setBandwidth(input: { downloadBps: 2048 }) { downloadBps uploadBps } }"#,
+        )
         .await;
     assert_no_errors(&resp);
     assert_eq!(
@@ -97,7 +99,9 @@ async fn set_bandwidth_round_trips_and_keeps_a_true_zero() {
         serde_json::json!({ "downloadBps": 2048, "uploadBps": 1024 })
     );
     let resp = h
-        .execute(r#"mutation { setBandwidth(input: { uploadBps: 512 }) { downloadBps uploadBps } }"#)
+        .execute(
+            r#"mutation { setBandwidth(input: { uploadBps: 512 }) { downloadBps uploadBps } }"#,
+        )
         .await;
     assert_no_errors(&resp);
     assert_eq!(

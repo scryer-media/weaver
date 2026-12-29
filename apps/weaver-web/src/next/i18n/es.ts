@@ -3157,6 +3157,7 @@ export const nextEs: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Falta el secreto para {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Secreto rechazado",
   "next.crossSeed.status.NOT_A_FEED": "No es un feed",
+  "next.rss.fault.SCRIPT_FAILED": "Falló el script del feed",
   "next.crossSeed.status.REFUSED": "Rechazado por la fuente",
   "next.crossSeed.results": "Resultados: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Nombre no válido",

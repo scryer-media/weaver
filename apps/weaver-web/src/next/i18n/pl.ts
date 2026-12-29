@@ -3248,6 +3248,7 @@ export const nextPl: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Brak sekretu dla {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Sekret odrzucony",
   "next.crossSeed.status.NOT_A_FEED": "To nie jest kanał",
+  "next.rss.fault.SCRIPT_FAILED": "Skrypt kanału nie powiódł się",
   "next.crossSeed.status.REFUSED": "Odrzucone przez źródło",
   "next.crossSeed.results": "Wyniki: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Nieprawidłowa nazwa",

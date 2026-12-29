@@ -3151,6 +3151,7 @@ export const nextNl: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Geen geheim voor {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Geheim geweigerd",
   "next.crossSeed.status.NOT_A_FEED": "Geen feed",
+  "next.rss.fault.SCRIPT_FAILED": "Feedscript mislukt",
   "next.crossSeed.status.REFUSED": "Geweigerd door de bron",
   "next.crossSeed.results": "Resultaten: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Naam niet geldig",

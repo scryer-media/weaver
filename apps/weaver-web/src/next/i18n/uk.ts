@@ -3229,6 +3229,7 @@ export const nextUk: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Немає секрету для {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Секрет відхилено",
   "next.crossSeed.status.NOT_A_FEED": "Це не стрічка",
+  "next.rss.fault.SCRIPT_FAILED": "Скрипт стрічки завершився з помилкою",
   "next.crossSeed.status.REFUSED": "Відхилено джерелом",
   "next.crossSeed.results": "Результатів: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Хибна назва",

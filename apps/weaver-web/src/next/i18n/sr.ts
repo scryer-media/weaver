@@ -3132,6 +3132,7 @@ export const nextSr: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Нема тајне за {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Тајна је одбијена",
   "next.crossSeed.status.NOT_A_FEED": "Није фид",
+  "next.rss.fault.SCRIPT_FAILED": "Скрипта фида није успела",
   "next.crossSeed.status.REFUSED": "Извор је одбио",
   "next.crossSeed.results": "Резултати: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Назив није исправан",

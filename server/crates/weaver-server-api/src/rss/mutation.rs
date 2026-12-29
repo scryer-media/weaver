@@ -640,20 +640,18 @@ fn merge_optional_string(existing: Option<String>, incoming: Option<String>) -> 
 
 // A feed preview or sync that failed, worded as it stands: a feed that is
 // not there, one that could not be fetched or read, or routes mid-reload. One
-// no answer came to for a cause of its route or its address gives it under
-// `reason`, as `RssFeed.lastFault` does.
+// not fetched or not read gives its cause under `reason`, as
+// `RssFeed.lastFault` does.
 fn rss_service_error(error: crate::rss::RssServiceError) -> graphql_turbo::Error {
     use crate::rss::RssServiceError;
     match error {
         RssServiceError::FeedNotFound(_) => not_found(error.to_string()),
         RssServiceError::Parse(_) | RssServiceError::Http(_) => {
             let refused = graphql_error(RefusalCode::FeedUnreadable, error.to_string());
-            match error.fetch_fault() {
-                Some(fault) => refused.extend_with(|_, extensions| {
-                    extensions.set("reason", enum_value(RssFeedFaultGql::from(fault)));
-                }),
-                None => refused,
-            }
+            let fault = error.fetch_fault();
+            refused.extend_with(|_, extensions| {
+                extensions.set("reason", enum_value(RssFeedFaultGql::from(fault)));
+            })
         }
         RssServiceError::RoutesChanging => graphql_error(RefusalCode::Conflict, error.to_string()),
         RssServiceError::NotInBuild(refused) => left_out(refused),

@@ -3129,6 +3129,7 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Nincs titok ehhez: {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "A titok elutasítva",
   "next.crossSeed.status.NOT_A_FEED": "Nem hírcsatorna",
+  "next.rss.fault.SCRIPT_FAILED": "A hírcsatorna szkriptje hibát jelzett",
   "next.crossSeed.status.REFUSED": "A forrás elutasította",
   "next.crossSeed.results": "Találatok: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Érvénytelen név",

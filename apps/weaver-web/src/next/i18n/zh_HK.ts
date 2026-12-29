@@ -2882,6 +2882,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "缺少 {{key}} 的機密",
   "next.crossSeed.status.UNAUTHORIZED": "機密被拒絕",
   "next.crossSeed.status.NOT_A_FEED": "並非訂閱源",
+  "next.rss.fault.SCRIPT_FAILED": "訂閱來源指令碼失敗",
   "next.crossSeed.status.REFUSED": "被搜尋來源拒絕",
   "next.crossSeed.results": "結果：{{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "名稱無效",

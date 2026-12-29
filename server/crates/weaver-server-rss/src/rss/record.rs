@@ -111,12 +111,24 @@ pub enum FeedFetchFault {
     OtherHostOnI2p,
     /// It, or an address it redirects to, is an I2P host asked over https.
     HttpsOnI2p,
-    /// A code this build does not know.
+    /// What it answered is no feed.
+    NotAFeed,
+    /// It answered with a status that is no success.
+    HttpStatus,
+    /// Its answer was not read to its end, or is too large.
+    Unread,
+    /// A secret its URL or password names cannot be used.
+    Secret,
+    /// One of its feed scripts failed.
+    Script,
+    /// Weaver's own store did not answer.
+    Storage,
+    /// A cause with no code of its own, or a code this build does not know.
     Unknown,
 }
 
 impl FeedFetchFault {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 18] = [
         Self::NoRoute,
         Self::RoutesChanging,
         Self::Resolve,
@@ -128,6 +140,12 @@ impl FeedFetchFault {
         Self::I2pHostOffI2p,
         Self::OtherHostOnI2p,
         Self::HttpsOnI2p,
+        Self::NotAFeed,
+        Self::HttpStatus,
+        Self::Unread,
+        Self::Secret,
+        Self::Script,
+        Self::Storage,
         Self::Unknown,
     ];
 
@@ -145,6 +163,12 @@ impl FeedFetchFault {
             Self::I2pHostOffI2p => "i2p_host_off_i2p",
             Self::OtherHostOnI2p => "other_host_on_i2p",
             Self::HttpsOnI2p => "https_on_i2p",
+            Self::NotAFeed => "not_a_feed",
+            Self::HttpStatus => "http_status",
+            Self::Unread => "unread",
+            Self::Secret => "secret",
+            Self::Script => "script",
+            Self::Storage => "storage",
             Self::Unknown => "unknown",
         }
     }
@@ -177,7 +201,7 @@ pub struct RssFeedRow {
     pub last_success_at: Option<i64>,
     pub last_error: Option<String>,
     /// Why the last poll got no answer, when it was for the route, the
-    /// address or the connection; `last_error` words any failure.
+    /// Why the last poll failed; none when it did not.
     pub last_fault: Option<FeedFetchFault>,
     pub consecutive_failures: u32,
 }
