@@ -6,7 +6,7 @@
 
 use weaver_server_core::rss::persistence::announce_hash;
 use weaver_server_core::security::RuntimeSecurityConfig;
-use weaver_server_core::settings::model::CrossSeeding;
+use weaver_server_core::settings::model::CrossSeedingState;
 use weaver_server_core::torrents::model::CrossSeedOrigin;
 use weaver_server_core::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use weaver_server_core::torrents::service::{AddRequest, AddSource, Placement, TorrentService};
@@ -29,11 +29,11 @@ struct Served {
 
 impl Served {
     async fn new() -> Self {
-        Self::of(CrossSeeding::Built).await
+        Self::of(CrossSeedingState::On).await
     }
 
-    // As a build that has cross-seeding or has not.
-    async fn of(cross_seeding: CrossSeeding) -> Self {
+    // With cross-seeding on, off or not in the build.
+    async fn of(cross_seeding: CrossSeedingState) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open_in_memory().unwrap();
         let queue = test_scheduler_handle();
@@ -164,15 +164,21 @@ async fn a_release_alike_is_taken_and_one_unlike_is_not() {
     served.torrents.stop().await;
 }
 
-// A build without cross-seeding takes no release, and keeps nothing of it.
+// With cross-seeding off, or in a build without it, no release is taken, and
+// nothing of it is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_build_without_cross_seeding_takes_no_release() {
-    let served = Served::of(CrossSeeding::LeftOut).await;
-    let (status, body) = served.announced(&release()).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(code(&body), "NOT_IN_BUILD");
-    assert_eq!(served.state_of(LINK), None);
-    served.torrents.stop().await;
+async fn no_release_is_taken_unless_cross_seeding_is_on() {
+    for (state, why) in [
+        (CrossSeedingState::Off, "CROSS_SEEDING_OFF"),
+        (CrossSeedingState::LeftOut, "NOT_IN_BUILD"),
+    ] {
+        let served = Served::of(state).await;
+        let (status, body) = served.announced(&release()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(code(&body), why);
+        assert_eq!(served.state_of(LINK), None);
+        served.torrents.stop().await;
+    }
 }
 
 // A key that may change the queue, in a header either way; nothing less, and

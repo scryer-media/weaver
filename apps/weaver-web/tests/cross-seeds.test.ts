@@ -143,6 +143,21 @@ test("every origin, decision and reason the server names has a text", () => {
   }
 });
 
+test("with cross-seeding off, a refusal and a search asked for say so once", () => {
+  assert.equal(
+    crossSeedRefusalText(
+      t,
+      formatSize,
+      refusal({ code: "CROSS_SEEDING_OFF", reason: "CROSS_SEEDING_OFF" }),
+    ),
+    "Cross-seeding is off",
+  );
+  assert.equal(
+    t(crossSeedSearchNowKey("CROSS_SEEDING_OFF")),
+    "Cross-seeding is off",
+  );
+});
+
 test("every answer to a search asked for has a text", () => {
   const en = nextEn as Record<string, string>;
   const answers = served("CrossSeedSearchNow");

@@ -17,12 +17,15 @@ use weaver_server_core::torrents::snatches::{
 };
 
 use super::*;
+use weaver_server_core::settings::model::CrossSeedingState;
 
 const LENGTH: usize = 3000;
 
 fn torrents_on() -> TorrentConfig {
     TorrentConfig {
         enabled: true,
+        cross_seed_enabled: true,
+        cross_seeding: CrossSeedingState::On,
         ..TorrentConfig::default()
     }
 }
@@ -643,7 +646,7 @@ fn tracked_metainfo(metainfo: &str, tracker: &str) -> String {
 // The torrent is here with no tracker, and the one submitted names one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_torrent_here_gains_the_trackers_of_one_submitted() {
-    let rig = rig().await;
+    let rig = restarted(rig().await, torrents_on()).await;
     let bare = metainfo("held.mkv", LENGTH, false);
     let held = add(&rig, &bare).await;
     let tracked = tracked_metainfo(&bare, "http://127.0.0.1:9/announce");
@@ -680,7 +683,7 @@ async fn a_torrent_here_gains_the_trackers_of_one_submitted() {
 // The same key scope as `submitTorrent`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_key_adds_no_cross_seed() {
-    let rig = rig().await;
+    let rig = restarted(rig().await, torrents_on()).await;
     for query in [
         cross_seed(&renamed(), ""),
         submit(&metainfo("one.mkv", LENGTH, false), ""),
@@ -770,22 +773,31 @@ async fn a_cross_seed_refused_answers_with_its_code() {
         said("NOT_PROVEN", "SOURCE_UNCHECKED", Some(source))
     );
 
-    let rig = restarted(rig, TorrentConfig::default()).await;
+    let torrents_off = TorrentConfig {
+        enabled: false,
+        ..torrents_on()
+    };
+    let rig = restarted(rig, torrents_off).await;
     assert_eq!(
         refused(&rig, renamed()).await,
         said("TORRENTS_OFF", "TORRENTS_OFF", None)
     );
 }
 
-// A build without cross-seeding refuses one whatever it is of, before it is
-// read, and adds nothing.
+// With cross-seeding off, or in a build without it, one is refused whatever it
+// is of, before it is read, and nothing is added.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_build_without_cross_seeding_adds_no_cross_seed() {
-    let left_out = TorrentConfig {
-        cross_seeding: weaver_server_core::settings::model::CrossSeeding::LeftOut,
+async fn no_cross_seed_is_added_unless_cross_seeding_is_on() {
+    adds_no_cross_seed(CrossSeedingState::Off, "CROSS_SEEDING_OFF").await;
+    adds_no_cross_seed(CrossSeedingState::LeftOut, "NOT_IN_BUILD").await;
+}
+
+async fn adds_no_cross_seed(cross_seeding: CrossSeedingState, why: &str) {
+    let without = TorrentConfig {
+        cross_seeding,
         ..torrents_on()
     };
-    let (rig, source, _dir) = rig_with_a_seed(left_out).await;
+    let (rig, source, _dir) = rig_with_a_seed(without).await;
     for metainfo in [renamed(), "no base64!".to_owned()] {
         let answer = data(rig.execute(&cross_seed(&metainfo, "")).await);
         assert_eq!(
@@ -793,7 +805,7 @@ async fn a_build_without_cross_seeding_adds_no_cross_seed() {
             serde_json::json!({
                 "added": null, "wouldAdd": null, "trackersAdded": null, "trackersLeftOut": null,
                 "refusal": {
-                    "code": "NOT_IN_BUILD", "reason": "NOT_IN_BUILD",
+                    "code": why, "reason": why,
                     "torrentId": null, "file": null,
                 },
             })

@@ -24,7 +24,7 @@ use crate::jobs::class::{AddRefusal, ClassIntake, Route};
 use crate::jobs::model::Protocol;
 use crate::rss::model::MATCHED_METAINFO_RETENTION_SECS;
 use crate::rss::persistence::announce_hash;
-use crate::settings::model::CrossSeedingLeftOut;
+use crate::settings::model::CrossSeedingRefusal;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, Snatch, SnatchDecision, SnatchKey, SnatchState,
@@ -73,9 +73,9 @@ pub enum Announced {
 /// Why an announce was not looked at: it may be made again.
 #[derive(Debug, thiserror::Error)]
 pub enum AnnounceRefusal {
-    /// This one may not: the build is what it is.
+    /// Not until cross-seeding is on, and never in a build without it.
     #[error(transparent)]
-    NotInBuild(#[from] CrossSeedingLeftOut),
+    NoCrossSeeding(#[from] CrossSeedingRefusal),
     #[error("torrents take no new torrents now")]
     Off,
     #[error("too many announced releases wait to be fetched")]
@@ -281,8 +281,8 @@ impl RssService {
     }
 
     // Queues again those to be fetched again, once their wait is over; those
-    // whose fetch did not leave, once a route is saved or torrents are on
-    // again.
+    // whose fetch did not leave, once a route is saved, or torrents or
+    // cross-seeding are on again.
     async fn run_parked(&self) {
         let mut rung = self.inner.announcing.rung.subscribe();
         let mut taking = None;
@@ -294,7 +294,7 @@ impl RssService {
             if let Some(taking) = &mut taking {
                 taking.borrow_and_update();
             }
-            let due = if self.torrents_take_new() {
+            let due = if self.makes_cross_seeds().await {
                 self.unpark().await;
                 let parked = self.inner.announcing.parked();
                 parked.iter().map(|parked| parked.due).min()
@@ -411,7 +411,7 @@ impl RssService {
         self.inner.announcing.rung.send_replace(());
     }
 
-    // What waits for a route is fetched now.
+    // What waits for a route, or for cross-seeding to be on, is fetched now.
     pub(super) fn announced_routes_changed(&self) {
         let now = Instant::now();
         let mut parked = self.inner.announcing.parked();
@@ -448,9 +448,14 @@ impl RssService {
     }
 
     async fn fetch_waiting(&self, mut next: Waiting) -> Result<(), Unmatched> {
-        let fetched = self
-            .announced_torrent(&next.link, next.cookie.as_deref())
-            .await;
+        // Turned off since, nothing is asked for: it waits until it is on.
+        let fetched = match self.may_cross_seed().await {
+            Ok(()) => {
+                self.announced_torrent(&next.link, next.cookie.as_deref())
+                    .await
+            }
+            Err(refused) => Err(FetchFault::NoCrossSeeding(refused).into()),
+        };
         match self.keep_fetched(next.held.key, fetched).await {
             Ok(()) => {
                 self.hand_over(next.at);
@@ -469,7 +474,7 @@ impl RssService {
                     // Its row says it is being fetched still. It is asked
                     // for again as if it had been cut short: that counts.
                     Unmatched::Store(_) => self.park(next, STORE_WAIT_SECS, Again::Store),
-                    Unmatched::NotInBuild(_)
+                    Unmatched::NoCrossSeeding(_)
                     | Unmatched::Cancelled
                     | Unmatched::Refused(_)
                     | Unmatched::NoTorrent

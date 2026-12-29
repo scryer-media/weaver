@@ -30,7 +30,7 @@ import { SecondaryButton, Select } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RoutingState } from "../../../components/RoutingState";
 import { Cell } from "../../../components/rows";
-import { useCrossSeedInBuild } from "../../../data/use-cross-seed-in-build";
+import { useCrossSeedingOn } from "../../../data/use-cross-seeding";
 import { useScriptsOffered } from "../../../data/use-scripts-offered";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
@@ -323,7 +323,7 @@ export function RssPanel() {
   const t = useTranslate();
   const torrents = useTorrentsShown();
   const scripts = useScriptsOffered();
-  const crossSeeds = useCrossSeedInBuild();
+  const crossSeeds = useCrossSeedingOn();
   const [{ data, fetching }, reexecute] = useQuery<RssData>({
     query: RSS_SETTINGS_QUERY,
   });

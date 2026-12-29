@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::persistence::cross_seeding::CrossSeedingLeftOut;
+use crate::persistence::cross_seeding::CrossSeedingRefusal;
 
 /// Whether this build has search sources. The binary says so once, at
 /// start-up, to the database; a loaded configuration carries it to everything
@@ -30,11 +30,12 @@ impl SearchSources {
     }
 }
 
-/// What of a build keeps it from searching for cross-seeds: it needs both.
+/// What keeps cross-seeds from being searched for: it takes cross-seeding on
+/// and a build with search sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum SearchingLeftOut {
+pub enum SearchingRefusal {
     #[error(transparent)]
-    CrossSeeding(#[from] CrossSeedingLeftOut),
+    CrossSeeding(#[from] CrossSeedingRefusal),
     #[error(transparent)]
     SearchSources(#[from] SearchSourcesLeftOut),
 }

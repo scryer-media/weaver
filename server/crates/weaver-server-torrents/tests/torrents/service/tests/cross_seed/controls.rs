@@ -200,14 +200,21 @@ async fn a_torrent_left_out_is_no_source() {
     held.rig.service.stop().await;
 }
 
-// A build without cross-seeding makes none for any asker and tells of no
-// failure: nothing of the torrent was looked at.
+// With cross-seeding off, or in a build without it, none is made for any asker
+// and no failure is told of: nothing of the torrent was looked at.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_build_without_cross_seeding_makes_none_for_any_asker() {
-    let held = Held::with(|settings| {
-        settings.torrent.cross_seeding = crate::settings::model::CrossSeeding::LeftOut;
-    })
-    .await;
+async fn none_is_made_for_any_asker_unless_cross_seeding_is_on() {
+    use crate::settings::model::{CrossSeedingRefusal, CrossSeedingState};
+
+    makes_none(CrossSeedingState::Off, CrossSeedingRefusal::Off).await;
+    makes_none(CrossSeedingState::LeftOut, CrossSeedingRefusal::LeftOut).await;
+}
+
+async fn makes_none(
+    state: crate::settings::model::CrossSeedingState,
+    why: crate::settings::model::CrossSeedingRefusal,
+) {
+    let held = Held::with(|settings| settings.torrent.cross_seeding = state).await;
     held.rig
         .db
         .enable_queue_scripts_for_test(held.rig.dir.path());
@@ -221,10 +228,10 @@ async fn a_build_without_cross_seeding_makes_none_for_any_asker() {
         CrossSeedAsker::ANNOUNCE,
     ] {
         let came = asked_for(&held.rig.service, candidate.clone(), asker).await;
-        assert!(
-            matches!(came, Err(CrossSeedRefusal::NotInBuild(_))),
-            "{asker:?}: {came:?}"
-        );
+        match came {
+            Err(CrossSeedRefusal::NoCrossSeeding(refused)) => assert_eq!(refused, why),
+            other => panic!("{asker:?}: {other:?}"),
+        }
     }
     held.assert_nothing_added().await;
     assert_eq!(tree(&downloads), before);

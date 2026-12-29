@@ -20,10 +20,10 @@ use weaver_server_secrets::store::secrets_exist_tx;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    BlocklistSource, Config, ContentLayout, CrossSeedMatch, CrossSeeding, DeliveryNamingOverrides,
-    DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport, PeerTransports, PerJobSeries,
-    PostingConfig, RetryOverrides, SearchSources, SeedTimeCounting, SeedingAction, SeedingGoalMode,
-    SeedingPolicy, TorrentConfig, TorrentEncryption,
+    BlocklistSource, Config, ContentLayout, CrossSeedMatch, CrossSeedingState,
+    DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
+    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SearchSources, SeedTimeCounting,
+    SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -55,6 +55,10 @@ pub const RETIRED_SETTING_KEYS: &[&str] = &[
 
 // The torrent listen port. Absent until the first load draws one.
 const BASE_PORT_KEY: &str = "torrent.base_port";
+
+// What cross-seeding keeps stored as it was while it is off.
+const CROSS_SEED_SEARCH_KEY: &str = "torrent.cross_seed_search";
+const CROSS_SEED_USENET_JOBS_KEY: &str = "torrent.cross_seed_usenet_jobs";
 
 // Whether usenet posting is on. Absent is off.
 pub const POSTING_ENABLED_KEY: &str = "posting.enabled";
@@ -288,21 +292,22 @@ impl SettingsEdit {
             self.set(BASE_PORT_KEY, torrent.base_port);
         }
         // Off in a build without cross-seeding, or without search sources for
-        // the search of them, whatever is stored: what is stored is kept.
+        // the search of them, whatever is stored: what is stored is kept. So
+        // it is with cross-seeding off, for when it is turned on again.
+        if torrent.cross_seeding.in_build() {
+            self.set("torrent.cross_seed_enabled", torrent.cross_seed_enabled);
+        }
         match torrent.cross_seeding {
-            CrossSeeding::Built => {
+            CrossSeedingState::On => {
                 match torrent.search_sources {
                     SearchSources::Built => {
-                        self.set("torrent.cross_seed_search", torrent.cross_seed_search);
+                        self.set(CROSS_SEED_SEARCH_KEY, torrent.cross_seed_search);
                     }
                     SearchSources::LeftOut => {}
                 }
-                self.set(
-                    "torrent.cross_seed_usenet_jobs",
-                    torrent.cross_seed_usenet_jobs,
-                );
+                self.set(CROSS_SEED_USENET_JOBS_KEY, torrent.cross_seed_usenet_jobs);
             }
-            CrossSeeding::LeftOut => {}
+            CrossSeedingState::Off | CrossSeedingState::LeftOut => {}
         }
         for (key, value) in [
             (
@@ -452,9 +457,40 @@ pub trait SettingsServiceQueries {
     fn save_torrent_config(&self, torrent: &TorrentConfig) -> Result<(), StateError>;
     fn save_posting_config(&self, posting: PostingConfig) -> Result<(), StateError>;
     fn save_config(&self, config: &Config) -> Result<(), StateError>;
+
+    // `torrent` with cross-seeding turned on or off, as it is run with then.
+    // Turned on, what was stored of it when it was turned off is back.
+    fn switch_cross_seeding(
+        &self,
+        torrent: TorrentConfig,
+        enabled: bool,
+    ) -> Result<TorrentConfig, StateError>;
 }
 
 impl SettingsServiceQueries for SqlDatabase {
+    fn switch_cross_seeding(
+        &self,
+        mut torrent: TorrentConfig,
+        enabled: bool,
+    ) -> Result<TorrentConfig, StateError> {
+        match torrent.cross_seeding {
+            // Off, neither is what is stored: see `TorrentConfig::under`.
+            CrossSeedingState::Off => {
+                let stored = self.get_settings(vec![
+                    CROSS_SEED_SEARCH_KEY.to_owned(),
+                    CROSS_SEED_USENET_JOBS_KEY.to_owned(),
+                ])?;
+                torrent.cross_seed_search =
+                    parsed_setting(&stored, CROSS_SEED_SEARCH_KEY).unwrap_or_default();
+                torrent.cross_seed_usenet_jobs =
+                    parsed_setting(&stored, CROSS_SEED_USENET_JOBS_KEY).unwrap_or_default();
+            }
+            CrossSeedingState::On | CrossSeedingState::LeftOut => {}
+        }
+        torrent.cross_seed_enabled = enabled;
+        Ok(torrent.under(self.cross_seeding(), self.search_sources()))
+    }
+
     // The most peers a torrent session connects to, as the saved torrent
     // settings set it.
     fn torrent_peer_limit(&self) -> Result<usize, StateError> {
@@ -646,8 +682,8 @@ impl SettingsServiceQueries for SqlDatabase {
         } else if !settings.contains_key(BASE_PORT_KEY) {
             torrent.base_port = self.chosen_base_port()?;
         }
-        // What is stored on stays stored; a build without cross-seeding or
-        // search sources does not run by it.
+        // What is stored on stays stored; with cross-seeding off, or in a
+        // build without it or search sources, it is not run by.
         let torrent = torrent.under(self.cross_seeding(), self.search_sources());
 
         Ok(Config {
@@ -1005,15 +1041,17 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.slow_download_rate_kib),
         slow_inactive_secs: parsed_setting(settings, "torrent.slow_inactive_secs")
             .unwrap_or(defaults.slow_inactive_secs),
+        cross_seed_enabled: parsed_setting(settings, "torrent.cross_seed_enabled")
+            .unwrap_or(defaults.cross_seed_enabled),
         cross_seed_match: settings
             .get("torrent.cross_seed_match")
             .and_then(|v| CrossSeedMatch::parse(v))
             .unwrap_or(defaults.cross_seed_match),
-        cross_seed_search: parsed_setting(settings, "torrent.cross_seed_search")
+        cross_seed_search: parsed_setting(settings, CROSS_SEED_SEARCH_KEY)
             .unwrap_or(defaults.cross_seed_search),
         cross_seed_full_check: parsed_setting(settings, "torrent.cross_seed_full_check")
             .unwrap_or(defaults.cross_seed_full_check),
-        cross_seed_usenet_jobs: parsed_setting(settings, "torrent.cross_seed_usenet_jobs")
+        cross_seed_usenet_jobs: parsed_setting(settings, CROSS_SEED_USENET_JOBS_KEY)
             .unwrap_or(defaults.cross_seed_usenet_jobs),
         cross_seed_partial_max_missing_percent: parsed_setting(
             settings,

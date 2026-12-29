@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { i2pBrowserCheck, type I2pBrowserCheck } from "@/lib/i2p";
 import { usePageVisible } from "@/lib/page-visible";
 import { useNextDataSelector } from "./next-data";
-import { i2pBrowsingListed, type I2pBrowsingPresence } from "./parts-in-build";
+import { i2pBrowsingListed, type PartPresence } from "./parts-in-build";
 
 /** Whether what sets up browsing I2P sites shows: only on a server whose build has it. */
 export function useI2pBrowsingInBuild(): boolean {
@@ -13,7 +13,7 @@ export function useI2pBrowsingInBuild(): boolean {
 }
 
 /** Whether I2P sites can be browsed. The one way any screen asks. */
-export function useI2pBrowsingPresence(): I2pBrowsingPresence {
+export function useI2pBrowsingPresence(): PartPresence {
   return useNextDataSelector((data) => data.i2pBrowsing);
 }
 

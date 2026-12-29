@@ -110,6 +110,7 @@ const RELEASED: &[&str] = &[
     "CONFIRMATION_ID_INVALID",
     "CONFIRMATIONS_FULL",
     "NOT_IN_BUILD",
+    "CROSS_SEEDING_OFF",
 ];
 
 fn words<T: Copy>(codes: &[T], word: impl Fn(T) -> &'static str) -> Vec<&'static str> {
@@ -636,4 +637,24 @@ fn a_read_with_no_answer_has_its_own_code() {
     ] {
         assert_eq!(RefusalCode::from(unanswered).as_str(), code);
     }
+}
+
+// Off is told from left out: one the operator can turn on.
+#[test]
+fn what_keeps_cross_seeding_from_being_done_has_a_code_each() {
+    use crate::persistence::cross_seeding::{CrossSeeding, CrossSeedingState};
+    for (build, enabled, code) in [
+        (CrossSeeding::Built, true, None),
+        (CrossSeeding::Built, false, Some("CROSS_SEEDING_OFF")),
+        (CrossSeeding::LeftOut, true, Some("NOT_IN_BUILD")),
+        (CrossSeeding::LeftOut, false, Some("NOT_IN_BUILD")),
+    ] {
+        let refused = CrossSeedingState::of(build, enabled).required().err();
+        let told = refused.map(|refused| RefusalCode::from(refused).as_str());
+        assert_eq!(told, code, "{build:?} {enabled}");
+        let searching = refused.map(|refused| RefusalCode::from(SearchingRefusal::from(refused)));
+        assert_eq!(searching.map(RefusalCode::as_str), code);
+    }
+    let sources = SearchingRefusal::from(SearchSourcesLeftOut);
+    assert_eq!(RefusalCode::from(sources).as_str(), "NOT_IN_BUILD");
 }

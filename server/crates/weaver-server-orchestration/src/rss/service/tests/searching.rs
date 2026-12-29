@@ -33,7 +33,7 @@ use crate::rss::searching::{
     SNOOZE_SECS, SWEEP_EVERY_SECS, SWEEP_SEARCHEES, SearchNow, SearchSourceFault, Step, TEST_WORDS,
     Turn,
 };
-use crate::settings::model::{CrossSeeding, SearchSources, SearchingLeftOut};
+use crate::settings::model::{CrossSeeding, CrossSeedingRefusal, SearchSources, SearchingRefusal};
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind};
 use crate::torrents::search_sources::{
@@ -2175,43 +2175,65 @@ async fn a_sweep_that_cannot_be_is_told_why() {
     assert_eq!(searched.served.requests(), 0);
 }
 
-// A build without cross-seeding or without search sources asks no source for
-// anything, be it a sweep, a job asked for or a test, and says why.
+// With cross-seeding off, or in a build without it or without search sources,
+// no source is asked for anything, be it a sweep, a job asked for or a test,
+// and it is said why.
 #[tokio::test]
-async fn a_build_without_a_part_of_the_search_asks_no_source() {
-    for (cross_seeding, search_sources) in [
-        (CrossSeeding::LeftOut, SearchSources::Built),
-        (CrossSeeding::Built, SearchSources::LeftOut),
-    ] {
-        asks_no_source(cross_seeding, search_sources).await;
-    }
+async fn no_source_is_asked_without_a_part_of_the_search() {
+    use CrossSeedingRefusal::{LeftOut, Off};
+    use SearchSources::Built;
+    use SearchingRefusal::CrossSeeding as Refused;
+
+    let not_in_build = SearchNow::NotInBuild;
+    asks_no_source(CrossSeeding::LeftOut, true, Built, not_in_build, |why| {
+        matches!(why, Refused(LeftOut))
+    })
+    .await;
+    asks_no_source(
+        CrossSeeding::Built,
+        false,
+        Built,
+        SearchNow::CrossSeedingOff,
+        |why| matches!(why, Refused(Off)),
+    )
+    .await;
+    asks_no_source(
+        CrossSeeding::Built,
+        true,
+        SearchSources::LeftOut,
+        not_in_build,
+        |why| matches!(why, SearchingRefusal::SearchSources(_)),
+    )
+    .await;
 }
 
-async fn asks_no_source(cross_seeding: CrossSeeding, search_sources: SearchSources) {
+async fn asks_no_source(
+    cross_seeding: CrossSeeding,
+    enabled: bool,
+    search_sources: SearchSources,
+    said: SearchNow,
+    refused: impl Fn(SearchingRefusal) -> bool,
+) {
     let searched = Searched::new().await;
     searched.holds(1, "One");
     {
         let mut config = searched.service.inner.config.write().await;
-        config.torrent = config.torrent.clone().under(cross_seeding, search_sources);
+        let torrent = crate::settings::TorrentConfig {
+            cross_seed_enabled: enabled,
+            ..config.torrent.clone()
+        };
+        config.torrent = torrent.under(cross_seeding, search_sources);
     }
     super::matching::count_writes(&searched.db);
     assert_eq!(searched.service.searched_sources().await.unwrap(), []);
     for job in [None, Some(1)] {
-        assert_eq!(searched.now(job).await, SearchNow::NotInBuild);
+        assert_eq!(searched.now(job).await, said);
     }
     let tested = searched.service.test_source(1).await;
-    let left_out = match (&tested, cross_seeding) {
-        (
-            Err(SearchSourceFault::NotInBuild(SearchingLeftOut::CrossSeeding(_))),
-            CrossSeeding::LeftOut,
-        )
-        | (
-            Err(SearchSourceFault::NotInBuild(SearchingLeftOut::SearchSources(_))),
-            CrossSeeding::Built,
-        ) => true,
-        _ => false,
-    };
-    assert!(left_out, "{tested:?}");
+    match tested {
+        Err(SearchSourceFault::MayNot(why)) => assert!(refused(why), "{why:?}"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(super::matching::writes(&searched.db), 0);
     assert_eq!(searched.served.requests(), 0);
 }

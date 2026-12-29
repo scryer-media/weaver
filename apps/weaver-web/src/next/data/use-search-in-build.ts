@@ -10,10 +10,3 @@ import { useNextDataSelector } from "./next-data";
 export function useSearchInBuild(): boolean {
   return useNextDataSelector((data) => data.searchInBuild);
 }
-
-/** Whether what searches for cross-seeds shows: a search takes both parts. */
-export function useCrossSeedSearchInBuild(): boolean {
-  return useNextDataSelector(
-    (data) => data.crossSeedInBuild && data.searchInBuild,
-  );
-}

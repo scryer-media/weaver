@@ -73,11 +73,9 @@ pub(super) async fn announce_handler(
         Ok(Announced::Here) => StatusCode::OK.into_response(),
         Ok(Announced::Taken) => StatusCode::ACCEPTED.into_response(),
         Ok(Announced::Nothing) => StatusCode::NO_CONTENT.into_response(),
-        Err(refusal @ AnnounceRefusal::NotInBuild(_)) => super::coded_error_response(
-            StatusCode::FORBIDDEN,
-            RefusalCode::NotInBuild,
-            &refusal.to_string(),
-        ),
+        Err(AnnounceRefusal::NoCrossSeeding(refused)) => {
+            super::coded_error_response(StatusCode::FORBIDDEN, refused.into(), &refused.to_string())
+        }
         Err(refusal @ AnnounceRefusal::Off) => not_now(
             RefusalCode::Disabled(Protocol::Torrent.names().disabled_code),
             &refusal,

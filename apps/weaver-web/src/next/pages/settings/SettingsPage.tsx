@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentType,
+  type ReactElement,
 } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -28,7 +29,7 @@ import { useCrossSeedInBuild } from "../../data/use-cross-seed-in-build";
 import { useRssInBuild } from "../../data/use-rss-in-build";
 import { useScriptsOffered } from "../../data/use-scripts-offered";
 import { useTorrentsState } from "../../data/use-torrents-shown";
-import { BetaTag, EmptyState } from "../../components/chrome";
+import { AlphaTag, BetaTag, EmptyState } from "../../components/chrome";
 import { PrimaryButton, SecondaryButton } from "../../components/controls";
 import {
   SettingsPanelScope,
@@ -40,6 +41,7 @@ import {
   isTorrentOnlyPanel,
   panelSearchTitle,
   settingsRail,
+  type PanelTag,
 } from "./panel-list";
 import { findPanel, settingsPanels, type PanelDefinition } from "./panels";
 import {
@@ -191,6 +193,18 @@ function landing(
  * Settings at its own address and at each panel's. With no panel named the TV
  * app has a screen of its own; every other browser goes on to General.
  */
+/** The chip a panel's title carries; null for one whose tag is a count. */
+function stageTag(tag: PanelTag): ReactElement | null {
+  switch (tag) {
+    case "alpha":
+      return <AlphaTag />;
+    case "beta":
+      return <BetaTag />;
+    case "count:providers":
+      return null;
+  }
+}
+
 export function SettingsPage() {
   const { panel: root, "*": nested } = useParams();
   if (root === undefined && !onTv())
@@ -344,7 +358,7 @@ export function SettingsScreen({
   );
 
   const title = panel ? t(panel.label) : t("nav.settings");
-  const titleTag = panel?.tag === "beta" ? <BetaTag /> : undefined;
+  const titleTag = panel?.tag === undefined ? undefined : stageTag(panel.tag);
   const saveTestId = flags.busy
     ? settingsIds.saving
     : flags.dirty

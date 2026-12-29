@@ -338,6 +338,7 @@ export const VERSION_QUERY = gql`
     settings {
       torrent {
         crossSeedInBuild
+        crossSeedEnabled
         searchInBuild
         rssInBuild
         i2pBrowsingInBuild
@@ -2545,6 +2546,7 @@ export const CROSS_SEED_SETTINGS_QUERY = gql`
     }
     settings {
       torrent {
+        crossSeedEnabled
         crossSeedMatch
         crossSeedPartialMaxMissingPercent
         crossSeedPartialMaxMissingBytes
@@ -2569,6 +2571,7 @@ export const UPDATE_CROSS_SEED_SETTINGS_MUTATION = gql`
   mutation UpdateCrossSeedSettings($input: GeneralSettingsInput!) {
     updateSettings(input: $input) {
       torrent {
+        crossSeedEnabled
         crossSeedMatch
         crossSeedPartialMaxMissingPercent
         crossSeedPartialMaxMissingBytes

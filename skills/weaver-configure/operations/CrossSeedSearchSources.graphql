@@ -6,6 +6,8 @@
 # (nothing is asked before the operator saves the route) or DOWN.
 # crossSeedSearchTimings: how often one source is asked and searched; fixed.
 # crossSeedInBuild: false when this build has no cross-seeding at all.
+# crossSeedEnabled: whether cross-seeding is on; off, crossSeedSearch and
+# crossSeedUsenetJobs read false.
 # searchInBuild: false when it has no search sources. The secret is never
 # returned; hasSecret says whether one is stored. Its headers and body:
 # CrossSeedSearchSource. Scope: ADMIN.
@@ -28,6 +30,7 @@ query CrossSeedSearchSources {
   settings {
     torrent {
       crossSeedInBuild
+      crossSeedEnabled
       searchInBuild
       crossSeedMatch
       crossSeedPartialMaxMissingPercent

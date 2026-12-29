@@ -180,6 +180,10 @@ pub(crate) async fn save_general_settings(
         .torrent
         .as_ref()
         .is_some_and(|torrent| torrent.cross_seed_search.is_some());
+    let cross_seeding_switch = input
+        .torrent
+        .as_ref()
+        .and_then(|torrent| torrent.cross_seed_enabled);
     let torrent_update = match &input.torrent {
         Some(update) => {
             // Torrents this run of the server does not have cannot be
@@ -216,6 +220,16 @@ pub(crate) async fn save_general_settings(
                 }
             }
             let saved = torrent.blocklist.clone();
+            // Before the rest of the update, which goes by it: what it is run
+            // with is known, and what was stored of it is back.
+            if let Some(enabled) = cross_seeding_switch {
+                let db = db.clone();
+                torrent = spawn_blocking_with(
+                    move || db.switch_cross_seeding(torrent, enabled),
+                    state_error,
+                )
+                .await?;
+            }
             update.apply(&mut torrent);
             if let MaybeUndefined::Value(asked) = &update.blocklist {
                 torrent.blocklist =
@@ -509,7 +523,10 @@ pub(crate) async fn save_general_settings(
                 .map_err(watch_folder_error)?;
         }
         crate::torrents::reconcile(ctx).await?;
-        if search_update {
+        if cross_seeding_switch.is_some() {
+            ctx.data::<crate::rss::RssService>()?
+                .cross_seeding_changed();
+        } else if search_update {
             ctx.data::<crate::rss::RssService>()?.search_changed();
         }
         Ok(())
@@ -1075,15 +1092,16 @@ async fn tracker_rules_saved(
     routes.map(|_| response)
 }
 
-// What cannot be saved in this build is refused by its own code.
+// What cannot be saved in this build, or while cross-seeding is off, is refused
+// by its own code.
 fn torrent_refused(
     faults: &[weaver_server_core::settings::faults::TorrentSettingsFault],
 ) -> graphql_turbo::Error {
     use weaver_server_core::settings::faults::TorrentSettingsFault;
-    use weaver_server_core::settings::model::SearchingLeftOut;
-    let left_out = faults.iter().find_map(|fault| match fault {
-        TorrentSettingsFault::CrossSeeding(left_out) => Some(SearchingLeftOut::from(*left_out)),
-        TorrentSettingsFault::SearchSources(left_out) => Some((*left_out).into()),
+    use weaver_server_core::settings::model::SearchingRefusal;
+    let refused = faults.iter().find_map(|fault| match fault {
+        TorrentSettingsFault::CrossSeeding(refused) => Some(SearchingRefusal::from(*refused)),
+        TorrentSettingsFault::SearchSources(refused) => Some((*refused).into()),
         TorrentSettingsFault::TransportsOff
         | TorrentSettingsFault::StunServer
         | TorrentSettingsFault::SendBuffer
@@ -1093,8 +1111,8 @@ fn torrent_refused(
         | TorrentSettingsFault::PartialMissingPercent
         | TorrentSettingsFault::PartialMissingBytes => None,
     });
-    match left_out {
-        Some(refused) => crate::torrents::cross_seed_controls::left_out(refused),
+    match refused {
+        Some(refused) => crate::torrents::cross_seed_controls::not_on(refused),
         None => invalid_input(joined(faults)),
     }
 }

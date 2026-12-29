@@ -35,8 +35,11 @@ pub fn build_service_with(
     let config = Arc::new(RwLock::new(Config {
         upload_cap: None,
         seeding: None,
-        torrent: crate::settings::TorrentConfig::default()
-            .under(db.cross_seeding(), db.search_sources()),
+        torrent: crate::settings::TorrentConfig {
+            cross_seed_enabled: true,
+            ..Default::default()
+        }
+        .under(db.cross_seeding(), db.search_sources()),
         posting: Default::default(),
         data_dir: data_dir.display().to_string(),
         hardware_profile: None,
@@ -70,6 +73,19 @@ pub fn route_feeds(service: &RssService, db: &Database) {
     service.inner.handle.set_proxy_runtime(
         crate::proxies::ProxyRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap(),
     );
+}
+
+// Turns cross-seeding on or off, as a save of the settings does.
+pub async fn switch_cross_seeding(service: &RssService, enabled: bool) {
+    let db = &service.inner.db;
+    let mut config = service.inner.config.write().await;
+    let torrent = crate::settings::TorrentConfig {
+        cross_seed_enabled: enabled,
+        ..config.torrent.clone()
+    };
+    config.torrent = torrent.under(db.cross_seeding(), db.search_sources());
+    drop(config);
+    service.cross_seeding_changed();
 }
 
 // Switches the search of the sources for cross-seeds on.

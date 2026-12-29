@@ -544,11 +544,17 @@ async fn clear_seen_items() {
     assert_eq!(data["clearRssSeenItems"].as_u64().unwrap(), 0);
 }
 
-// A build without cross-seeding takes no rule that would make one: a rule an
-// earlier build stored can be switched off, and stays off.
+// With cross-seeding off, or in a build without it, no rule that would make one
+// is taken: a rule stored before can be switched off, and stays off.
 #[tokio::test]
-async fn a_build_without_cross_seeding_takes_no_enabled_match_rule() {
-    let h = TestHarness::new_without_cross_seeding().await;
+async fn an_enabled_match_rule_is_taken_only_with_cross_seeding_on() {
+    let off = TestHarness::new_with_cross_seeding_off().await;
+    takes_no_enabled_match_rule(off, "CROSS_SEEDING_OFF").await;
+    let left_out = TestHarness::new_without_cross_seeding().await;
+    takes_no_enabled_match_rule(left_out, "NOT_IN_BUILD").await;
+}
+
+async fn takes_no_enabled_match_rule(h: TestHarness, why: &str) {
     let feed = h
         .execute(
             r#"mutation {
@@ -567,7 +573,7 @@ async fn a_build_without_cross_seeding_takes_no_enabled_match_rule() {
     };
     let refused = |response: &graphql_turbo::Response| {
         let code = response.errors[0].extensions().get("code").cloned();
-        assert_eq!(code, Some(graphql_turbo::Value::from("NOT_IN_BUILD")));
+        assert_eq!(code, Some(graphql_turbo::Value::from(why)));
     };
     refused(&h.execute(&add(true)).await);
     assert!(h.db.list_rss_rules(feed_id as u32).unwrap().is_empty());

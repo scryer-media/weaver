@@ -257,6 +257,8 @@ fn service_working_in(
             // and be answered, however slow the runner, not for a bound
             // that gives it up before a test reads it.
             stop_tracker_timeout_secs: 86_400,
+            cross_seed_enabled: true,
+            cross_seeding: crate::settings::model::CrossSeedingState::On,
             ..TorrentConfig::default()
         },
     };

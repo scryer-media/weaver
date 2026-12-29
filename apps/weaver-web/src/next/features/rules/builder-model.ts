@@ -387,7 +387,7 @@ export function setJoin(model: BuilderModel, join: RuleJoin): BuilderModel {
 export interface HeadsFor {
   /** The server offers scripts. */
   scripts: boolean;
-  /** The server's build can search for cross-seeds. */
+  /** The server searches for cross-seeds. */
   crossSeedSearch: boolean;
 }
 

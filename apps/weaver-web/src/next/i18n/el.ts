@@ -762,6 +762,7 @@ export const nextEl: LocaleDictionary = {
   "next.settings.panel.torrents": "Torrent",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Αντίγραφα ασφαλείας",
+  "next.settings.alpha": "Alpha",
   "next.settings.beta": "Beta",
   "next.settings.unsaved": "Μη αποθηκευμένες αλλαγές",
   "next.settings.allSaved": "Όλες οι αλλαγές αποθηκεύτηκαν",
@@ -3221,6 +3222,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.now.NOT_SEARCHED_FOR":
     "Δεν γίνεται αναζήτηση cross-seed για αυτό",
   "next.crossSeed.now.NOT_DUE": "Αναζητήθηκε πρόσφατα",
+  "next.crossSeed.off": "Το cross-seeding είναι ανενεργό",
   "next.crossSeed.notInBuild": "Δεν υπάρχει σε αυτήν την έκδοση",
   "next.crossSeed.wouldAdd":
     "Δοκιμαστική εκτέλεση: θα ήταν cross-seed του #{{id}}",

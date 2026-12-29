@@ -401,9 +401,8 @@ export function Field({
   );
 }
 
-/** The warn-toned chip on every surface whose feature is still in beta. */
-export function BetaTag({ className }: { className?: string }) {
-  const t = useTranslate();
+/** The warn-toned chip that says how finished a surface's feature is. */
+function StageTag({ label, className }: { label: string; className?: string }) {
   return (
     <span
       className={cn(
@@ -411,9 +410,21 @@ export function BetaTag({ className }: { className?: string }) {
         className,
       )}
     >
-      {t("next.settings.beta")}
+      {label}
     </span>
   );
+}
+
+/** The chip on every surface whose feature is still in alpha. */
+export function AlphaTag({ className }: { className?: string }) {
+  const t = useTranslate();
+  return <StageTag label={t("next.settings.alpha")} className={className} />;
+}
+
+/** The chip on every surface whose feature is still in beta. */
+export function BetaTag({ className }: { className?: string }) {
+  const t = useTranslate();
+  return <StageTag label={t("next.settings.beta")} className={className} />;
 }
 
 /** A torrent's chip before its name, in the beta marker's shape; an NZB job carries none. */

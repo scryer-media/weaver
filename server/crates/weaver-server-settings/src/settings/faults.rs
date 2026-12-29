@@ -5,7 +5,7 @@
 // sentence, or the end of one, that the operator reads.
 
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::cross_seeding::CrossSeedingLeftOut;
+use weaver_server_db::persistence::cross_seeding::CrossSeedingRefusal;
 use weaver_server_db::persistence::search_sources::SearchSourcesLeftOut;
 use weaver_server_net::servers::model::DownloadLimitsFault;
 use weaver_torrent::SslIdentityFault;
@@ -148,7 +148,7 @@ pub enum TorrentSettingsFault {
     PartialMissingBytes,
     // Searching for cross-seeds, or listing Usenet jobs for them, turned on.
     #[error("{0}")]
-    CrossSeeding(#[from] CrossSeedingLeftOut),
+    CrossSeeding(#[from] CrossSeedingRefusal),
     #[error(transparent)]
     SearchSources(#[from] SearchSourcesLeftOut),
 }
@@ -252,8 +252,12 @@ mod tests {
                 "torrent.cross_seed_partial_max_missing_bytes must be at most 1073741824",
             ),
             (
-                TorrentSettingsFault::CrossSeeding(CrossSeedingLeftOut).into(),
+                TorrentSettingsFault::CrossSeeding(CrossSeedingRefusal::LeftOut).into(),
                 "this build has no cross-seeding",
+            ),
+            (
+                TorrentSettingsFault::CrossSeeding(CrossSeedingRefusal::Off).into(),
+                "cross-seeding is off",
             ),
             (
                 TorrentSettingsFault::SearchSources(SearchSourcesLeftOut).into(),

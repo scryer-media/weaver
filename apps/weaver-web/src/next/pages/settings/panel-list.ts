@@ -36,19 +36,22 @@ export const PANEL_GROUPS: Record<
   webhooks: { label: "next.webhooks.title", icon: "webhooks" },
 };
 
+/** `"count:providers"` resolves to the server count; the others are chips. */
+export type PanelTag = "alpha" | "beta" | "count:providers";
+
 export interface PanelEntry {
   slug: string;
   /** The rail row the panel nests under, with the others that share it. */
   group?: PanelGroup;
   /** Translation key of the panel's name. */
   label: string;
-  /** Right-hand rail tag; `"count:providers"` resolves to the server count. */
-  tag?: "beta" | "count:providers";
+  /** Right-hand rail tag. */
+  tag?: PanelTag;
   /** The rail icon, from `ICONS`. */
   icon: IconName;
   /** A torrents' panel: there only while the server has torrents. */
   torrentOnly?: true;
-  /** There only while the server's build has cross-seeding. */
+  /** There only while the server's build has cross-seeding, on or off. */
   crossSeedOnly?: true;
   /** There only while the server's build has RSS feeds. */
   rssOnly?: true;
@@ -132,7 +135,7 @@ export const PANEL_ENTRIES = [
     icon: "compare",
     torrentOnly: true,
     crossSeedOnly: true,
-    tag: "beta",
+    tag: "alpha",
   },
   {
     slug: "torrents/import",
@@ -341,6 +344,22 @@ export function panelSearchTitle(
     : panel;
 }
 
+/** A panel's tag in words; null for one that says nothing now. */
+function tagText(
+  t: (key: string) => string,
+  tag: PanelTag,
+  providerCount: number,
+): string | null {
+  switch (tag) {
+    case "alpha":
+      return t("next.settings.alpha");
+    case "beta":
+      return t("next.settings.beta");
+    case "count:providers":
+      return providerCount > 0 ? String(providerCount) : null;
+  }
+}
+
 /**
  * The rail's rows: every ungrouped panel at the top level, and each group as
  * one row there with its panels nested under it.
@@ -358,11 +377,9 @@ export function settingsRail(
       label: t(entry.label),
       icon: entry.icon,
       tag:
-        entry.tag === "beta"
-          ? t("next.settings.beta")
-          : entry.tag === "count:providers" && providerCount > 0
-            ? String(providerCount)
-            : undefined,
+        entry.tag === undefined
+          ? undefined
+          : (tagText(t, entry.tag, providerCount) ?? undefined),
     };
     if (!entry.group) {
       items.push(row);

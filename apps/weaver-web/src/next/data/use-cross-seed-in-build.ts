@@ -4,10 +4,9 @@
 import { useNextDataSelector } from "./next-data";
 
 /**
- * Whether what makes, searches for or sets up cross-seeds shows: only on a
- * server whose build has cross-seeding. Cross-seeds already there are listed
- * either way. The one way any screen asks: it reads what the shell read at
- * start, so a caller adds no request of its own.
+ * Whether the server's build has cross-seeding, on or off: what its settings
+ * panel is there for. Any other screen asks `useCrossSeedingOn`. It reads what
+ * the shell read at start, so a caller adds no request of its own.
  */
 export function useCrossSeedInBuild(): boolean {
   return useNextDataSelector((data) => data.crossSeedInBuild);

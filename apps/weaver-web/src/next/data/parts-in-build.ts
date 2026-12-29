@@ -11,9 +11,9 @@ export interface PartsInBuild {
   i2pBrowsingInBuild: boolean;
 }
 
-/** What the version read says of them. */
+/** What the version read says of them, and whether cross-seeding is on. */
 export interface PartsAnswer {
-  settings: { torrent: PartsInBuild };
+  settings: { torrent: PartsInBuild & { crossSeedEnabled: boolean } };
 }
 
 /** The parts the build has. An answer not here yet takes nothing away. */
@@ -27,20 +27,20 @@ export function partsInBuild(answer: PartsAnswer | undefined): PartsInBuild {
   };
 }
 
-/** Whether I2P sites can be browsed; unknown until the server has said. */
-export type I2pBrowsingPresence = "ON" | "OFF" | "UNKNOWN";
+/** Whether a part with a switch of its own is on; unknown until the server has said. */
+export type PartPresence = "ON" | "OFF" | "UNKNOWN";
 
-export function i2pBrowsingPresence(
+export function partPresence(
   inBuild: boolean,
   enabled: boolean | undefined,
-): I2pBrowsingPresence {
+): PartPresence {
   if (!inBuild) return "OFF";
   if (enabled === undefined) return "UNKNOWN";
   return enabled ? "ON" : "OFF";
 }
 
 /** Whether the navigation lists the I2P Browsing page. */
-export function i2pBrowsingListed(presence: I2pBrowsingPresence): boolean {
+export function i2pBrowsingListed(presence: PartPresence): boolean {
   return presence === "ON";
 }
 

@@ -970,6 +970,10 @@ enum CrossSeedRefusalCode {
 	This build has no cross-seeding: the torrent was not looked at.
 	"""
 	NOT_IN_BUILD
+	"""
+	Cross-seeding is off: the torrent was not looked at.
+	"""
+	CROSS_SEEDING_OFF
 }
 
 """
@@ -1151,6 +1155,10 @@ enum CrossSeedRefusalReason {
 	`NOT_IN_BUILD`: this build has no cross-seeding.
 	"""
 	NOT_IN_BUILD
+	"""
+	`CROSS_SEEDING_OFF`: the `crossSeedEnabled` setting is off.
+	"""
+	CROSS_SEEDING_OFF
 }
 
 """
@@ -1224,6 +1232,10 @@ enum CrossSeedSearchNow {
 	This build has no cross-seeding, or no search sources.
 	"""
 	NOT_IN_BUILD
+	"""
+	The `crossSeedEnabled` setting is off.
+	"""
+	CROSS_SEEDING_OFF
 }
 
 """
@@ -5190,8 +5202,9 @@ type MutationRoot {
 	"""
 	deleteRssFeed(id: Int!): Boolean!
 	"""
-	Add a new RSS rule. A build without cross-seeding refuses one that is
-	enabled with the `MATCH` action (`NOT_IN_BUILD`).
+	Add a new RSS rule. One that is enabled with the `MATCH` action is
+	refused while cross-seeding is off (`CROSS_SEEDING_OFF`), and in a build
+	without it (`NOT_IN_BUILD`).
 	"""
 	addRssRule(feedId: Int!, input: RssRuleInput!): RssRule!
 	"""
@@ -5989,9 +6002,9 @@ type MutationRoot {
 	"""
 	Add a source to search for cross-seeds. It is searched once the
 	`crossSeedSearch` setting is on. One that links a named secret needs a
-	recent password check. A build without cross-seeding, or without search
-	sources, refuses this and every other change to a source, and a test of
-	one (`NOT_IN_BUILD`).
+	recent password check. This, every other change to a source and a test of
+	one are refused while cross-seeding is off (`CROSS_SEEDING_OFF`), and in
+	a build without it or without search sources (`NOT_IN_BUILD`).
 	"""
 	addCrossSeedSearchSource(input: CrossSeedSearchSourceInput!): CrossSeedSearchSource!
 	"""
@@ -6013,8 +6026,9 @@ type MutationRoot {
 	"""
 	testCrossSeedSearchSource(id: Int!): CrossSeedSearchSourceTest!
 	"""
-	Set what is left out of cross-seeding. Cross-seeds made before stay. A
-	build without cross-seeding refuses it (`NOT_IN_BUILD`).
+	Set what is left out of cross-seeding. Cross-seeds made before stay. It
+	is refused while cross-seeding is off (`CROSS_SEEDING_OFF`) and in a
+	build without it (`NOT_IN_BUILD`).
 	"""
 	setCrossSeedExclusions(input: CrossSeedExclusionsInput!): CrossSeedExclusions!
 	"""
@@ -14250,6 +14264,13 @@ type TorrentSettings {
 	"""
 	slowInactiveSecs: Int!
 	"""
+	Whether cross-seeds are made and searched for at all. Off, those there
+	are run on, `crossSeedSearch` and `crossSeedUsenetJobs` are off, and a
+	save that turns either on is refused (`CROSS_SEEDING_OFF`). Turned on
+	again, both are as they were.
+	"""
+	crossSeedEnabled: Boolean!
+	"""
 	How the files of a torrent made from one held here are matched to
 	that one's, when what asks for it does not say.
 	"""
@@ -14288,9 +14309,9 @@ type TorrentSettings {
 	crossSeedDryRun: Boolean!
 	"""
 	Whether this build has cross-seeding. One without it makes no
-	cross-seed and searches for none: `crossSeedSearch` and
-	`crossSeedUsenetJobs` are off, and a save that turns either on is
-	refused (`NOT_IN_BUILD`).
+	cross-seed and searches for none: `crossSeedEnabled`,
+	`crossSeedSearch` and `crossSeedUsenetJobs` are off, and a save that
+	turns any of them on is refused (`NOT_IN_BUILD`).
 	"""
 	crossSeedInBuild: Boolean!
 	"""
@@ -14408,6 +14429,11 @@ input TorrentSettingsInput {
 	Seconds.
 	"""
 	slowInactiveSecs: Int
+	"""
+	Turned on, `crossSeedSearch` and `crossSeedUsenetJobs` are as they
+	were when it was turned off, unless given too.
+	"""
+	crossSeedEnabled: Boolean
 	crossSeedMatch: TorrentCrossSeedMatch
 	crossSeedSearch: Boolean
 	crossSeedFullCheck: Boolean

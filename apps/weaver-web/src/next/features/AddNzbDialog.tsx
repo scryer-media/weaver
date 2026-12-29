@@ -30,7 +30,7 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { formatSize } from "@/next/data/format";
-import { useCrossSeedInBuild } from "@/next/data/use-cross-seed-in-build";
+import { useCrossSeedingOn } from "@/next/data/use-cross-seeding";
 import { WV } from "@/next/data/palette";
 import { countLabel } from "@/next/i18n/labels";
 import { UNPACK_CHOICES, unpackChoice, unpackOf } from "@/lib/torrents";
@@ -141,7 +141,7 @@ export function AddNzbDialog({
     );
   const torrent = torrentFile || torrentLink;
   const unpackShown = torrentLink || (torrentFile && !upload.crossSeed);
-  const crossSeedShown = useCrossSeedInBuild() && torrentFile;
+  const crossSeedShown = useCrossSeedingOn() && torrentFile;
   const matchShown = crossSeedShown && upload.crossSeed;
   const [{ data: matchData }] = useQuery<{
     settings: { torrent: { crossSeedMatch: CrossSeedMatch } };

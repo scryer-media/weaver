@@ -38,7 +38,7 @@ export interface QueueRowFacts {
   torrentsOn: boolean;
   /** A torrent that is whole, so other torrents of its files can be looked for. */
   whole: boolean;
-  /** Whether the server's build can search for cross-seeds. */
+  /** Whether the server searches for cross-seeds. */
   crossSeedSearch: boolean;
   /** The job's scripts are running, so they can be stopped. */
   postProcessing: boolean;

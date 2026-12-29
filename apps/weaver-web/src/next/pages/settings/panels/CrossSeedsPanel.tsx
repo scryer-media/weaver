@@ -19,6 +19,7 @@ import {
 } from "@/lib/cross-seeds";
 import { RecordStatus } from "../../../components/cards";
 import { Toggle } from "../../../components/controls";
+import { useNextDataSelector } from "../../../data/next-data";
 import { WV } from "../../../data/palette";
 import { useSearchInBuild } from "../../../data/use-search-in-build";
 import { MIB } from "../../../features/networking/presentation";
@@ -26,12 +27,15 @@ import { testIds } from "../../../testids";
 import {
   SettingsBlocks,
   usePanelStatus,
+  type FieldSpec,
   type SettingsBlock,
 } from "../framework";
 import { useCrossSeedSearchSources } from "./CrossSeedSearchSources";
 
 /** The cross-seed settings kept with the torrents' own. */
 interface CrossSeedSettings {
+  /** Whether any is made or searched for; off, nothing else here shows. */
+  crossSeedEnabled: boolean;
   /** How closely a cross-seed's files must be named as those here. */
   crossSeedMatch: CrossSeedMatch;
   /** The most of a partial match's content that may be missing. */
@@ -71,11 +75,12 @@ const ROUTE_COLORS: Record<CrossSeedSearchRoute, string> = {
 /**
  * Cross-seeds: how a torrent's files are matched to those held, what is left
  * out of it, and, on a server built with them, whether the search sources are
- * asked for more, and the sources themselves. Each change saves as it is made.
+ * asked for more, and the sources themselves. Off, only its switch shows. Each
+ * change saves as it is made.
  */
 export function CrossSeedsPanel() {
   const t = useTranslate();
-  const [{ data, fetching, error: unread }] = useQuery<{
+  const [{ data, fetching, error: unread }, reread] = useQuery<{
     settings: Answer;
     crossSeedExclusions: Exclusions;
     categories: { id: number; name: string }[];
@@ -91,8 +96,9 @@ export function CrossSeedsPanel() {
   const [, setExclusions] = useMutation<{
     setCrossSeedExclusions: Exclusions;
   }>(SET_CROSS_SEED_EXCLUSIONS_MUTATION);
-  const searches = useSearchInBuild();
-  const sources = useCrossSeedSearchSources(t, searches);
+  const refreshCrossSeeding = useNextDataSelector(
+    (data) => data.refreshCrossSeeding,
+  );
   // What the form shows: the daemon's copy, under what was changed here.
   const [changed, setChanged] = useState<Partial<CrossSeedSettings>>({});
   // What was left out here, whole: each save sends all of it, so what is shown
@@ -103,6 +109,11 @@ export function CrossSeedsPanel() {
   // Saves run one at a time, so a quick run of changes lands in order.
   const queue = useRef<Promise<void>>(Promise.resolve());
   const saved = data?.settings?.torrent ?? null;
+  const values = saved ? { ...saved, ...changed } : null;
+  // Turned on, the rest shows once the daemon has said what it is.
+  const on = !!saved?.crossSeedEnabled && !!values?.crossSeedEnabled;
+  const searches = useSearchInBuild() && on;
+  const sources = useCrossSeedSearchSources(t, searches);
   const categories = data?.categories ?? [];
   const tags = data?.jobTags ?? [];
   // A fresh copy from the daemon is what the form shows again.
@@ -139,7 +150,13 @@ export function CrossSeedsPanel() {
     enqueue(
       async () => {
         const result = await updateSettings({ input: { torrent: patch } });
-        return { error: result.error, kept: !!result.data?.updateSettings };
+        const kept = !!result.data?.updateSettings;
+        if (kept && patch.crossSeedEnabled !== undefined) {
+          // The other settings go by it, and so do the other screens.
+          reread({ requestPolicy: "network-only" });
+          refreshCrossSeeding();
+        }
+        return { error: result.error, kept };
       },
       () => setChanged({}),
     );
@@ -165,181 +182,201 @@ export function CrossSeedsPanel() {
     );
   };
 
-  const values = saved ? { ...saved, ...changed } : null;
   const notPartial = values?.crossSeedMatch !== "PARTIAL";
-  const blocks: SettingsBlock[] = values
-    ? [
-        {
-          kind: "section",
-          id: "crossSeeds",
-          title: t("next.nav.crossSeeds"),
-          fields: [
-            {
-              id: "crossSeedMatch",
-              label: t("next.crossSeed.matchMode"),
-              keywords: "cross seed match strict flexible partial",
-              control: {
-                kind: "select",
-                value: values.crossSeedMatch,
-                options: crossSeedMatchOptions(t),
-                onChange: (choice) =>
-                  change({ crossSeedMatch: choice as CrossSeedMatch }),
-              },
-            },
-            {
-              id: "crossSeedPartialMaxMissingPercent",
-              label: t("next.crossSeed.partialPercent"),
-              keywords: "cross seed partial missing percent",
-              collapsed: notPartial,
-              control: {
-                kind: "number",
-                value: values.crossSeedPartialMaxMissingPercent,
-                min: 0,
-                max: 10,
-                suffix: "%",
-                onChange: (crossSeedPartialMaxMissingPercent) =>
-                  change({ crossSeedPartialMaxMissingPercent }),
-              },
-            },
-            {
-              id: "crossSeedPartialMaxMissingBytes",
-              label: t("next.crossSeed.partialBytes"),
-              keywords: "cross seed partial missing size download",
-              collapsed: notPartial,
-              control: {
-                kind: "number",
-                value:
-                  Math.round(
-                    (values.crossSeedPartialMaxMissingBytes / MIB) * 10,
-                  ) / 10,
-                min: 0,
-                max: 1024,
-                precision: 1,
-                suffix: "MiB",
-                onChange: (mib) =>
-                  change({
-                    crossSeedPartialMaxMissingBytes: Math.round(mib * MIB),
-                  }),
-              },
-            },
-            {
-              id: "crossSeedFullCheck",
-              label: t("next.crossSeed.fullCheck"),
-              keywords: "cross seed check verify pieces hash",
-              control: {
-                kind: "toggle",
-                value: values.crossSeedFullCheck,
-                onChange: (crossSeedFullCheck) =>
-                  change({ crossSeedFullCheck }),
-              },
-            },
-            {
-              id: "crossSeedUsenetJobs",
-              label: t("next.crossSeed.usenetJobs"),
-              keywords: "cross seed usenet nzb finished jobs history",
-              control: {
-                kind: "toggle",
-                value: values.crossSeedUsenetJobs,
-                onChange: (crossSeedUsenetJobs) =>
-                  change({ crossSeedUsenetJobs }),
-              },
-            },
-            {
-              id: "crossSeedDryRun",
-              label: t("next.crossSeed.dryRun"),
-              keywords: "cross seed dry run test",
-              control: {
-                kind: "toggle",
-                value: values.crossSeedDryRun,
-                onChange: (crossSeedDryRun) => change({ crossSeedDryRun }),
-              },
-            },
-            {
-              id: "crossSeedExcludedCategories",
-              label: t("next.crossSeed.excludedCategories"),
-              keywords: "cross seed exclude skip category",
-              control:
-                categories.length === 0
-                  ? {
-                      kind: "static",
-                      value: t("next.postProcessing.noCategories"),
-                    }
-                  : {
-                      kind: "multiselect",
-                      values: excluded?.categoryIds.map(String) ?? [],
-                      options: categories.map(({ id, name }) => ({
-                        value: String(id),
-                        label: name,
-                      })),
-                      placeholder: t("next.crossSeed.nothingExcluded"),
-                      onChange: (ids) =>
-                        exclude({ categoryIds: ids.map(Number) }),
-                    },
-            },
-            {
-              id: "crossSeedExcludedTags",
-              label: t("next.crossSeed.excludedTags"),
-              keywords: "cross seed exclude skip tag",
-              control:
-                tags.length === 0
-                  ? { kind: "static", value: t("next.tags.none") }
-                  : {
-                      kind: "multiselect",
-                      values: excluded?.tags ?? [],
-                      options: tags.map(({ name }) => ({
-                        value: name,
-                        label: name,
-                      })),
-                      placeholder: t("next.crossSeed.nothingExcluded"),
-                      onChange: (names) => exclude({ tags: names }),
-                    },
-            },
-            ...(searches
-              ? [
+  const enabled: FieldSpec | null = values && {
+    id: "crossSeedEnabled",
+    label: t("next.torrents.enabled"),
+    keywords: "cross seed enable on off",
+    control: {
+      kind: "toggle",
+      value: values.crossSeedEnabled,
+      onChange: (crossSeedEnabled) => change({ crossSeedEnabled }),
+    },
+  };
+  const blocks: SettingsBlock[] =
+    values && enabled
+      ? [
+          {
+            kind: "section",
+            id: "crossSeeds",
+            title: t("next.nav.crossSeeds"),
+            fields: !on
+              ? [enabled]
+              : [
+                  enabled,
                   {
-                    id: "crossSeedSearch",
-                    label: t("next.crossSeed.search"),
-                    keywords: "cross seed search source feed",
+                    id: "crossSeedMatch",
+                    label: t("next.crossSeed.matchMode"),
+                    keywords: "cross seed match strict flexible partial",
                     control: {
-                      kind: "custom" as const,
-                      control: (
-                        <span className="flex items-center gap-4 text-[12.5px] text-wv-secondary">
-                          <RecordStatus
-                            color={ROUTE_COLORS[values.crossSeedSearchRoute]}
-                          >
-                            {t(
-                              crossSeedSearchRouteKey(
-                                values.crossSeedSearchRoute,
-                              ),
-                            )}
-                          </RecordStatus>
-                          <Toggle
-                            checked={values.crossSeedSearch}
-                            onChange={(crossSeedSearch) =>
-                              change({ crossSeedSearch })
-                            }
-                            label={t("next.crossSeed.search")}
-                            testId={testIds.field("crossSeedSearch")}
-                          />
-                        </span>
-                      ),
+                      kind: "select",
+                      value: values.crossSeedMatch,
+                      options: crossSeedMatchOptions(t),
+                      onChange: (choice) =>
+                        change({ crossSeedMatch: choice as CrossSeedMatch }),
                     },
                   },
-                  ...crossSeedTimingRows(t, values.crossSeedSearchTimings).map(
-                    ({ id, label, value }) => ({
-                      id,
-                      label,
-                      keywords: "cross seed search source sweep interval limit",
-                      control: { kind: "static" as const, value },
-                    }),
-                  ),
-                ]
-              : []),
-          ],
-        },
-        ...(searches ? [sources.block] : []),
-      ]
-    : [];
+                  {
+                    id: "crossSeedPartialMaxMissingPercent",
+                    label: t("next.crossSeed.partialPercent"),
+                    keywords: "cross seed partial missing percent",
+                    collapsed: notPartial,
+                    control: {
+                      kind: "number",
+                      value: values.crossSeedPartialMaxMissingPercent,
+                      min: 0,
+                      max: 10,
+                      suffix: "%",
+                      onChange: (crossSeedPartialMaxMissingPercent) =>
+                        change({ crossSeedPartialMaxMissingPercent }),
+                    },
+                  },
+                  {
+                    id: "crossSeedPartialMaxMissingBytes",
+                    label: t("next.crossSeed.partialBytes"),
+                    keywords: "cross seed partial missing size download",
+                    collapsed: notPartial,
+                    control: {
+                      kind: "number",
+                      value:
+                        Math.round(
+                          (values.crossSeedPartialMaxMissingBytes / MIB) * 10,
+                        ) / 10,
+                      min: 0,
+                      max: 1024,
+                      precision: 1,
+                      suffix: "MiB",
+                      onChange: (mib) =>
+                        change({
+                          crossSeedPartialMaxMissingBytes: Math.round(
+                            mib * MIB,
+                          ),
+                        }),
+                    },
+                  },
+                  {
+                    id: "crossSeedFullCheck",
+                    label: t("next.crossSeed.fullCheck"),
+                    keywords: "cross seed check verify pieces hash",
+                    control: {
+                      kind: "toggle",
+                      value: values.crossSeedFullCheck,
+                      onChange: (crossSeedFullCheck) =>
+                        change({ crossSeedFullCheck }),
+                    },
+                  },
+                  {
+                    id: "crossSeedUsenetJobs",
+                    label: t("next.crossSeed.usenetJobs"),
+                    keywords: "cross seed usenet nzb finished jobs history",
+                    control: {
+                      kind: "toggle",
+                      value: values.crossSeedUsenetJobs,
+                      onChange: (crossSeedUsenetJobs) =>
+                        change({ crossSeedUsenetJobs }),
+                    },
+                  },
+                  {
+                    id: "crossSeedDryRun",
+                    label: t("next.crossSeed.dryRun"),
+                    keywords: "cross seed dry run test",
+                    control: {
+                      kind: "toggle",
+                      value: values.crossSeedDryRun,
+                      onChange: (crossSeedDryRun) =>
+                        change({ crossSeedDryRun }),
+                    },
+                  },
+                  {
+                    id: "crossSeedExcludedCategories",
+                    label: t("next.crossSeed.excludedCategories"),
+                    keywords: "cross seed exclude skip category",
+                    control:
+                      categories.length === 0
+                        ? {
+                            kind: "static",
+                            value: t("next.postProcessing.noCategories"),
+                          }
+                        : {
+                            kind: "multiselect",
+                            values: excluded?.categoryIds.map(String) ?? [],
+                            options: categories.map(({ id, name }) => ({
+                              value: String(id),
+                              label: name,
+                            })),
+                            placeholder: t("next.crossSeed.nothingExcluded"),
+                            onChange: (ids) =>
+                              exclude({ categoryIds: ids.map(Number) }),
+                          },
+                  },
+                  {
+                    id: "crossSeedExcludedTags",
+                    label: t("next.crossSeed.excludedTags"),
+                    keywords: "cross seed exclude skip tag",
+                    control:
+                      tags.length === 0
+                        ? { kind: "static", value: t("next.tags.none") }
+                        : {
+                            kind: "multiselect",
+                            values: excluded?.tags ?? [],
+                            options: tags.map(({ name }) => ({
+                              value: name,
+                              label: name,
+                            })),
+                            placeholder: t("next.crossSeed.nothingExcluded"),
+                            onChange: (names) => exclude({ tags: names }),
+                          },
+                  },
+                  ...(searches
+                    ? [
+                        {
+                          id: "crossSeedSearch",
+                          label: t("next.crossSeed.search"),
+                          keywords: "cross seed search source feed",
+                          control: {
+                            kind: "custom" as const,
+                            control: (
+                              <span className="flex items-center gap-4 text-[12.5px] text-wv-secondary">
+                                <RecordStatus
+                                  color={
+                                    ROUTE_COLORS[values.crossSeedSearchRoute]
+                                  }
+                                >
+                                  {t(
+                                    crossSeedSearchRouteKey(
+                                      values.crossSeedSearchRoute,
+                                    ),
+                                  )}
+                                </RecordStatus>
+                                <Toggle
+                                  checked={values.crossSeedSearch}
+                                  onChange={(crossSeedSearch) =>
+                                    change({ crossSeedSearch })
+                                  }
+                                  label={t("next.crossSeed.search")}
+                                  testId={testIds.field("crossSeedSearch")}
+                                />
+                              </span>
+                            ),
+                          },
+                        },
+                        ...crossSeedTimingRows(
+                          t,
+                          values.crossSeedSearchTimings,
+                        ).map(({ id, label, value }) => ({
+                          id,
+                          label,
+                          keywords:
+                            "cross seed search source sweep interval limit",
+                          control: { kind: "static" as const, value },
+                        })),
+                      ]
+                    : []),
+                ],
+          },
+          ...(searches ? [sources.block] : []),
+        ]
+      : [];
 
   return (
     <>

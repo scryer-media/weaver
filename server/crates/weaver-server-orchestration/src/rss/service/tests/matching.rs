@@ -921,6 +921,25 @@ async fn an_item_that_waits_for_a_torrent_and_the_index_is_woken_by_both() {
     assert_eq!(fed.torrents.handed(), 3);
 }
 
+// With cross-seeding off an item fetched is not looked at, and the worker looks
+// at it once it is on again.
+#[tokio::test]
+async fn an_item_fetched_waits_while_cross_seeding_is_off() {
+    let fed = Fed::new().await;
+    fed.kept();
+    fed.torrents
+        .waits(CrossSeedWait::SourceUnchecked, &[7], &[]);
+    switch_cross_seeding(&fed.service, false).await;
+    fed.service.decide_matched().await;
+    assert_eq!((fed.torrents.handed(), fed.decided()), (0, None));
+
+    let service = fed.service.clone();
+    let running = tokio::spawn(async move { service.run_matched_worker().await });
+    switch_cross_seeding(&fed.service, true).await;
+    fed.torrents.handed_one().await;
+    running.abort();
+}
+
 // What an item waits for may come while it is looked at.
 #[tokio::test]
 async fn what_comes_while_an_item_is_looked_at_is_not_missed() {

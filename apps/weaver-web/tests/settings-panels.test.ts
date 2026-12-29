@@ -243,6 +243,23 @@ test("on a server built without cross-seeding, Cross-seeds alone is no panel", (
   );
 });
 
+test("Cross-seeds alone is tagged alpha, and says so in the rail", () => {
+  const alpha = PANEL_ENTRIES.filter(
+    (panel: PanelEntry) => panel.tag === "alpha",
+  );
+  assert.deepEqual(
+    alpha.map((panel) => panel.slug),
+    ["torrents/cross-seeds"],
+  );
+  const tags = settingsRail(englishTranslate, 2, PANEL_ENTRIES)
+    .flatMap((row) => [row, ...(row.children ?? [])])
+    .filter((row) => row.tag !== undefined);
+  const tagOf = (to: string) => tags.find((row) => row.to === to)?.tag;
+  assert.equal(tagOf("/settings/torrents/cross-seeds"), "Alpha");
+  assert.equal(tagOf("/settings/rules"), "Beta");
+  assert.equal(tagOf("/settings/servers"), "2");
+});
+
 test("on a server built without RSS feeds, RSS alone is no panel", () => {
   const server = { torrents: true, scripts: true, crossSeeds: true };
   const all = availablePanels(PANEL_ENTRIES, { ...server, rssFeeds: true });

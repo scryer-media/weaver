@@ -752,6 +752,7 @@ export const nextFr: LocaleDictionary = {
   "next.settings.panel.torrents": "Torrents",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Sauvegarde",
+  "next.settings.alpha": "Alpha",
   "next.settings.beta": "Bêta",
   "next.settings.unsaved": "Modifications non enregistrées",
   "next.settings.allSaved": "Toutes les modifications sont enregistrées",
@@ -3178,6 +3179,7 @@ export const nextFr: LocaleDictionary = {
   "next.crossSeed.now.NOT_SEARCHED_FOR":
     "Aucun cross-seed n’est recherché pour lui",
   "next.crossSeed.now.NOT_DUE": "Recherché récemment",
+  "next.crossSeed.off": "Le cross-seeding est désactivé",
   "next.crossSeed.notInBuild": "Absent de cette version compilée",
   "next.crossSeed.wouldAdd": "Essai à blanc : serait un cross-seed de #{{id}}",
   "next.crossSeed.nothingExcluded": "Aucune",

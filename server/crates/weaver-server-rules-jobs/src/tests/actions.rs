@@ -313,19 +313,24 @@ async fn a_search_applies_to_no_upload_and_nowhere_without_searches() {
     assert_eq!(actions.apply(plans()).await, [NotApplicable, NotApplicable]);
 }
 
-// A rule's search in a build without cross-seeding is told that it does not
-// apply, as one asked for while searching is off is.
+// A rule's search with cross-seeding off, or in a build without it, is told
+// that it does not apply, as one asked for while searching is off is.
 #[tokio::test]
-async fn a_search_does_not_apply_in_a_build_without_cross_seeding() {
+async fn a_search_does_not_apply_unless_cross_seeding_is_on() {
+    does_not_apply(CrossSeeding::Built, SearchNow::CrossSeedingOff).await;
+    does_not_apply(CrossSeeding::LeftOut, SearchNow::NotInBuild).await;
+}
+
+async fn does_not_apply(cross_seeding: CrossSeeding, said: SearchNow) {
     let mut db = Database::open_in_memory().unwrap();
-    db.set_cross_seeding(CrossSeeding::LeftOut);
+    db.set_cross_seeding(cross_seeding);
     let config = Arc::new(tokio::sync::RwLock::new(db.load_config().unwrap()));
     let state = queue_of([JOB]);
     let searches = RssService::new(scheduler(&state), config, db.clone());
     let asked = searches
         .search_cross_seeds_for(&[(CrossSeedSourceKind::Usenet, JobId(JOB))])
         .await;
-    assert_eq!(asked.unwrap(), SearchNow::NotInBuild);
+    assert_eq!(asked.unwrap(), said);
     let actions = Actions::new(
         scheduler(&state),
         None,

@@ -168,7 +168,7 @@ test("a whole torrent offers a search for its cross-seeds", () => {
   assert.ok(!ids(rowMenu(whole, false)).includes("search-cross-seeds"));
 });
 
-test("a whole torrent offers no such search on a server built without cross-seeding", () => {
+test("a whole torrent offers no such search on a server that does not search for cross-seeds", () => {
   const whole = { status: "SEEDING", torrent: true, whole: true };
   const entries = ids(rowMenu(whole, true, recorder().handlers, false));
   assert.ok(entries.includes("copy-magnet"));

@@ -1,4 +1,5 @@
 # Write. Adds a .torrent as a cross-seed of a complete torrent held here.
+# Refused with CROSS_SEEDING_OFF until crossSeedEnabled is on.
 # Or of a finished Usenet job, with crossSeedUsenetJobs on: sourceKind USENET.
 # Its files are linked from that one's. Only matchMode PARTIAL downloads
 # any: bytesLeft, by itself (start DOWNLOADS) or once resumed (WAITS). Left

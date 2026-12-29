@@ -43,6 +43,7 @@ is shown to the operator first and waits for a yes.
 | `UpdateCrossSeedSearchSource` | `updateCrossSeedSearchSource` | ADMIN |
 | `DeleteCrossSeedSearchSource` | `deleteCrossSeedSearchSource` | ADMIN |
 | `TestCrossSeedSearchSource` | `testCrossSeedSearchSource` | ADMIN |
+| `SetCrossSeedEnabled` | `updateSettings` | ADMIN |
 | `SetCrossSeedSearch` | `updateSettings` | ADMIN |
 | `SetCrossSeedFullCheck` | `updateSettings` | ADMIN |
 | `SetCrossSeedUsenetJobs` | `updateSettings` | ADMIN |
@@ -204,6 +205,17 @@ that app, and the operator answers in the browser.
 held here: it seeds them and downloads nothing, but for what a `PARTIAL` match
 lacks. It takes the .torrent file, not a magnet.
 
+Cross-seeding is off until the operator turns it on: `crossSeedEnabled` of
+`CrossSeedSearchSources`. `SetCrossSeedEnabled` with `{"enabled": true}`, after
+a yes, turns it on; so does **Settings → Torrents → Cross-seeds** in the web UI. While it
+is off nothing here makes a cross-seed or searches for one: submitting,
+searching, the writes and the test of search sources, the writes of
+exclusions, an enabled `MATCH` rule, and switching `crossSeedSearch` or
+`crossSeedUsenetJobs` on are refused with `CROSS_SEEDING_OFF`. Those already
+made keep seeding, and what is set up stays stored. `crossSeedSearch` and
+`crossSeedUsenetJobs` read false while it is off, and are as they were once it
+is on again: tell the operator, for a search that was on begins again.
+
 A build of Weaver can leave cross-seeding out. `crossSeedInBuild` of
 `CrossSeedSearchSources` is then false, and nothing here makes a cross-seed or
 searches for one: submitting, searching, the writes of search sources and
@@ -291,7 +303,8 @@ to a folder that does not keep that file's name (`SHARED_FILE`).
 
 ## Search sources for cross-seeds
 
-Off until switched on. On, every complete torrent that is no cross-seed itself
+These need `crossSeedEnabled` on ("Add a cross-seed" above), and are off by
+themselves until switched on. On, every complete torrent that is no cross-seed itself
 is searched for, by its name, on each enabled search source: at once when
 its download ends, and in a pass once a day. What is found is added as a
 cross-seed only if it is of about the size of the torrent searched for and
@@ -341,6 +354,7 @@ release a rate limit is a failed request like any other.
    `NO_SOURCE` (none is enabled), `NOT_SEARCHED_FOR` (no complete torrent or
    finished job that is searched for, or one left out), `NOT_DUE` (each source
    was searched for it in the last 3 days, or first over 2 weeks ago),
+   `CROSS_SEEDING_OFF` (`crossSeedEnabled` is off),
    `NOT_IN_BUILD` (this build has no cross-seeding, or no search sources).
 
 What came of each result is in `crossSeedSnatches` (`weaver-troubleshoot`).
@@ -380,6 +394,7 @@ counts as that of a torrent held does. The answer waits for none of that:
 | 204 | Nothing here is like it, or nothing came of it |
 | 400 `INVALID_INPUT` | The body is no announce; `error` says why |
 | 401, 403 | The key is missing, unknown or a READ key |
+| 403 `CROSS_SEEDING_OFF` | Cross-seeding is off (`crossSeedEnabled`) |
 | 403 `NOT_IN_BUILD` | This build has no cross-seeding |
 | 413 `UPLOAD_TOO_LARGE` | The body is over 64 KiB |
 | 503 `TORRENTS_DISABLED` | Torrents take no new ones now |
@@ -421,8 +436,8 @@ A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added
 only if its files match and are proven; nothing is downloaded, but for what a
-`PARTIAL` match lacks). A build without cross-seeding takes no enabled `MATCH`
-rule (`NOT_IN_BUILD`), and treats one saved before as disabled: the next rule
+`PARTIAL` match lacks). While cross-seeding is off no enabled `MATCH` rule is
+taken (`CROSS_SEEDING_OFF`), nor in a build without it (`NOT_IN_BUILD`), and either treats one saved before as disabled: the next rule
 decides the item. A cross-seed made by a `MATCH` rule, a search or an
 announce in category `software` is stored in `software`, and is reported in
 `software.cross-seed` by the qBittorrent and NZBGet APIs and as `category` in

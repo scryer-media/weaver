@@ -577,14 +577,24 @@ async fn a_search_is_asked_for_by_a_key_that_controls() {
     }
 }
 
-// A build without cross-seeding takes no source and leaves nothing out; what
-// an earlier build stored of either is still shown.
+// With cross-seeding off, or in a build without it, no source is taken and
+// nothing left out; what was stored before of either is still shown.
 #[tokio::test]
-async fn a_build_without_cross_seeding_sets_up_no_search() {
-    let h = TestHarness::new_without_cross_seeding().await;
-    let refused = h.execute(&exclude("", "")).await;
-    assert_eq!(extension(&refused, "code").as_deref(), Some("NOT_IN_BUILD"));
-    takes_no_source(&h).await;
+async fn no_search_is_set_up_unless_cross_seeding_is_on() {
+    for (h, why) in [
+        (
+            TestHarness::new_with_cross_seeding_off().await,
+            "CROSS_SEEDING_OFF",
+        ),
+        (
+            TestHarness::new_without_cross_seeding().await,
+            "NOT_IN_BUILD",
+        ),
+    ] {
+        let refused = h.execute(&exclude("", "")).await;
+        assert_eq!(extension(&refused, "code").as_deref(), Some(why));
+        takes_no_source(&h, why).await;
+    }
 }
 
 // One without search sources takes none either, and still takes what is left
@@ -593,7 +603,7 @@ async fn a_build_without_cross_seeding_sets_up_no_search() {
 async fn a_build_without_search_sources_sets_up_none() {
     let h = without_search_sources().await;
     assert_no_errors(&h.execute(&exclude("", "")).await);
-    takes_no_source(&h).await;
+    takes_no_source(&h, "NOT_IN_BUILD").await;
 }
 
 async fn without_search_sources() -> TestHarness {
@@ -604,7 +614,7 @@ async fn without_search_sources() -> TestHarness {
     .await
 }
 
-async fn takes_no_source(h: &TestHarness) {
+async fn takes_no_source(h: &TestHarness, why: &str) {
     let stored = weaver_server_core::torrents::search_sources::SearchSourceEdit {
         name: "A source".to_owned(),
         enabled: true,
@@ -626,7 +636,7 @@ async fn takes_no_source(h: &TestHarness) {
         let answer = h.execute(&refused).await;
         assert_eq!(
             extension(&answer, "code").as_deref(),
-            Some("NOT_IN_BUILD"),
+            Some(why),
             "{refused}"
         );
     }
@@ -647,10 +657,17 @@ async fn takes_no_source(h: &TestHarness) {
 }
 
 #[tokio::test]
-async fn a_search_asked_for_in_a_build_without_it_says_so() {
-    for h in [
-        TestHarness::new_without_cross_seeding().await,
-        without_search_sources().await,
+async fn a_search_asked_for_where_there_is_none_says_so() {
+    for (h, why) in [
+        (
+            TestHarness::new_with_cross_seeding_off().await,
+            "CROSS_SEEDING_OFF",
+        ),
+        (
+            TestHarness::new_without_cross_seeding().await,
+            "NOT_IN_BUILD",
+        ),
+        (without_search_sources().await, "NOT_IN_BUILD"),
     ] {
         for now in [
             "mutation { searchCrossSeedsNow }",
@@ -658,7 +675,7 @@ async fn a_search_asked_for_in_a_build_without_it_says_so() {
         ] {
             let asked = h.execute(now).await;
             assert_no_errors(&asked);
-            assert_eq!(response_data(&asked)["searchCrossSeedsNow"], "NOT_IN_BUILD");
+            assert_eq!(response_data(&asked)["searchCrossSeedsNow"], why);
         }
     }
 }
@@ -673,6 +690,10 @@ async fn the_settings_say_which_parts_the_build_has() {
     });
     for (h, [cross_seed, search, rss]) in [
         (TestHarness::new().await, [true, true, true]),
+        (
+            TestHarness::new_with_cross_seeding_off().await,
+            [true, true, true],
+        ),
         (
             TestHarness::new_without_cross_seeding().await,
             [false, true, true],
@@ -703,6 +724,7 @@ async fn a_build_without_cross_seeding_switches_none_of_it_on() {
 
     let h = TestHarness::new_without_cross_seeding().await;
     let rows = [
+        "torrent.cross_seed_enabled",
         "torrent.cross_seed_search",
         "torrent.cross_seed_usenet_jobs",
     ];
@@ -710,8 +732,10 @@ async fn a_build_without_cross_seeding_switches_none_of_it_on() {
         h.db.set_setting(row, "true").unwrap();
     }
     h.config.write().await.torrent = h.db.load_config().unwrap().torrent;
-    let off = json!({ "crossSeedSearch": false, "crossSeedUsenetJobs": false });
-    let read = "{ settings { torrent { crossSeedSearch crossSeedUsenetJobs } } }";
+    let off = json!({
+        "crossSeedEnabled": false, "crossSeedSearch": false, "crossSeedUsenetJobs": false,
+    });
+    let read = "{ settings { torrent { crossSeedEnabled crossSeedSearch crossSeedUsenetJobs } } }";
     let shown = async || {
         let shown = h.execute(read).await;
         assert_no_errors(&shown);
@@ -725,7 +749,11 @@ async fn a_build_without_cross_seeding_switches_none_of_it_on() {
              {{ torrent {{ crossSeedFullCheck }} }} }}"
         )
     };
-    for on in ["crossSeedSearch: true", "crossSeedUsenetJobs: true"] {
+    for on in [
+        "crossSeedEnabled: true",
+        "crossSeedSearch: true",
+        "crossSeedUsenetJobs: true",
+    ] {
         let refused = h.execute(&save(on)).await;
         assert_eq!(
             extension(&refused, "code").as_deref(),
@@ -747,6 +775,63 @@ async fn a_build_without_cross_seeding_switches_none_of_it_on() {
     for row in rows {
         assert_eq!(h.db.get_setting(row).unwrap().as_deref(), Some("true"));
     }
+}
+
+// Off until it is turned on, by a key that administers. While it is off neither
+// the search nor the cross-seeds of finished jobs can be turned on, anything
+// else can be saved, and one save turns it on with either.
+#[tokio::test]
+async fn what_goes_by_cross_seeding_is_turned_on_with_it() {
+    let h = TestHarness::new_with_cross_seeding_off().await;
+    let fields = "crossSeedEnabled crossSeedSearch crossSeedUsenetJobs crossSeedDryRun";
+    let save = |input: &str| {
+        format!(
+            "mutation {{ updateSettings(input: {{ torrent: {{ {input} }} }}) \
+             {{ torrent {{ {fields} }} }} }}"
+        )
+    };
+    let shown = async || {
+        let shown = h
+            .execute(&format!("{{ settings {{ torrent {{ {fields} }} }} }}"))
+            .await;
+        assert_no_errors(&shown);
+        response_data(&shown)["settings"]["torrent"].clone()
+    };
+    let as_said = |enabled: bool, search: bool, usenet_jobs: bool, dry_run: bool| {
+        json!({
+            "crossSeedEnabled": enabled, "crossSeedSearch": search,
+            "crossSeedUsenetJobs": usenet_jobs, "crossSeedDryRun": dry_run,
+        })
+    };
+    assert_eq!(shown().await, as_said(false, false, false, false));
+
+    for scope in [CallerScope::Read, CallerScope::Control] {
+        assert_has_errors(&h.execute_as(&save("crossSeedEnabled: true"), scope).await);
+    }
+    for on in ["crossSeedSearch: true", "crossSeedUsenetJobs: true"] {
+        let refused = h.execute(&save(on)).await;
+        assert_eq!(
+            extension(&refused, "code").as_deref(),
+            Some("CROSS_SEEDING_OFF"),
+            "{on}"
+        );
+    }
+    assert_no_errors(&h.execute(&save("crossSeedDryRun: true")).await);
+    assert_eq!(shown().await, as_said(false, false, false, true));
+
+    let both = "crossSeedEnabled: true, crossSeedSearch: true";
+    assert_no_errors(&h.execute(&save(both)).await);
+    assert_eq!(shown().await, as_said(true, true, false, true));
+    assert_no_errors(&h.execute(&save("crossSeedUsenetJobs: true")).await);
+
+    // Off, and a save of something else, keep what is stored of both.
+    assert_no_errors(&h.execute(&save("crossSeedEnabled: false")).await);
+    assert_eq!(shown().await, as_said(false, false, false, true));
+    assert_no_errors(&h.execute(&save("crossSeedDryRun: false")).await);
+    assert_no_errors(&h.execute(&save("crossSeedEnabled: true")).await);
+    assert_eq!(shown().await, as_said(true, true, true, false));
+    let kept = h.db.load_config().unwrap().torrent;
+    assert_eq!(kept, h.config.read().await.torrent);
 }
 
 // Without search sources the search cannot be switched on; making cross-seeds

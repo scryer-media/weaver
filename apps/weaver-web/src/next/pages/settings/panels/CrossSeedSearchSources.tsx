@@ -152,8 +152,8 @@ type Tests = Record<number, { ok: boolean; text: string } | null>;
 /** The sources searched for cross-seeds, and the editor and confirmation their table opens. */
 export function useCrossSeedSearchSources(
   t: Translate,
-  /** Whether the server's build has them; without, nothing is read. */
-  inBuild: boolean,
+  /** Whether they show; if not, nothing is read. */
+  shown: boolean,
 ): {
   block: SettingsBlock;
   overlays: ReactNode;
@@ -163,7 +163,7 @@ export function useCrossSeedSearchSources(
   }>({
     query: CROSS_SEED_SEARCH_SOURCES_QUERY,
     requestPolicy: "cache-and-network",
-    pause: !inBuild,
+    pause: !shown,
   });
   const client = useClient();
   const [, addSource] = useMutation(ADD_CROSS_SEED_SEARCH_SOURCE_MUTATION);

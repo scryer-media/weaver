@@ -24,17 +24,32 @@ use weaver_server_core::auth::ApiKeyCache;
 use weaver_server_core::jobs::handle::SharedPipelineState;
 use weaver_server_core::operations::metrics::PipelineMetrics;
 use weaver_server_core::settings::model::{CrossSeeding, I2pBrowsing, RssFeeds, SearchSources};
+use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::service::SettingsServiceQueries;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, JobHistoryRow};
 
 // The parts of a build a harness is one with, each there unless left out.
-#[derive(Clone, Copy, Default)]
+// Cross-seeding is turned on unless said otherwise.
+#[derive(Clone, Copy)]
 pub struct InBuild {
     pub cross_seeding: CrossSeeding,
+    pub cross_seed_enabled: bool,
     pub rss_feeds: RssFeeds,
     pub search_sources: SearchSources,
     pub i2p_browsing: I2pBrowsing,
+}
+
+impl Default for InBuild {
+    fn default() -> Self {
+        Self {
+            cross_seeding: CrossSeeding::default(),
+            cross_seed_enabled: true,
+            rss_feeds: RssFeeds::default(),
+            search_sources: SearchSources::default(),
+            i2p_browsing: I2pBrowsing::default(),
+        }
+    }
 }
 
 // Self-contained test harness that provides a fully-wired GraphQL schema
@@ -213,6 +228,16 @@ impl TestHarness {
         .await
     }
 
+    // Like [`TestHarness::new`] but with cross-seeding off, as it is until it
+    // is turned on.
+    pub async fn new_with_cross_seeding_off() -> Self {
+        Self::new_in_build(InBuild {
+            cross_seed_enabled: false,
+            ..Default::default()
+        })
+        .await
+    }
+
     // Like [`TestHarness::new`] but as a build with the parts `in_build` says.
     pub async fn new_in_build(in_build: InBuild) -> Self {
         Self::build(
@@ -358,13 +383,20 @@ impl TestHarness {
         db.set_rss_feeds(in_build.rss_feeds);
         db.set_search_sources(in_build.search_sources);
         db.set_i2p_browsing(in_build.i2p_browsing);
+        if in_build.cross_seed_enabled {
+            db.set_setting("torrent.cross_seed_enabled", "true")
+                .expect("turn cross-seeding on");
+        }
         let torrent = match torrent_port_pin {
             Some(pin) => {
                 db.set_torrent_port_pin(Some(pin));
                 db.load_config().expect("load pinned settings").torrent
             }
-            None => weaver_server_core::settings::TorrentConfig::default()
-                .under(in_build.cross_seeding, in_build.search_sources),
+            None => weaver_server_core::settings::TorrentConfig {
+                cross_seed_enabled: in_build.cross_seed_enabled,
+                ..Default::default()
+            }
+            .under(in_build.cross_seeding, in_build.search_sources),
         };
 
         let config = Config {

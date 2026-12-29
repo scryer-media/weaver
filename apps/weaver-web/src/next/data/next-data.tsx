@@ -74,9 +74,9 @@ import { useHistoryLiveRefresh } from "./use-history-live-refresh";
 import { useLiveQueue, type LiveQueue } from "./use-live-queue";
 import { usePageVisible, useVisibleInterval } from "./timers";
 import {
-  i2pBrowsingPresence,
+  partPresence,
   partsInBuild,
-  type I2pBrowsingPresence,
+  type PartPresence,
   type PartsAnswer,
 } from "./parts-in-build";
 
@@ -217,8 +217,15 @@ export interface NextData {
    */
   crossSeedInBuild: boolean;
   /**
+   * Whether cross-seeding is on. Read through `useCrossSeedingOn` and
+   * `useCrossSeedingPresence`, never here.
+   */
+  crossSeeding: PartPresence;
+  /** Re-read whether cross-seeding is on after the setting is saved. */
+  refreshCrossSeeding: () => void;
+  /**
    * Whether the server's build has search sources. Read through
-   * `useSearchInBuild` and `useCrossSeedSearchInBuild`, never here.
+   * `useSearchInBuild` and `useCrossSeedSearchOn`, never here.
    */
   searchInBuild: boolean;
   /**
@@ -235,7 +242,7 @@ export interface NextData {
    * Whether I2P sites can be browsed. Read through `useI2pBrowsingPresence`,
    * never here.
    */
-  i2pBrowsing: I2pBrowsingPresence;
+  i2pBrowsing: PartPresence;
   /** Re-read whether I2P sites can be browsed after the setting is saved. */
   refreshI2pBrowsing: () => void;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
@@ -522,7 +529,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   const socketDown = isSocketDown(connectionState.status);
   const queue = useLiveQueue();
 
-  const [{ data: versionData }] = useQuery<
+  const [{ data: versionData }, reexecuteVersion] = useQuery<
     {
       version: string;
       dismissedConfirmations: string[] | null;
@@ -539,6 +546,14 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   // As with scripts, an answer not here yet takes nothing away.
   const { crossSeedInBuild, searchInBuild, rssInBuild, i2pBrowsingInBuild } =
     partsInBuild(versionData);
+  const crossSeeding = partPresence(
+    crossSeedInBuild,
+    versionData?.settings.torrent.crossSeedEnabled,
+  );
+  const refreshCrossSeeding = useCallback(
+    () => reexecuteVersion({ requestPolicy: "network-only" }),
+    [reexecuteVersion],
+  );
   const [{ data: browsingData }, reexecuteBrowsing] = useQuery<{
     i2pBrowsing: { enabled: boolean };
   }>({
@@ -546,7 +561,7 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
     // Asked once the version has said the build has it.
     pause: versionData === undefined || !i2pBrowsingInBuild,
   });
-  const i2pBrowsing = i2pBrowsingPresence(
+  const i2pBrowsing = partPresence(
     i2pBrowsingInBuild,
     browsingData?.i2pBrowsing.enabled,
   );
@@ -761,6 +776,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       uploadPresence,
       scriptsOffered: scriptsShown,
       crossSeedInBuild,
+      crossSeeding,
+      refreshCrossSeeding,
       searchInBuild,
       rssInBuild,
       i2pBrowsingInBuild,
@@ -814,6 +831,8 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       uploadPresence,
       scriptsShown,
       crossSeedInBuild,
+      crossSeeding,
+      refreshCrossSeeding,
       searchInBuild,
       rssInBuild,
       i2pBrowsingInBuild,

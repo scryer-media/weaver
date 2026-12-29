@@ -43,6 +43,7 @@ impl RuleSearches for RssService {
             Ok(SearchNow::Started) => ActionResult::Applied,
             Ok(
                 SearchNow::NotInBuild
+                | SearchNow::CrossSeedingOff
                 | SearchNow::Off
                 | SearchNow::TorrentsOff
                 | SearchNow::NoSource

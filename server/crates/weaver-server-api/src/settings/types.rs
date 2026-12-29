@@ -7,7 +7,7 @@ use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
 use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
-use weaver_server_core::settings::model::{CrossSeeding, I2pBrowsing, RssFeeds, SearchSources};
+use weaver_server_core::settings::model::{I2pBrowsing, RssFeeds, SearchSources};
 use weaver_server_core::settings::{Leaf, Level};
 
 use crate::jobs::types::{DuplicateActionGql, ProtocolGql};
@@ -2080,6 +2080,11 @@ pub struct TorrentSettings {
     pub slow_download_rate_kib: u32,
     /// How long, in seconds, it stays under that rate before it is slow.
     pub slow_inactive_secs: u32,
+    /// Whether cross-seeds are made and searched for at all. Off, those there
+    /// are run on, `crossSeedSearch` and `crossSeedUsenetJobs` are off, and a
+    /// save that turns either on is refused (`CROSS_SEEDING_OFF`). Turned on
+    /// again, both are as they were.
+    pub cross_seed_enabled: bool,
     /// How the files of a torrent made from one held here are matched to
     /// that one's, when what asks for it does not say.
     pub cross_seed_match: TorrentCrossSeedMatchGql,
@@ -2104,9 +2109,9 @@ pub struct TorrentSettings {
     /// nothing is placed on the disk or added.
     pub cross_seed_dry_run: bool,
     /// Whether this build has cross-seeding. One without it makes no
-    /// cross-seed and searches for none: `crossSeedSearch` and
-    /// `crossSeedUsenetJobs` are off, and a save that turns either on is
-    /// refused (`NOT_IN_BUILD`).
+    /// cross-seed and searches for none: `crossSeedEnabled`,
+    /// `crossSeedSearch` and `crossSeedUsenetJobs` are off, and a save that
+    /// turns any of them on is refused (`NOT_IN_BUILD`).
     pub cross_seed_in_build: bool,
     /// Whether this build has search sources. One without them changes and
     /// asks none: `crossSeedSearch` is off, and a save that turns it on is
@@ -2224,6 +2229,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             dont_count_slow_torrents: value.dont_count_slow_torrents,
             slow_download_rate_kib: value.slow_download_rate_kib,
             slow_inactive_secs: value.slow_inactive_secs,
+            cross_seed_enabled: value.cross_seed_enabled,
             cross_seed_match: value.cross_seed_match.into(),
             cross_seed_search: value.cross_seed_search,
             cross_seed_full_check: value.cross_seed_full_check,
@@ -2231,10 +2237,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             cross_seed_partial_max_missing_percent: value.cross_seed_partial_max_missing_percent,
             cross_seed_partial_max_missing_bytes: value.cross_seed_partial_max_missing_bytes,
             cross_seed_dry_run: value.cross_seed_dry_run,
-            cross_seed_in_build: match value.cross_seeding {
-                CrossSeeding::Built => true,
-                CrossSeeding::LeftOut => false,
-            },
+            cross_seed_in_build: value.cross_seeding.in_build(),
             search_in_build: match value.search_sources {
                 SearchSources::Built => true,
                 SearchSources::LeftOut => false,
@@ -2300,6 +2303,9 @@ pub struct TorrentSettingsInput {
     pub slow_download_rate_kib: Option<u32>,
     /// Seconds.
     pub slow_inactive_secs: Option<u32>,
+    /// Turned on, `crossSeedSearch` and `crossSeedUsenetJobs` are as they
+    /// were when it was turned off, unless given too.
+    pub cross_seed_enabled: Option<bool>,
     pub cross_seed_match: Option<TorrentCrossSeedMatchGql>,
     pub cross_seed_search: Option<bool>,
     pub cross_seed_full_check: Option<bool>,
@@ -2479,6 +2485,9 @@ impl TorrentSettingsInput {
         }
         if let Some(secs) = self.slow_inactive_secs {
             torrent.slow_inactive_secs = secs;
+        }
+        if let Some(enabled) = self.cross_seed_enabled {
+            torrent.cross_seed_enabled = enabled;
         }
         if let Some(mode) = self.cross_seed_match {
             torrent.cross_seed_match = mode.into();

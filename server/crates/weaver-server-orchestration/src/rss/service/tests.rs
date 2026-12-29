@@ -4,7 +4,7 @@
 use super::*;
 use crate::rss::RssPersistenceQueries;
 use crate::rss::RssQueries;
-use crate::settings::model::CrossSeeding;
+use crate::settings::model::{CrossSeeding, CrossSeedingState};
 use std::time::Duration;
 mod announcing;
 mod matching;
@@ -15,6 +15,7 @@ mod secrets;
 
 use super::test_fixture::{
     build_service, build_service_with, build_service_with_security, route_feeds, sample_nzb_bytes,
+    switch_cross_seeding,
 };
 
 use std::io::Write;
@@ -261,7 +262,7 @@ fn first_matching_rule_wins() {
             metadata: vec![],
         },
     ];
-    let rules = compile_rules(rules, CrossSeeding::Built);
+    let rules = compile_rules(rules, CrossSeedingState::On);
     let decision = evaluate_item(&rules, &item).unwrap();
     assert_eq!(decision.row.action, RssRuleAction::Reject);
 }
@@ -507,20 +508,47 @@ async fn an_item_past_the_attribute_bounds_fails_alone() {
     server_task.abort();
 }
 
-// In a build without cross-seeding a rule that would make one is as a rule
-// that is off: the next in order decides the item, in a preview and in a sync.
+// With cross-seeding off, or in a build without it, a rule that would make one
+// is as a rule that is off: the next in order decides the item, in a preview
+// and in a sync.
 #[tokio::test]
-async fn a_match_rule_is_as_one_that_is_off_in_a_build_without_cross_seeding() {
+async fn a_match_rule_is_as_one_that_is_off_unless_cross_seeding_is_on() {
     use RssRuleAction::{Accept, Match, Reject};
     use RssSeenDecision::{Accepted, Error, Rejected, Submitted};
 
-    for (built, rules, previewed, synced) in [
-        (CrossSeeding::LeftOut, [Match, Accept], Accepted, Submitted),
-        (CrossSeeding::LeftOut, [Match, Reject], Rejected, Rejected),
+    for (built, enabled, rules, previewed, synced) in [
+        (
+            CrossSeeding::LeftOut,
+            true,
+            [Match, Accept],
+            Accepted,
+            Submitted,
+        ),
+        (
+            CrossSeeding::LeftOut,
+            true,
+            [Match, Reject],
+            Rejected,
+            Rejected,
+        ),
+        (
+            CrossSeeding::Built,
+            false,
+            [Match, Accept],
+            Accepted,
+            Submitted,
+        ),
+        (
+            CrossSeeding::Built,
+            false,
+            [Match, Reject],
+            Rejected,
+            Rejected,
+        ),
         // The rule that matches decides, though this queue takes no torrents:
         // the rule after it is not asked.
-        (CrossSeeding::Built, [Match, Accept], Accepted, Error),
-        (CrossSeeding::Built, [Match, Reject], Accepted, Error),
+        (CrossSeeding::Built, true, [Match, Accept], Accepted, Error),
+        (CrossSeeding::Built, true, [Match, Reject], Accepted, Error),
     ] {
         let temp = TempDir::new().unwrap();
         let state = TestHttpState {
@@ -559,15 +587,20 @@ async fn a_match_rule_is_as_one_that_is_off_in_a_build_without_cross_seeding() {
             .unwrap();
         }
         let service = build_service(temp.path(), db.clone());
+        switch_cross_seeding(&service, enabled).await;
         let decided = |rows: Vec<crate::RssSeenItemRow>| -> Vec<_> {
             rows.into_iter().map(|row| row.decision).collect()
         };
         let preview = service.preview_feed(1).await.unwrap();
-        assert_eq!(decided(preview), [previewed], "{built:?} {rules:?}");
+        assert_eq!(
+            decided(preview),
+            [previewed],
+            "{built:?} {enabled} {rules:?}"
+        );
         service.run_all_sync().await.unwrap();
         let seen = db.list_rss_seen_items(Some(1), None).unwrap();
         let fetched = usize::from(synced == Submitted);
-        assert_eq!(decided(seen), [synced], "{built:?} {rules:?}");
+        assert_eq!(decided(seen), [synced], "{built:?} {enabled} {rules:?}");
         assert_eq!(state.nzb_requests.load(Ordering::SeqCst), fetched);
         server.abort();
     }

@@ -738,6 +738,7 @@ export const nextSv: LocaleDictionary = {
   "next.settings.panel.torrents": "Torrenter",
   "next.settings.panel.i2p": "I2P",
   "next.settings.panel.backup": "Säkerhetskopiering",
+  "next.settings.alpha": "Alfa",
   "next.settings.beta": "Beta",
   "next.settings.unsaved": "Osparade ändringar",
   "next.settings.allSaved": "Alla ändringar sparade",
@@ -3092,6 +3093,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.now.NO_SOURCE": "Ingen sökkälla är på",
   "next.crossSeed.now.NOT_SEARCHED_FOR": "Cross-seeds söks inte för den",
   "next.crossSeed.now.NOT_DUE": "Söktes nyligen",
+  "next.crossSeed.off": "Cross-seeding är av",
   "next.crossSeed.notInBuild": "Finns inte i det här bygget",
   "next.crossSeed.wouldAdd":
     "Testkörning: skulle vara en cross-seed av #{{id}}",

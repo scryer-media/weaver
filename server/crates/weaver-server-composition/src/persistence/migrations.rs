@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use weaver_server_db::persistence::store_fault::OpenFault;
 
 use crate::settings::Config;
+use crate::settings::model::CrossSeedingState;
 use serde::{Deserialize, Serialize};
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 use weaver_server_disk::store::{Disk, Location};
@@ -216,6 +217,10 @@ impl Database {
                 None => config.torrent.base_port = self.chosen_base_port()?,
             }
         }
+
+        // What the file says of cross-seeding is stored as it says it, on or
+        // off: the next load has what is run by.
+        config.torrent.cross_seeding = CrossSeedingState::On;
 
         self.save_config(&config)?;
 

@@ -304,7 +304,7 @@ test("a head is offered to one row only, in the schema's order", () => {
   ]);
 });
 
-test("a search for cross-seeds is offered to a new output only where the build has them", () => {
+test("a search for cross-seeds is offered to a new output only where the server searches for them", () => {
   const searches = { ...schema, heads: [...schema.heads, SEARCH] };
   const search = output({ head: "SEARCH_CROSS_SEEDS" });
   const offers = (current: BuilderModel, server: HeadsFor) =>

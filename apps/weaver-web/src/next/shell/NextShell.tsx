@@ -30,6 +30,7 @@ import { upgradesInApp } from "@/next/features/updates/application-upgrade";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
+import { useCrossSeedingOn } from "../data/use-cross-seeding";
 import { useI2pBrowsingListed } from "../data/use-i2p-browsing";
 import { useI2pBrowsingTo } from "../data/use-i2p-live-site";
 import { useRssInBuild } from "../data/use-rss-in-build";
@@ -552,6 +553,7 @@ const RailHead = memo(function RailHead({
 }) {
   const t = useTranslate();
   const torrents = useTorrentsShown();
+  const crossSeeding = useCrossSeedingOn();
   const browsing = useI2pBrowsingListed();
   const browsingTo = useI2pBrowsingTo();
   const { pathname } = useLocation();
@@ -578,7 +580,7 @@ const RailHead = memo(function RailHead({
     },
     { to: "/monitoring", label: t("next.nav.monitoring"), icon: "monitoring" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
-    ...(torrents
+    ...(torrents && crossSeeding
       ? [
           {
             to: "/cross-seeds",

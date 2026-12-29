@@ -1,0 +1,15 @@
+# Write. Switches cross-seeding as a whole on or off; off unless changed.
+# Off, no cross-seed is made or searched for, and those made keep seeding. On
+# again, crossSeedSearch and crossSeedUsenetJobs are as they were when it was
+# turned off: the answer has both, and with crossSeedSearch true the searches
+# begin. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"enabled": true}
+mutation SetCrossSeedEnabled($enabled: Boolean!) {
+  updateSettings(input: { torrent: { crossSeedEnabled: $enabled } }) {
+    torrent {
+      crossSeedEnabled
+      crossSeedSearch
+      crossSeedUsenetJobs
+    }
+  }
+}

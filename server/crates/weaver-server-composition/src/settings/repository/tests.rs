@@ -86,10 +86,11 @@ fn a_pinned_listen_port_over_a_saved_one_leaves_the_saved_row() {
 // what is stored, which a build that has it reads again.
 #[test]
 fn a_build_without_cross_seeding_loads_it_off_and_keeps_what_is_stored() {
-    use crate::settings::model::CrossSeeding;
+    use crate::settings::model::{CrossSeeding, CrossSeedingState};
 
     let mut db = Database::open_in_memory().unwrap();
     let rows = [
+        "torrent.cross_seed_enabled",
         "torrent.cross_seed_search",
         "torrent.cross_seed_usenet_jobs",
     ];
@@ -98,8 +99,12 @@ fn a_build_without_cross_seeding_loads_it_off_and_keeps_what_is_stored() {
     }
     db.set_cross_seeding(CrossSeeding::LeftOut);
     let mut torrent = db.load_config().unwrap().torrent;
-    assert_eq!(torrent.cross_seeding, CrossSeeding::LeftOut);
-    assert!(!torrent.cross_seed_search && !torrent.cross_seed_usenet_jobs);
+    assert_eq!(torrent.cross_seeding, CrossSeedingState::LeftOut);
+    assert!(
+        !torrent.cross_seed_enabled
+            && !torrent.cross_seed_search
+            && !torrent.cross_seed_usenet_jobs
+    );
     torrent.cross_seed_full_check = true;
     db.save_torrent_config(&torrent).unwrap();
     for row in rows {
@@ -107,8 +112,84 @@ fn a_build_without_cross_seeding_loads_it_off_and_keeps_what_is_stored() {
     }
     db.set_cross_seeding(CrossSeeding::Built);
     let torrent = db.load_config().unwrap().torrent;
+    assert_eq!(torrent.cross_seeding, CrossSeedingState::On);
     assert!(torrent.cross_seed_search && torrent.cross_seed_usenet_jobs);
     assert!(torrent.cross_seed_full_check);
+}
+
+// Cross-seeding is on only where the build has it and it was turned on, and
+// what goes by it is on only then.
+#[test]
+fn cross_seeding_is_on_when_built_and_turned_on() {
+    use crate::settings::model::{CrossSeeding, CrossSeedingState};
+
+    let mut db = Database::open_in_memory().unwrap();
+    assert_eq!(db.get_setting("torrent.cross_seed_enabled").unwrap(), None);
+    let fresh = db.load_config().unwrap().torrent;
+    assert!(!fresh.cross_seed_enabled);
+    assert_eq!(fresh.cross_seeding, CrossSeedingState::Off);
+
+    for row in [
+        "torrent.cross_seed_search",
+        "torrent.cross_seed_usenet_jobs",
+    ] {
+        db.set_setting(row, "true").unwrap();
+    }
+    for (built, enabled, state) in [
+        (CrossSeeding::Built, true, CrossSeedingState::On),
+        (CrossSeeding::Built, false, CrossSeedingState::Off),
+        (CrossSeeding::LeftOut, true, CrossSeedingState::LeftOut),
+        (CrossSeeding::LeftOut, false, CrossSeedingState::LeftOut),
+    ] {
+        db.set_cross_seeding(built);
+        db.set_setting("torrent.cross_seed_enabled", &enabled.to_string())
+            .unwrap();
+        let torrent = db.load_config().unwrap().torrent;
+        let on = state == CrossSeedingState::On;
+        assert_eq!(torrent.cross_seeding, state);
+        assert_eq!(
+            [
+                torrent.cross_seed_enabled,
+                torrent.cross_seed_search,
+                torrent.cross_seed_usenet_jobs,
+            ],
+            [on; 3],
+            "{built:?} {enabled}"
+        );
+    }
+}
+
+// Turned off, what goes by it is off and stays stored through a save of
+// anything else; turned on again, it is as it was.
+#[test]
+fn cross_seeding_turned_on_again_is_as_it_was() {
+    let db = Database::open_in_memory().unwrap();
+    let switched = |torrent, enabled| {
+        let torrent = db.switch_cross_seeding(torrent, enabled).unwrap();
+        db.save_torrent_config(&torrent).unwrap();
+        let loaded = db.load_config().unwrap().torrent;
+        assert_eq!(loaded, torrent);
+        loaded
+    };
+    for (search, usenet_jobs) in [(true, true), (true, false), (false, true)] {
+        let mut on = switched(db.load_config().unwrap().torrent, true);
+        on.cross_seed_search = search;
+        on.cross_seed_usenet_jobs = usenet_jobs;
+        db.save_torrent_config(&on).unwrap();
+
+        let mut off = switched(on, false);
+        assert!(!off.cross_seed_search && !off.cross_seed_usenet_jobs);
+        off.slow_inactive_secs += 1;
+        db.save_torrent_config(&off).unwrap();
+        // Off once more changes nothing of it.
+        let off = switched(off, false);
+
+        let on = switched(off, true);
+        assert_eq!(
+            (on.cross_seed_search, on.cross_seed_usenet_jobs),
+            (search, usenet_jobs)
+        );
+    }
 }
 
 // The same of a build without search sources, which still makes cross-seeds
@@ -119,6 +200,7 @@ fn a_build_without_search_sources_loads_only_the_search_off() {
 
     let mut db = Database::open_in_memory().unwrap();
     for row in [
+        "torrent.cross_seed_enabled",
         "torrent.cross_seed_search",
         "torrent.cross_seed_usenet_jobs",
     ] {
@@ -335,6 +417,7 @@ fn config_roundtrip() {
             dont_count_slow_torrents: true,
             slow_download_rate_kib: 7,
             slow_inactive_secs: 45,
+            cross_seed_enabled: true,
             cross_seed_match: crate::settings::model::CrossSeedMatch::Strict,
             cross_seed_search: true,
             cross_seed_full_check: true,
@@ -342,7 +425,7 @@ fn config_roundtrip() {
             cross_seed_dry_run: true,
             cross_seed_partial_max_missing_percent: 7,
             cross_seed_partial_max_missing_bytes: 123_456_789,
-            cross_seeding: crate::settings::model::CrossSeeding::Built,
+            cross_seeding: crate::settings::model::CrossSeedingState::On,
             search_sources: crate::settings::model::SearchSources::Built,
             content_layout: Some(crate::settings::model::ContentLayout::NoSubfolder),
             enabled: true,

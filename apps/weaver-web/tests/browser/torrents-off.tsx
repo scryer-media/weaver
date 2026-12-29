@@ -218,6 +218,8 @@ const nextData: NextData = {
   torrentPresence: presence,
   scriptsOffered: true,
   crossSeedInBuild: true,
+  crossSeeding: "ON",
+  refreshCrossSeeding: () => {},
   searchInBuild: true,
   rssInBuild: true,
   i2pBrowsingInBuild: true,

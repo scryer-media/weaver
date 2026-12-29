@@ -22,6 +22,7 @@ use crate::rss::announcing::{MAX_PARKED, MAX_PARKED_OF_HOST, MAX_WAITING, STORE_
 use crate::rss::matching::{LAST_WAIT_SECS, WAITS_SECS};
 use crate::rss::persistence::announce_hash;
 use crate::rss::{AnnounceRefusal, Announced, Announcement};
+use crate::settings::model::{CrossSeedingRefusal, CrossSeedingState};
 use crate::torrents::cross_seed::Reached;
 use crate::torrents::model::CrossSeedOrigin;
 use crate::torrents::sessions::{RouteFailure, TorrentRouteReason};
@@ -722,27 +723,51 @@ async fn no_release_is_taken_while_torrents_take_none() {
     assert_eq!(writes(&told.db), 0);
 }
 
-// A build without cross-seeding takes no release, whether torrents are taken
-// or not, and keeps nothing of it.
+// With cross-seeding off, or in a build without it, no release is taken,
+// whether torrents are taken or not, and nothing of it is kept.
 #[tokio::test]
-async fn no_release_is_taken_in_a_build_without_cross_seeding() {
+async fn no_release_is_taken_unless_cross_seeding_is_on() {
     let told = Told::new();
-    told.service
-        .inner
-        .config
-        .write()
-        .await
-        .torrent
-        .cross_seeding = crate::settings::model::CrossSeeding::LeftOut;
     count_writes(&told.db);
-    for taking in [true, false] {
-        told.torrents.taking.store(taking, Ordering::SeqCst);
-        let refused = told.service.announce(release("a")).await;
-        assert!(
-            matches!(refused, Err(AnnounceRefusal::NotInBuild(_))),
-            "{refused:?}"
-        );
+    for (state, why) in [
+        (CrossSeedingState::Off, CrossSeedingRefusal::Off),
+        (CrossSeedingState::LeftOut, CrossSeedingRefusal::LeftOut),
+    ] {
+        told.service
+            .inner
+            .config
+            .write()
+            .await
+            .torrent
+            .cross_seeding = state;
+        for taking in [true, false] {
+            told.torrents.taking.store(taking, Ordering::SeqCst);
+            match told.service.announce(release("a")).await {
+                Err(AnnounceRefusal::NoCrossSeeding(refused)) => assert_eq!(refused, why),
+                other => panic!("{state:?}: {other:?}"),
+            }
+        }
     }
     assert_eq!(writes(&told.db), 0);
     assert_eq!(told.asked(), 0);
+}
+
+// One taken before cross-seeding was turned off is not asked for while it is
+// off, however long, and is asked for once it is on again.
+#[tokio::test]
+async fn a_release_taken_waits_while_cross_seeding_is_off() {
+    let told = Told::new();
+    told.comes(Comes::Body);
+    assert_eq!(told.told(release("a")).await, Announced::Taken);
+    switch_cross_seeding(&told.service, false).await;
+    told.service.fetch_announced().await;
+    assert_eq!(told.asked(), 0);
+    assert_eq!(told.snatch("a").unwrap().attempts, 0);
+
+    switch_cross_seeding(&told.service, true).await;
+    told.service.unpark().await;
+    told.service.fetch_announced().await;
+    let came = told.snatch("a").unwrap();
+    assert_eq!((came.state, came.attempts), (SnatchState::Fetched, 1));
+    assert_eq!(told.asked(), 1);
 }

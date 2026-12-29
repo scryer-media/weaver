@@ -566,6 +566,8 @@ const nextData: NextData = {
   },
   scriptsOffered: true,
   crossSeedInBuild: true,
+  crossSeeding: "ON",
+  refreshCrossSeeding: () => {},
   searchInBuild: true,
   rssInBuild: true,
   i2pBrowsingInBuild: true,

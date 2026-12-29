@@ -26,22 +26,30 @@ crate::wire_word::wire_words! {
     }
 }
 
-// Refuses, in a build without cross-seeding, what sets it up.
+// Refuses, with cross-seeding off or in a build without it, what sets it up.
 pub(crate) async fn require_cross_seeding(ctx: &Context<'_>) -> Result<()> {
     let config = ctx.data::<SharedConfig>()?.read().await;
-    config.torrent.cross_seeding.required().map_err(left_out)
+    config.torrent.cross_seeding.required().map_err(not_on)
 }
 
-// Refuses, in a build without cross-seeding or without search sources, what
-// sets up a search source.
+// Refuses, with cross-seeding off or in a build without it or without search
+// sources, what sets up a search source.
 pub(crate) async fn require_search_sources(ctx: &Context<'_>) -> Result<()> {
     let config = ctx.data::<SharedConfig>()?.read().await;
-    config.torrent.may_search().map_err(left_out)
+    config.torrent.may_search().map_err(not_on)
 }
 
 // What of a build is left out, worded as it stands.
 pub(crate) fn left_out(refused: impl std::error::Error) -> graphql_turbo::Error {
     graphql_error(RefusalCode::NotInBuild, refused.to_string())
+}
+
+// Why nothing of cross-seeding, or of the search for them, is done: each cause
+// by its own code.
+pub(crate) fn not_on(
+    refused: impl std::error::Error + Copy + Into<RefusalCode>,
+) -> graphql_turbo::Error {
+    graphql_error(refused.into(), refused.to_string())
 }
 
 fn refusal(fault: ExclusionFault) -> graphql_turbo::Error {
@@ -104,6 +112,8 @@ pub enum CrossSeedSearchNowGql {
     NotDue,
     /// This build has no cross-seeding, or no search sources.
     NotInBuild,
+    /// The `crossSeedEnabled` setting is off.
+    CrossSeedingOff,
 }
 
 impl From<SearchNow> for CrossSeedSearchNowGql {
@@ -116,6 +126,7 @@ impl From<SearchNow> for CrossSeedSearchNowGql {
             SearchNow::NotSearchedFor => Self::NotSearchedFor,
             SearchNow::NotDue => Self::NotDue,
             SearchNow::NotInBuild => Self::NotInBuild,
+            SearchNow::CrossSeedingOff => Self::CrossSeedingOff,
         }
     }
 }
@@ -140,8 +151,9 @@ pub struct CrossSeedControlsMutation;
 
 #[Object]
 impl CrossSeedControlsMutation {
-    /// Set what is left out of cross-seeding. Cross-seeds made before stay. A
-    /// build without cross-seeding refuses it (`NOT_IN_BUILD`).
+    /// Set what is left out of cross-seeding. Cross-seeds made before stay. It
+    /// is refused while cross-seeding is off (`CROSS_SEEDING_OFF`) and in a
+    /// build without it (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
     async fn set_cross_seed_exclusions(
         &self,

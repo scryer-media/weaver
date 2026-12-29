@@ -13,7 +13,7 @@ use graphql_turbo::{
 };
 use weaver_server_core::jobs::class::CrossSeedAsker;
 use weaver_server_core::jobs::ids::JobId;
-use weaver_server_core::settings::model::CrossSeedMatch;
+use weaver_server_core::settings::model::{CrossSeedMatch, CrossSeedingRefusal};
 use weaver_server_core::torrents::model::{CrossSeedOrigin, CrossSeedSourceKind, LinkKind};
 use weaver_server_core::torrents::service::cross_seed::{
     CrossSeedOutcome, CrossSeedProof, CrossSeedRefusal, CrossSeedStart, CrossSeeded, ListedSnatch,
@@ -668,6 +668,8 @@ pub enum CrossSeedRefusalCodeGql {
     NotPlaced,
     /// This build has no cross-seeding: the torrent was not looked at.
     NotInBuild,
+    /// Cross-seeding is off: the torrent was not looked at.
+    CrossSeedingOff,
 }
 
 /// Why, under its `CrossSeedRefusalCode`.
@@ -769,6 +771,8 @@ pub enum CrossSeedRefusalReasonGql {
     SharedPiece,
     /// `NOT_IN_BUILD`: this build has no cross-seeding.
     NotInBuild,
+    /// `CROSS_SEEDING_OFF`: the `crossSeedEnabled` setting is off.
+    CrossSeedingOff,
 }
 
 /// A cross-seed that was refused. Nothing of it is kept.
@@ -892,8 +896,11 @@ impl CrossSeedRefusalGql {
             CrossSeedRefusal::NotRestored { source_job, .. } => {
                 Self::new(Code::NotProven, Why::of(Reason::SourceNotRestored)).about(source_job)
             }
-            CrossSeedRefusal::NotInBuild(_) => {
+            CrossSeedRefusal::NoCrossSeeding(CrossSeedingRefusal::LeftOut) => {
                 Self::new(Code::NotInBuild, Why::of(Reason::NotInBuild))
+            }
+            CrossSeedRefusal::NoCrossSeeding(CrossSeedingRefusal::Off) => {
+                Self::new(Code::CrossSeedingOff, Why::of(Reason::CrossSeedingOff))
             }
             CrossSeedRefusal::Failed(cause) => {
                 return Err(add_error(AddError::State(StateFault::CrossSeed(cause))));
@@ -1078,7 +1085,6 @@ pub(super) async fn submit(
 
 #[cfg(test)]
 mod tests {
-    use weaver_server_core::settings::model::CrossSeedingLeftOut;
     use weaver_server_db::persistence::StoreFault;
 
     use super::*;
@@ -1136,8 +1142,12 @@ mod tests {
                 Code::NotAllSeen,
             ),
             (
-                CrossSeedRefusal::NotInBuild(CrossSeedingLeftOut),
+                CrossSeedRefusal::NoCrossSeeding(CrossSeedingRefusal::LeftOut),
                 Code::NotInBuild,
+            ),
+            (
+                CrossSeedRefusal::NoCrossSeeding(CrossSeedingRefusal::Off),
+                Code::CrossSeedingOff,
             ),
         ];
         let mut codes = Vec::new();

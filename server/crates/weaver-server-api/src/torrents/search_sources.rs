@@ -30,7 +30,7 @@ use weaver_server_core::torrents::search_sources::{
     SecretEdit, SourceSecret,
 };
 
-use super::cross_seed_controls::{left_out, require_search_sources};
+use super::cross_seed_controls::{not_on, require_search_sources};
 use crate::auth::{AdminGuard, invalid_input, not_found, require_fresh_admin};
 use crate::jobs::types::ms_to_datetime;
 use crate::observability::{spawn_blocking_with, state_error};
@@ -726,7 +726,7 @@ impl CrossSeedSearchSourceTestGql {
                 items = Some(u32::try_from(found).unwrap_or(u32::MAX));
                 Status::Ok
             }
-            Err(SearchSourceFault::NotInBuild(refused)) => return Err(left_out(refused)),
+            Err(SearchSourceFault::MayNot(refused)) => return Err(not_on(refused)),
             Err(SearchSourceFault::Gone) => return Err(gone()),
             Err(SearchSourceFault::Store) => {
                 return Err(crate::auth::internal_error("the database did not answer"));
@@ -864,9 +864,9 @@ pub struct CrossSeedSearchSourcesMutation;
 impl CrossSeedSearchSourcesMutation {
     /// Add a source to search for cross-seeds. It is searched once the
     /// `crossSeedSearch` setting is on. One that links a named secret needs a
-    /// recent password check. A build without cross-seeding, or without search
-    /// sources, refuses this and every other change to a source, and a test of
-    /// one (`NOT_IN_BUILD`).
+    /// recent password check. This, every other change to a source and a test of
+    /// one are refused while cross-seeding is off (`CROSS_SEEDING_OFF`), and in
+    /// a build without it or without search sources (`NOT_IN_BUILD`).
     #[graphql(guard = "AdminGuard")]
     async fn add_cross_seed_search_source(
         &self,

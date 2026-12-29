@@ -12,6 +12,9 @@
 
 use weaver_server_disk::operations::disk::Unanswered;
 
+use crate::persistence::cross_seeding::CrossSeedingRefusal;
+use crate::persistence::search_sources::{SearchSourcesLeftOut, SearchingRefusal};
+
 macro_rules! codes {
     ($(#[$doc:meta])* $type:ident: $($(#[$meta:meta])* $name:ident => $code:expr,)+) => {
         $(#[$doc])*
@@ -260,6 +263,8 @@ refusal_codes! {
 
     // This build was made without what was asked for.
     NotInBuild => "NOT_IN_BUILD",
+    // The operator has cross-seeding off.
+    CrossSeedingOff => "CROSS_SEEDING_OFF",
 }
 
 // What a refused network setting answers with.
@@ -770,6 +775,24 @@ impl From<Unanswered> for RefusalCode {
         match unanswered {
             Unanswered::TimedOut | Unanswered::Held => Self::StorageNotAnswering,
             Unanswered::Stopping => Self::Internal,
+        }
+    }
+}
+
+impl From<CrossSeedingRefusal> for RefusalCode {
+    fn from(refused: CrossSeedingRefusal) -> Self {
+        match refused {
+            CrossSeedingRefusal::Off => Self::CrossSeedingOff,
+            CrossSeedingRefusal::LeftOut => Self::NotInBuild,
+        }
+    }
+}
+
+impl From<SearchingRefusal> for RefusalCode {
+    fn from(refused: SearchingRefusal) -> Self {
+        match refused {
+            SearchingRefusal::CrossSeeding(refused) => refused.into(),
+            SearchingRefusal::SearchSources(SearchSourcesLeftOut) => Self::NotInBuild,
         }
     }
 }

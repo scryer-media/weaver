@@ -14,6 +14,7 @@ operator, and never retry the same input.
 | `INVALID_INPUT` | `AddCrossSeedSearchSource`, `UpdateCrossSeedSearchSource`: `extensions.reason` names what is wrong | See "Search sources" below. |
 | `INVALID_INPUT` | `SetCrossSeedPartialLimits`: `percent` over 10 or `bytes` over 1073741824 | Ask for one within the bound. |
 | `INVALID_INPUT` | `SetCrossSeedExclusions`: `extensions.reason` is `CATEGORY_UNKNOWN` or `TAG_UNKNOWN` (one named is not here), or `TOO_MANY_EXCLUSIONS` (over 1,000 of one kind) | Nothing saved. Read `ListCategories` or the tags again and send the lists whole. |
+| `CROSS_SEEDING_OFF` | A write or test of a search source, `SetCrossSeedExclusions`, or `SetCrossSeedSearch` or `SetCrossSeedUsenetJobs` with `enabled` true: `crossSeedEnabled` is off | Nothing saved. `SetCrossSeedEnabled` first, with its own yes. |
 | `NOT_IN_BUILD` | A write or test of a search source, `SetCrossSeedExclusions`, or `SetCrossSeedSearch` or `SetCrossSeedUsenetJobs` with `enabled` true: this build has no cross-seeding, or, for a source and `SetCrossSeedSearch`, no search sources | Nothing saved. Report it; no setting brings it back. |
 | `NOT_IN_BUILD` | `SaveI2pBrowsing`, `NewI2pBrowsingPassword`, `UpdateI2pAddressBook`, `SetI2pSiteFavorite`, `SetI2pSiteScripts`: this build cannot browse I2P sites | Nothing changed. Report it; no setting brings it back. |
 | `INVALID_INPUT` | `SaveI2pBrowsing`: `port` is not 1 to 65535. `I2pAddressBook`: `filter` is over 255 characters, or `after` is no `.i2p` name | Ask for one within the bound. |
@@ -57,6 +58,7 @@ and `reason` the exact cause.
 | `refusal.code` | Meaning | Do |
 |---|---|---|
 | `ALREADY_HELD` | The same torrent is `torrentId`, and it lists every tracker of the file, or is private | Nothing to add. |
+| `CROSS_SEEDING_OFF` | Cross-seeding is off (`crossSeedEnabled`) | `SetCrossSeedEnabled`, with its own yes, then submit again. |
 | `NOT_IN_BUILD` | This build has no cross-seeding, or no search sources | Report it; no setting brings it back. |
 | `TORRENTS_OFF` | Torrents are off | The operator turns them on in the web UI. |
 | `INVALID` | The file is no torrent file | Ask for the right file. |

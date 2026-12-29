@@ -20,12 +20,15 @@ import {
 } from "@/lib/cross-seeds";
 import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { usePageVisible } from "@/lib/page-visible";
-import { BetaTag, EmptyState } from "../components/chrome";
+import { AlphaTag, EmptyState } from "../components/chrome";
 import { SecondaryButton } from "../components/controls";
 import { CursorPager } from "../components/CursorPager";
 import { GridHeader, GridRow } from "../components/rows";
 import { EM_DASH, formatCount, formatDate } from "../data/format";
-import { useCrossSeedSearchInBuild } from "../data/use-search-in-build";
+import {
+  useCrossSeedingPresence,
+  useCrossSeedSearchOn,
+} from "../data/use-cross-seeding";
 import { TorrentsOnly } from "../data/use-torrents-shown";
 import { NextShell } from "../shell/NextShell";
 import { AttentionBlock, UptimeBlock } from "../shell/rail-blocks";
@@ -45,15 +48,28 @@ export function CrossSeedsPage() {
       fallback={<Navigate to="/" replace />}
       pending={<NextRouteFallback />}
     >
-      <CrossSeedActivity />
+      <WhileOn />
     </TorrentsOnly>
   );
+}
+
+/** Waits for the server's answer, so a direct visit does not leave early. */
+function WhileOn() {
+  const presence = useCrossSeedingPresence();
+  switch (presence) {
+    case "ON":
+      return <CrossSeedActivity />;
+    case "OFF":
+      return <Navigate to="/" replace />;
+    case "UNKNOWN":
+      return <NextRouteFallback />;
+  }
 }
 
 function CrossSeedActivity() {
   const t = useTranslate();
   const visible = usePageVisible();
-  const searches = useCrossSeedSearchInBuild();
+  const searches = useCrossSeedSearchOn();
   // Where each page reached so far starts; the last is the one shown.
   const [starts, setStarts] = useState<(string | null)[]>([null]);
   // Read as the page opens, as it turns and as the tab is shown again.
@@ -76,7 +92,7 @@ function CrossSeedActivity() {
   return (
     <NextShell
       title={t("next.nav.crossSeeds")}
-      titleTag={<BetaTag />}
+      titleTag={<AlphaTag />}
       controls={
         <>
           {searches ? (

@@ -93,7 +93,7 @@ import { Pagination } from "../components/Pagination";
 import { StorageMounts, type StorageVolume } from "../components/storage";
 import { Tabs } from "../components/Tabs";
 import { useNextData } from "../data/next-data";
-import { useCrossSeedSearchInBuild } from "../data/use-search-in-build";
+import { useCrossSeedSearchOn } from "../data/use-cross-seeding";
 import { useScriptsOffered } from "../data/use-scripts-offered";
 import { shareWait } from "../data/wait-reason";
 import { testIds, torrentIds as torrentTestIds } from "../testids";
@@ -474,7 +474,7 @@ export function DownloadsPage() {
   const t = useTranslate();
   const torrentsOn = useTorrentsShown();
   const scripts = useScriptsOffered();
-  const crossSeedSearch = useCrossSeedSearchInBuild();
+  const crossSeedSearch = useCrossSeedSearchOn();
   // The empty text and the drop hint ask for torrents only while torrents are on.
   const torrentAdds = useTorrentAddsOffered();
 
