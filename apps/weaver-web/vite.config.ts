@@ -450,6 +450,10 @@ export default defineConfig(({ mode }) => ({
       "/api": {
         target: BACKEND_ORIGIN,
       },
+      // The proxy config file a browser is pointed at.
+      "/i2p/": {
+        target: BACKEND_ORIGIN,
+      },
     },
   },
 }));
