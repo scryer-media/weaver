@@ -28,6 +28,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Extension, Request};
+use axum::http::response::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -38,6 +39,7 @@ use tokio::sync::Semaphore;
 use tower_http::limit::RequestBodyLimitLayer;
 use weaver_server_api::proxies::{I2pSitePasses, PassHolder};
 use weaver_server_core::ingest::{self, classify::classify};
+use weaver_server_core::persistence::i2p::SiteScripts;
 use weaver_server_core::proxies::browsing_proxy::{Reach, Refusal, site_host};
 use weaver_server_core::torrents::service::AddSource;
 use weaver_server_core::{MAX_TORRENT_FILE_BYTES, SchedulerHandle};
@@ -147,6 +149,15 @@ enum Answered {
     Torrent(AddSource),
 }
 
+// Whose answer a frame is given, which says what holds it. Weaver's own are
+// pages it writes at addresses it never asks a site for, and tell the web what
+// to do by script, whether or not the site's own scripts are on.
+#[derive(Clone, Copy)]
+enum Whose {
+    Weavers,
+    Sites,
+}
+
 impl I2pSites {
     pub(super) fn new(reach: impl Fn() -> Option<Reach> + Send + Sync + 'static) -> Self {
         Self(Arc::new(Shared {
@@ -180,8 +191,6 @@ fn parts(path: &str) -> Option<(&str, &str, &str)> {
     Some((pass, host, rest.get(host.len()..)?))
 }
 
-// The one answer to a pass that is wrong, ended or another site's, and to a
-// host that is none.
 // Where the browser says it shows what it asks for.
 #[derive(Clone, Copy)]
 enum Shows {
@@ -204,6 +213,8 @@ impl Shows {
     }
 }
 
+// The one answer to a pass that is wrong, ended or another site's, and to a
+// host that is none.
 fn refused() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
@@ -225,7 +236,7 @@ async fn site_handler(
     let given = parts(uri.path())
         .filter(|(_, host, _)| site_host(host).as_deref() == Some(*host))
         .and_then(|(pass, host, path)| Some((pass, host, path, passes.holder(pass, host)?)));
-    let Some((pass, host, path, holder)) = given else {
+    let Some((pass, host, path, (holder, scripts))) = given else {
         shared.failures.record_failure_from(&client);
         return refused();
     };
@@ -251,23 +262,39 @@ async fn site_handler(
     let Some(address) = Address::new(&base_url, pass, host, &target) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let Some(policy) = policy(request.headers(), &address) else {
+    let Some(site) = own_site(request.headers(), &address) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let own = target.strip_prefix('/').unwrap_or_default();
-    let mut response = if let Some(to) = own.strip_prefix(LEAVE) {
-        leave(to)
+    let (whose, mut response) = if let Some(to) = own.strip_prefix(LEAVE) {
+        (Whose::Weavers, leave(to))
     } else {
         let answered = match own.strip_prefix(ADD) {
             Some(given) => magnet(given),
-            None => shared.ask(&address, host, path, &target, request).await,
+            None => {
+                shared
+                    .ask(&address, scripts, host, path, &target, request)
+                    .await
+            }
         };
         match answered {
-            Ok(Answered::Shown(shown)) => Ok(shown),
-            Ok(Answered::Torrent(source)) => hold(&passes, pass, host, source).await,
+            Ok(Answered::Shown(shown)) => Ok((Whose::Sites, shown)),
+            Ok(Answered::Torrent(source)) => hold(&passes, pass, host, source)
+                .await
+                .map(|told| (Whose::Weavers, told)),
             Err(failed) => Err(failed),
         }
-        .unwrap_or_else(IntoResponse::into_response)
+        .unwrap_or_else(|failed| (Whose::Sites, failed.into_response()))
+    };
+    let policy = policy(
+        &site,
+        match whose {
+            Whose::Weavers => SiteScripts::On,
+            Whose::Sites => scripts,
+        },
+    );
+    let Ok(policy) = HeaderValue::try_from(policy) else {
+        return StatusCode::BAD_REQUEST.into_response();
     };
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
@@ -302,25 +329,41 @@ async fn signed_in(auth: &RequestAuthContext, holder: &PassHolder) -> bool {
     .is_ok_and(|caller| caller.identity == holder.identity && caller.scope == holder.scope)
 }
 
-// What holds a page to its own site through Weaver, whatever its scripts do.
-// A policy names a host, so it is the one this was asked on; one of `http`
-// covers `https` too. What a page carries itself, as `data:` or `blob:`, it may
-// show and run but not frame, start a worker from or connect to.
-fn policy(headers: &HeaderMap, address: &Address) -> Option<HeaderValue> {
+// A framed site's own addresses, as a policy names them. It names a host, so it
+// is the one this was asked on; one of `http` covers `https` too. A host of
+// other than visible characters, which no header carries, is none.
+fn own_site(headers: &HeaderMap, address: &Address) -> Option<String> {
     let asked = super::routes::host_header_authority(headers).ok()??;
     let mut here = super::i2p_browsing::plain_host(asked.host())?;
     if let Some(port) = asked.port() {
         here = format!("{here}:{port}");
     }
     let site = format!("http://{here}{}/", address.root());
-    HeaderValue::from_str(&format!(
-        "sandbox allow-scripts allow-forms allow-downloads; \
-         default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:; \
+    HeaderValue::from_str(&site).is_ok().then_some(site)
+}
+
+// What holds a page to its own site through Weaver, whatever its scripts do.
+// What a page carries itself, as `data:` or `blob:`, it may show and run but not
+// frame, start a worker from or connect to. With its scripts off it runs none,
+// and what styles it is inline or its site's.
+fn policy(site: &str, scripts: SiteScripts) -> String {
+    let runs = match scripts {
+        SiteScripts::On => format!(
+            "sandbox allow-scripts allow-forms allow-downloads; \
+             default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:"
+        ),
+        SiteScripts::Off => format!(
+            "sandbox allow-forms allow-downloads; \
+             default-src {site} data: blob:; script-src 'none'; \
+             style-src {site} 'unsafe-inline'"
+        ),
+    };
+    format!(
+        "{runs}; \
          connect-src {site}; frame-src {site}; child-src {site}; worker-src {site}; \
          object-src 'none'; webrtc 'block'; \
          form-action {site}; frame-ancestors 'self'; base-uri 'none'"
-    ))
-    .ok()
+    )
 }
 
 // The magnet link of an address that gives Weaver one. `given` is what
@@ -378,6 +421,7 @@ impl Shared {
     async fn ask(
         &self,
         address: &Address,
+        scripts: SiteScripts,
         host: &str,
         path: &str,
         target: &str,
@@ -450,15 +494,7 @@ impl Shared {
             let read = read.map_err(|_| Refusal::TimedOut)??;
             return Ok(Answered::Torrent(AddSource::Metainfo(read)));
         }
-        let shown = shown(
-            address,
-            kind,
-            &given.method,
-            answer.status,
-            &answer.headers,
-            coding,
-            body,
-        )?;
+        let shown = shown(address, scripts, kind, &given.method, &answer, coding, body)?;
         Ok(Answered::Shown(shown))
     }
 }
@@ -545,20 +581,21 @@ fn charset(content_type: &str) -> Option<&str> {
 
 fn shown(
     address: &Address,
+    scripts: SiteScripts,
     kind: Kind,
     method: &Method,
-    status: StatusCode,
-    site: &HeaderMap,
+    answer: &Parts,
     coding: Coding,
     body: Body,
 ) -> Result<Response, Refusal> {
+    let (status, site) = (answer.status, &answer.headers);
     let text = |name: HeaderName| text(site, name);
     let content_type = text(header::CONTENT_TYPE).unwrap_or_default();
     let rewriting = match kind {
         // It has no body: the browser has the one it asked about.
         _ if status == StatusCode::NOT_MODIFIED => None,
         Kind::Page => {
-            let page = Page::new(address, charset(content_type));
+            let page = Page::new(address, charset(content_type), scripts);
             Some(Rewriter::Page(page.ok_or(Refusal::BadAnswer)?))
         }
         Kind::Style => Some(Rewriter::Style(address.clone(), Style::new())),

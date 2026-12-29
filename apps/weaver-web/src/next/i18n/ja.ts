@@ -2379,6 +2379,9 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "お気に入りから削除",
   "next.i2p.browsing.favoritesFull":
     "お気に入りにできるサイトは 256 件までです。",
+  "next.i2p.browsing.scripts": "サイトのスクリプト",
+  "next.i2p.browsing.scriptsOffFull":
+    "スクリプトをオフにできるサイトは 1024 件までです。",
   "next.i2p.route.noPath":
     "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",
   "next.i2p.route.pathsDiffer":

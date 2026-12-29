@@ -4,6 +4,7 @@
 // Rewrites a page as it streams, so that what it loads and links is reached
 // through Weaver. Its scripts are left as they are.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use encoding_rs::Encoding;
@@ -11,6 +12,7 @@ use lol_html::errors::RewritingError;
 use lol_html::html_content::{ContentType, TextChunk};
 use lol_html::send::{Element, HtmlRewriter, Settings};
 use lol_html::{AsciiCompatibleEncoding, HandlerResult, MemorySettings, element, text};
+use weaver_server_core::persistence::i2p::SiteScripts;
 
 use super::address::{Address, Use};
 use super::style::Style;
@@ -28,18 +30,31 @@ pub(super) struct Page {
 impl Page {
     // `charset` is the one the site gave the page, if it gave one. None for
     // one that no page is read in by its bytes.
-    pub(super) fn new(address: &Address, charset: Option<&str>) -> Option<Self> {
+    pub(super) fn new(
+        address: &Address,
+        charset: Option<&str>,
+        scripts: SiteScripts,
+    ) -> Option<Self> {
         let encoding = match charset {
             Some(charset) => Encoding::for_label(charset.as_bytes())?,
             None => encoding_rs::UTF_8,
         };
+        let mut settings = Settings::new_send()
+            .with_encoding(AsciiCompatibleEncoding::new(encoding)?)
+            // A page often names its charset itself alone.
+            .with_adjust_charset_on_meta_tag(charset.is_none());
+        match scripts {
+            SiteScripts::On => {}
+            SiteScripts::Off => settings = with_noscript(address, settings),
+        }
+        Some(Self::of(address, settings))
+    }
+
+    fn of(address: &Address, settings: Settings<'static, 'static>) -> Self {
         let elements = address.clone();
         let sheets = address.clone();
         let mut style = Style::new();
-        let settings = Settings::new_send()
-            .with_encoding(AsciiCompatibleEncoding::new(encoding)?)
-            // A page often names its charset itself alone.
-            .with_adjust_charset_on_meta_tag(charset.is_none())
+        let settings = settings
             .with_strict(false)
             .with_memory_settings(MemorySettings::new().with_max_allowed_memory_usage(MAX_HELD))
             .append_element_content_handler(element!("*", move |element: &mut Element<'_, '_>| {
@@ -59,7 +74,7 @@ impl Page {
             }));
         let written = Written::default();
         let sink = Arc::clone(&written);
-        Some(Self {
+        Self {
             rewriter: HtmlRewriter::new(
                 settings,
                 Box::new(move |chunk: &[u8]| {
@@ -68,7 +83,7 @@ impl Page {
                 }),
             ),
             written,
-        })
+        }
     }
 
     pub(super) fn push(&mut self, chunk: &[u8]) -> Result<Vec<u8>, RewritingError> {
@@ -82,17 +97,80 @@ impl Page {
     }
 }
 
+// The rewriter reads what is in a `noscript` as text, as a browser that runs
+// scripts does. One that runs none reads it as part of the page, so it is
+// rewritten as a page too.
+fn with_noscript(
+    address: &Address,
+    settings: Settings<'static, 'static>,
+) -> Settings<'static, 'static> {
+    let address = address.clone();
+    let mut held = String::new();
+    settings.append_element_content_handler(text!("noscript", move |chunk: &mut TextChunk<'_>| {
+        if chunk.as_str().len() > MAX_HELD.saturating_sub(held.len()) {
+            return Err(RewritingFault.into());
+        }
+        held.push_str(chunk.as_str());
+        if chunk.last_in_text_node() {
+            let within = noscript(&address, &std::mem::take(&mut held))?;
+            chunk.replace(&within.unwrap_or_default(), ContentType::Html);
+        } else {
+            chunk.remove();
+        }
+        Ok(())
+    }))
+}
+
+// What is in a `noscript`, rewritten. None for what does not end by itself, as
+// one that leaves a tag, a comment or a script open: a browser would read on
+// into the page past it, and not as the rewriter does. What is of another
+// markup than a page's is none either, as that is left open too.
+fn noscript(address: &Address, within: &str) -> Result<Option<String>, RewritingError> {
+    const END: &str = "weaver-end";
+    let ended = Arc::new(AtomicBool::new(false));
+    let foreign = Arc::new(AtomicBool::new(false));
+    let (is_ended, is_foreign) = (Arc::clone(&ended), Arc::clone(&foreign));
+    let settings = Settings::new_send()
+        .with_adjust_charset_on_meta_tag(false)
+        .append_element_content_handler(element!(
+            "svg, math",
+            move |_: &mut Element<'_, '_>| -> HandlerResult {
+                is_foreign.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        ))
+        // The site's own of this name go as well.
+        .append_element_content_handler(element!(
+            END,
+            move |element: &mut Element<'_, '_>| -> HandlerResult {
+                is_ended.store(true, Ordering::Relaxed);
+                element.remove();
+                Ok(())
+            }
+        ));
+    let mut page = Page::of(address, settings);
+    let mut out = page.push(within.as_bytes())?;
+    // Read as a tag only where nothing before it is open.
+    ended.store(false, Ordering::Relaxed);
+    out.extend(page.push(format!("<{END}>").as_bytes())?);
+    if !ended.load(Ordering::Relaxed) || foreign.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    out.extend(page.end()?);
+    Ok(Some(String::from_utf8_lossy(&out).into_owned()))
+}
+
 fn taken(written: &Written) -> Vec<u8> {
     std::mem::take(&mut *written.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-// A page's style sheet could not be rewritten.
+// A style sheet of a page, or what is in a `noscript`, could not be rewritten.
 #[derive(Debug)]
 struct RewritingFault;
 
 impl std::fmt::Display for RewritingFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a style sheet of the page could not be read")
+        f.write_str("a text of the page could not be read")
     }
 }
 

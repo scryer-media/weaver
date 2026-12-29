@@ -82,6 +82,7 @@ crate::wire_word::wire_words! {
         Stopping => "I2P_STOPPING",
         BrowsingOff => "I2P_BROWSING_OFF",
         FavoritesFull => "I2P_FAVORITES_FULL",
+        ScriptsOffFull => "I2P_SCRIPTS_OFF_FULL",
         BrowsingBindNotOffered => "I2P_BROWSING_BIND_NOT_OFFERED",
         NameInvalid => "I2P_NAME_INVALID",
         DestinationInvalid => "I2P_DESTINATION_INVALID",
@@ -640,6 +641,20 @@ impl I2pMutation {
         favorite: bool,
     ) -> Result<bool> {
         browsing::set_favorite(ctx, &name, favorite).await
+    }
+
+    /// Whether the I2P site at `host` runs its scripts where `openI2pSite`
+    /// shows it. A site does until this turns them off, in the address book
+    /// or not. Frames that show it follow with their next answer. Refused
+    /// with INVALID_INPUT past 1024 sites with scripts off.
+    #[graphql(name = "setI2pSiteScripts", guard = "AdminGuard")]
+    async fn set_site_scripts(
+        &self,
+        ctx: &Context<'_>,
+        host: String,
+        scripts: bool,
+    ) -> Result<bool> {
+        site_pass::set_scripts(ctx, &host, scripts).await
     }
 
     #[graphql(name = "clearI2pHistory", guard = "AdminGuard")]

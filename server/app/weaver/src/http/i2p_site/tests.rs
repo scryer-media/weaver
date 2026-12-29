@@ -156,6 +156,7 @@ pub(in crate::http) async fn bench_over(passes: I2pSitePasses) -> Bench {
         oauth: Default::default(),
     };
     let pass = passes.give(HOST, holder(identity())).unwrap();
+    passes.set_scripts(HOST, SiteScripts::On);
     let site = Arc::new(Site::default());
     let reach = Reach::new(site.clone(), Slots::default());
     let app = routes(I2pSites::new(move || Some(reach.clone())))
@@ -382,6 +383,27 @@ async fn a_site_signs_in_with_cookies_only_weaver_holds() {
     assert!(!after.contains("cookie:"), "{after}");
 }
 
+fn policy_on(site: &str) -> String {
+    format!(
+        "sandbox allow-scripts allow-forms allow-downloads; \
+         default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:; \
+         connect-src {site}; frame-src {site}; child-src {site}; worker-src {site}; \
+         object-src 'none'; webrtc 'block'; \
+         form-action {site}; frame-ancestors 'self'; base-uri 'none'"
+    )
+}
+
+fn policy_off(site: &str) -> String {
+    format!(
+        "sandbox allow-forms allow-downloads; \
+         default-src {site} data: blob:; script-src 'none'; \
+         style-src {site} 'unsafe-inline'; \
+         connect-src {site}; frame-src {site}; child-src {site}; worker-src {site}; \
+         object-src 'none'; webrtc 'block'; \
+         form-action {site}; frame-ancestors 'self'; base-uri 'none'"
+    )
+}
+
 #[tokio::test]
 async fn an_answer_is_held_to_its_site() {
     let bench = bench().await;
@@ -401,16 +423,7 @@ async fn an_answer_is_held_to_its_site() {
         assert!(given.next().is_none(), "{name}");
         value
     };
-    assert_eq!(
-        one(header::CONTENT_SECURITY_POLICY),
-        format!(
-            "sandbox allow-scripts allow-forms allow-downloads; \
-             default-src {site} 'unsafe-inline' 'unsafe-eval' data: blob:; \
-             connect-src {site}; frame-src {site}; child-src {site}; worker-src {site}; \
-             object-src 'none'; webrtc 'block'; \
-             form-action {site}; frame-ancestors 'self'; base-uri 'none'"
-        )
-    );
+    assert_eq!(one(header::CONTENT_SECURITY_POLICY), policy_on(&site));
     assert_eq!(one(header::X_FRAME_OPTIONS), "SAMEORIGIN");
     assert_eq!(one(header::X_CONTENT_TYPE_OPTIONS), "nosniff");
     assert_eq!(one(header::REFERRER_POLICY), "no-referrer");
@@ -747,7 +760,11 @@ async fn a_site_is_not_shown_as_a_page_of_its_own() {
     for dest in ["iframe", "image", "empty"] {
         bench.answer("200 OK\r\nContent-Type: text/plain", b"a");
         let framed = Request::get(&uri).header("sec-fetch-dest", dest);
-        assert_eq!(bench.send(framed, "").await.status, StatusCode::OK, "{dest}");
+        assert_eq!(
+            bench.send(framed, "").await.status,
+            StatusCode::OK,
+            "{dest}"
+        );
     }
 }
 
@@ -1173,5 +1190,135 @@ async fn a_packed_torrent_file_is_held_unpacked() {
             let body = std::str::from_utf8(&body).unwrap();
             assert!(body.contains("{kind: \"held\"}"), "{packing:?} {path}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_site_with_its_scripts_off_runs_none_and_weavers_own_pages_still_do() {
+    let bench = bench().await;
+    let site = format!("http://{WEAVER}{}/", bench.root());
+    let held_by = |shown: &Shown| {
+        let mut given = shown
+            .headers
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter();
+        let policy = given.next().unwrap().to_str().unwrap().to_owned();
+        assert!(given.next().is_none());
+        policy
+    };
+    let html = "200 OK\r\nContent-Type: text/html";
+    let torrent = "d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:pieces20:\
+                   xxxxxxxxxxxxxxxxxxxxee";
+    // A pass follows what is set with its next answer.
+    for (scripts, of_site) in [
+        (SiteScripts::Off, policy_off(&site)),
+        (SiteScripts::On, policy_on(&site)),
+    ] {
+        bench.passes.set_scripts(HOST, scripts);
+        // Whatever the site answers with is the site's: a page, one that is
+        // what Weaver writes itself, a file, an answer Weaver makes of a bad
+        // one, and a redirect to a page of Weaver's.
+        let link = r#"<a href="http://other.i2p/x">o</a><a href="magnet:?xt=urn:btih:00">m</a>"#;
+        let page = bench.get("/", html, link).await;
+        assert_eq!(held_by(&page), of_site);
+        let root = bench.root();
+        for held in [
+            format!(r#"href="{root}/{LEAVE}/other.i2p/x""#),
+            format!(r#"href="{root}/{ADD}?magnet"#),
+        ] {
+            assert!(page.body.contains(&held), "{held}\n{}", page.body);
+        }
+        let ours = r#"<script>window.parent.postMessage({kind: "held"}, "*")</script>"#;
+        let away = format!("302 Found\r\nLocation: /{LEAVE}/other.i2p/");
+        for (path, head, body, status) in [
+            ("/", html, ours, StatusCode::OK),
+            (
+                "/a.svg",
+                "200 OK\r\nContent-Type: image/svg+xml",
+                "<svg/>",
+                StatusCode::OK,
+            ),
+            ("/a.torrent", TORRENT, "d8:not one", StatusCode::BAD_GATEWAY),
+            ("/", away.as_str(), "", StatusCode::FOUND),
+        ] {
+            let shown = bench.get(path, head, body).await;
+            assert_eq!(shown.status, status, "{head}");
+            assert_eq!(held_by(&shown), of_site, "{head}");
+        }
+
+        // Weaver's own tell the web by script, whichever way.
+        let left = bench.own(&format!("/{LEAVE}/other.i2p/x")).await;
+        assert!(left.body.contains(r#"postMessage({"host":"other.i2p""#));
+        assert_eq!(held_by(&left), policy_on(&site));
+        let link = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        let given = Address::new("/base", &bench.pass, HOST, "/").unwrap();
+        let given = given.map(link, Use::Go).unwrap();
+        let magnet = bench.own(given.strip_prefix(&root).unwrap()).await;
+        let file = bench.get("/a.torrent", TORRENT, torrent).await;
+        for held in [&magnet, &file] {
+            assert_eq!(held.status, StatusCode::OK, "{}", held.body);
+            assert!(held.body.contains(r#"postMessage({kind: "held"}"#));
+            assert_eq!(held_by(held), policy_on(&site));
+        }
+    }
+}
+
+const TORRENT: &str = "200 OK\r\nContent-Type: application/x-bittorrent";
+
+#[tokio::test]
+async fn what_a_page_shows_without_scripts_is_rewritten_as_the_page_is() {
+    let bench = bench().await;
+    let root = bench.root();
+    let html = "200 OK\r\nContent-Type: text/html";
+    let page = |within: &str| format!("<p>a</p><noscript>{within}</noscript><a href=\"/b\">b</a>");
+    let shown =
+        |within: &str| format!("<p>a</p><noscript>{within}</noscript><a href=\"{root}/b\">b</a>");
+    // With scripts on it is text, which nothing loads or links by.
+    let hint = r#"<link rel=preconnect href="//example.com">"#;
+    assert_eq!(bench.get("/", html, &page(hint)).await.body, shown(hint));
+
+    bench.passes.set_scripts(HOST, SiteScripts::Off);
+    for (within, held) in [
+        ("", String::new()),
+        ("caf\u{e9} &amp; a < b", "caf\u{e9} &amp; a < b".to_owned()),
+        (hint, String::new()),
+        (r#"<base href="//example.com">"#, String::new()),
+        (
+            r#"<a href="/c">c</a>"#,
+            format!(r#"<a href="{root}/c">c</a>"#),
+        ),
+        (
+            r#"<a href="http://other.i2p/c">c</a>"#,
+            format!(r#"<a href="{root}/{LEAVE}/other.i2p/c">c</a>"#),
+        ),
+        (
+            "<meta http-equiv=refresh content=\"0; url=/c\">",
+            format!("<meta http-equiv=refresh content=\"0; url={root}/c\">"),
+        ),
+        (
+            "<style>b{c:url(/d.png)}</style>",
+            format!("<style>b{{c:url(\"{root}/d.png\")}}</style>"),
+        ),
+    ] {
+        let given = bench.get("/", html, &page(within)).await.body;
+        assert_eq!(given, shown(&held), "{within}");
+    }
+    // What would have a browser read on past its end is left out.
+    for open in [
+        "<p title=\"",
+        "<p title='x' ",
+        "<!-- ",
+        "<!",
+        "</",
+        "<style>",
+        "<textarea>",
+        "<noscript>x",
+        "<plaintext>",
+        "<svg>",
+        "<svg><desc>",
+        "<weaver-end><!--",
+    ] {
+        let given = bench.get("/", html, &page(open)).await.body;
+        assert_eq!(given, shown(""), "{open}");
     }
 }

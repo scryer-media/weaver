@@ -2403,6 +2403,9 @@ export const nextIt: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Rimuovi dai preferiti",
   "next.i2p.browsing.favoritesFull":
     "I siti preferiti possono essere al massimo 256.",
+  "next.i2p.browsing.scripts": "Script del sito",
+  "next.i2p.browsing.scriptsOffFull":
+    "Gli script possono essere disattivati per 1024 siti al massimo.",
   "next.i2p.route.noPath":
     "Nessun percorso salvato termina in un proxy attivo con I2P integrato.",
   "next.i2p.route.pathsDiffer":

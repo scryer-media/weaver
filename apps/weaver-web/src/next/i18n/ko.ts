@@ -2320,6 +2320,9 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "즐겨찾기에 추가",
   "next.i2p.browsing.removeFavorite": "즐겨찾기에서 제거",
   "next.i2p.browsing.favoritesFull": "즐겨찾기는 사이트 256개까지 가능합니다.",
+  "next.i2p.browsing.scripts": "사이트 스크립트",
+  "next.i2p.browsing.scriptsOffFull":
+    "스크립트는 사이트 1024개까지 끌 수 있습니다.",
   "next.i2p.route.noPath":
     "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",
   "next.i2p.route.pathsDiffer":

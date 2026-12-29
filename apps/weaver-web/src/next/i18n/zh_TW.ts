@@ -2218,6 +2218,8 @@ export const nextZhTw: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "加入收藏",
   "next.i2p.browsing.removeFavorite": "取消收藏",
   "next.i2p.browsing.favoritesFull": "最多可收藏 256 個網站。",
+  "next.i2p.browsing.scripts": "網站指令碼",
+  "next.i2p.browsing.scriptsOffFull": "最多可關閉 1024 個網站的指令碼。",
   "next.i2p.route.noPath": "沒有已儲存的路由以已啟用的內建 I2P 代理結尾。",
   "next.i2p.route.pathsDiffer": "所有使用內建 I2P 的代理必須經由同一路徑到達。",
   "next.i2p.route.discoveryNeedsDirectPath":

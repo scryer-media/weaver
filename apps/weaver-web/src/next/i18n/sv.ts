@@ -2356,6 +2356,9 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Ta bort favorit",
   "next.i2p.browsing.favoritesFull":
     "Högst 256 webbplatser kan vara favoriter.",
+  "next.i2p.browsing.scripts": "Webbplatsens skript",
+  "next.i2p.browsing.scriptsOffFull":
+    "Skript kan vara avstängda för högst 1024 webbplatser.",
   "next.i2p.route.noPath":
     "Ingen sparad rutt slutar i en aktiverad proxy med inbyggd I2P.",
   "next.i2p.route.pathsDiffer":

@@ -3648,6 +3648,10 @@ type I2pSitePass {
 	when browsing is turned off.
 	"""
 	pass: String!
+	"""
+	Whether the site runs its scripts there, as `setI2pSiteScripts` has it.
+	"""
+	scripts: Boolean!
 }
 
 type I2pSourceIssue {
@@ -4903,6 +4907,13 @@ type MutationRoot {
 	INVALID_INPUT past 256 favourites.
 	"""
 	setI2pSiteFavorite(name: String!, favorite: Boolean!): Boolean!
+	"""
+	Whether the I2P site at `host` runs its scripts where `openI2pSite`
+	shows it. A site does until this turns them off, in the address book
+	or not. Frames that show it follow with their next answer. Refused
+	with INVALID_INPUT past 1024 sites with scripts off.
+	"""
+	setI2pSiteScripts(host: String!, scripts: Boolean!): Boolean!
 	clearI2pHistory: Boolean!
 	clearI2pRouters: Boolean!
 	resetI2pIdentity: Boolean!

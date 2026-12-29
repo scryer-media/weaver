@@ -750,6 +750,27 @@ mod tests {
         .await;
     }
 
+    // 0210: I2P sites have their scripts on until turned off, and those off
+    // are bounded.
+    #[tokio::test]
+    async fn postgres_0210_scripts_are_on_until_turned_off_and_bounded_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_site_scripts_off_v210::{
+            scripts_are_on_until_turned_off, scripts_off_are_bounded,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 209, |_| async {}).await;
+            scripts_are_on_until_turned_off(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 209, |_| async {}).await;
+            scripts_off_are_bounded(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

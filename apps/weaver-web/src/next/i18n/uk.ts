@@ -2478,6 +2478,9 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Вилучити з вибраного",
   "next.i2p.browsing.favoritesFull":
     "У вибраному може бути не більше 256 сайтів.",
+  "next.i2p.browsing.scripts": "Скрипти сайту",
+  "next.i2p.browsing.scriptsOffFull":
+    "Скрипти можна вимкнути щонайбільше для 1024 сайтів.",
   "next.i2p.route.noPath":
     "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",
   "next.i2p.route.pathsDiffer":

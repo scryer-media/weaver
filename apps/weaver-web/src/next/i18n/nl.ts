@@ -2410,6 +2410,9 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Verwijderen uit favorieten",
   "next.i2p.browsing.favoritesFull":
     "Er kunnen maximaal 256 sites favoriet zijn.",
+  "next.i2p.browsing.scripts": "Scripts van de site",
+  "next.i2p.browsing.scriptsOffFull":
+    "Scripts kunnen voor maximaal 1024 sites uit staan.",
   "next.i2p.route.noPath":
     "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",
   "next.i2p.route.pathsDiffer":

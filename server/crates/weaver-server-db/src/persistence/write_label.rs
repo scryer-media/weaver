@@ -107,6 +107,7 @@ WriteLabel {
     I2pBrowsingReplaceBook => "i2p_browsing_replace_book",
     I2pBrowsingSaveSettings => "i2p_browsing_save_settings",
     I2pBrowsingSetFavorite => "i2p_browsing_set_favorite",
+    I2pBrowsingSetScripts => "i2p_browsing_set_scripts",
     I2pClearDirectory => "i2p_clear_directory",
     I2pCommitIdentity => "i2p_commit_identity",
     I2pDhtForgetRoutes => "i2p_dht_forget_routes",

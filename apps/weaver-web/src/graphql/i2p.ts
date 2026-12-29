@@ -217,6 +217,7 @@ export const I2P_SITE_OPEN_MUTATION = gql`
     openI2pSite(host: $host) {
       host
       pass
+      scripts
     }
   }
 `;
@@ -249,6 +250,12 @@ export const I2P_SITE_HELD_DROP_MUTATION = gql`
 export const I2P_SITE_FAVORITE_MUTATION = gql`
   mutation SetI2pSiteFavorite($name: String!, $favorite: Boolean!) {
     setI2pSiteFavorite(name: $name, favorite: $favorite)
+  }
+`;
+
+export const I2P_SITE_SCRIPTS_MUTATION = gql`
+  mutation SetI2pSiteScripts($host: String!, $scripts: Boolean!) {
+    setI2pSiteScripts(host: $host, scripts: $scripts)
   }
 `;
 
