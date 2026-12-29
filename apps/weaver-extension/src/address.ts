@@ -22,6 +22,17 @@ export function parseAddress(typed: string): WeaverAddress | null {
   return { base: `${url.origin}${basePath}`, origin: url.origin, basePath };
 }
 
+/** Whether `address` is a page of the Weaver at `base`: its port and path too. */
+export function isPageOf(base: string, address: string): boolean {
+  const weaver = parseAddress(base);
+  if (weaver === null || !URL.canParse(address)) return false;
+  const { origin, pathname } = new URL(address);
+  return (
+    origin === weaver.origin &&
+    (pathname === weaver.basePath || pathname.startsWith(`${weaver.basePath}/`))
+  );
+}
+
 export function isWeb(url: URL): boolean {
   return url.protocol === "http:" || url.protocol === "https:";
 }

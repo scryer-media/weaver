@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { classifyLink, fileNamed, type FileKind } from "./links.ts";
+import type { MarkAnswer } from "./marking.ts";
 
 /** Which clicks on an I2P site go to Weaver. */
 
@@ -126,11 +127,13 @@ export function catchingInEffect(
   return catchingState(linked, held).kind === "on";
 }
 
-/** What the script in an I2P site asks of the background: nothing else. */
+/** What the scripts in sites ask of the background: nothing else. */
 export interface SiteCalls {
   /** Whether clicks are caught now. */
   catching: { ask: null; answer: boolean };
   caught: { ask: { url: string; text: string }; answer: null };
+  /** Whether the page asking is one of the linked Weaver's. */
+  mark: { ask: null; answer: MarkAnswer };
 }
 
 /** What the background tells that script when it changes. */

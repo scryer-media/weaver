@@ -73,6 +73,7 @@ for (const target of ["chrome", "firefox"]) {
       "options",
       "ask-page",
       "catch-clicks",
+      "mark-page",
     ].map((name) => join(root, "src", `${name}.ts`)),
     outdir: out,
     bundle: true,
