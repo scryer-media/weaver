@@ -1594,6 +1594,12 @@
       "rationale": "No release flow calls it; the server API tests for I2P exercise it."
     },
     {
+      "name": "revisitI2pSitePage",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
       "name": "setI2pSiteFavorite",
       "owner": "swarm-i2p",
       "oracle": "unit-only",

@@ -19,6 +19,7 @@ pub const BROWSING_PORT: NonZeroU16 = match NonZeroU16::new(4444) {
 pub const MAX_BOOK_NAMES: usize = 100_000;
 /// The length of the text a `.b32.i2p` name has before its suffix.
 pub const BOOK_B32_LEN: usize = 52;
+const B32_ENDING: &str = ".b32.i2p";
 /// The most names of the book one page has.
 pub const MAX_BOOK_PAGE: usize = 200;
 /// The most sites the operator can mark as favourites.
@@ -107,12 +108,44 @@ pub struct BookEntry {
     pub b32: String,
 }
 
-/// A site of the book as it is listed.
+/// Where a listed site is from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteSource {
+    /// The address book.
+    Book,
+    /// The operator: a favourite the book does not have.
+    Own,
+}
+
+/// A site as it is listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookSite {
-    pub entry: BookEntry,
+    pub name: String,
+    /// What its `.b32.i2p` name spells. None for a site of the operator's own
+    /// that is named otherwise: its name is not looked up.
+    pub b32: Option<String>,
     /// Whether the operator marked it.
     pub favorite: bool,
+    pub source: SiteSource,
+}
+
+impl BookSite {
+    // `b32` is the book's, which has one for each name.
+    fn listed(name: String, b32: Option<String>, favorite: bool) -> Self {
+        let (b32, source) = match b32 {
+            Some(b32) => (Some(b32), SiteSource::Book),
+            None => (
+                name.strip_suffix(B32_ENDING).map(str::to_owned),
+                SiteSource::Own,
+            ),
+        };
+        Self {
+            name,
+            b32,
+            favorite,
+            source,
+        }
+    }
 }
 
 /// How marking a site as a favourite, or no longer, ended.
@@ -120,8 +153,6 @@ pub struct BookSite {
 pub enum SetFavorite {
     /// It is as asked, whether or not it was before.
     Saved,
-    /// The book has no such name.
-    NotInBook,
     /// `MAX_SITE_FAVORITES` are held.
     Full,
 }
@@ -348,58 +379,53 @@ impl BrowsingStore {
             .map_err(fault_of)
     }
 
-    /// Mark `name`, a canonical one, as a favourite, or no longer. Marking is
-    /// of a name the book has; one it has no longer can still be unmarked.
+    /// Mark the site at `host`, as its address has it, as a favourite, or no
+    /// longer. It need not be in the address book.
     pub async fn set_favorite(
         &self,
-        name: &str,
+        host: &str,
         favorite: bool,
         now: UnixSeconds,
     ) -> I2pResult<SetFavorite> {
-        let wrote = if favorite {
-            self.add_favorite(name, now).await?
-        } else {
+        if !favorite {
             self.sql
                 .execute(
                     "DELETE FROM i2p_site_favorites WHERE name = {}",
-                    vec![Arg::Text(name.to_owned())],
+                    vec![Arg::Text(host.to_owned())],
                 )
                 .await
-                .map_err(storage)?
-        };
-        if wrote > 0 {
+                .map_err(storage)?;
             return Ok(SetFavorite::Saved);
         }
         // Nothing to write: it is so already, or cannot be.
+        if self.add_favorite(host, now).await? > 0 || self.is_favorite(host).await? {
+            Ok(SetFavorite::Saved)
+        } else {
+            Ok(SetFavorite::Full)
+        }
+    }
+
+    /// Whether the site at `host`, as its address has it, is a favourite.
+    pub async fn is_favorite(&self, host: &str) -> I2pResult<bool> {
         let row = self
             .sql
             .fetch_optional(
                 "SELECT CASE WHEN EXISTS (SELECT 1 FROM i2p_site_favorites WHERE name = {})
-                         THEN 1 ELSE 0 END AS favorite,
-                    CASE WHEN EXISTS (SELECT 1 FROM i2p_address_book WHERE name = {})
-                         THEN 1 ELSE 0 END AS listed",
-                vec![Arg::Text(name.to_owned()), Arg::Text(name.to_owned())],
+                         THEN 1 ELSE 0 END AS favorite",
+                vec![Arg::Text(host.to_owned())],
             )
             .await
             .map_err(storage)?
             .ok_or_else(refused)?;
-        Ok(if favorite && flag(&row, "favorite")? {
-            SetFavorite::Saved
-        } else if !flag(&row, "listed")? {
-            SetFavorite::NotInBook
-        } else if favorite {
-            SetFavorite::Full
-        } else {
-            SetFavorite::Saved
-        })
+        flag(&row, "favorite")
     }
 
-    // The rows written: none where the name is a favourite already, the book
-    // does not have it, or as many are held as may be.
-    async fn add_favorite(&self, name: &str, now: UnixSeconds) -> I2pResult<u64> {
+    // The rows written: none where the site is a favourite already, or as many
+    // are held as may be.
+    async fn add_favorite(&self, host: &str, now: UnixSeconds) -> I2pResult<u64> {
         let args = Arc::new([
+            Arg::Text(host.to_owned()),
             Arg::I64(i64::try_from(now.0).map_err(|_| refused())?),
-            Arg::Text(name.to_owned()),
             Arg::I64(i64::try_from(MAX_SITE_FAVORITES).map_err(|_| refused())?),
         ]);
         self.sql
@@ -417,8 +443,8 @@ impl BrowsingStore {
                     }
                     tx.execute(
                         "INSERT INTO i2p_site_favorites (name, added_at)
-                     SELECT name, {} FROM i2p_address_book
-                      WHERE name = {} AND (SELECT COUNT(*) FROM i2p_site_favorites) < {}
+                     SELECT {}, {}
+                      WHERE (SELECT COUNT(*) FROM i2p_site_favorites) < {}
                      ON CONFLICT (name) DO NOTHING",
                         args.as_ref(),
                     )
@@ -516,8 +542,9 @@ impl BrowsingStore {
     }
 
     /// The sites past `after`, of those whose name has `filter` in it: the
-    /// favourites and then the rest, each in order of name. `limit` of them,
-    /// or `MAX_BOOK_PAGE` where that is fewer.
+    /// favourites, in the book or not, and then the rest of the book, each in
+    /// order of name. `limit` of them, or `MAX_BOOK_PAGE` where that is fewer.
+    /// None while browsing is off.
     pub async fn book_page(
         &self,
         filter: Option<&str>,
@@ -540,13 +567,11 @@ impl BrowsingStore {
         let rows = rows
             .iter()
             .map(|row| {
-                Ok(BookSite {
-                    entry: BookEntry {
-                        name: row.text("name").map_err(storage)?,
-                        b32: row.text("b32").map_err(storage)?,
-                    },
-                    favorite: flag(row, "favorite")?,
-                })
+                Ok(BookSite::listed(
+                    row.text("name").map_err(storage)?,
+                    row.opt_text("b32").map_err(storage)?,
+                    flag(row, "favorite")?,
+                ))
             })
             .collect::<I2pResult<Vec<_>>>()?;
         Ok(Page { rows, more })
@@ -560,12 +585,12 @@ impl BrowsingStore {
 fn page_query(filter: Option<Arg>, after: Option<Arg>, bound: Arg) -> (String, Vec<Arg>) {
     const IS_FAVORITE: &str = "EXISTS (SELECT 1 FROM i2p_site_favorites WHERE name = {})";
     let mut args = Vec::new();
-    let matching = |args: &mut Vec<Arg>| match &filter {
+    let matching = |args: &mut Vec<Arg>, name: &str| match &filter {
         Some(filter) => {
             args.push(filter.clone());
-            " AND b.name LIKE {} ESCAPE '\\'"
+            format!(" AND {name} LIKE {{}} ESCAPE '\\'")
         }
-        None => "",
+        None => String::new(),
     };
 
     let mut favorites = String::new();
@@ -573,7 +598,7 @@ fn page_query(filter: Option<Arg>, after: Option<Arg>, bound: Arg) -> (String, V
         favorites = format!(" AND f.name > {{}} AND {IS_FAVORITE}");
         args.extend([after.clone(), after.clone()]);
     }
-    favorites.push_str(matching(&mut args));
+    favorites.push_str(&matching(&mut args, "f.name"));
     args.push(bound.clone());
 
     let mut rest = String::new();
@@ -581,16 +606,17 @@ fn page_query(filter: Option<Arg>, after: Option<Arg>, bound: Arg) -> (String, V
         rest = format!(" AND b.name > CASE WHEN {IS_FAVORITE} THEN '' ELSE {{}} END");
         args.extend([after.clone(), after]);
     }
-    rest.push_str(matching(&mut args));
+    rest.push_str(&matching(&mut args, "b.name"));
     args.extend([bound.clone(), bound]);
 
-    // The cross join keeps SQLite to the small table first.
+    // Browsing off has no book, but keeps the favourites.
     let sql = format!(
         "SELECT name, b32, favorite FROM (
              SELECT name, b32, favorite FROM (
-                 SELECT b.name, b.b32, 1 AS favorite
-                   FROM i2p_site_favorites f CROSS JOIN i2p_address_book b
-                  WHERE b.name = f.name{favorites}
+                 SELECT f.name, b.b32, 1 AS favorite
+                   FROM i2p_site_favorites f LEFT JOIN i2p_address_book b ON b.name = f.name
+                  WHERE EXISTS (SELECT 1 FROM i2p_browsing_settings
+                                 WHERE id = 1 AND enabled = 1){favorites}
                   ORDER BY f.name LIMIT {{}}) AS favorites
              UNION ALL
              SELECT name, b32, favorite FROM (

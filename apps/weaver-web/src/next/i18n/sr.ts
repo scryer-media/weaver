@@ -2386,6 +2386,8 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Подеси",
   "next.i2p.browsing.empty": "Нема имена у адресару.",
   "next.i2p.browsing.openNewTab": "Отвори у новој картици",
+  "next.i2p.browsing.forward": "Напред",
+  "next.i2p.browsing.newTab": "Нова картица",
   "next.i2p.browsing.heldGone": "Овај торент више није доступан.",
   "next.i2p.browsing.siteFailed": "Weaver није могао да отвори овај сајт.",
   "next.i2p.browsing.favorite": "Омиљено",

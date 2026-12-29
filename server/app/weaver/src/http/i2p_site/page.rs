@@ -12,6 +12,7 @@ use lol_html::errors::RewritingError;
 use lol_html::html_content::{ContentType, TextChunk};
 use lol_html::send::{Element, HtmlRewriter, Settings};
 use lol_html::{AsciiCompatibleEncoding, HandlerResult, MemorySettings, element, text};
+use weaver_server_api::proxies::PageIcon;
 use weaver_server_core::persistence::i2p::SiteScripts;
 
 use super::address::{Address, Use};
@@ -29,11 +30,13 @@ pub(super) struct Page {
 
 impl Page {
     // `charset` is the one the site gave the page, if it gave one. None for
-    // one that no page is read in by its bytes.
+    // one that no page is read in by its bytes. The icon it names is noted in
+    // `icon` as it is read.
     pub(super) fn new(
         address: &Address,
         charset: Option<&str>,
         scripts: SiteScripts,
+        icon: PageIcon,
     ) -> Option<Self> {
         let encoding = match charset {
             Some(charset) => Encoding::for_label(charset.as_bytes())?,
@@ -47,10 +50,10 @@ impl Page {
             SiteScripts::On => {}
             SiteScripts::Off => settings = with_noscript(address, settings),
         }
-        Some(Self::of(address, settings))
+        Some(Self::of(address, settings, icon))
     }
 
-    fn of(address: &Address, settings: Settings<'static, 'static>) -> Self {
+    fn of(address: &Address, settings: Settings<'static, 'static>, icon: PageIcon) -> Self {
         let elements = address.clone();
         let sheets = address.clone();
         let mut style = Style::new();
@@ -58,7 +61,7 @@ impl Page {
             .with_strict(false)
             .with_memory_settings(MemorySettings::new().with_max_allowed_memory_usage(MAX_HELD))
             .append_element_content_handler(element!("*", move |element: &mut Element<'_, '_>| {
-                rewrite(&elements, element)
+                rewrite(&elements, &icon, element)
             }))
             .append_element_content_handler(text!("style", move |chunk: &mut TextChunk<'_>| {
                 let last = chunk.last_in_text_node();
@@ -148,7 +151,8 @@ fn noscript(address: &Address, within: &str) -> Result<Option<String>, Rewriting
                 Ok(())
             }
         ));
-    let mut page = Page::of(address, settings);
+    // It may be left out yet, so no icon is taken from it.
+    let mut page = Page::of(address, settings, PageIcon::default());
     let mut out = page.push(within.as_bytes())?;
     // Read as a tag only where nothing before it is open.
     ended.store(false, Ordering::Relaxed);
@@ -176,8 +180,8 @@ impl std::fmt::Display for RewritingFault {
 
 impl std::error::Error for RewritingFault {}
 
-// The attributes that hold one address each, and what every element but a
-// link does with it.
+// The attributes that hold one address each, and what an element does with it
+// that is neither a link nor a frame.
 const ADDRESSES: [(&str, Use); 8] = [
     ("href", Use::Load),
     ("xlink:href", Use::Load),
@@ -210,8 +214,26 @@ fn hints_off(address: &Address, element: &Element<'_, '_>) -> bool {
         .is_some_and(|to| address.blocks(&decoded(&to), Use::Load))
 }
 
-fn rewrite(address: &Address, element: &mut Element<'_, '_>) -> HandlerResult {
+// What of a link's `rel` names an icon.
+const ICONS: [&str; 2] = ["icon", "apple-touch-icon"];
+
+// The icon that `element`, a link, names on the site itself, if it does.
+fn named_icon(address: &Address, element: &Element<'_, '_>) -> Option<String> {
+    let rel = decoded(&element.get_attribute("rel")?);
+    rel.split_ascii_whitespace()
+        .any(|kind| ICONS.iter().any(|icon| kind.eq_ignore_ascii_case(icon)))
+        .then_some(())?;
+    address.own_path(&decoded(&element.get_attribute("href")?))
+}
+
+fn rewrite(address: &Address, icon: &PageIcon, element: &mut Element<'_, '_>) -> HandlerResult {
     let tag = element.tag_name();
+    if tag == "link"
+        && icon.noted().is_none()
+        && let Some(named) = named_icon(address, element)
+    {
+        icon.note(&named);
+    }
     if tag == "base" || (tag == "link" && hints_off(address, element)) {
         element.remove();
         return Ok(());
@@ -219,7 +241,6 @@ fn rewrite(address: &Address, element: &mut Element<'_, '_>) -> HandlerResult {
     if tag == "meta" {
         return meta(address, element);
     }
-    let link = matches!(tag.as_str(), "a" | "area");
     for (name, usage) in ADDRESSES {
         let Some(given) = element.get_attribute(name) else {
             continue;
@@ -228,7 +249,11 @@ fn rewrite(address: &Address, element: &mut Element<'_, '_>) -> HandlerResult {
         if name == "data" && tag != "object" {
             continue;
         }
-        let usage = if link { Use::Go } else { usage };
+        let usage = match (tag.as_str(), name) {
+            ("a" | "area", _) => Use::Go,
+            ("iframe" | "frame" | "embed", "src") | ("object", "data") => Use::Frame,
+            _ => usage,
+        };
         if let Some(mapped) = address.map(&decoded(&given), usage) {
             set(element, name, &mapped)?;
         }

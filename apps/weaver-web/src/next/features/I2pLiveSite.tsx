@@ -10,88 +10,239 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useClient } from "urql";
-import { I2P_SITE_OPEN_MUTATION } from "@/graphql/i2p";
+import { useClient, type Client } from "urql";
+import {
+  I2P_SITE_OPEN_MUTATION,
+  I2P_SITE_PAGE_QUERY,
+  I2P_SITE_REVISIT_MUTATION,
+  I2P_SITE_TRANSITIONS_SUBSCRIPTION,
+} from "@/graphql/i2p";
 import { cn } from "@/lib/utils";
-import { i2pSiteFrameUrl } from "@/lib/i2p";
+import { i2pSiteFrameUrl, i2pSiteSaidBy } from "@/lib/i2p";
 import {
   i2pLive,
-  i2pLiveAnswered,
+  i2pRevisits,
   NO_I2P_LIVE,
-  type I2pLiveOpened,
+  type I2pLiveChange,
+  type I2pLiveSite,
   type I2pSiteOpened,
 } from "../data/i2p-live-site";
 import { useI2pBrowsingPresence } from "../data/use-i2p-browsing";
-import {
-  I2pLiveSiteContext,
-  type I2pLiveSiteState,
-} from "../data/use-i2p-live-site";
+import { I2pLiveContext, type I2pLiveState } from "../data/use-i2p-live-site";
 import { testIds } from "../testids";
 
 /**
- * Holds the frame of the open I2P site above the pages, so that it goes on
- * while others are shown. It is laid over the site's page and never moved
- * into it: a frame that moves in the document loads again.
+ * Holds the frame of each tab on an I2P site above the pages, so that it goes
+ * on while another tab or page is shown. It is laid over the browser's page
+ * and never moved into it: a frame that moves in the document loads again.
  */
 export function I2pLiveSiteProvider({ children }: { children: ReactNode }) {
-  const client = useClient();
   const presence = useI2pBrowsingPresence();
-  const [{ site, shown }, change] = useReducer(i2pLive, NO_I2P_LIVE);
-  const [answered, setAnswered] = useState<I2pLiveOpened | null>(null);
-  const [loadedFrame, setLoadedFrame] = useState<string | null>(null);
+  const [live, change] = useReducer(i2pLive, NO_I2P_LIVE);
   const [slot, place] = useState<HTMLElement | null>(null);
-  const box = useRef<HTMLDivElement>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
+  const [frames] = useState(() => new Map<number, HTMLIFrameElement>());
 
   useEffect(() => {
-    if (presence === "OFF") change({ kind: "CLOSE" });
+    if (presence === "OFF") change({ kind: "CLOSE_ALL" });
   }, [presence]);
 
-  // Asked again each time its page is shown: its pass may have ended since.
-  const turn = site?.turn ?? null;
-  const host = site?.host ?? null;
+  // What a frame tells is its own tab's, shown or not.
   useEffect(() => {
-    if (turn === null || host === null || !shown) return;
+    const onMessage = ({ source, data }: MessageEvent<unknown>) => {
+      const windows = [...frames].map(
+        ([tab, frame]) => [tab, frame.contentWindow] as const,
+      );
+      const told = i2pSiteSaidBy(source, windows, data);
+      if (told === null) return;
+      const { tab, said } = told;
+      switch (said.kind) {
+        case "LEAVE":
+          change(
+            said.to === null
+              ? { kind: "RETURN", tab }
+              : { kind: "GO", tab, ...said.to },
+          );
+          break;
+        case "HELD":
+          change({ kind: "HELD", tab });
+          break;
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [frames]);
+
+  const state = useMemo<I2pLiveState>(() => ({ live, place, change }), [live]);
+
+  return (
+    <I2pLiveContext value={state}>
+      {children}
+      {live.tabs.map(({ id, slot: tab, site }) =>
+        site === null ? null : (
+          <SiteFrame
+            key={id}
+            id={id}
+            tab={tab}
+            site={site}
+            shown={live.route !== null && live.active === id}
+            slot={slot}
+            frames={frames}
+            change={change}
+          />
+        ),
+      )}
+    </I2pLiveContext>
+  );
+}
+
+/** The frame of the tab of `id`, which is `tab` to the daemon. */
+function SiteFrame({
+  id,
+  tab,
+  site,
+  shown,
+  slot,
+  frames,
+  change,
+}: {
+  id: number;
+  tab: number;
+  site: I2pLiveSite;
+  shown: boolean;
+  slot: HTMLElement | null;
+  frames: Map<number, HTMLIFrameElement>;
+  change: (change: I2pLiveChange) => void;
+}) {
+  const client = useClient();
+  const box = useRef<HTMLDivElement>(null);
+  const { host, turn, opened, going, loads, unread, loaded, from } = site;
+  const pass = opened?.pass ?? null;
+
+  // Asked again each time it is shown: its pass may have ended since.
+  const due = shown || pass === null;
+  useEffect(() => {
+    if (!due) return;
     let left = false;
     void client
       .mutation<{ openI2pSite: I2pSiteOpened }>(I2P_SITE_OPEN_MUTATION, {
         host,
+        tab,
       })
       .toPromise()
       .then(({ data, error }) => {
         if (left) return;
         const opened = data?.openI2pSite;
-        setAnswered((now) =>
-          i2pLiveAnswered(
-            now,
-            turn,
+        change({
+          kind: "ANSWERED",
+          turn,
+          answer:
             opened === undefined
               ? {
                   ok: false,
                   error: error ?? { message: "", graphQLErrors: [] },
                 }
               : { ok: true, opened },
-          ),
-        );
+        });
       });
     return () => {
       left = true;
     };
-  }, [client, host, shown, turn]);
+  }, [client, host, tab, turn, due, change]);
 
-  const current = answered?.turn === turn ? answered : null;
-  const opened = current?.opened ?? null;
-  const error = current?.error ?? null;
-  const address =
-    site === null || opened === null
-      ? null
-      : i2pSiteFrameUrl(document.baseURI, opened.pass, opened.host, site.path);
-  const frameKey = address === null ? null : `${turn} ${address}`;
-  const loaded = frameKey !== null && loadedFrame === frameKey;
+  // No script of Weaver's runs in the frame, so the daemon tells when it sets
+  // out for a page. It ends with the pass.
+  useEffect(() => {
+    if (pass === null) return;
+    const { unsubscribe } = client
+      .subscription<{ i2pSiteTransitions: number }>(
+        I2P_SITE_TRANSITIONS_SUBSCRIPTION,
+        { host, tab },
+      )
+      .subscribe(({ data }) => {
+        const count = data?.i2pSiteTransitions;
+        if (typeof count === "number")
+          change({ kind: "TRANSITION", tab: id, pass, count });
+      });
+    return unsubscribe;
+  }, [client, host, tab, id, pass, change]);
+
+  // The daemon is asked which page the frame is on after each load. One
+  // request at a time: another alike would be given the answer to the first.
+  const asked = useRef<{ client: Client; last: Promise<unknown> } | null>(null);
+  useEffect(() => {
+    if (pass === null || !unread) return;
+    let left = false;
+    const before =
+      asked.current?.client === client
+        ? asked.current.last
+        : Promise.resolve(null);
+    const last = before.then(async () => {
+      if (left) return;
+      const { data } = await client
+        .query<{
+          i2pSitePage: {
+            at: string | null;
+            icon: string | null;
+            transitions: number;
+          } | null;
+        }>(
+          I2P_SITE_PAGE_QUERY,
+          { host, tab },
+          { requestPolicy: "network-only" },
+        )
+        .toPromise();
+      if (left) return;
+      const page = data?.i2pSitePage;
+      change({
+        kind: "REPORTED",
+        tab: id,
+        pass,
+        page: page?.at ?? null,
+        icon: page?.icon ?? null,
+        transitions: page?.transitions ?? null,
+      });
+    });
+    asked.current = { client, last };
+    return () => {
+      left = true;
+    };
+  }, [client, host, tab, id, pass, loads, unread, change]);
+
+  // Back and forward are to the page as it was. Whatever the answer, the frame
+  // goes on: with no page kept, the site is asked.
+  const revisits = i2pRevisits(site);
+  useEffect(() => {
+    if (pass === null || revisits === null) return;
+    let left = false;
+    void client
+      .mutation<{ revisitI2pSitePage: boolean }>(I2P_SITE_REVISIT_MUTATION, {
+        host,
+        tab,
+        at: revisits,
+      })
+      .toPromise()
+      .then(() => {
+        if (!left) change({ kind: "REVISITED", tab: id });
+      });
+    return () => {
+      left = true;
+    };
+  }, [client, host, tab, id, pass, revisits, change]);
+
+  // In place of the page it is on: Weaver keeps the history, not the browser.
+  useEffect(() => {
+    if (going === null || going.starts || opened === null) return;
+    if (revisits !== null) return;
+    frames
+      .get(id)
+      ?.contentWindow?.location.replace(
+        i2pSiteFrameUrl(document.baseURI, opened.pass, opened.host, going.path),
+      );
+  }, [going, opened, revisits, frames, id]);
 
   // Out of its page it keeps the size it had there.
   useLayoutEffect(() => {
-    if (slot === null || frameKey === null) return;
+    if (slot === null || pass === null) return;
     const lay = () => {
       if (box.current === null) return;
       const { left, top, width, height } = slot.getBoundingClientRect();
@@ -110,59 +261,37 @@ export function I2pLiveSiteProvider({ children }: { children: ReactNode }) {
       sized.disconnect();
       window.removeEventListener("resize", lay);
     };
-  }, [slot, frameKey]);
+  }, [slot, pass]);
 
-  // Apart from what changes: a page shows and hides its site by these.
-  const calls = useMemo(
-    () => ({
-      show: (host: string, path: string) =>
-        change({ kind: "SHOW", host, path }),
-      hide: () => change({ kind: "HIDE" }),
-      reload: (host: string) => change({ kind: "RELOAD", host }),
-      close: () => change({ kind: "CLOSE" }),
-    }),
-    [],
-  );
-  const live = useMemo<I2pLiveSiteState>(
-    () => ({
-      site,
-      opened,
-      error,
-      loaded,
-      frame,
-      place,
-      ...calls,
-    }),
-    [site, opened, error, loaded, calls],
-  );
-  // Out of sight until its page is in, too: an empty frame is white.
+  if (opened === null) return null;
+  // Out of sight until its first page is in, too: an empty frame is white.
   const seen = shown && slot !== null && loaded;
-
   return (
-    <I2pLiveSiteContext value={live}>
-      {children}
-      {site === null || address === null || frameKey === null ? null : (
-        <div
-          ref={box}
-          inert={!seen}
-          aria-hidden={!seen || undefined}
-          // Over the page's content, and under menus, reports and dialogs.
-          className={cn("fixed z-[1]", !seen && "invisible")}
-        >
-          <iframe
-            key={frameKey}
-            ref={frame}
-            src={address}
-            title={site.host}
-            sandbox="allow-scripts allow-forms allow-downloads"
-            referrerPolicy="no-referrer"
-            data-testid={testIds.field("i2p-site-frame")}
-            onLoad={() => setLoadedFrame(frameKey)}
-            // A page that names no background is drawn on white, as it expects.
-            className="block size-full border-0 bg-white"
-          />
-        </div>
-      )}
-    </I2pLiveSiteContext>
+    <div
+      ref={box}
+      inert={!seen}
+      aria-hidden={!seen || undefined}
+      // Over the page's content, and under menus, reports and dialogs.
+      className={cn("fixed z-[1]", !seen && "invisible")}
+    >
+      <iframe
+        key={opened.pass}
+        ref={(frame) => {
+          if (frame === null) return;
+          frames.set(id, frame);
+          return () => {
+            if (frames.get(id) === frame) frames.delete(id);
+          };
+        }}
+        src={i2pSiteFrameUrl(document.baseURI, opened.pass, opened.host, from)}
+        title={host}
+        sandbox="allow-scripts allow-forms allow-downloads"
+        referrerPolicy="no-referrer"
+        data-testid={testIds.field(`i2p-site-frame-${tab}`)}
+        onLoad={() => change({ kind: "LOADED", tab: id, pass: opened.pass })}
+        // A page that names no background is drawn on white, as it expects.
+        className="block size-full border-0 bg-white"
+      />
+    </div>
   );
 }

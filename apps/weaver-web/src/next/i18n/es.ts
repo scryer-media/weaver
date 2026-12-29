@@ -2400,6 +2400,8 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Configurar",
   "next.i2p.browsing.empty": "No hay nombres en la libreta de direcciones.",
   "next.i2p.browsing.openNewTab": "Abrir en una pestaña nueva",
+  "next.i2p.browsing.forward": "Adelante",
+  "next.i2p.browsing.newTab": "Pestaña nueva",
   "next.i2p.browsing.heldGone": "Este torrent ya no está disponible.",
   "next.i2p.browsing.siteFailed": "Weaver no pudo abrir este sitio.",
   "next.i2p.browsing.favorite": "Favorito",

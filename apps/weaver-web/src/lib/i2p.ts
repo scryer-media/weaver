@@ -460,10 +460,13 @@ export interface I2pAddressBookState {
   updateFailure: I2pListUpdateFailure | null;
 }
 
-/** One site of the address book; `b32` is what precedes `.b32.i2p`. */
+/**
+ * One site of the address book; `b32` is what precedes `.b32.i2p`, null where
+ * it is not known.
+ */
 export interface I2pAddressBookName {
   name: string;
-  b32: string;
+  b32: string | null;
   favorite: boolean;
 }
 
@@ -516,6 +519,21 @@ export function i2pFavoriteMarked(
   return next;
 }
 
+/**
+ * What a site's favourite toggle shows: `read` as the daemon has it, unless it
+ * took or is asked for `marked` since. Off while neither is known.
+ */
+export function i2pFavoriteToggle(
+  read: boolean | undefined,
+  marked: { favorite: boolean; taken: boolean } | null,
+): { pressed: boolean; disabled: boolean } {
+  const pressed = marked?.favorite ?? read;
+  return {
+    pressed: pressed === true,
+    disabled: pressed === undefined || marked?.taken === false,
+  };
+}
+
 /** The dictionary keys that word the browser proxy's port, and what is wrong. */
 export function i2pBrowsingStatusKeys({
   listener,
@@ -529,9 +547,9 @@ export function i2pBrowsingStatusKeys({
   ];
 }
 
-/** The address of an I2P site. */
-export function i2pSiteHref(name: string): string {
-  return `http://${name}/`;
+/** The address of a page of an I2P site, its front page if none is given. */
+export function i2pSiteHref(name: string, path = "/"): string {
+  return `http://${name}${path}`;
 }
 
 const B32_ENDING = ".b32.i2p";
@@ -551,6 +569,13 @@ export function i2pB32Short(b32: string): string {
   return short + B32_ENDING;
 }
 
+/** A site's host as a title has it: a b32 name with its middle left out. */
+export function i2pHostShort(host: string): string {
+  return host.endsWith(B32_ENDING)
+    ? i2pB32Short(host.slice(0, -B32_ENDING.length))
+    : host;
+}
+
 /** The browser proxy's configuration file, beneath the address Weaver is served at. */
 export function i2pProxyConfigUrl(baseUri: string): string {
   return new URL("i2p/proxy.pac", baseUri).href;
@@ -564,6 +589,26 @@ export function i2pSiteName(value: unknown): string | null {
   if (typeof value !== "string" || value.length > I2P_NAME_MAX) return null;
   const name = value.toLowerCase();
   return I2P_NAME.test(name) ? name : null;
+}
+
+/**
+ * The page of an I2P site that `text`, an address with or without its `http`,
+ * leads to. Null if it leads to none, or by anything but `http`.
+ */
+export function i2pAddress(text: string): I2pSiteLeave | null {
+  const given = text.trim();
+  const whole = /^[a-z][a-z0-9+.-]*:\/\//i.test(given)
+    ? given
+    : `http://${given}`;
+  if (!/^http:/i.test(whole) || !URL.canParse(whole)) return null;
+  const { hostname, port, username, password, pathname, search } = new URL(
+    whole,
+  );
+  const host = i2pSiteName(hostname);
+  if (host === null || port !== "" || username !== "" || password !== "") {
+    return null;
+  }
+  return { host, path: pathname + search };
 }
 
 /**
@@ -589,9 +634,28 @@ export interface I2pSiteLeave {
   path: string;
 }
 
-/** What the frame of a site told this page. */
+/** The messages of the daemon's own pages in a site's frame. */
+type I2pFrameMessage = "HELD" | "LEAVE";
+
+/** What `kind` of message it is, or null if it is none that is known. */
+function i2pFrameMessage(kind: unknown): I2pFrameMessage | null {
+  switch (kind) {
+    case "held":
+      return "HELD";
+    case "leave":
+      return "LEAVE";
+    default:
+      return null;
+  }
+}
+
+/**
+ * What the frame of a site told this page. The frame shows nothing of the
+ * site then, so each is to be followed or the frame taken back.
+ */
 export type I2pSiteSaid =
-  | { kind: "LEAVE"; to: I2pSiteLeave }
+  /** Null if it leads to no I2P site. */
+  | { kind: "LEAVE"; to: I2pSiteLeave | null }
   /** That a torrent may be held for it. It is asked for, never told of here. */
   | { kind: "HELD" };
 
@@ -606,9 +670,31 @@ export function i2pSiteSaid(
 ): I2pSiteSaid | null {
   if (source === null || source === undefined || source !== frame) return null;
   if (typeof message !== "object" || message === null) return null;
-  if ("kind" in message && message.kind === "held") return { kind: "HELD" };
-  const to = i2pSiteLeave(message);
-  return to === null ? null : { kind: "LEAVE", to };
+  const kind = i2pFrameMessage("kind" in message ? message.kind : undefined);
+  switch (kind) {
+    case "HELD":
+      return { kind };
+    case "LEAVE":
+      return { kind, to: i2pSiteLeave(message) };
+    case null:
+      return null;
+  }
+}
+
+/**
+ * As `i2pSiteSaid`, for the one of the tabs' `frames` that `message` is from,
+ * whichever is shown.
+ */
+export function i2pSiteSaidBy(
+  source: unknown,
+  frames: readonly (readonly [tab: number, frame: unknown])[],
+  message: unknown,
+): { tab: number; said: I2pSiteSaid } | null {
+  for (const [tab, frame] of frames) {
+    const said = i2pSiteSaid(source, frame, message);
+    if (said !== null) return { tab, said };
+  }
+  return null;
 }
 
 /** A torrent held until the operator adds it or not. */

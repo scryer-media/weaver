@@ -426,6 +426,45 @@ export function GridHeader({
   );
 }
 
+const ROW_ICON =
+  "wv-hit flex size-7 flex-none items-center justify-center border border-transparent";
+const ROW_ICON_ON = "cursor-pointer hover:border-wv-control hover:bg-wv-button";
+
+/** A `RowIconButton` that leads to an address outside Weaver, in a new tab. */
+export function RowIconLink({
+  icon,
+  label,
+  href,
+  className,
+  testId,
+}: {
+  icon: IconName;
+  /** Accessible name and tooltip. */
+  label: string;
+  href: string;
+  className?: string;
+  testId?: string;
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={label}
+      aria-label={label}
+      data-testid={testId}
+      className={cn(
+        ROW_ICON,
+        ROW_ICON_ON,
+        "text-wv-muted hover:text-wv-fg",
+        className,
+      )}
+    >
+      <Icon name={icon} size={15} />
+    </a>
+  );
+}
+
 /**
  * A 28px icon action inside a row. Neither its click nor the keys that press
  * it reach the row, so acting on a row never also opens it.
@@ -436,6 +475,7 @@ export function RowIconButton({
   danger = false,
   disabled = false,
   pressed,
+  className,
   testId,
   onClick,
 }: {
@@ -446,6 +486,7 @@ export function RowIconButton({
   disabled?: boolean;
   /** Whether what it turns on and off is on; left out of any other action. */
   pressed?: boolean;
+  className?: string;
   testId?: string;
   onClick: () => void;
 }) {
@@ -465,14 +506,15 @@ export function RowIconButton({
         if (event.key === "Enter" || event.key === " ") event.stopPropagation();
       }}
       className={cn(
-        "wv-hit flex size-7 flex-none items-center justify-center border border-transparent",
+        ROW_ICON,
         pressed ? "text-wv-accent" : "text-wv-muted",
         disabled
           ? "cursor-default opacity-40"
           : cn(
-              "cursor-pointer hover:border-wv-control hover:bg-wv-button",
+              ROW_ICON_ON,
               danger ? "hover:text-wv-error" : "hover:text-wv-fg",
             ),
+        className,
       )}
     >
       <Icon

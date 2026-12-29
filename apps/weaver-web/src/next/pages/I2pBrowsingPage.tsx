@@ -37,7 +37,6 @@ import {
 import { CursorPager } from "../components/CursorPager";
 import { I2pBrowserMark } from "../components/I2pBrowserMark";
 import { Icon } from "../components/icons";
-import { PhonePanel, PhoneSearch } from "../components/phone-panel";
 import { GridHeader, GridRow, RowIconButton } from "../components/rows";
 import { onTv } from "../components/tv-frame";
 import { useDebouncedValue, useVisibleInterval } from "../data/timers";
@@ -45,8 +44,7 @@ import {
   useI2pBrowserCheck,
   useI2pBrowsingPresence,
 } from "../data/use-i2p-browsing";
-import { NextShell } from "../shell/NextShell";
-import { AttentionBlock, UptimeBlock } from "../shell/rail-blocks";
+import { I2pBrowser } from "../features/I2pBrowser";
 import { testIds } from "../testids";
 
 const COLUMNS = {
@@ -60,7 +58,7 @@ const UPDATING_REFRESH_MS = 2000;
 const TABLE = "i2p-address-book";
 const SETTINGS = "/settings/torrents/i2p";
 
-/** The I2P sites of the address book, a page at a time. */
+/** I2P sites, shown through Weaver. */
 export function I2pBrowsingPage() {
   const presence = useI2pBrowsingPresence();
   switch (presence) {
@@ -68,7 +66,7 @@ export function I2pBrowsingPage() {
       return <Navigate to={SETTINGS} replace />;
     case "ON":
     case "UNKNOWN":
-      return <AddressBook />;
+      return <I2pBrowser book={<AddressBook />} />;
   }
 }
 
@@ -119,6 +117,7 @@ function ThisBrowser() {
   );
 }
 
+/** The I2P sites of the address book, a page at a time. */
 function AddressBook() {
   const t = useTranslate();
   const visible = usePageVisible();
@@ -201,183 +200,161 @@ function AddressBook() {
       ? null
       : i2pChangeFailure(t, error, t("next.networking.loadFailed")));
   const label = t("next.completed.filterPlaceholder");
-  const filterId = testIds.field(`${TABLE}-filter`);
 
   return (
-    <NextShell
-      title={t("next.nav.i2pBrowsing")}
-      controlsFlyout={{
-        flag: query !== "" ? "accent" : undefined,
-        content: (close) => (
-          <PhonePanel>
-            <PhoneSearch
-              label={label}
-              placeholder={label}
-              value={query}
-              onChange={setQuery}
-              onDone={close}
-              testId={filterId}
-            />
-          </PhonePanel>
-        ),
-      }}
-      controls={
-        <>
-          <TextField
-            label={label}
-            placeholder={label}
-            mono={false}
-            value={query}
-            onChange={setQuery}
-            className="w-[118px] min-w-[80px] sm:w-[172px] sm:min-w-[96px]"
-            testId={filterId}
-          />
-          <SecondaryButton
-            testId={testIds.tableAction(`${TABLE}-refresh`)}
-            disabled={fetching}
-            onClick={refresh}
-          >
-            {t("action.refresh")}
-          </SecondaryButton>
-        </>
-      }
-      railMiddle={<AttentionBlock />}
-      railFooter={<UptimeBlock />}
-    >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-wv-list">
-        <ThisBrowser />
-        {failure === null ? null : (
-          <div
-            role="alert"
-            data-testid={testIds.sectionNote(TABLE)}
-            className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
-          >
-            {failure}
-          </div>
-        )}
-        {page === undefined ? (
-          error === undefined ? (
-            <EmptyState loading title={t("next.common.loading")} />
-          ) : null
-        ) : page.items.length === 0 && starts.length === 1 ? (
-          updating && filter === "" ? (
-            <EmptyState loading title={t("next.torrent.tracker.UPDATING")} />
-          ) : (
-            <EmptyState
-              testId={testIds.tableEmpty(TABLE)}
-              title={t(
-                filter === ""
-                  ? "next.i2p.browsing.empty"
-                  : "next.rules.candidates.none",
-              )}
-            />
-          )
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex min-h-[50px] flex-none items-center gap-3 border-b border-wv-hairline px-4 py-2 sm:px-[22px]">
+        <TextField
+          label={label}
+          placeholder={label}
+          mono={false}
+          value={query}
+          onChange={setQuery}
+          className="min-w-0 flex-1 sm:max-w-[320px]"
+          testId={testIds.field(`${TABLE}-filter`)}
+        />
+        <SecondaryButton
+          testId={testIds.tableAction(`${TABLE}-refresh`)}
+          disabled={fetching}
+          onClick={refresh}
+        >
+          {t("action.refresh")}
+        </SecondaryButton>
+      </div>
+      <ThisBrowser />
+      {failure === null ? null : (
+        <div
+          role="alert"
+          data-testid={testIds.sectionNote(TABLE)}
+          className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
+        >
+          {failure}
+        </div>
+      )}
+      {page === undefined ? (
+        error === undefined ? (
+          <EmptyState loading title={t("next.common.loading")} />
+        ) : null
+      ) : page.items.length === 0 && starts.length === 1 ? (
+        updating && filter === "" ? (
+          <EmptyState loading title={t("next.torrent.tracker.UPDATING")} />
         ) : (
-          <div className="flex flex-col" aria-busy={fetching}>
-            <GridHeader
-              columns={COLUMNS}
-              gap={14}
-              cells={[
-                <span key="favorite" className="sr-only">
-                  {t("next.i2p.browsing.favorite")}
-                </span>,
-                t("next.files.name"),
-                t("next.dns.address"),
-              ]}
-            />
-            {i2pFavoritesShown(page.items, marks).map(
-              ({ name, b32, favorite }) => {
-                const address = i2pB32Name(b32);
-                return (
-                  <GridRow
-                    key={name}
-                    testId={testIds.row(TABLE, name)}
-                    columns={COLUMNS}
-                    gap={14}
-                    className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
+          <EmptyState
+            testId={testIds.tableEmpty(TABLE)}
+            title={t(
+              filter === ""
+                ? "next.i2p.browsing.empty"
+                : "next.rules.candidates.none",
+            )}
+          />
+        )
+      ) : (
+        <div className="flex flex-col" aria-busy={fetching}>
+          <GridHeader
+            columns={COLUMNS}
+            gap={14}
+            cells={[
+              <span key="favorite" className="sr-only">
+                {t("next.i2p.browsing.favorite")}
+              </span>,
+              t("next.files.name"),
+              t("next.dns.address"),
+            ]}
+          />
+          {i2pFavoritesShown(page.items, marks).map(
+            ({ name, b32, favorite }) => {
+              const address = b32 === null ? null : i2pB32Name(b32);
+              return (
+                <GridRow
+                  key={name}
+                  testId={testIds.row(TABLE, name)}
+                  columns={COLUMNS}
+                  gap={14}
+                  className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
+                >
+                  <RowIconButton
+                    icon="favorite"
+                    label={t(
+                      favorite
+                        ? "next.i2p.browsing.removeFavorite"
+                        : "next.i2p.browsing.addFavorite",
+                    )}
+                    pressed={favorite}
+                    testId={testIds.tableAction(`${TABLE}-favorite-${name}`)}
+                    onClick={() => void toggleFavorite(name, !favorite)}
+                  />
+                  <Link
+                    to={i2pSiteRoute(name)}
+                    // The tab keeps where it was, not the browser.
+                    replace
+                    title={name}
+                    data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
+                    className="min-w-0 justify-self-start truncate text-wv-fg underline-offset-2 hover:underline"
                   >
-                    <RowIconButton
-                      icon="favorite"
-                      label={t(
-                        favorite
-                          ? "next.i2p.browsing.removeFavorite"
-                          : "next.i2p.browsing.addFavorite",
-                      )}
-                      pressed={favorite}
-                      testId={testIds.tableAction(`${TABLE}-favorite-${name}`)}
-                      onClick={() => void toggleFavorite(name, !favorite)}
-                    />
-                    <Link
-                      to={i2pSiteRoute(name)}
-                      title={name}
-                      data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
-                      className="min-w-0 justify-self-start truncate text-wv-fg underline-offset-2 hover:underline"
-                    >
-                      {name}
-                    </Link>
-                    <span className="flex min-w-0 items-center gap-2">
+                    {name}
+                  </Link>
+                  <span className="flex min-w-0 items-center gap-2">
+                    {b32 === null || address === null ? null : (
                       <span
                         title={address}
                         className="truncate font-wv-mono text-[12px] text-wv-muted"
                       >
                         {i2pB32Short(b32)}
                       </span>
-                      {onTv() ? null : (
-                        <RowIconButton
-                          icon={copied === name ? "copied" : "copy"}
-                          label={t(
-                            copied === name
-                              ? "next.security.copied"
-                              : "next.oidc.copyAddress",
-                          )}
-                          testId={testIds.tableAction(`${TABLE}-copy-${name}`)}
-                          onClick={() => {
-                            void copyText(address).then((taken) =>
-                              setCopied(taken ? name : null),
-                            );
-                          }}
-                        />
-                      )}
-                      <a
-                        href={i2pSiteHref(name)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        data-testid={testIds.tableAction(
-                          `${TABLE}-open-${name}`,
+                    )}
+                    {address === null || onTv() ? null : (
+                      <RowIconButton
+                        icon={copied === name ? "copied" : "copy"}
+                        label={t(
+                          copied === name
+                            ? "next.security.copied"
+                            : "next.oidc.copyAddress",
                         )}
-                        className="ml-auto inline-flex flex-none items-center gap-[5px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
-                      >
-                        {t("next.i2p.browsing.openNewTab")}
-                        <Icon name="external" size={13} className="flex-none" />
-                      </a>
-                    </span>
-                  </GridRow>
-                );
-              },
-            )}
-            {starts.length === 1 && nextAfter === null ? null : (
-              <div className="flex items-center justify-end gap-3 px-4 py-3 sm:px-[22px]">
-                <CursorPager
-                  testIds={{
-                    previous: testIds.paginationPrevious,
-                    next: testIds.paginationNext,
-                  }}
-                  onPrevious={
-                    fetching || starts.length === 1
-                      ? null
-                      : () => turn(starts.slice(0, -1))
-                  }
-                  onNext={
-                    fetching || nextAfter === null
-                      ? null
-                      : () => turn([...starts, nextAfter])
-                  }
-                />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    </NextShell>
+                        testId={testIds.tableAction(`${TABLE}-copy-${name}`)}
+                        onClick={() => {
+                          void copyText(address).then((taken) =>
+                            setCopied(taken ? name : null),
+                          );
+                        }}
+                      />
+                    )}
+                    <a
+                      href={i2pSiteHref(name)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={testIds.tableAction(`${TABLE}-open-${name}`)}
+                      className="ml-auto inline-flex flex-none items-center gap-[5px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+                    >
+                      {t("next.i2p.browsing.openNewTab")}
+                      <Icon name="external" size={13} className="flex-none" />
+                    </a>
+                  </span>
+                </GridRow>
+              );
+            },
+          )}
+          {starts.length === 1 && nextAfter === null ? null : (
+            <div className="flex items-center justify-end gap-3 px-4 py-3 sm:px-[22px]">
+              <CursorPager
+                testIds={{
+                  previous: testIds.paginationPrevious,
+                  next: testIds.paginationNext,
+                }}
+                onPrevious={
+                  fetching || starts.length === 1
+                    ? null
+                    : () => turn(starts.slice(0, -1))
+                }
+                onNext={
+                  fetching || nextAfter === null
+                    ? null
+                    : () => turn([...starts, nextAfter])
+                }
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

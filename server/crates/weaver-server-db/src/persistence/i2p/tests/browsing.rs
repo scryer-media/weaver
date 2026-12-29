@@ -34,14 +34,25 @@ fn entry(name: &str) -> BookEntry {
 
 fn site(name: &str) -> BookSite {
     BookSite {
-        entry: entry(name),
+        name: name.into(),
+        b32: Some("a".repeat(BOOK_B32_LEN)),
         favorite: false,
+        source: SiteSource::Book,
+    }
+}
+
+fn own(name: &str, b32: Option<&str>) -> BookSite {
+    BookSite {
+        name: name.into(),
+        b32: b32.map(str::to_owned),
+        favorite: true,
+        source: SiteSource::Own,
     }
 }
 
 async fn names(s: &BrowsingStore, filter: Option<&str>) -> Vec<String> {
     let page = s.book_page(filter, None, MAX_BOOK_PAGE).await.unwrap();
-    page.rows.into_iter().map(|site| site.entry.name).collect()
+    page.rows.into_iter().map(|site| site.name).collect()
 }
 
 #[test]
@@ -165,4 +176,47 @@ async fn a_name_the_routers_own_table_has_is_not_the_books_to_answer() {
     assert_eq!(s.book_b32("a.i2p").await.unwrap(), None);
     assert!(s.book_b32("b.i2p").await.unwrap().is_some());
     assert_eq!(s.book_b32("c.i2p").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_favorite_the_book_lacks_is_listed_as_the_operators_own() {
+    let (_router, s) = browsing().await;
+    let at = UnixSeconds(1_800_000_000);
+    s.save_settings(&enabled()).await.unwrap();
+    s.replace_book(held(1), vec![entry("a.i2p"), entry("m.i2p")])
+        .await
+        .unwrap();
+    let hash = "b".repeat(BOOK_B32_LEN);
+    let b32 = format!("{hash}.b32.i2p");
+    for name in [&*b32, "own.i2p", "m.i2p"] {
+        assert!(!s.is_favorite(name).await.unwrap());
+        let set = s.set_favorite(name, true, at).await;
+        assert_eq!(set, Ok(SetFavorite::Saved));
+        assert!(s.is_favorite(name).await.unwrap());
+    }
+    let marked = BookSite {
+        favorite: true,
+        ..site("m.i2p")
+    };
+    let (by_hash, by_name) = (own(&b32, Some(&hash)), own("own.i2p", None));
+    let all = [by_hash.clone(), marked, by_name.clone(), site("a.i2p")];
+    let page = s.book_page(None, None, MAX_BOOK_PAGE).await.unwrap();
+    assert_eq!(page.rows, all);
+
+    // A book without a favourite's name leaves it the operator's own.
+    s.replace_book(held(2), vec![entry("a.i2p")]).await.unwrap();
+    let page = s.book_page(None, None, MAX_BOOK_PAGE).await.unwrap();
+    let left = [by_hash, own("m.i2p", None), by_name, site("a.i2p")];
+    assert_eq!(page.rows, left);
+
+    // It was there only as a favourite; one of the book stays.
+    s.replace_book(held(3), vec![entry("a.i2p"), entry("m.i2p")])
+        .await
+        .unwrap();
+    for name in [&*b32, "own.i2p", "m.i2p"] {
+        let set = s.set_favorite(name, false, at).await;
+        assert_eq!(set, Ok(SetFavorite::Saved));
+        assert!(!s.is_favorite(name).await.unwrap());
+    }
+    assert_eq!(names(&s, None).await, ["a.i2p", "m.i2p"]);
 }

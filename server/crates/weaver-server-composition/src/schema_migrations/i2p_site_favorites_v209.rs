@@ -8,7 +8,7 @@ use crate::persistence::sql_runtime::StoreDatastore;
 use std::num::NonZeroU32;
 use weaver_server_db::persistence::i2p::{
     BookEntry, BookRelease, BrowsingSettings, BrowsingStore, MAX_SITE_FAVORITES, SetFavorite,
-    UnixSeconds,
+    SiteSource, UnixSeconds,
 };
 
 const AT: UnixSeconds = UnixSeconds(1_800_000_000);
@@ -41,7 +41,7 @@ async fn listed(store: &BrowsingStore, filter: Option<&str>, limit: usize) -> Ve
             .unwrap();
         assert!(page.rows.len() <= limit);
         let more = page.more;
-        all.extend(page.rows.into_iter().map(|s| (s.entry.name, s.favorite)));
+        all.extend(page.rows.into_iter().map(|s| (s.name, s.favorite)));
         if !more {
             return all;
         }
@@ -93,10 +93,18 @@ pub(crate) async fn favorites_come_first_and_outlast_the_book(db: &StoreDatastor
         assert_eq!(listed(&s, Some("site"), limit).await, filtered, "{limit}");
     }
 
-    // The next book keeps them, and one it does not have is not listed.
+    // The next book keeps them, and one it does not have is the operator's own.
     hold(&s, 2, &["aa.i2p", "b.site.i2p", "e.site.i2p"]).await;
-    let next = order(&["aa.i2p", "e.site.i2p"], &["b.site.i2p"]);
-    assert_eq!(listed(&s, None, 1).await, next);
+    let next = order(&["aa.i2p", "c.site.i2p", "e.site.i2p"], &["b.site.i2p"]);
+    for limit in 1..=5 {
+        assert_eq!(listed(&s, None, limit).await, next, "{limit}");
+    }
+    let page = s.book_page(None, None, 10).await.unwrap();
+    let own = page.rows.iter().filter(|s| s.source == SiteSource::Own);
+    assert_eq!(
+        own.map(|s| (&*s.name, &s.b32)).collect::<Vec<_>>(),
+        [("c.site.i2p", &None)]
+    );
     // So does turning browsing off, which empties the book.
     s.save_settings(&BrowsingSettings::default()).await.unwrap();
     assert!(listed(&s, None, 10).await.is_empty());
@@ -108,14 +116,38 @@ pub(crate) async fn favorites_come_first_and_outlast_the_book(db: &StoreDatastor
         let set = s.set_favorite("aa.i2p", false, AT).await;
         assert_eq!(set, Ok(SetFavorite::Saved));
     }
-    for favorite in [true, false] {
-        let set = s.set_favorite("unknown.i2p", favorite, AT).await;
-        assert_eq!(set, Ok(SetFavorite::NotInBook));
+    let rest = ["a-z.i2p", "aa.i2p", "b.site.i2p", "d.i2p"];
+    // One the book never had is listed among them, until it is unmarked.
+    let hash = "b".repeat(52);
+    let b32 = format!("{hash}.b32.site.i2p");
+    let named = format!("{hash}.b32.i2p");
+    for name in ["d.own-site.i2p", &b32, &named] {
+        let set = s.set_favorite(name, true, AT).await;
+        assert_eq!(set, Ok(SetFavorite::Saved));
+        assert!(s.is_favorite(name).await.unwrap());
     }
-    let left = order(
-        &["c.site.i2p", "e.site.i2p"],
-        &["a-z.i2p", "aa.i2p", "b.site.i2p", "d.i2p"],
+    let with = order(
+        &[&named, &b32, "c.site.i2p", "d.own-site.i2p", "e.site.i2p"],
+        &rest,
     );
+    for limit in 1..=10 {
+        assert_eq!(listed(&s, None, limit).await, with, "{limit}");
+    }
+    let filtered = order(
+        &[&b32, "c.site.i2p", "d.own-site.i2p", "e.site.i2p"],
+        &["b.site.i2p"],
+    );
+    for limit in 1..=6 {
+        assert_eq!(listed(&s, Some("site"), limit).await, filtered, "{limit}");
+    }
+    let first = s.book_page(None, None, 1).await.unwrap().rows.remove(0);
+    assert_eq!((first.b32, first.source), (Some(hash), SiteSource::Own));
+    for name in ["d.own-site.i2p", &b32, &named] {
+        let set = s.set_favorite(name, false, AT).await;
+        assert_eq!(set, Ok(SetFavorite::Saved));
+        assert!(!s.is_favorite(name).await.unwrap());
+    }
+    let left = order(&["c.site.i2p", "e.site.i2p"], &rest);
     assert_eq!(listed(&s, None, 3).await, left);
 
     // One the book no longer has can still be removed.
@@ -145,11 +177,11 @@ pub(crate) async fn favorites_are_bounded(db: &StoreDatastore) {
         assert_eq!(set, Ok(SetFavorite::Saved));
     }
     assert_eq!(s.set_favorite(past, true, AT).await, Ok(SetFavorite::Full));
-    // One already held is no more of them, and one the book lacks is named so.
+    // One already held is no more of them, and one the book lacks is one more.
     let again = s.set_favorite(&held[0], true, AT).await;
     assert_eq!(again, Ok(SetFavorite::Saved));
     let unknown = s.set_favorite("unknown.i2p", true, AT).await;
-    assert_eq!(unknown, Ok(SetFavorite::NotInBook));
+    assert_eq!(unknown, Ok(SetFavorite::Full));
     let rows = listed(&s, None, 200).await;
     assert_eq!(
         rows.iter().filter(|(_, favorite)| *favorite).count(),

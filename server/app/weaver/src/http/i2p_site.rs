@@ -12,6 +12,9 @@
 // A torrent file or a magnet link that a page leads to is held for the
 // session, which is asked whether to add it. Nothing here adds one: a site's
 // scripts can ask for whatever a click can.
+//
+// The pages a frame was last given are kept with its pass as they were sent,
+// and shown again where the web says that it goes back or forward to one.
 
 mod address;
 mod caching;
@@ -35,9 +38,12 @@ use axum::routing::get;
 use bytes::Bytes;
 use chrono::Utc;
 use graphql_turbo::futures_util::stream;
+use serde::Serialize;
 use tokio::sync::Semaphore;
 use tower_http::limit::RequestBodyLimitLayer;
-use weaver_server_api::proxies::{I2pSitePasses, PassHolder};
+use weaver_server_api::proxies::{
+    I2pSitePasses, KeptPage, MAX_KEPT_PAGE_BYTES, PageIcon, PassHolder,
+};
 use weaver_server_core::ingest::{self, classify::classify};
 use weaver_server_core::persistence::i2p::SiteScripts;
 use weaver_server_core::proxies::browsing_proxy::{Reach, Refusal, site_host};
@@ -47,7 +53,7 @@ use weaver_server_core::{MAX_TORRENT_FILE_BYTES, SchedulerHandle};
 use super::RequestAuthContext;
 use super::assets::BaseUrl;
 use super::auth::{BrowserSessionPolicy, LoginRateLimiter, login_client_id, resolve_caller};
-use address::{ADD, Address, LEAVE, Use};
+use address::{ADD, Address, LEAVE, Place, Use};
 use coding::{Coding, MAX_STEP_UNPACKED_BYTES, MAX_UNPACKED_BYTES};
 use cookies::Jar;
 use page::Page;
@@ -64,6 +70,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(150);
 const TORRENT_TIMEOUT: Duration = Duration::from_secs(150);
 // The most torrent files read at once. One more waits.
 const TORRENTS_READ: usize = 2;
+
+// A page larger than this is packed and unpacked off the async workers.
+const PACKED_INLINE_BYTES: usize = 64 * 1024;
 
 const REFRESH: HeaderName = HeaderName::from_static("refresh");
 
@@ -145,17 +154,35 @@ impl IntoResponse for Failed {
 
 // What a frame asked for came to: something to show, or a torrent to hold.
 enum Answered {
+    // A page that a frame which asks for it is then on, and its icon.
+    Page(Response, PageIcon),
     Shown(Response),
     Torrent(AddSource),
 }
 
-// Whose answer a frame is given, which says what holds it. Weaver's own are
-// pages it writes at addresses it never asks a site for, and tell the web what
-// to do by script, whether or not the site's own scripts are on.
-#[derive(Clone, Copy)]
-enum Whose {
+// What a frame is given, which says what holds it and where that leaves it.
+enum Given {
+    // A page Weaver writes at an address it never asks a site for. It tells
+    // the web what to do by script, whether or not the site's own are on.
     Weavers,
+    // A page of the site's, with its icon.
+    SitesPage(PageIcon),
+    // One of those kept, with its icon.
+    KeptPage(PageIcon),
+    // Anything else, or why there is nothing.
     Sites,
+}
+
+// What a page of Weaver's tells the web, which reads it in
+// `apps/weaver-web/src/lib/i2p.ts`.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Tells<'a> {
+    // A torrent may be held. A site can read the page that tells it, and can
+    // tell the web the same itself, so it says nothing of the torrent.
+    Held,
+    // Another site is to be shown.
+    Leave { host: &'a str, path: &'a str },
 }
 
 impl I2pSites {
@@ -194,11 +221,15 @@ fn parts(path: &str) -> Option<(&str, &str, &str)> {
 // Where the browser says it shows what it asks for.
 #[derive(Clone, Copy)]
 enum Shows {
-    // In a frame, or as something a framed page loads. One that does not say
-    // is taken so: only a top-level page is refused.
-    InAFrame,
     // As the page of a tab or window.
     AsAPage,
+    // As the page of a frame.
+    InAFrame,
+    // On a page: what it loads, or its scripts ask for.
+    OnAPage,
+    // It does not say, as a browser does not on every connection. It takes a
+    // page, so it may be any of these, of which the first alone is refused.
+    Unsaid,
 }
 
 impl Shows {
@@ -206,9 +237,24 @@ impl Shows {
         let dest = headers
             .get("sec-fetch-dest")
             .and_then(|dest| dest.to_str().ok());
-        match dest {
-            Some(dest) if dest.eq_ignore_ascii_case("document") => Self::AsAPage,
-            Some(_) | None => Self::InAFrame,
+        let Some(dest) = dest else {
+            // What a page loads, as an image, may be answered with a page all
+            // the same, but is not asked for as one.
+            let takes_page = text(headers, header::ACCEPT)
+                .is_none_or(|takes| takes.to_ascii_lowercase().contains("text/html"));
+            return if takes_page {
+                Self::Unsaid
+            } else {
+                Self::OnAPage
+            };
+        };
+        let is = |name: &str| dest.eq_ignore_ascii_case(name);
+        if is("document") {
+            Self::AsAPage
+        } else if is("iframe") || is("frame") {
+            Self::InAFrame
+        } else {
+            Self::OnAPage
         }
     }
 }
@@ -250,24 +296,48 @@ async fn site_handler(
     }
     // A site is shown in Weaver's frame alone. As a page of its own nothing
     // holds where its scripts take it, so it is not shown as one.
-    match Shows::of(request.headers()) {
-        Shows::InAFrame => {}
+    let in_a_frame = match Shows::of(request.headers()) {
         Shows::AsAPage => return StatusCode::FORBIDDEN.into_response(),
-    }
+        Shows::InAFrame | Shows::Unsaid => true,
+        Shows::OnAPage => false,
+    };
+    let (path, place) = address::unmarked(path);
+    let gets = request.method() == Method::GET;
 
     let target = match uri.query() {
         Some(query) => format!("{path}?{query}"),
         None => path.to_owned(),
     };
-    let Some(address) = Address::new(&base_url, pass, host, &target) else {
+    let Some(address) = Address::new(&base_url, pass, host, &target, place) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let Some(site) = own_site(request.headers(), &address) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    // The page the site's own frame turns to. That it sets out is told as it
+    // asks, by GET or by a form alike. Where it is then is only what a GET
+    // shows, as that alone can be asked for again.
+    let turns = in_a_frame && place == Place::Site;
+    let kept = if turns {
+        passes.sets_out(pass, host, gets.then_some(target.as_str()))
+    } else {
+        None
+    };
+    let kept = match kept {
+        Some(page) => {
+            let again = shown_again(page).await;
+            if again.is_none() {
+                passes.forget(pass, host, &target);
+            }
+            again
+        }
+        None => None,
+    };
     let own = target.strip_prefix('/').unwrap_or_default();
-    let (whose, mut response) = if let Some(to) = own.strip_prefix(LEAVE) {
-        (Whose::Weavers, leave(to))
+    let (given, mut response) = if let Some((page, icon)) = kept {
+        (Given::KeptPage(icon), page)
+    } else if let Some(to) = own.strip_prefix(LEAVE) {
+        (Given::Weavers, leave(to))
     } else {
         let answered = match own.strip_prefix(ADD) {
             Some(given) => magnet(given),
@@ -278,21 +348,47 @@ async fn site_handler(
             }
         };
         match answered {
-            Ok(Answered::Shown(shown)) => Ok((Whose::Sites, shown)),
+            Ok(Answered::Page(page, icon)) => Ok((Given::SitesPage(icon), page)),
+            Ok(Answered::Shown(shown)) => Ok((Given::Sites, shown)),
             Ok(Answered::Torrent(source)) => hold(&passes, pass, host, source)
                 .await
-                .map(|told| (Whose::Weavers, told)),
+                .map(|told| (Given::Weavers, told)),
             Err(failed) => Err(failed),
         }
-        .unwrap_or_else(|failed| (Whose::Sites, failed.into_response()))
+        .unwrap_or_else(|failed| (Given::Sites, failed.into_response()))
     };
-    let policy = policy(
-        &site,
-        match whose {
-            Whose::Weavers => SiteScripts::On,
-            Whose::Sites => scripts,
-        },
-    );
+    let runs = match given {
+        Given::Weavers => SiteScripts::On,
+        Given::SitesPage(_) | Given::KeptPage(_) | Given::Sites => scripts,
+    };
+    // The page the site's own frame is on now, and none while that is one of
+    // Weaver's. What is asked for otherwise leaves it where it was.
+    if turns {
+        match given {
+            Given::Weavers => passes.set_page(pass, host, None),
+            Given::SitesPage(icon) if gets => {
+                passes.set_page(pass, host, Some((&target, icon.clone())));
+                passes.forget(pass, host, &target);
+                if response.status() == StatusCode::OK {
+                    let copy = Sending {
+                        passes: passes.clone(),
+                        pass: pass.to_owned(),
+                        host: host.to_owned(),
+                        at: target,
+                        headers: response.headers().clone(),
+                        icon,
+                        sent: Vec::new(),
+                    };
+                    response = response.map(|body| copied(body, copy));
+                }
+            }
+            Given::KeptPage(icon) => {
+                passes.set_page(pass, host, Some((&target, icon)));
+            }
+            Given::SitesPage(_) | Given::Sites => {}
+        }
+    }
+    let policy = policy(&site, runs);
     let Ok(policy) = HeaderValue::try_from(policy) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -312,6 +408,89 @@ async fn site_handler(
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-store"));
     response
+}
+
+// Run `work` on a page of `bytes`, off the async workers if it is a large one.
+async fn on_a_page<T: Send + 'static>(
+    bytes: usize,
+    work: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    if bytes <= PACKED_INLINE_BYTES {
+        work()
+    } else {
+        tokio::task::spawn_blocking(work).await.ok().flatten()
+    }
+}
+
+// A page that was kept, and its icon. None where it does not unpack to what was
+// sent.
+async fn shown_again(page: KeptPage) -> Option<(Response, PageIcon)> {
+    let (headers, icon) = (page.headers.clone(), page.icon.clone());
+    let sent = on_a_page(page.length, move || page.unpack()).await?;
+    let mut response = Response::new(Body::from(sent));
+    *response.headers_mut() = headers;
+    Some((response, icon))
+}
+
+// The page at `at` that is being sent, so far, to be kept for `pass`.
+struct Sending {
+    passes: I2pSitePasses,
+    pass: String,
+    host: String,
+    at: String,
+    headers: HeaderMap,
+    icon: PageIcon,
+    sent: Vec<u8>,
+}
+
+impl Sending {
+    // None once it is too large to keep.
+    fn with(mut self, next: &[u8]) -> Option<Self> {
+        if next.len() > MAX_KEPT_PAGE_BYTES.saturating_sub(self.sent.len()) {
+            return None;
+        }
+        self.sent.extend_from_slice(next);
+        Some(self)
+    }
+
+    async fn keep(self) {
+        let Self {
+            passes,
+            pass,
+            host,
+            at,
+            headers,
+            icon,
+            sent,
+        } = self;
+        let sent_bytes = sent.len();
+        let pack = move || KeptPage::pack(headers, icon, &sent);
+        if let Some(page) = on_a_page(sent_bytes, pack).await {
+            passes.keep(&pass, &host, &at, page);
+        }
+    }
+}
+
+// `body` as it comes, and kept once all of it is sent. One that breaks off, or
+// that the browser leaves, is not.
+fn copied(body: Body, copy: Sending) -> Body {
+    Body::from_stream(stream::try_unfold(
+        (body, Some(copy)),
+        |(mut body, copy)| async move {
+            match chunk(&mut body).await.transpose()? {
+                Some(next) => {
+                    let copy = copy.and_then(|copy| copy.with(&next));
+                    Ok::<_, axum::Error>(Some((next, (body, copy))))
+                }
+                None => {
+                    if let Some(copy) = copy {
+                        copy.keep().await;
+                    }
+                    Ok(None)
+                }
+            }
+        },
+    ))
 }
 
 // Whether the session a pass was given to is still the one it was.
@@ -375,9 +554,8 @@ fn magnet(given: &str) -> Result<Answered, Failed> {
 }
 
 // Hold a torrent for the session of `pass`, and answer with the page that
-// tells the web to ask what is held. A site can read that page, and can tell
-// the web the same itself, so it says nothing of the torrent. It then goes
-// back to the page that led to it.
+// tells the web to ask what is held. The web then takes the frame back to the
+// page that led to it.
 async fn hold(
     passes: &I2pSitePasses,
     pass: &str,
@@ -388,11 +566,21 @@ async fn hold(
     if !passes.hold(pass, host, source, told) {
         return Err(Failed::Ended);
     }
-    Ok(axum::response::Html(
+    Ok(tell(&Tells::Held))
+}
+
+// The page that tells the web `tells`, and does nothing else.
+fn tell(tells: &Tells<'_>) -> Response {
+    let Ok(message) = weaver_json::to_string(tells) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    // It is written into a script, which a tag in it would end.
+    let message = message.replace('<', "\\u003c");
+    axum::response::Html(format!(
         "<!doctype html><meta charset=\"utf-8\">\
-         <script>window.parent.postMessage({kind: \"held\"}, \"*\"); history.back()</script>",
-    )
-    .into_response())
+         <script>window.parent.postMessage({message}, \"*\")</script>"
+    ))
+    .into_response()
 }
 
 // The page that asks the web to show another site. `to` is what follows
@@ -404,17 +592,7 @@ fn leave(to: &str) -> Response {
         return refused();
     };
     let path = if path.is_empty() { "/" } else { path };
-    let Ok(message) = weaver_json::to_string(&weaver_json::json!({"host": host, "path": path}))
-    else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    // It is written into a script, which a tag in it would end.
-    let message = message.replace('<', "\\u003c");
-    axum::response::Html(format!(
-        "<!doctype html><meta charset=\"utf-8\">\
-         <script>window.parent.postMessage({message}, \"*\")</script>"
-    ))
-    .into_response()
+    tell(&Tells::Leave { host: &host, path })
 }
 
 impl Shared {
@@ -494,9 +672,26 @@ impl Shared {
             let read = read.map_err(|_| Refusal::TimedOut)??;
             return Ok(Answered::Torrent(AddSource::Metainfo(read)));
         }
-        let shown = shown(address, scripts, kind, &given.method, &answer, coding, body)?;
-        Ok(Answered::Shown(shown))
+        let (shown, icon) = shown(address, scripts, kind, &given.method, &answer, coding, body)?;
+        Ok(if kind == Kind::Page && turns_to(&answer) {
+            Answered::Page(shown, icon)
+        } else {
+            Answered::Shown(shown)
+        })
     }
+}
+
+// Whether a frame turns to what it is answered with: not one that sends it on,
+// has nothing to show, or is saved as a file.
+fn turns_to(answer: &Parts) -> bool {
+    let saved = text(&answer.headers, header::CONTENT_DISPOSITION)
+        .and_then(|given| given.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"));
+    let empty = matches!(
+        answer.status,
+        StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT
+    );
+    !answer.status.is_redirection() && !empty && !saved
 }
 
 fn text(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
@@ -579,6 +774,7 @@ fn charset(content_type: &str) -> Option<&str> {
     })
 }
 
+// What a frame is given of an answer, and the icon it names if it is a page.
 fn shown(
     address: &Address,
     scripts: SiteScripts,
@@ -587,15 +783,16 @@ fn shown(
     answer: &Parts,
     coding: Coding,
     body: Body,
-) -> Result<Response, Refusal> {
+) -> Result<(Response, PageIcon), Refusal> {
     let (status, site) = (answer.status, &answer.headers);
     let text = |name: HeaderName| text(site, name);
     let content_type = text(header::CONTENT_TYPE).unwrap_or_default();
+    let icon = PageIcon::default();
     let rewriting = match kind {
         // It has no body: the browser has the one it asked about.
         _ if status == StatusCode::NOT_MODIFIED => None,
         Kind::Page => {
-            let page = Page::new(address, charset(content_type), scripts);
+            let page = Page::new(address, charset(content_type), scripts, icon.clone());
             Some(Rewriter::Page(page.ok_or(Refusal::BadAnswer)?))
         }
         Kind::Style => Some(Rewriter::Style(address.clone(), Style::new())),
@@ -636,7 +833,7 @@ fn shown(
     });
     *response.status_mut() = status;
     *response.headers_mut() = headers;
-    Ok(response)
+    Ok((response, icon))
 }
 
 enum Rewriter {

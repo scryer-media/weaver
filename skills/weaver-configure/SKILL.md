@@ -545,7 +545,9 @@ names only, and refuses every other host with 403.
    the operator, and those of the starter list, go before it.
    Each site has `favorite`; `SetI2pSiteFavorite` marks one or unmarks it, at
    most 256, and the favourites are listed first. They stay through an update
-   of the book and while browsing is off.
+   of the book and while browsing is off. One need not be in the book: any
+   `.i2p` host can be marked, is listed with `source` `OWN`, and leaves the
+   list once unmarked.
    A site opened in Weaver runs its scripts there. `SetI2pSiteScripts` turns
    them off for one site by its host, or on again, at most 1024 off; it need
    not be in the book, and a site not named has them on. A page of the site

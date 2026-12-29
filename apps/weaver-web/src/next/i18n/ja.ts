@@ -2371,6 +2371,8 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.setUp": "設定する",
   "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
   "next.i2p.browsing.openNewTab": "新しいタブで開く",
+  "next.i2p.browsing.forward": "進む",
+  "next.i2p.browsing.newTab": "新しいタブ",
   "next.i2p.browsing.heldGone": "このトレントは利用できなくなりました。",
   "next.i2p.browsing.siteFailed": "Weaverはこのサイトを開けませんでした。",
   "next.i2p.browsing.favorite": "お気に入り",

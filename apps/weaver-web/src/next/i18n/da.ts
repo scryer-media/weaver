@@ -2337,6 +2337,8 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Sæt op",
   "next.i2p.browsing.empty": "Ingen navne i adressebogen.",
   "next.i2p.browsing.openNewTab": "Åbn i ny fane",
+  "next.i2p.browsing.forward": "Frem",
+  "next.i2p.browsing.newTab": "Ny fane",
   "next.i2p.browsing.heldGone": "Denne torrent er ikke længere tilgængelig.",
   "next.i2p.browsing.siteFailed": "Weaver kunne ikke åbne webstedet.",
   "next.i2p.browsing.favorite": "Favorit",

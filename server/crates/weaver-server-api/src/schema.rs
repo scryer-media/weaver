@@ -120,6 +120,7 @@ struct ApplicationMutations(
 #[derive(Default, MergedSubscription)]
 pub struct SubscriptionRoot(
     crate::networking::NetworkingSubscription,
+    crate::proxies::I2pSubscription,
     history_subscription::HistorySubscription,
     jobs_subscription::JobsSubscription,
     system_subscription::SystemSubscription,

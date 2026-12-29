@@ -15,7 +15,7 @@ const TORRENT: &str = "200 OK\r\nContent-Type: application/x-bittorrent";
 const HELD: &str = "{ held: i2pSiteHeld(host: \"tracker.i2p\") { id kind name sizeBytes } }";
 // All a site can read of it.
 const PAGE: &str = "<!doctype html><meta charset=\"utf-8\">\
-    <script>window.parent.postMessage({kind: \"held\"}, \"*\"); history.back()</script>";
+    <script>window.parent.postMessage({\"kind\":\"held\"}, \"*\")</script>";
 
 fn torrent(name: &str) -> String {
     use base64::Engine;

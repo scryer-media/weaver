@@ -554,9 +554,11 @@ fn refresh_profile<'a>(
 }
 
 pub(crate) mod i2p;
+pub use i2p::I2pSubscription;
 pub use i2p::site_pass::{
-    I2pSitePasses, MAX_SITE_HELD, MAX_SITE_HELD_BYTES, MAX_SITE_PASSES, PassHolder, SITE_HELD_FOR,
-    SITE_PASS_IDLE,
+    I2pSitePage, I2pSitePasses, KeptPage, MAX_HOLDER_PASSES, MAX_KEPT_BYTES, MAX_KEPT_PAGE_BYTES,
+    MAX_KEPT_PAGES, MAX_SITE_HELD, MAX_SITE_HELD_BYTES, MAX_SITE_PASSES, PageIcon, PassHolder,
+    SITE_HELD_FOR, SITE_PASS_IDLE, SiteTab,
 };
 
 #[derive(Default, graphql_turbo::MergedObject)]

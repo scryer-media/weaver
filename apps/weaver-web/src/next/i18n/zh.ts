@@ -2194,6 +2194,8 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.browsing.setUp": "设置",
   "next.i2p.browsing.empty": "地址簿中没有名称。",
   "next.i2p.browsing.openNewTab": "在新标签页中打开",
+  "next.i2p.browsing.forward": "前进",
+  "next.i2p.browsing.newTab": "新标签页",
   "next.i2p.browsing.heldGone": "此种子已不可用。",
   "next.i2p.browsing.siteFailed": "Weaver 无法打开此站点。",
   "next.i2p.browsing.favorite": "收藏",

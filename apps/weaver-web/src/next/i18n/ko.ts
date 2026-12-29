@@ -2313,6 +2313,8 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.setUp": "설정하기",
   "next.i2p.browsing.empty": "주소록에 이름이 없습니다.",
   "next.i2p.browsing.openNewTab": "새 탭에서 열기",
+  "next.i2p.browsing.forward": "앞으로",
+  "next.i2p.browsing.newTab": "새 탭",
   "next.i2p.browsing.heldGone": "이 토렌트는 더 이상 사용할 수 없습니다.",
   "next.i2p.browsing.siteFailed": "Weaver가 이 사이트를 열지 못했습니다.",
   "next.i2p.browsing.favorite": "즐겨찾기",

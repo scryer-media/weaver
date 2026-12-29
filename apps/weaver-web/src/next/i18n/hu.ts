@@ -2377,6 +2377,8 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Beállítás",
   "next.i2p.browsing.empty": "Nincsenek nevek a címjegyzékben.",
   "next.i2p.browsing.openNewTab": "Megnyitás új lapon",
+  "next.i2p.browsing.forward": "Előre",
+  "next.i2p.browsing.newTab": "Új lap",
   "next.i2p.browsing.heldGone": "Ez a torrent már nem érhető el.",
   "next.i2p.browsing.siteFailed":
     "A Weaver nem tudta megnyitni ezt a webhelyet.",

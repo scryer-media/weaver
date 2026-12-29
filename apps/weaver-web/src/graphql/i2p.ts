@@ -213,12 +213,37 @@ export const I2P_ADDRESS_BOOK_QUERY = gql`
 
 /** Leave to show one I2P site in a frame here. */
 export const I2P_SITE_OPEN_MUTATION = gql`
-  mutation OpenI2pSite($host: String!) {
-    openI2pSite(host: $host) {
+  mutation OpenI2pSite($host: String!, $tab: Int!) {
+    openI2pSite(host: $host, tab: $tab) {
       host
       pass
       scripts
     }
+  }
+`;
+
+/** The page that a site's frame here is on, and its icon: path and query. */
+export const I2P_SITE_PAGE_QUERY = gql`
+  query I2pSitePage($host: String!, $tab: Int!) {
+    i2pSitePage(host: $host, tab: $tab) {
+      at
+      icon
+      transitions
+    }
+  }
+`;
+
+/** Has a site's frame here be shown the page at `at` as it was, if kept. */
+export const I2P_SITE_REVISIT_MUTATION = gql`
+  mutation RevisitI2pSitePage($host: String!, $tab: Int!, $at: String!) {
+    revisitI2pSitePage(host: $host, tab: $tab, at: $at)
+  }
+`;
+
+/** Tells each time that a site's frame here sets out for a page. */
+export const I2P_SITE_TRANSITIONS_SUBSCRIPTION = gql`
+  subscription I2pSiteTransitions($host: String!, $tab: Int!) {
+    i2pSiteTransitions(host: $host, tab: $tab)
   }
 `;
 
@@ -244,6 +269,13 @@ export const I2P_SITE_HELD_ADD_MUTATION = gql`
 export const I2P_SITE_HELD_DROP_MUTATION = gql`
   mutation DropI2pSiteHeld($id: String!) {
     dropI2pSiteHeld(id: $id)
+  }
+`;
+
+/** Whether a site is a favourite, in the address book or not. */
+export const I2P_SITE_FAVORITE_QUERY = gql`
+  query I2pSiteFavorite($host: String!) {
+    i2pSiteFavorite(host: $host)
   }
 `;
 

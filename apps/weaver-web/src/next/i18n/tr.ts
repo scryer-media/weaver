@@ -2346,6 +2346,8 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Yapılandır",
   "next.i2p.browsing.empty": "Adres defterinde ad yok.",
   "next.i2p.browsing.openNewTab": "Yeni sekmede aç",
+  "next.i2p.browsing.forward": "İleri",
+  "next.i2p.browsing.newTab": "Yeni sekme",
   "next.i2p.browsing.heldGone": "Bu torrent artık kullanılamıyor.",
   "next.i2p.browsing.siteFailed": "Weaver bu siteyi açamadı.",
   "next.i2p.browsing.favorite": "Favori",

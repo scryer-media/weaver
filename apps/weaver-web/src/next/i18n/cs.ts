@@ -2377,6 +2377,8 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Nastavit",
   "next.i2p.browsing.empty": "V adresáři nejsou žádné názvy.",
   "next.i2p.browsing.openNewTab": "Otevřít na nové kartě",
+  "next.i2p.browsing.forward": "Vpřed",
+  "next.i2p.browsing.newTab": "Nová karta",
   "next.i2p.browsing.heldGone": "Tento torrent už není k dispozici.",
   "next.i2p.browsing.siteFailed": "Weaver nemohl tento web otevřít.",
   "next.i2p.browsing.favorite": "Oblíbené",

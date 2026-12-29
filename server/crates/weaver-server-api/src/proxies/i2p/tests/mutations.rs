@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{CallerScope, EmptySubscription, ProxiesMutation, ProxiesQuery, Schema};
+use super::{CallerScope, I2pSubscription, ProxiesMutation, ProxiesQuery, Schema};
 use crate::proxies::I2pSitePasses;
 use std::sync::Arc;
 use weaver_server_core::{
@@ -12,7 +12,7 @@ use weaver_server_db::persistence::i2p::SiteScripts;
 use weaver_server_db::persistence::{encryption::EncryptionKey, sql_runtime::StoreDatastore};
 
 struct Admin {
-    schema: Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
+    schema: Schema<ProxiesQuery, ProxiesMutation, I2pSubscription>,
     runtime: Arc<ProxyRuntime>,
     db: Database,
 }
@@ -32,7 +32,7 @@ fn admin_of(mut db: Database) -> Admin {
     let schema = Schema::build(
         ProxiesQuery::default(),
         ProxiesMutation::default(),
-        EmptySubscription,
+        I2pSubscription,
     )
     .data(handle)
     .data(db.clone())
@@ -67,7 +67,7 @@ fn reason(response: &graphql_turbo::Response) -> Option<&graphql_turbo::Value> {
 
 // The status fields a page reads after a change.
 async fn pending(
-    schema: &Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
+    schema: &Schema<ProxiesQuery, ProxiesMutation, I2pSubscription>,
 ) -> serde_json::Value {
     let read = schema
         .execute("{i2pRouterStatus {changePending state reason}}")
@@ -79,7 +79,7 @@ async fn pending(
 const LIST: &str = "{i2pStarterList {autoUpdate builtInDisabled builtInRelease release updateFailure ownList sources {kind location origin} signers {name origin}}}";
 
 async fn starter_list(
-    schema: &Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
+    schema: &Schema<ProxiesQuery, ProxiesMutation, I2pSubscription>,
 ) -> serde_json::Value {
     let read = schema.execute(LIST).await;
     assert!(read.errors.is_empty(), "{:?}", read.errors);
@@ -515,7 +515,7 @@ const BROWSING: &str =
     "{i2pBrowsing {enabled port bind bindChoices username listener bindFault unrouted checkHost}}";
 
 async fn data(
-    schema: &Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
+    schema: &Schema<ProxiesQuery, ProxiesMutation, I2pSubscription>,
     document: &str,
     field: &str,
 ) -> serde_json::Value {
@@ -652,6 +652,10 @@ fn mark(name: &str, favorite: bool) -> String {
     format!("mutation {{setI2pSiteFavorite(name:\"{name}\",favorite:{favorite})}}")
 }
 
+fn is_marked(host: &str) -> String {
+    format!("{{i2pSiteFavorite(host:\"{host}\")}}")
+}
+
 fn scripts(host: &str, on: bool) -> String {
     format!("mutation {{setI2pSiteScripts(host:\"{host}\",scripts:{on})}}")
 }
@@ -659,7 +663,7 @@ fn scripts(host: &str, on: bool) -> String {
 fn book(after: &str) -> String {
     format!(
         "{{i2pAddressBook(filter:\"site\",first:2{after}) \
-         {{items {{name b32 favorite}} nextAfter release fetchedAt updating updateFailure}}}}"
+         {{items {{name b32 favorite source}} nextAfter release fetchedAt updating updateFailure}}}}"
     )
 }
 
@@ -692,8 +696,11 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
         b32: "a".repeat(52),
     });
     store.replace_book(held, entries.into()).await.unwrap();
-    let name =
-        |name: &str| serde_json::json!({"name": name, "b32": "a".repeat(52), "favorite": false});
+    let name = |name: &str| {
+        serde_json::json!({
+            "name": name, "b32": "a".repeat(52), "favorite": false, "source": "BOOK",
+        })
+    };
     let first = data(&schema, &book(""), "i2pAddressBook").await;
     assert_eq!(
         first,
@@ -713,20 +720,19 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
         assert_eq!(set, true);
     }
     let first = data(&schema, &book(""), "i2pAddressBook").await;
-    let marked = serde_json::json!({"name": "site3.i2p", "b32": "a".repeat(52), "favorite": true});
+    let mut marked = name("site3.i2p");
+    marked["favorite"] = true.into();
     assert_eq!(
         first["items"],
         serde_json::json!([marked, name("site1.i2p")])
     );
     let last = data(&schema, &book(",after:\"site1.i2p\""), "i2pAddressBook").await;
     assert_eq!(last["items"], serde_json::json!([name("site2.i2p")]));
-    for favorite in [true, false] {
-        let refused = schema.execute(mark("unknown.i2p", favorite)).await;
-        assert_eq!(code(&refused), Some(&"NOT_FOUND".into()));
+    for document in [mark("site.example", true), is_marked("site.example")] {
+        let refused = schema.execute(document).await;
+        assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
+        assert_eq!(reason(&refused), Some(&"I2P_NAME_INVALID".into()));
     }
-    let refused = schema.execute(mark("site.example", true)).await;
-    assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
-    assert_eq!(reason(&refused), Some(&"I2P_NAME_INVALID".into()));
     let set = data(&schema, &mark("site3.i2p", false), "setI2pSiteFavorite").await;
     assert_eq!(set, true);
     let first = data(&schema, &book(""), "i2pAddressBook").await;
@@ -750,6 +756,63 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
     let asked = data(&schema, &book(""), "i2pAddressBook").await;
     assert_eq!(asked["updating"], true);
     assert_eq!(asked["updateFailure"], "UNKNOWN_VERSION");
+    runtime.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_favorite_need_not_be_in_the_address_book() {
+    use weaver_server_db::persistence::i2p::BrowsingSettings;
+
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let off = schema.execute(is_marked("site.i2p")).await;
+    assert_eq!(code(&off), Some(&"CONFLICT".into()));
+    assert_eq!(reason(&off), Some(&"I2P_BROWSING_OFF".into()));
+    let settings = BrowsingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    let store = runtime.network.i2p_browsing_store();
+    store.save_settings(&settings).await.unwrap();
+
+    let hash = "b".repeat(52);
+    let b32 = format!("{hash}.b32.i2p");
+    let by_name = "My_Site.I2P.";
+    for host in [&*b32, by_name] {
+        let read = is_marked(host);
+        assert_eq!(data(&schema, &read, "i2pSiteFavorite").await, false);
+        let set = data(&schema, &mark(host, true), "setI2pSiteFavorite").await;
+        assert_eq!(set, true);
+        assert_eq!(data(&schema, &read, "i2pSiteFavorite").await, true);
+    }
+    let listed = |after: &str| {
+        format!(
+            "{{i2pAddressBook(first:1{after}) {{items {{name b32 favorite source}} nextAfter}}}}"
+        )
+    };
+    let first = data(&schema, &listed(""), "i2pAddressBook").await;
+    let own = serde_json::json!({
+        "items": [{"name": b32, "b32": hash, "favorite": true, "source": "OWN"}],
+        "nextAfter": b32,
+    });
+    assert_eq!(first, own);
+    // A page resumes past a b32 name.
+    let after = listed(&format!(",after:\"{b32}\""));
+    let last = data(&schema, &after, "i2pAddressBook").await;
+    let own = serde_json::json!({
+        "items": [{"name": "my_site.i2p", "b32": null, "favorite": true, "source": "OWN"}],
+        "nextAfter": null,
+    });
+    assert_eq!(last, own);
+    for host in [&*b32, by_name] {
+        let set = data(&schema, &mark(host, false), "setI2pSiteFavorite").await;
+        assert_eq!(set, true);
+        let read = data(&schema, &is_marked(host), "i2pSiteFavorite").await;
+        assert_eq!(read, false);
+    }
+    let none = data(&schema, &listed(""), "i2pAddressBook").await;
+    assert_eq!(none["items"], serde_json::json!([]));
     runtime.stop_all().await;
 }
 
@@ -814,7 +877,9 @@ async fn scripts_off_past_the_most_are_refused_by_their_reason() {
             headers: Default::default(),
         },
     };
-    let pass = passes.give("past.i2p", holder, SiteScripts::On).unwrap();
+    let pass = passes
+        .give("past.i2p", Default::default(), holder, SiteScripts::On)
+        .unwrap();
     let refused = schema.execute(scripts("past.i2p", false)).await;
     assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
     assert_eq!(reason(&refused), Some(&"I2P_SCRIPTS_OFF_FULL".into()));
@@ -851,6 +916,7 @@ async fn a_build_without_browsing_changes_nothing_and_answers_as_off() {
         UPDATE,
         r#"mutation {openI2pSite(host:"x.i2p") {pass}}"#,
         &mark("site1.i2p", true),
+        &is_marked("site1.i2p"),
         &scripts("site1.i2p", false),
     ] {
         let refused = schema.execute(document).await;
@@ -907,8 +973,183 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
     let first = opened(ask(browser(), "Site.I2P.").await);
     assert_eq!(first["host"], "site.i2p");
     assert_eq!(opened(ask(browser(), "site.i2p").await), first);
+    // A site needs no name in the address book: by its b32 address too.
+    let b32 = format!("{}.b32.i2p", "a2b3".repeat(13));
+    let book = data(
+        &schema,
+        "{ i2pAddressBook(first: 1) { items {name} } }",
+        "i2pAddressBook",
+    )
+    .await;
+    assert_eq!(book["items"], serde_json::json!([]));
+    for spelled in [b32.clone(), b32.to_ascii_uppercase()] {
+        assert_eq!(opened(ask(browser(), &spelled).await)["host"], b32);
+    }
     let other = opened(ask(CallerIdentity::Jwt([2; 32]), "site.i2p").await);
     assert_ne!(other["pass"], first["pass"]);
+
+    // The page its frame is on, to the session that has the pass alone.
+    let page = |identity: CallerIdentity, host: &str| {
+        let request = graphql_turbo::Request::new(format!(
+            "{{ i2pSitePage(host:\"{host}\") {{at icon transitions}} }}"
+        ));
+        schema.execute(request.data(identity))
+    };
+    let at = |response: graphql_turbo::Response| {
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        serde_json::to_value(response.data).unwrap()["i2pSitePage"].clone()
+    };
+    let none = serde_json::Value::Null;
+    let nowhere = serde_json::json!({"at": null, "icon": null, "transitions": 0});
+    assert_eq!(at(page(browser(), "site.i2p").await), nowhere);
+    let pass = first["pass"].as_str().unwrap();
+    let on = |page| {
+        let passes = schema.data::<I2pSitePasses>().unwrap();
+        passes.set_page(pass, "site.i2p", page);
+    };
+    let icon = crate::proxies::PageIcon::default();
+    icon.note("/i.png");
+    on(Some(("/a?b", icon)));
+    assert_eq!(
+        at(page(browser(), "Site.I2P.").await),
+        serde_json::json!({"at": "/a?b", "icon": "/i.png", "transitions": 0})
+    );
+    assert_eq!(
+        at(page(CallerIdentity::Jwt([2; 32]), "site.i2p").await),
+        nowhere
+    );
+    assert_eq!(at(page(browser(), "other.i2p").await), none);
+    let refused = page(browser(), "example.org").await;
+    assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()));
+    let refused = page(CallerIdentity::ApiKey([1; 32]), "site.i2p").await;
+    assert_eq!(code(&refused), Some(&"FORBIDDEN".into()));
+    on(None);
+    assert_eq!(at(page(browser(), "site.i2p").await), nowhere);
+
+    // Each tab has its own, and is one of eight.
+    let in_tab = |document: String| {
+        let request = graphql_turbo::Request::new(document).data(browser()).data(
+            NetworkRequestSecurityContext {
+                peer: None,
+                headers: Default::default(),
+            },
+        );
+        let schema = &schema;
+        async move { schema.execute(request).await }
+    };
+    let open =
+        |tab: i32| format!("mutation {{openI2pSite(host:\"site.i2p\", tab:{tab}) {{pass}}}}");
+    let ask_page = |tab: i32| format!("{{i2pSitePage(host:\"site.i2p\", tab:{tab}) {{at}}}}");
+    assert_eq!(opened(in_tab(open(0)).await)["pass"], first["pass"]);
+    assert_eq!(at(in_tab(ask_page(7)).await), none);
+    let seventh = opened(in_tab(open(7)).await)["pass"].clone();
+    assert_ne!(seventh, first["pass"]);
+    let seventh = seventh.as_str().unwrap();
+    schema.data::<I2pSitePasses>().unwrap().set_page(
+        seventh,
+        "site.i2p",
+        Some(("/7", Default::default())),
+    );
+    assert_eq!(at(in_tab(ask_page(7)).await)["at"], "/7");
+    assert_eq!(at(in_tab(ask_page(0)).await)["at"], none);
+    for tab in [-1, 8] {
+        for refused in [in_tab(open(tab)).await, in_tab(ask_page(tab)).await] {
+            assert_eq!(code(&refused), Some(&"INVALID_INPUT".into()), "{tab}");
+        }
+    }
+
+    // The pages a frame sets out for are told to its session alone, until its
+    // pass ends.
+    use graphql_turbo::futures_util::FutureExt;
+    use tokio_stream::StreamExt;
+    let follow = |identity: CallerIdentity, host: &str, tab: i32| {
+        let document = format!("subscription {{i2pSiteTransitions(host:\"{host}\", tab:{tab})}}");
+        let request = graphql_turbo::Request::new(document).data(identity);
+        Box::pin(schema.execute_stream(request))
+    };
+    let told = |response: Option<graphql_turbo::Response>| {
+        let response = response.unwrap();
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        serde_json::to_value(response.data).unwrap()["i2pSiteTransitions"].clone()
+    };
+    let mut mine = follow(browser(), "site.i2p", 0);
+    let mut beside = follow(browser(), "site.i2p", 7);
+    let mut theirs = follow(CallerIdentity::Jwt([2; 32]), "site.i2p", 0);
+    let passes = schema.data::<I2pSitePasses>().unwrap();
+    for (quiet, pass) in [
+        (&mut mine, pass),
+        (&mut beside, seventh),
+        (&mut theirs, other["pass"].as_str().unwrap()),
+    ] {
+        // It follows once it has read that browsing is on.
+        while passes.followers(pass) == 0 {
+            assert!(quiet.next().now_or_never().is_none());
+            tokio::task::yield_now().await;
+        }
+        assert!(quiet.next().now_or_never().is_none());
+    }
+    passes.sets_out(pass, "site.i2p", None);
+    assert_eq!(told(mine.next().await), 1);
+    // Behind by two, it is told the last alone.
+    passes.sets_out(pass, "site.i2p", None);
+    passes.sets_out(pass, "site.i2p", None);
+    assert_eq!(told(mine.next().await), 3);
+    assert_eq!(at(page(browser(), "site.i2p").await)["transitions"], 3);
+    for quiet in [&mut mine, &mut beside, &mut theirs] {
+        assert!(quiet.next().now_or_never().is_none());
+    }
+
+    // A page kept for it is marked for its session and tab alone.
+    let kept = crate::proxies::KeptPage::pack(Default::default(), Default::default(), b"<p>");
+    passes.keep(pass, "site.i2p", "/k?a", kept.unwrap());
+    let revisit = |identity: CallerIdentity, host: &str, tab: i32, at: &str| {
+        let document =
+            format!("mutation {{revisitI2pSitePage(host:\"{host}\", tab:{tab}, at:\"{at}\")}}");
+        schema.execute(graphql_turbo::Request::new(document).data(identity))
+    };
+    for (identity, tab, at, marked) in [
+        (browser(), 0, "/k?a", true),
+        (browser(), 0, "/k", false),
+        (browser(), 7, "/k?a", false),
+        (browser(), 1, "/k?a", false),
+        (CallerIdentity::Jwt([2; 32]), 0, "/k?a", false),
+    ] {
+        let response = revisit(identity, "Site.I2P.", tab, at).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let given = serde_json::to_value(response.data).unwrap();
+        assert_eq!(given["revisitI2pSitePage"], marked, "{tab} {at}");
+    }
+    let long = "a".repeat(2049);
+    for (identity, host, tab, at, refusal) in [
+        (browser(), "example.org", 0, "/", "INVALID_INPUT"),
+        (browser(), "site.i2p", 8, "/", "INVALID_INPUT"),
+        (browser(), "site.i2p", 0, long.as_str(), "INVALID_INPUT"),
+        (
+            CallerIdentity::ApiKey([1; 32]),
+            "site.i2p",
+            0,
+            "/",
+            "FORBIDDEN",
+        ),
+    ] {
+        let refused = revisit(identity, host, tab, at).await;
+        assert_eq!(code(&refused), Some(&refusal.into()), "{host} {tab}");
+    }
+
+    passes.end(pass);
+    assert!(mine.next().await.is_none());
+    assert!(theirs.next().now_or_never().is_none());
+    drop((mine, beside, theirs));
+    assert!(follow(browser(), "site.i2p", 0).next().await.is_none());
+    for (identity, host, tab, refusal) in [
+        (browser(), "example.org", 0, "INVALID_INPUT"),
+        (browser(), "site.i2p", 8, "INVALID_INPUT"),
+        (CallerIdentity::ApiKey([1; 32]), "site.i2p", 0, "FORBIDDEN"),
+    ] {
+        let refused = follow(identity, host, tab).next().await.unwrap();
+        assert_eq!(code(&refused), Some(&refusal.into()), "{host} {tab}");
+    }
+    let first = opened(ask(browser(), "site.i2p").await);
 
     // Its scripts are on until turned off, which ends every pass to it; the
     // next is another, that follows.
@@ -962,6 +1203,13 @@ async fn a_site_is_opened_by_a_signed_in_browser_while_browsing_is_on() {
 
     // Turned off, browsing ends every pass.
     turn(false).await;
+    for refused in [
+        page(browser(), "site.i2p").await,
+        revisit(browser(), "site.i2p", 0, "/").await,
+        follow(browser(), "site.i2p", 0).next().await.unwrap(),
+    ] {
+        assert_eq!(code(&refused), Some(&"CONFLICT".into()));
+    }
     turn(true).await;
     assert_ne!(
         opened(ask(browser(), "site.i2p").await)["pass"],

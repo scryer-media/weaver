@@ -2375,6 +2375,8 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Määritä",
   "next.i2p.browsing.empty": "Osoitekirjassa ei ole nimiä.",
   "next.i2p.browsing.openNewTab": "Avaa uudessa välilehdessä",
+  "next.i2p.browsing.forward": "Eteenpäin",
+  "next.i2p.browsing.newTab": "Uusi välilehti",
   "next.i2p.browsing.heldGone": "Tämä torrent ei ole enää saatavilla.",
   "next.i2p.browsing.siteFailed": "Weaver ei voinut avata tätä sivustoa.",
   "next.i2p.browsing.favorite": "Suosikki",

@@ -3133,17 +3133,19 @@ type HttpUploadResult {
 type I2pAddressBookName {
 	name: String!
 	"""
-	What the site's `.b32.i2p` name has before that ending.
+	What the site's `.b32.i2p` name has before that ending. Null for an
+	`OWN` site whose `name` is no such name.
 	"""
-	b32: String!
+	b32: String
 	"""
 	Whether the operator marked it as a favourite.
 	"""
 	favorite: Boolean!
+	source: I2pAddressBookSource!
 }
 
 """
-A page of the address book, and which book it is of.
+A page of the sites known by name, and which address book is held.
 """
 type I2pAddressBookPage {
 	items: [I2pAddressBookName!]!
@@ -3164,6 +3166,20 @@ type I2pAddressBookPage {
 	Why the last update gave no book. Null once one succeeds.
 	"""
 	updateFailure: I2pListUpdateFailure
+}
+
+"""
+Where a listed I2P site is from.
+"""
+enum I2pAddressBookSource {
+	"""
+	The address book.
+	"""
+	BOOK
+	"""
+	The operator: a favourite the address book does not have.
+	"""
+	OWN
 }
 
 enum I2pBlockedReason {
@@ -3632,6 +3648,27 @@ enum I2pSiteHeldKind {
 	A magnet link on a page of the site.
 	"""
 	MAGNET
+}
+
+"""
+Where the frame of an I2P site is.
+"""
+type I2pSitePage {
+	"""
+	The path and query of the page it was last given. Absent before the
+	first, and after Weaver held a torrent, or left for another site, in
+	place of one.
+	"""
+	at: String
+	"""
+	The path and query of the icon that page names, if it names one of its
+	own site.
+	"""
+	icon: String
+	"""
+	How many pages it set out for, as `i2pSiteTransitions` counts them.
+	"""
+	transitions: Int!
 }
 
 """
@@ -4879,10 +4916,22 @@ type MutationRoot {
 	newI2pBrowsingPassword: I2pBrowsingLogin!
 	"""
 	A pass that shows an I2P site in a frame of the web. Asked for again,
-	it is the same one while that lasts. For a signed-in browser alone,
-	and refused with CONFLICT while browsing is off.
+	it is the same one while that lasts. Each `tab`, from 0 to 7, has its
+	own. A session has at most 16: one more ends the one it left unused
+	the longest. For a signed-in browser alone, and refused with CONFLICT
+	while browsing is off.
 	"""
-	openI2pSite(host: String!): I2pSitePass!
+	openI2pSite(host: String!, tab: Int! = 0): I2pSitePass!
+	"""
+	Mark that the frame `openI2pSite` let the caller show the site at
+	`host` in, in `tab`, next goes back or forward to the page at `at`, its
+	path and query. Weaver then answers with the copy it keeps of that page
+	and the site is not asked. It holds for the next page of the frame
+	alone. False, with nothing marked, where no copy is kept or there is no
+	pass. `at` is at most 2048 bytes. For a signed-in browser alone, and
+	refused with CONFLICT while browsing is off.
+	"""
+	revisitI2pSitePage(host: String!, tab: Int! = 0, at: String!): Boolean!
 	"""
 	Add a torrent `i2pSiteHeld` lists, as `submitTorrent` adds one given
 	its source and `category` alone. Refused with NOT_FOUND once it is
@@ -4901,10 +4950,10 @@ type MutationRoot {
 	"""
 	updateI2pAddressBook: Boolean!
 	"""
-	Mark a site of the address book as a favourite, or no longer.
-	`i2pAddressBook` gives favourites first, and a new book keeps them.
-	Refused with NOT_FOUND where the book has no such name, and with
-	INVALID_INPUT past 256 favourites.
+	Mark the I2P site at `name`, any host under `.i2p`, as a favourite, or
+	no longer. `i2pAddressBook` gives favourites first, and one the address
+	book does not have for as long as it is a favourite. A new book keeps
+	them. Refused with INVALID_INPUT past 256 favourites.
 	"""
 	setI2pSiteFavorite(name: String!, favorite: Boolean!): Boolean!
 	"""
@@ -7463,11 +7512,17 @@ type QueryRoot {
 	"""
 	i2pBrowsing: I2pBrowsing!
 	"""
-	The I2P sites whose name has `filter` in it, or all of them, the
-	favourites first and each part in order of name: the `first` (50 when
-	not given, at most 200) past `after`. Empty while browsing is off.
+	The I2P sites whose name has `filter` in it, or all of them: the
+	favourites, in the address book or not, and then the rest of the book,
+	each part in order of name. The `first` (50 when not given, at most
+	200) past `after`. Empty while browsing is off.
 	"""
 	i2pAddressBook(filter: String, first: Int, after: String): I2pAddressBookPage!
+	"""
+	Whether the I2P site at `host` is a favourite. Refused with CONFLICT
+	while browsing is off.
+	"""
+	i2pSiteFavorite(host: String!): Boolean!
 	"""
 	The torrents a page of the site at `host`, shown in a frame of the
 	web, led the caller to, the oldest first. Each is held for 2 minutes
@@ -7475,6 +7530,13 @@ type QueryRoot {
 	browser alone.
 	"""
 	i2pSiteHeld(host: String!): [I2pSiteHeld!]!
+	"""
+	The page that the frame `openI2pSite` let the caller show the site at
+	`host` in, in `tab`, is on. Absent without a pass to the site there.
+	For a signed-in browser alone, and refused with CONFLICT while
+	browsing is off.
+	"""
+	i2pSitePage(host: String!, tab: Int! = 0): I2pSitePage
 	bandwidthProviders: [BandwidthProvider!]!
 	bandwidthProviderServers(providerId: String!, kind: NetworkConsumerKind!, id: Int!): [BandwidthProviderServer!]!
 	speedTestRuns: [SpeedTestRun!]!
@@ -12359,6 +12421,15 @@ enum SubmitTorrentStatus {
 
 type SubscriptionRoot {
 	networkFlow: NetworkFlow!
+	"""
+	Subscribe to the pages that the frame `openI2pSite` let the caller
+	show the site at `host` in, in `tab`, sets out for: how many so far,
+	each time it does, before the site is asked. One that falls behind is
+	told the last alone. It ends with the pass, and at once without one.
+	For a signed-in browser alone, and refused with CONFLICT while
+	browsing is off.
+	"""
+	i2pSiteTransitions(host: String!, tab: Int! = 0): Int!
 	"""
 	Subscribe to all pipeline events.
 	"""

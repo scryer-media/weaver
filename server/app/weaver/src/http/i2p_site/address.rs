@@ -13,6 +13,9 @@ pub(super) const LEAVE: &str = ".weaver-leave";
 // And the first part of one that gives Weaver the magnet link in its query,
 // where nothing between the browser and Weaver reads it.
 pub(super) const ADD: &str = ".weaver-add";
+// And the first part of one shown in a frame within a page. It is taken off
+// before a site is asked, so that no site is ever told of it.
+const FRAME: &str = ".weaver-frame";
 // The most bytes of a magnet link as its address here has it. An address
 // longer than 64 KiB is read by no server.
 const MAX_LINK_BYTES: usize = 32 * 1024;
@@ -26,11 +29,37 @@ pub(super) fn link(query: &str) -> Option<String> {
     Some(link.into_owned())
 }
 
+// Which frame a page is shown in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    // The site's own, in Weaver's page.
+    Site,
+    // One within a page of the site. Where it goes stays there.
+    Within,
+}
+
+// `path`, as asked for here, as the site has it, and where it is shown.
+pub(super) fn unmarked(path: &str) -> (&str, Place) {
+    let mut path = path;
+    let mut place = Place::Site;
+    while let Some(rest) = path
+        .strip_prefix('/')
+        .and_then(|own| own.strip_prefix(FRAME))
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    {
+        path = if rest.is_empty() { "/" } else { rest };
+        place = Place::Within;
+    }
+    (path, place)
+}
+
 // What a page does with an address it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Use {
     // The page shows or runs it.
     Load,
+    // The page shows it in a frame of its own.
+    Frame,
     // The operator is taken there: a link, a form or a redirect.
     Go,
 }
@@ -42,15 +71,23 @@ pub(super) struct Address {
     root: String,
     host: String,
     page: Url,
+    place: Place,
 }
 
 impl Address {
     // `path` is the page's own, with its query.
-    pub(super) fn new(base_url: &str, pass: &str, host: &str, path: &str) -> Option<Self> {
+    pub(super) fn new(
+        base_url: &str,
+        pass: &str,
+        host: &str,
+        path: &str,
+        place: Place,
+    ) -> Option<Self> {
         Some(Self {
             root: format!("{base_url}/i2p/site/{pass}/{host}"),
             host: host.to_owned(),
             page: Url::parse(&format!("http://{host}{path}")).ok()?,
+            place,
         })
     }
 
@@ -90,7 +127,7 @@ impl Address {
     // Where the magnet link `url` is given to Weaver.
     fn adding(&self, url: &Url, usage: Use) -> Option<String> {
         match usage {
-            Use::Load => None,
+            Use::Load | Use::Frame => None,
             Use::Go => {
                 let link: String = byte_serialize(url.as_str().as_bytes()).collect();
                 (link.len() <= MAX_LINK_BYTES).then(|| format!("{}/{ADD}?{link}", self.root))
@@ -108,12 +145,20 @@ impl Address {
         let mut mapped = self.root.clone();
         if host != self.host {
             match usage {
-                Use::Load => return None,
+                Use::Load | Use::Frame => return None,
                 Use::Go => {
                     mapped.push('/');
                     mapped.push_str(LEAVE);
                     mapped.push('/');
                     mapped.push_str(&host);
+                }
+            }
+        } else {
+            match (usage, self.place) {
+                (Use::Load, _) | (Use::Go, Place::Site) => {}
+                (Use::Frame, _) | (Use::Go, Place::Within) => {
+                    mapped.push('/');
+                    mapped.push_str(FRAME);
                 }
             }
         }
@@ -127,6 +172,15 @@ impl Address {
         // A query and a fragment keep these, and a style sheet reads them as
         // the start of an escape.
         Some(mapped.replace('\\', "%5C"))
+    }
+
+    // The path and query of what `given` names on the site itself, or none
+    // where it is not the site's.
+    pub(super) fn own_path(&self, given: &str) -> Option<String> {
+        let mapped = self.map(given, Use::Load)?;
+        let own = mapped.strip_prefix(&self.root)?;
+        let (own, _) = own.split_once('#').unwrap_or((own, ""));
+        Some(own.to_owned())
     }
 
     // Whether `given` leads somewhere that is not shown.

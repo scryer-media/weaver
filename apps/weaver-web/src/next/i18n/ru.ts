@@ -2430,6 +2430,8 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Настроить",
   "next.i2p.browsing.empty": "В адресной книге нет имён.",
   "next.i2p.browsing.openNewTab": "Открыть в новой вкладке",
+  "next.i2p.browsing.forward": "Вперёд",
+  "next.i2p.browsing.newTab": "Новая вкладка",
   "next.i2p.browsing.heldGone": "Этот торрент больше не доступен.",
   "next.i2p.browsing.siteFailed": "Weaver не удалось открыть этот сайт.",
   "next.i2p.browsing.favorite": "Избранное",

@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 use weaver_server_api::auth::CallerIdentity;
 use weaver_server_api::auth::types::NetworkRequestSecurityContext;
+use weaver_server_api::proxies::{I2pSitePage, SiteTab};
 use weaver_server_core::Database;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{
@@ -34,11 +35,16 @@ struct Site {
     answers: Mutex<VecDeque<Vec<u8>>>,
     opened: Mutex<Vec<(String, u16)>>,
     asked: Arc<Mutex<Vec<String>>>,
+    // Run as the next stream is opened.
+    opening: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[async_trait]
 impl Sites for Site {
     async fn open(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, Unopened> {
+        if let Some(opening) = self.opening.lock().unwrap().take() {
+            opening();
+        }
         self.opened.lock().unwrap().push((host.to_owned(), port));
         let answer = self.answers.lock().unwrap().pop_front().unwrap();
         let asked = Arc::clone(&self.asked);
@@ -156,7 +162,9 @@ pub(in crate::http) async fn bench_over(passes: I2pSitePasses) -> Bench {
         oauth: Default::default(),
     };
     let scripts = SiteScripts::On;
-    let pass = passes.give(HOST, holder(identity()), scripts).unwrap();
+    let pass = passes
+        .give(HOST, SiteTab::default(), holder(identity()), scripts)
+        .unwrap();
     let site = Arc::new(Site::default());
     let reach = Reach::new(site.clone(), Slots::default());
     let app = routes(I2pSites::new(move || Some(reach.clone())))
@@ -183,7 +191,9 @@ impl Bench {
     async fn set_scripts(&mut self, scripts: SiteScripts) {
         self.passes.end_site(HOST);
         self.refused_as_wrong().await;
-        let given = self.passes.give(HOST, holder(identity()), scripts);
+        let given = self
+            .passes
+            .give(HOST, SiteTab::default(), holder(identity()), scripts);
         self.pass = given.unwrap();
     }
 
@@ -294,7 +304,7 @@ async fn a_page_loads_and_links_through_weaver_alone() {
         format!(r#"srcset="{root}/dir/a.png 1x, {root}/b.png 2x""#),
         format!(r#"action="{root}/dir/login""#),
         format!(r#"action="{root}/.weaver-leave/other.i2p/f""#),
-        format!(r#"<object data="{root}/dir/o.bin""#),
+        format!(r#"<object data="{root}/.weaver-frame/dir/o.bin""#),
         r#"<p data="kept""#.to_owned(),
         format!("background:url(&quot;{root}/p.png&quot;)"),
         format!(r#"content="5; url={root}/later""#),
@@ -585,7 +595,7 @@ async fn a_torrent_file_larger_than_an_add_takes_is_refused() {
 
 #[test]
 fn a_magnet_link_is_given_to_weaver_where_it_is_followed() {
-    let address = Address::new("/base", "pass", HOST, "/").unwrap();
+    let address = Address::new("/base", "pass", HOST, "/", Place::Site).unwrap();
     let link = "magnet:?xt=urn:btih:00&dn=a%20b+c&tr=http://t.i2p/a?b=%26";
     let given = address.map(link, Use::Go).unwrap();
     let query = given
@@ -597,6 +607,7 @@ fn a_magnet_link_is_given_to_weaver_where_it_is_followed() {
 
     let blocked = Some(address::BLOCKED.to_owned());
     assert_eq!(address.map(link, Use::Load), blocked);
+    assert_eq!(address.map(link, Use::Frame), blocked);
     let long = format!("{link}{}", "a".repeat(32 * 1024));
     assert_eq!(address.map(&long, Use::Go), blocked);
 }
@@ -753,9 +764,9 @@ async fn another_site_is_left_for_without_being_asked() {
         .await;
     assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
     assert!(
-        shown
-            .body
-            .contains(r#"postMessage({"host":"other.i2p","path":"/a?b=%3C/script"}, "*")"#),
+        shown.body.contains(
+            r#"postMessage({"kind":"leave","host":"other.i2p","path":"/a?b=%3C/script"}, "*")"#
+        ),
         "{}",
         shown.body
     );
@@ -787,12 +798,424 @@ async fn a_site_is_not_shown_as_a_page_of_its_own() {
     }
 }
 
+const HTML: &str = "200 OK\r\nContent-Type: text/html";
+
+impl Bench {
+    // The page the web is told the frame is on.
+    fn at(&self) -> Option<String> {
+        self.page()?.at
+    }
+
+    fn page(&self) -> Option<I2pSitePage> {
+        let tab = SiteTab::default();
+        self.passes.page(&identity(), CallerScope::Admin, HOST, tab)
+    }
+
+    // How many pages the frame set out for.
+    fn turns(&self) -> u64 {
+        let tab = SiteTab::default();
+        let turns = self
+            .passes
+            .follow(&identity(), CallerScope::Admin, HOST, tab);
+        *turns.unwrap().borrow()
+    }
+
+    // As `get`, with a header of the browser's.
+    async fn get_as(&self, path: &str, name: &str, value: &str, head: &str) -> Shown {
+        self.answer(head, b"<p>");
+        let uri = format!("{SITES}{}/{HOST}{path}", self.pass);
+        self.send(Request::get(uri).header(name, value), "").await
+    }
+}
+
+#[tokio::test]
+async fn the_page_a_frame_is_on_is_the_last_it_was_given() {
+    let bench = bench().await;
+    assert_eq!(bench.at(), None);
+    bench.get("/a?b=%20c", HTML, "<p>").await;
+    assert_eq!(bench.at().as_deref(), Some("/a?b=%20c"));
+    // One that says it is missing is shown as well.
+    let missing = "404 Not Found\r\nContent-Type: text/html";
+    bench.get("/missing", missing, "<p>").await;
+    assert_eq!(bench.at().as_deref(), Some("/missing"));
+    // What sends the frame on is not where it ends up.
+    let away = "302 Found\r\nContent-Type: text/html\r\nLocation: /b";
+    let sent = bench.get("/", away, "<p>").await;
+    assert_eq!(bench.at().as_deref(), Some("/missing"));
+    let root = format!("/base{SITES}{}/{HOST}", bench.pass);
+    let to = sent.headers[header::LOCATION].to_str().unwrap();
+    bench
+        .get(to.strip_prefix(&root).unwrap(), HTML, "<p>")
+        .await;
+    assert_eq!(bench.at().as_deref(), Some("/b"));
+
+    let longest = format!("/{}", "a".repeat(2047));
+    bench.get(&longest, HTML, "<p>").await;
+    assert_eq!(bench.at().as_deref(), Some(longest.as_str()));
+    bench.get(&format!("{longest}a"), HTML, "<p>").await;
+    assert_eq!(bench.at().as_deref(), Some(longest.as_str()));
+
+    // It is told to the session that has the pass, in its scope.
+    let tab = SiteTab::default();
+    let page = |identity, scope, host| bench.passes.page(&identity, scope, host, tab);
+    let other = CallerIdentity::Jwt([7; 32]);
+    assert_eq!(page(other, CallerScope::Admin, HOST), None);
+    assert_eq!(page(identity(), CallerScope::Control, HOST), None);
+    assert_eq!(page(identity(), CallerScope::Admin, "other.i2p"), None);
+}
+
+#[tokio::test]
+async fn what_a_page_loads_is_not_the_page_a_frame_is_on() {
+    let bench = bench().await;
+    bench.get("/on", HTML, "<p>").await;
+    let on = Some("/on".to_owned());
+    for (path, head) in [
+        ("/s", "200 OK\r\nContent-Type: text/css"),
+        ("/i", "200 OK\r\nContent-Type: image/png"),
+        (
+            "/f",
+            "200 OK\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=f",
+        ),
+        ("/.weaver-frame/n", HTML),
+        ("/.weaver-frame/.weaver-frame/n", HTML),
+    ] {
+        let shown = bench.get(path, head, "a").await;
+        assert_eq!(shown.status, StatusCode::OK, "{path}");
+        assert_eq!(bench.at(), on, "{path}");
+    }
+    // A page all the same, but asked for by a script or as an image.
+    for (name, value) in [
+        ("sec-fetch-dest", "empty"),
+        ("sec-fetch-dest", "image"),
+        ("accept", "image/png,*/*;q=0.5"),
+        ("accept", "*/*"),
+    ] {
+        let shown = bench.get_as("/x", name, value, HTML).await;
+        assert_eq!(shown.status, StatusCode::OK, "{value}");
+        assert_eq!(bench.at(), on, "{value}");
+    }
+    let uri = format!("{SITES}{}/{HOST}/form", bench.pass);
+    bench.answer(HTML, b"<p>");
+    let posted = bench.send(Request::post(uri), "a=b").await;
+    assert_eq!(posted.status, StatusCode::OK);
+    assert_eq!(bench.at(), on);
+
+    for (n, (name, value)) in [
+        ("sec-fetch-dest", "iframe"),
+        ("sec-fetch-dest", "frame"),
+        ("accept", "text/html,*/*;q=0.8"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("/{n}");
+        bench.get_as(&path, name, value, HTML).await;
+        assert_eq!(bench.at(), Some(path), "{value}");
+    }
+}
+
+#[tokio::test]
+async fn a_frame_sets_out_as_it_asks_for_a_page() {
+    let bench = bench().await;
+    assert_eq!(bench.turns(), 0);
+    let mut turns = 0;
+    // What neither shows a page nor turns to one.
+    for (path, dest) in [
+        ("/.weaver-frame/n", "iframe"),
+        ("/s", "empty"),
+        ("/s", "image"),
+        ("/s", "style"),
+    ] {
+        bench.get_as(path, "sec-fetch-dest", dest, HTML).await;
+        assert_eq!(bench.turns(), turns, "{path} {dest}");
+    }
+    bench.get_as("/a", "sec-fetch-dest", "iframe", HTML).await;
+    turns += 1;
+    assert_eq!(bench.turns(), turns);
+    // A form is one too, though its answer is not where the frame is.
+    let uri = format!("{SITES}{}/{HOST}/form", bench.pass);
+    bench.answer(HTML, b"<p>");
+    bench.send(Request::post(&uri), "a=b").await;
+    turns += 1;
+    assert_eq!((bench.turns(), bench.at()), (turns, Some("/a".to_owned())));
+
+    // It is told of before the site is asked.
+    let told = bench
+        .passes
+        .follow(&identity(), CallerScope::Admin, HOST, SiteTab::default())
+        .unwrap();
+    let seen = Arc::new(Mutex::new(None));
+    let sees = Arc::clone(&seen);
+    let opening = move || *sees.lock().unwrap() = Some(*told.borrow());
+    *bench.site.opening.lock().unwrap() = Some(Box::new(opening));
+    bench.get("/b", HTML, "<p>").await;
+    assert_eq!(*seen.lock().unwrap(), Some(turns + 1));
+}
+
+impl Bench {
+    // The web marks that the frame goes back or forward to `at`.
+    fn marks(&self, at: &str) -> bool {
+        let tab = SiteTab::default();
+        self.passes
+            .revisit(&identity(), CallerScope::Admin, HOST, tab, at)
+    }
+}
+
+#[tokio::test]
+async fn a_page_gone_back_to_is_shown_as_it_was_and_the_site_not_asked() {
+    let bench = bench().await;
+    let head = "200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Language: en\r\n\
+                Set-Cookie: a=b";
+    let page = r#"<link rel="icon" href="/i.png"><a href="b">b</a>"#;
+    let first = bench.get("/a?q=1", head, page).await;
+    assert!(first.body.contains(&format!("{}/b", bench.root())));
+    bench.get("/b", HTML, "<p>").await;
+    assert_eq!(bench.page().unwrap().icon, None);
+    assert!(bench.marks("/a?q=1"));
+    let turns = bench.turns();
+    // What a page loads, or a frame within it, leaves the mark be.
+    let css = "200 OK\r\nContent-Type: text/css";
+    bench.get_as("/s", "sec-fetch-dest", "style", css).await;
+    bench.get("/.weaver-frame/a?q=1", HTML, "<p>").await;
+    let mut again = bench.own("/a?q=1").await;
+    assert_eq!((again.status, &again.body), (first.status, &first.body));
+    // Its length is known this time.
+    let length = again.headers.remove(header::CONTENT_LENGTH).unwrap();
+    assert_eq!(length, first.body.len().to_string());
+    assert_eq!(again.headers, first.headers);
+    assert_eq!(again.headers[header::CACHE_CONTROL], "no-store");
+    assert!(!again.headers.contains_key(header::SET_COOKIE));
+    let shown = bench.page().unwrap();
+    assert_eq!(shown.at.as_deref(), Some("/a?q=1"));
+    assert_eq!(shown.icon.as_deref(), Some("/i.png"));
+    assert_eq!(shown.transitions, turns + 1);
+
+    // Once alone, and only as the next page.
+    let anew = bench.get("/a?q=1", HTML, "<p>new").await;
+    assert_eq!(anew.body, "<p>new");
+    assert!(bench.marks("/a?q=1"));
+    bench.get("/c", HTML, "<p>").await;
+    assert_eq!(bench.get("/a?q=1", HTML, "<p>3").await.body, "<p>3");
+    assert!(bench.marks("/a?q=1"));
+    let uri = format!("{SITES}{}/{HOST}/a?q=1", bench.pass);
+    bench.answer(HTML, b"<p>posted");
+    let posted = bench.send(Request::post(uri), "a=b").await;
+    assert_eq!(posted.body, "<p>posted");
+    // What is kept is what a GET was last given, never a form's answer.
+    assert!(bench.marks("/a?q=1"));
+    assert_eq!(bench.own("/a?q=1").await.body, "<p>3");
+
+    // None of it is another session's or tab's.
+    let second = SiteTab::new(1).unwrap();
+    let other = CallerIdentity::Jwt([7; 32]);
+    let give = |tab, who| bench.passes.give(HOST, tab, holder(who), SiteScripts::On);
+    give(SiteTab::default(), other.clone()).unwrap();
+    let beside = give(second, identity()).unwrap();
+    for (who, tab) in [(&other, SiteTab::default()), (&identity(), second)] {
+        let marked = bench
+            .passes
+            .revisit(who, CallerScope::Admin, HOST, tab, "/a?q=1");
+        assert!(!marked);
+    }
+    assert!(bench.marks("/a?q=1"));
+    bench.answer(HTML, b"<p>beside");
+    let uri = format!("{SITES}{beside}/{HOST}/a?q=1");
+    assert_eq!(bench.send(Request::get(uri), "").await.body, "<p>beside");
+    assert_eq!(bench.own("/a?q=1").await.body, "<p>3");
+}
+
+#[tokio::test]
+async fn a_kept_page_that_does_not_unpack_is_asked_of_the_site() {
+    let bench = bench().await;
+    bench.get("/on", HTML, "<p>").await;
+    let whole = KeptPage::pack(HeaderMap::new(), PageIcon::default(), b"<p>kept").unwrap();
+    let garbled = KeptPage {
+        packed: Arc::new(b"none of it".to_vec()),
+        ..whole.clone()
+    };
+    let longer = KeptPage {
+        length: PACKED_INLINE_BYTES + 1,
+        ..whole
+    };
+    for page in [garbled, longer] {
+        bench.passes.keep(&bench.pass, HOST, "/a", page);
+        assert!(bench.marks("/a"));
+        // The site fails as well: nothing is left of what was kept.
+        let failed = "500 Broken\r\nContent-Type: text/plain";
+        assert_eq!(bench.get("/a", failed, "no").await.body, "no");
+        assert_eq!(bench.at().as_deref(), Some("/on"));
+        assert!(!bench.marks("/a"));
+    }
+}
+
+#[tokio::test]
+async fn only_a_whole_page_the_frame_was_given_is_kept() {
+    let bench = bench().await;
+    let missing = "404 Not Found\r\nContent-Type: text/html";
+    let file = "200 OK\r\nContent-Type: image/png";
+    for (path, head) in [("/missing", missing), ("/file", file)] {
+        bench.get(path, head, "a").await;
+        assert!(!bench.marks(path), "{path}");
+    }
+    bench.get("/.weaver-frame/n", HTML, "<p>").await;
+    bench.get_as("/x", "sec-fetch-dest", "empty", HTML).await;
+    let uri = format!("{SITES}{}/{HOST}/form", bench.pass);
+    bench.answer(HTML, b"<p>");
+    bench.send(Request::post(uri), "a=b").await;
+    for path in ["/n", "/.weaver-frame/n", "/x", "/form"] {
+        assert!(!bench.marks(path), "{path}");
+    }
+
+    let most = "a".repeat(MAX_KEPT_PAGE_BYTES);
+    assert!(bench.get("/most", HTML, &most).await.body == most);
+    assert!(bench.marks("/most"));
+    assert!(bench.own("/most").await.body == most);
+    let over = format!("{most}a");
+    assert!(bench.get("/over", HTML, &over).await.body == over);
+    assert!(!bench.marks("/over"));
+    // It is given anew, and what it was before is not that.
+    assert!(bench.get("/most", HTML, &over).await.body == over);
+    assert!(!bench.marks("/most"));
+
+    // One the browser leaves, and one the site breaks off.
+    let left = bench.packed("/left", HTML, b"<p>").await;
+    assert_eq!(left.status(), StatusCode::OK);
+    drop(left);
+    assert!(!bench.marks("/left"));
+    let cut = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9\r\n\r\n<p>";
+    bench.site.answers.lock().unwrap().push_back(cut.to_vec());
+    let request = Request::get(format!("{SITES}{}/{HOST}/cut", bench.pass))
+        .header(header::HOST, WEAVER)
+        .body(Body::empty());
+    let broken = bench.app.clone().oneshot(request.unwrap()).await.unwrap();
+    assert_eq!(broken.status(), StatusCode::OK);
+    assert!(to_bytes(broken.into_body(), usize::MAX).await.is_err());
+    assert!(!bench.marks("/cut"));
+}
+
+#[tokio::test]
+async fn the_icon_of_a_page_is_the_first_of_its_own_site() {
+    let bench = bench().await;
+    let icon = async |body: &str| {
+        bench.get("/dir/p?q", HTML, body).await;
+        bench.page().unwrap().icon
+    };
+    assert_eq!(
+        icon(
+            r##"<link rel="stylesheet" href="s.css"><link rel="mask-icon" href="m.svg">
+<link rel="icon" href="http://other.i2p/i.png"><link rel="icon" href="https://example.org/i.png">
+<link rel="icon" href="data:image/png;base64,AA"><link rel="icon"><link rel="icon" href="#i">
+<link rel="Shortcut ICON" href="i.png?a=1&amp;b=2#x"><link rel="icon" href="/late.png">"##
+        )
+        .await
+        .as_deref(),
+        Some("/dir/i.png?a=1&b=2")
+    );
+    assert_eq!(icon("<p>").await, None);
+    let touch = r#"<link rel="apple-touch-icon" href="http://tracker.i2p/t.png">"#;
+    assert_eq!(icon(touch).await.as_deref(), Some("/t.png"));
+    // Those of a page within it, or that a script reads, are not its own.
+    let other = format!("{SITES}{}/{HOST}", bench.pass);
+    for (path, dest) in [("/.weaver-frame/n", "iframe"), ("/n", "empty")] {
+        bench.answer(HTML, br#"<link rel="icon" href="/n.png">"#);
+        let uri = format!("{other}{path}");
+        let request = Request::get(uri).header("sec-fetch-dest", dest);
+        bench.send(request, "").await;
+        assert_eq!(bench.page().unwrap().icon.as_deref(), Some("/t.png"));
+    }
+}
+
+// The web shows a page's icon in a page of its own, by this address.
+#[tokio::test]
+async fn an_icon_is_shown_as_an_image_and_leaves_the_frame_be() {
+    let bench = bench().await;
+    bench.get("/on", HTML, "<p>").await;
+    let png = "200 OK\r\nContent-Type: image/png";
+    let shown = bench.get_as("/i.png", "sec-fetch-dest", "image", png).await;
+    assert_eq!(shown.status, StatusCode::OK);
+    assert_eq!(shown.headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(shown.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let policy = shown.headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(policy.starts_with("sandbox allow-scripts allow-forms allow-downloads; "));
+    assert_eq!((bench.at().as_deref(), bench.turns()), (Some("/on"), 1));
+}
+
+#[tokio::test]
+async fn a_page_of_weavers_is_none_of_the_sites() {
+    let bench = bench().await;
+    let magnet = "magnet%3A%3Fxt%3Durn%3Abtih%3A0123456789abcdef0123456789abcdef01234567";
+    let held = format!("/{ADD}?{magnet}");
+    for own in [&held, &format!("/{LEAVE}/other.i2p/")] {
+        bench.get("/on", HTML, "<p>").await;
+        // In a frame within the page, it leaves the site's own where it was.
+        let shown = bench.own(&format!("/.weaver-frame{own}")).await;
+        assert_eq!(shown.status, StatusCode::OK, "{own}");
+        assert_eq!(bench.at().as_deref(), Some("/on"), "{own}");
+        let shown = bench.own(own).await;
+        assert_eq!(shown.status, StatusCode::OK, "{own}");
+        assert_eq!(bench.at(), None, "{own}");
+        // The web takes the frame back, and nothing else does.
+        assert!(!shown.body.contains("history"), "{}", shown.body);
+    }
+}
+
+#[tokio::test]
+async fn a_frame_within_a_page_stays_within_it() {
+    let bench = bench().await;
+    let page = r##"<iframe src="in?a"></iframe><frame src="/f"><embed src="e"><iframe src="#h"></iframe>
+<iframe src="http://other.i2p/"></iframe><a href="next">n</a><img src="i.png">
+<form action="go"></form><a href="http://other.i2p/x">o</a><meta http-equiv=refresh content="5; url=r">"##;
+    let root = bench.root();
+    for (path, mark) in [("/dir/", ""), ("/.weaver-frame/dir/", "/.weaver-frame")] {
+        let shown = bench.get(path, HTML, page).await;
+        for held in [
+            format!(r#"<iframe src="{root}/.weaver-frame/dir/in?a""#),
+            format!(r#"<frame src="{root}/.weaver-frame/f""#),
+            format!(r#"<embed src="{root}/.weaver-frame/dir/e""#),
+            r##"<iframe src="#h""##.to_owned(),
+            format!(r#"<iframe src="{}""#, address::BLOCKED),
+            format!(r#"href="{root}{mark}/dir/next""#),
+            format!(r#"<img src="{root}/dir/i.png""#),
+            format!(r#"action="{root}{mark}/dir/go""#),
+            format!(r#"href="{root}/.weaver-leave/other.i2p/x""#),
+            format!(r#"content="5; url={root}{mark}/dir/r""#),
+        ] {
+            assert!(shown.body.contains(&held), "{path} {held}\n{}", shown.body);
+        }
+        let away = bench.get(path, "302 Found\r\nLocation: /to", "").await;
+        let to = format!("{root}{mark}/to");
+        assert_eq!(away.headers[header::LOCATION], to, "{path}");
+    }
+    // The site is asked for its own addresses, with no mark.
+    let asked = bench.site.asked.lock().unwrap();
+    assert!(asked.iter().all(|asked| asked.starts_with("GET /dir/ ")));
+    assert_eq!(asked.len(), 4);
+    for (given, own) in [
+        ("/", ("/", Place::Site)),
+        ("/.weaver-frames/a", ("/.weaver-frames/a", Place::Site)),
+        ("/a/.weaver-frame/b", ("/a/.weaver-frame/b", Place::Site)),
+        ("/.weaver-frame", ("/", Place::Within)),
+        ("/.weaver-frame/", ("/", Place::Within)),
+        ("/.weaver-frame/a/", ("/a/", Place::Within)),
+        ("/.weaver-frame/.weaver-frame/a", ("/a", Place::Within)),
+    ] {
+        assert_eq!(address::unmarked(given), own, "{given}");
+    }
+}
+
 #[tokio::test]
 async fn a_pass_to_one_site_shows_no_other() {
     let bench = bench().await;
     let other = bench
         .passes
-        .give("other.i2p", holder(identity()), SiteScripts::On)
+        .give(
+            "other.i2p",
+            SiteTab::default(),
+            holder(identity()),
+            SiteScripts::On,
+        )
         .unwrap();
     let pass = &bench.pass;
     bench.refused(format!("{SITES}{pass}/other.i2p/a")).await;
@@ -832,7 +1255,8 @@ async fn a_redirect_off_the_site_is_not_followed_in_its_frame() {
     // Weaver's own page is what the frame is taken to, and it asks the web.
     let shown = bench.own(&left).await;
     assert_eq!(shown.status, StatusCode::OK);
-    let told = r#"window.parent.postMessage({"host":"other.i2p","path":"/a?b"}, "*")"#;
+    let told =
+        r#"window.parent.postMessage({"kind":"leave","host":"other.i2p","path":"/a?b"}, "*")"#;
     assert!(shown.body.contains(told), "{}", shown.body);
     // Weaver asked the site it shows and no other.
     let opened = bench.site.opened.lock().unwrap();
@@ -870,9 +1294,12 @@ async fn wrong_passes_are_limited() {
         let wrong = if ended {
             let old = bench.pass.clone();
             bench.passes.end_site(HOST);
-            let next = bench
-                .passes
-                .give(HOST, holder(identity()), SiteScripts::Off);
+            let next = bench.passes.give(
+                HOST,
+                SiteTab::default(),
+                holder(identity()),
+                SiteScripts::Off,
+            );
             bench.pass = next.unwrap();
             old
         } else {
@@ -1227,7 +1654,7 @@ async fn a_packed_torrent_file_is_held_unpacked() {
             assert_eq!(answer.status(), StatusCode::OK, "{packing:?} {path}");
             let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
             let body = std::str::from_utf8(&body).unwrap();
-            assert!(body.contains("{kind: \"held\"}"), "{packing:?} {path}");
+            assert!(body.contains(r#"{"kind":"held"}"#), "{packing:?} {path}");
         }
     }
 }
@@ -1268,7 +1695,7 @@ async fn a_site_with_its_scripts_off_runs_none_and_weavers_own_pages_still_do() 
         ] {
             assert!(page.body.contains(&held), "{held}\n{}", page.body);
         }
-        let ours = r#"<script>window.parent.postMessage({kind: "held"}, "*")</script>"#;
+        let ours = r#"<script>window.parent.postMessage({"kind":"held"}, "*")</script>"#;
         let away = format!("302 Found\r\nLocation: /{LEAVE}/other.i2p/");
         for (path, head, body, status) in [
             ("/", html, ours, StatusCode::OK),
@@ -1288,16 +1715,19 @@ async fn a_site_with_its_scripts_off_runs_none_and_weavers_own_pages_still_do() 
 
         // Weaver's own tell the web by script, whichever way.
         let left = bench.own(&format!("/{LEAVE}/other.i2p/x")).await;
-        assert!(left.body.contains(r#"postMessage({"host":"other.i2p""#));
+        assert!(
+            left.body
+                .contains(r#"postMessage({"kind":"leave","host":"other.i2p""#)
+        );
         assert_eq!(held_by(&left), policy_on(&site));
         let link = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
-        let given = Address::new("/base", &bench.pass, HOST, "/").unwrap();
+        let given = Address::new("/base", &bench.pass, HOST, "/", Place::Site).unwrap();
         let given = given.map(link, Use::Go).unwrap();
         let magnet = bench.own(given.strip_prefix(&root).unwrap()).await;
         let file = bench.get("/a.torrent", TORRENT, torrent).await;
         for held in [&magnet, &file] {
             assert_eq!(held.status, StatusCode::OK, "{}", held.body);
-            assert!(held.body.contains(r#"postMessage({kind: "held"}"#));
+            assert!(held.body.contains(r#"postMessage({"kind":"held"}"#));
             assert_eq!(held_by(held), policy_on(&site));
         }
     }

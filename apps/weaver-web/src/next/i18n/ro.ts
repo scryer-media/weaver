@@ -2458,6 +2458,8 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.setUp": "Configurează",
   "next.i2p.browsing.empty": "Niciun nume în agenda de adrese.",
   "next.i2p.browsing.openNewTab": "Deschide într-o filă nouă",
+  "next.i2p.browsing.forward": "Înainte",
+  "next.i2p.browsing.newTab": "Filă nouă",
   "next.i2p.browsing.heldGone": "Acest torrent nu mai este disponibil.",
   "next.i2p.browsing.siteFailed": "Weaver nu a putut deschide acest site.",
   "next.i2p.browsing.favorite": "Favorit",

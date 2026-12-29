@@ -277,7 +277,7 @@ async fn a_book_that_is_older_or_not_signed_leaves_the_one_held() {
         name: "a.i2p".into(),
         b32: "a".repeat(52),
     };
-    store.replace_book(held, vec![entry.clone()]).await.unwrap();
+    store.replace_book(held, vec![entry]).await.unwrap();
     // Signed, for the release it says, but not these bytes.
     let next = release(BUILT_IN_RELEASE.number().get() + 1);
     *scripted.books.lock().unwrap() = vec![
@@ -293,8 +293,10 @@ async fn a_book_that_is_older_or_not_signed_leaves_the_one_held() {
     assert_eq!(service.book_pass(asked).await, Err(Failure::Unreachable));
     assert_eq!(store.book_release().await.unwrap(), Some(held));
     let listed = weaver_server_db::persistence::i2p::BookSite {
-        entry,
+        name: "a.i2p".into(),
+        b32: Some("a".repeat(52)),
         favorite: false,
+        source: weaver_server_db::persistence::i2p::SiteSource::Book,
     };
     assert_eq!(store.book_page(None, None, 9).await.unwrap().rows, [listed]);
     let asked = scripted.books_asked.lock().unwrap().clone();

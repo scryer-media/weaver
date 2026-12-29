@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::super::{ProxiesMutation, ProxiesQuery};
+use super::super::{I2pSubscription, ProxiesMutation, ProxiesQuery};
 use crate::auth::CallerScope;
-use graphql_turbo::{EmptySubscription, Request, Schema, Value, Variables};
+use graphql_turbo::{Request, Schema, Value, Variables};
 use serde_json::json;
+use tokio_stream::StreamExt;
 
 #[cfg(target_pointer_width = "64")]
 mod mutations;
 
-fn schema() -> Schema<ProxiesQuery, ProxiesMutation, EmptySubscription> {
+fn schema() -> Schema<ProxiesQuery, ProxiesMutation, I2pSubscription> {
     Schema::build(
         ProxiesQuery::default(),
         ProxiesMutation::default(),
-        EmptySubscription,
+        I2pSubscription,
     )
     .finish()
     .unwrap()
@@ -36,11 +37,15 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
         "mutation($input:I2pNameInput!) {setI2pName(input:$input)}",
         r#"mutation {removeI2pName(name:"x.i2p")}"#,
         "{ i2pBrowsing { enabled port bind username listener bindFault unrouted } }",
-        "{ i2pAddressBook(first: 1) { items {name b32 favorite} nextAfter release fetchedAt updating updateFailure } }",
+        "{ i2pAddressBook(first: 1) { items {name b32 favorite source} nextAfter release fetchedAt updating updateFailure } }",
+        r#"{ i2pSiteFavorite(host:"x.i2p") }"#,
+        r#"{ i2pSitePage(host:"x.i2p") {at icon transitions} }"#,
+        r#"subscription { i2pSiteTransitions(host:"x.i2p") }"#,
         "mutation {saveI2pBrowsing(input:{enabled:true}) {login {username password}}}",
         "mutation {newI2pBrowsingPassword {username password}}",
         "mutation {updateI2pAddressBook}",
         r#"mutation {openI2pSite(host:"x.i2p") {host pass scripts}}"#,
+        r#"mutation {revisitI2pSitePage(host:"x.i2p",at:"/")}"#,
         r#"mutation {setI2pSiteFavorite(name:"x.i2p",favorite:true)}"#,
         r#"mutation {setI2pSiteScripts(host:"x.i2p",scripts:false)}"#,
         "mutation {clearI2pRouters}",
@@ -56,7 +61,7 @@ async fn every_router_operation_checks_admin_before_using_the_runtime() {
             let request = Request::new(document)
                 .data(scope)
                 .variables(serde_json::from_value::<Variables>(json!({"input":input})).unwrap());
-            let result = schema.execute(request).await;
+            let result = schema.execute_stream(request).next().await.unwrap();
             assert_eq!(result.errors.len(), 1, "{document} {:?}", result.errors);
             assert_eq!(
                 result.errors[0].extensions().get("code"),

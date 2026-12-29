@@ -5,13 +5,12 @@
 //! give, and the address book.
 
 use super::*;
-use crate::auth::not_found;
 use crate::torrents::cross_seed_controls::left_out;
 use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
 use std::num::NonZeroU16;
 use weaver_server_core::auth::{hash_api_key, new_browsing_password, new_browsing_username};
-use weaver_server_core::proxies::browsing_proxy::CHECK_HOST;
+use weaver_server_core::proxies::browsing_proxy::{CHECK_HOST, site_host};
 use weaver_server_core::proxies::network_runtime::{
     BrowsingBindFault, BrowsingListener, BrowsingUnrouted,
 };
@@ -105,7 +104,7 @@ pub(super) struct I2pBrowsingSaved {
     login: Option<I2pBrowsingLogin>,
 }
 
-/// A page of the address book, and which book it is of.
+/// A page of the sites known by name, and which address book is held.
 #[derive(SimpleObject)]
 #[graphql(name = "I2pAddressBookPage")]
 pub(super) struct I2pAddressBookPage {
@@ -125,10 +124,31 @@ pub(super) struct I2pAddressBookPage {
 #[graphql(name = "I2pAddressBookName")]
 struct I2pAddressBookName {
     name: String,
-    /// What the site's `.b32.i2p` name has before that ending.
-    b32: String,
+    /// What the site's `.b32.i2p` name has before that ending. Null for an
+    /// `OWN` site whose `name` is no such name.
+    b32: Option<String>,
     /// Whether the operator marked it as a favourite.
     favorite: bool,
+    source: I2pAddressBookSource,
+}
+
+/// Where a listed I2P site is from.
+#[derive(Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "I2pAddressBookSource")]
+enum I2pAddressBookSource {
+    /// The address book.
+    Book,
+    /// The operator: a favourite the address book does not have.
+    Own,
+}
+
+impl From<store::SiteSource> for I2pAddressBookSource {
+    fn from(source: store::SiteSource) -> Self {
+        match source {
+            store::SiteSource::Book => Self::Book,
+            store::SiteSource::Own => Self::Own,
+        }
+    }
 }
 
 // What a page of the book is read for.
@@ -378,9 +398,22 @@ pub(super) async fn update_book(ctx: &Context<'_>) -> Result<bool> {
     Ok(true)
 }
 
+// `host` as a site's is written, or refused as no such.
+fn site(host: &str) -> Result<String> {
+    site_host(host).ok_or_else(|| names::refused(store::NameRefusal::Name))
+}
+
+pub(super) async fn is_favorite(ctx: &Context<'_>, host: &str) -> Result<bool> {
+    let runtime = require_browsing(ctx)?;
+    require_on(&runtime).await?;
+    let host = site(host)?;
+    let book = runtime.network.i2p_browsing_store();
+    book.is_favorite(&host).await.map_err(unavailable)
+}
+
 pub(super) async fn set_favorite(ctx: &Context<'_>, name: &str, favorite: bool) -> Result<bool> {
     let runtime = require_browsing(ctx)?;
-    let name = names::canonical(name)?;
+    let name = site(name)?;
     let book = runtime.network.i2p_browsing_store();
     let set = book.set_favorite(&name, favorite, now()?).await;
     match set.map_err(unavailable)? {
@@ -388,7 +421,6 @@ pub(super) async fn set_favorite(ctx: &Context<'_>, name: &str, favorite: bool) 
             tracing::info!(favorite, "I2P site favourite saved");
             Ok(true)
         }
-        store::SetFavorite::NotInBook => Err(not_found("The address book has no such site.")),
         store::SetFavorite::Full => {
             use graphql_turbo::ErrorExtensions;
             let message = format!(
@@ -412,7 +444,10 @@ pub(super) async fn book(
     if filter.as_ref().is_some_and(|f| f.len() > MAX_FILTER) {
         return Err(invalid_input("The filter is at most 255 characters."));
     }
-    let after = after.as_deref().map(names::canonical).transpose()?;
+    // A name of the book can be longer than a host is.
+    let after = after
+        .map(|after| site_host(&after).map_or_else(|| names::canonical(&after), Ok))
+        .transpose()?;
     let limit = first.map_or(DEFAULT_PAGE, |first| first as usize);
     let limit = limit.min(store::MAX_BOOK_PAGE);
     let runtime = runtime(ctx)?;
@@ -438,14 +473,15 @@ pub(super) async fn book(
     };
     let next_after = page.rows.last().filter(|_| page.more);
     Ok(I2pAddressBookPage {
-        next_after: next_after.map(|site| site.entry.name.clone()),
+        next_after: next_after.map(|site| site.name.clone()),
         items: page
             .rows
             .into_iter()
-            .map(|store::BookSite { entry, favorite }| I2pAddressBookName {
-                name: entry.name,
-                b32: entry.b32,
-                favorite,
+            .map(|site| I2pAddressBookName {
+                name: site.name,
+                b32: site.b32,
+                favorite: site.favorite,
+                source: site.source.into(),
             })
             .collect(),
         release: held.map(|held| held.release.get()),

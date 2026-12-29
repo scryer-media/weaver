@@ -23,10 +23,10 @@ use crate::torrents::types::SubmitTorrentResultGql;
 use browsing::{
     I2pAddressBookPage, I2pBrowsing, I2pBrowsingInput, I2pBrowsingLogin, I2pBrowsingSaved,
 };
-use graphql_turbo::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result, Subscription};
 use names::{I2pNameInput, I2pNamesPage};
 use settings::{I2pRouterSettings, I2pRouterSettingsInput};
-use site_pass::{I2pSiteHeld, I2pSitePass};
+use site_pass::{I2pSiteHeld, I2pSitePage, I2pSitePass};
 use starter_list::{I2pListSettingsInput, I2pStarterList};
 use status::I2pRouterStatus;
 use std::{
@@ -35,6 +35,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::TryAcquireError;
+use tokio_stream::Stream;
 use weaver_i2p_router::{UnixSeconds, recovery::Clear};
 use weaver_server_core::proxies::{
     I2pRouteMismatch, I2pSettingsRefusal, ProxyRuntime, i2p_list::List,
@@ -440,9 +441,10 @@ impl I2pQuery {
         browsing::read(ctx).await
     }
 
-    /// The I2P sites whose name has `filter` in it, or all of them, the
-    /// favourites first and each part in order of name: the `first` (50 when
-    /// not given, at most 200) past `after`. Empty while browsing is off.
+    /// The I2P sites whose name has `filter` in it, or all of them: the
+    /// favourites, in the address book or not, and then the rest of the book,
+    /// each part in order of name. The `first` (50 when not given, at most
+    /// 200) past `after`. Empty while browsing is off.
     #[graphql(name = "i2pAddressBook", guard = "AdminGuard")]
     async fn address_book(
         &self,
@@ -454,6 +456,13 @@ impl I2pQuery {
         browsing::book(ctx, filter, first, after).await
     }
 
+    /// Whether the I2P site at `host` is a favourite. Refused with CONFLICT
+    /// while browsing is off.
+    #[graphql(name = "i2pSiteFavorite", guard = "AdminGuard")]
+    async fn site_favorite(&self, ctx: &Context<'_>, host: String) -> Result<bool> {
+        browsing::is_favorite(ctx, &host).await
+    }
+
     /// The torrents a page of the site at `host`, shown in a frame of the
     /// web, led the caller to, the oldest first. Each is held for 2 minutes
     /// and at most 4 at once, until it is added or dropped. For a signed-in
@@ -461,6 +470,42 @@ impl I2pQuery {
     #[graphql(name = "i2pSiteHeld", guard = "ControlGuard")]
     async fn site_held(&self, ctx: &Context<'_>, host: String) -> Result<Vec<I2pSiteHeld>> {
         site_pass::held(ctx, &host)
+    }
+
+    /// The page that the frame `openI2pSite` let the caller show the site at
+    /// `host` in, in `tab`, is on. Absent without a pass to the site there.
+    /// For a signed-in browser alone, and refused with CONFLICT while
+    /// browsing is off.
+    #[graphql(name = "i2pSitePage", guard = "AdminGuard")]
+    async fn site_page(
+        &self,
+        ctx: &Context<'_>,
+        host: String,
+        #[graphql(default = 0)] tab: i32,
+    ) -> Result<Option<I2pSitePage>> {
+        site_pass::page(ctx, &host, tab).await
+    }
+}
+
+#[derive(Default)]
+pub struct I2pSubscription;
+
+#[Subscription]
+impl I2pSubscription {
+    /// Subscribe to the pages that the frame `openI2pSite` let the caller
+    /// show the site at `host` in, in `tab`, sets out for: how many so far,
+    /// each time it does, before the site is asked. One that falls behind is
+    /// told the last alone. It ends with the pass, and at once without one.
+    /// For a signed-in browser alone, and refused with CONFLICT while
+    /// browsing is off.
+    #[graphql(name = "i2pSiteTransitions", guard = "AdminGuard")]
+    async fn site_transitions(
+        &self,
+        ctx: &Context<'_>,
+        host: String,
+        #[graphql(default = 0)] tab: i32,
+    ) -> Result<impl Stream<Item = u64> + use<>> {
+        site_pass::follow(ctx, &host, tab).await
     }
 }
 
@@ -599,11 +644,36 @@ impl I2pMutation {
     }
 
     /// A pass that shows an I2P site in a frame of the web. Asked for again,
-    /// it is the same one while that lasts. For a signed-in browser alone,
-    /// and refused with CONFLICT while browsing is off.
+    /// it is the same one while that lasts. Each `tab`, from 0 to 7, has its
+    /// own. A session has at most 16: one more ends the one it left unused
+    /// the longest. For a signed-in browser alone, and refused with CONFLICT
+    /// while browsing is off.
     #[graphql(name = "openI2pSite", guard = "AdminGuard")]
-    async fn open_site(&self, ctx: &Context<'_>, host: String) -> Result<I2pSitePass> {
-        site_pass::open(ctx, &host).await
+    async fn open_site(
+        &self,
+        ctx: &Context<'_>,
+        host: String,
+        #[graphql(default = 0)] tab: i32,
+    ) -> Result<I2pSitePass> {
+        site_pass::open(ctx, &host, tab).await
+    }
+
+    /// Mark that the frame `openI2pSite` let the caller show the site at
+    /// `host` in, in `tab`, next goes back or forward to the page at `at`, its
+    /// path and query. Weaver then answers with the copy it keeps of that page
+    /// and the site is not asked. It holds for the next page of the frame
+    /// alone. False, with nothing marked, where no copy is kept or there is no
+    /// pass. `at` is at most 2048 bytes. For a signed-in browser alone, and
+    /// refused with CONFLICT while browsing is off.
+    #[graphql(name = "revisitI2pSitePage", guard = "AdminGuard")]
+    async fn revisit_site_page(
+        &self,
+        ctx: &Context<'_>,
+        host: String,
+        #[graphql(default = 0)] tab: i32,
+        at: String,
+    ) -> Result<bool> {
+        site_pass::revisit(ctx, &host, tab, &at).await
     }
 
     /// Add a torrent `i2pSiteHeld` lists, as `submitTorrent` adds one given
@@ -634,10 +704,10 @@ impl I2pMutation {
         browsing::update_book(ctx).await
     }
 
-    /// Mark a site of the address book as a favourite, or no longer.
-    /// `i2pAddressBook` gives favourites first, and a new book keeps them.
-    /// Refused with NOT_FOUND where the book has no such name, and with
-    /// INVALID_INPUT past 256 favourites.
+    /// Mark the I2P site at `name`, any host under `.i2p`, as a favourite, or
+    /// no longer. `i2pAddressBook` gives favourites first, and one the address
+    /// book does not have for as long as it is a favourite. A new book keeps
+    /// them. Refused with INVALID_INPUT past 256 favourites.
     #[graphql(name = "setI2pSiteFavorite", guard = "AdminGuard")]
     async fn set_site_favorite(
         &self,

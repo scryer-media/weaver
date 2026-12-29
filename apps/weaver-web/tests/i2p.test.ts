@@ -10,12 +10,22 @@ import {
   type ProxyProfile,
 } from "../src/lib/proxies.ts";
 import {
+  i2pActiveTab,
+  i2pBrowsingRoute,
   i2pBrowsingTo,
+  I2P_PAGES_MAX,
+  I2P_TABS_MAX,
   i2pLive,
-  i2pLiveAnswered,
+  i2pRevisits,
+  i2pTabAddress,
+  i2pTabIcon,
+  i2pTabMoves,
+  i2pTabPlace,
   NO_I2P_LIVE,
+  type I2pTab,
   type I2pLive,
   type I2pLiveChange,
+  type I2pLiveSite,
 } from "../src/next/data/i2p-live-site.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
@@ -38,11 +48,15 @@ import {
   I2pBrowsingSaver,
   i2pB32Name,
   i2pB32Short,
+  i2pAddress,
   i2pSiteFrameUrl,
   i2pHeldFailure,
   i2pHeldQueue,
   i2pSiteLeave,
   i2pSiteSaid,
+  i2pSiteSaidBy,
+  i2pHostShort,
+  i2pFavoriteToggle,
   i2pSiteName,
   i2pSiteRoute,
   i2pBrowsingBindFaultKey,
@@ -1117,14 +1131,25 @@ test("only the site's own frame is heard", () => {
   const held = { kind: "held" };
   assert.deepEqual(i2pSiteSaid(frame, frame, held), { kind: "HELD" });
   const to = { host: "other.i2p", path: "/a" };
-  assert.deepEqual(i2pSiteSaid(frame, frame, to), { kind: "LEAVE", to });
-  for (const said of [held, to]) {
+  const leave = { kind: "leave", ...to };
+  assert.deepEqual(i2pSiteSaid(frame, frame, leave), { kind: "LEAVE", to });
+  // One that cannot be followed is told, for the frame to be taken back.
+  for (const said of [
+    { kind: "leave" },
+    { kind: "leave", host: "example.com", path: "/" },
+  ]) {
+    assert.deepEqual(i2pSiteSaid(frame, frame, said), {
+      kind: "LEAVE",
+      to: null,
+    });
+  }
+  for (const said of [held, leave]) {
     assert.equal(i2pSiteSaid({}, frame, said), null);
     // A frame that is gone is not one with no source.
     assert.equal(i2pSiteSaid(null, null, said), null);
     assert.equal(i2pSiteSaid(undefined, undefined, said), null);
   }
-  for (const said of [null, "held", {}, { kind: "HELD" }, { kind: 1 }]) {
+  for (const said of [null, "held", {}, to, { kind: "HELD" }, { kind: 1 }]) {
     assert.equal(i2pSiteSaid(frame, frame, said), null, JSON.stringify(said));
   }
 });
@@ -1158,73 +1183,690 @@ test("a held torrent not added is gone, or refused in the daemon's words", () =>
   assert.equal(i2pHeldFailure({ message: "", graphQLErrors: [] }), "OTHER");
 });
 
-const afterLive = (...changes: I2pLiveChange[]): I2pLive =>
-  changes.reduce(i2pLive, NO_I2P_LIVE);
-const showSite = (host: string, path = "/"): I2pLiveChange => ({
-  kind: "SHOW",
-  host,
-  path,
-});
-
-test("the open site goes on while other pages are shown", () => {
-  const open = afterLive(showSite("a.i2p", "/x"));
-  assert.deepEqual(open, {
-    site: { host: "a.i2p", path: "/x", turn: 1 },
-    shown: true,
-    turns: 1,
+test("a message is of the tab whose frame it is from, whichever is shown", () => {
+  const [one, two] = [{}, {}];
+  const frames = [
+    [1, one],
+    [4, two],
+    [5, null],
+  ] as const;
+  const held = { kind: "held" };
+  assert.deepEqual(i2pSiteSaidBy(two, frames, held), {
+    tab: 4,
+    said: { kind: "HELD" },
   });
-  const away = i2pLive(open, { kind: "HIDE" });
-  assert.equal(away.shown, false);
-  assert.equal(away.site, open.site);
-  assert.deepEqual(i2pLive(away, showSite("a.i2p", "/x")), open);
-  assert.equal(i2pBrowsingTo(away.site), "/i2p-browsing/site/a.i2p?path=%2Fx");
-});
-
-test("one site is open at a time, until it is closed", () => {
-  const open = afterLive(showSite("a.i2p"));
-  for (const next of [showSite("b.i2p"), showSite("a.i2p", "/x")]) {
-    const replaced = i2pLive(open, next);
-    assert.equal(replaced.site?.turn, 2);
-    assert.equal(replaced.shown, true);
-  }
-  const closed = i2pLive(open, { kind: "CLOSE" });
-  assert.deepEqual([closed.site, closed.shown], [null, false]);
-  assert.equal(i2pBrowsingTo(closed.site), "/i2p-browsing");
-  // Nothing brings it back but opening it, in another frame.
-  for (const change of [
-    { kind: "HIDE" },
-    { kind: "RELOAD", host: "a.i2p" },
-  ] as const) {
-    assert.equal(i2pLive(closed, change).site, null);
-  }
-  assert.equal(i2pLive(closed, showSite("a.i2p")).site?.turn, 2);
-});
-
-test("a reload starts the same page over", () => {
-  const reload: I2pLiveChange = { kind: "RELOAD", host: "a.i2p" };
-  const open = afterLive(showSite("a.i2p", "/x"), reload);
-  assert.deepEqual(open.site, { host: "a.i2p", path: "/x", turn: 2 });
-  const hidden = i2pLive(i2pLive(open, { kind: "HIDE" }), reload);
-  assert.equal(hidden.shown, false);
-  // One asked for by a site that has made way for another is none of its.
-  const other = afterLive(showSite("b.i2p"));
-  assert.equal(i2pLive(other, reload), other);
-});
-
-test("a site opened again keeps its frame unless its pass is another", () => {
-  const opened = { host: "a.i2p", pass: "one", scripts: true };
-  const first = i2pLiveAnswered(null, 1, { ok: true, opened });
-  assert.deepEqual(first, { turn: 1, opened, error: null });
-  const error = { message: "", graphQLErrors: [] };
-  // No answer takes nothing from the frame shown, and is told.
-  const failed = i2pLiveAnswered(first, 1, { ok: false, error });
-  assert.deepEqual(failed, { turn: 1, opened, error });
-  assert.deepEqual(i2pLiveAnswered(failed, 1, { ok: true, opened }), first);
-  // The next frame has nothing of the last one.
-  assert.equal(i2pLiveAnswered(first, 2, { ok: false, error }).opened, null);
-  const next = { ...opened, pass: "two", scripts: false };
-  assert.equal(
-    i2pLiveAnswered(first, 2, { ok: true, opened: next }).opened,
-    next,
+  assert.deepEqual(
+    i2pSiteSaidBy(one, frames, { kind: "leave", host: "b.i2p", path: "/x" }),
+    { tab: 1, said: { kind: "LEAVE", to: { host: "b.i2p", path: "/x" } } },
   );
+  for (const source of [{}, null, undefined]) {
+    assert.equal(i2pSiteSaidBy(source, frames, held), null);
+  }
+  assert.equal(i2pSiteSaidBy(one, frames, { kind: "other" }), null);
+});
+
+const B32 = `${"a".repeat(26)}${"b".repeat(26)}`;
+
+test("an address leads to a page of an I2P site, or nowhere", () => {
+  const b32 = `${B32}.b32.i2p`;
+  for (const [text, host, path] of [
+    ["site.i2p", "site.i2p", "/"],
+    [" http://site.i2p/a/b?c=1&d ", "site.i2p", "/a/b?c=1&d"],
+    ["HTTP://Site.I2P/A#part", "site.i2p", "/A"],
+    ["site.i2p:80/a b", "site.i2p", "/a%20b"],
+    ["site.i2p/?to=http://x", "site.i2p", "/?to=http://x"],
+    ["not-in-the-book.i2p/", "not-in-the-book.i2p", "/"],
+    [b32, b32, "/"],
+    [`${b32.toUpperCase()}/A/x?Y=1`, b32, "/A/x?Y=1"],
+    [`http://${b32}/`, b32, "/"],
+  ] as const) {
+    assert.deepEqual(i2pAddress(text), { host, path }, text);
+  }
+  for (const text of [
+    "",
+    "https://site.i2p/",
+    "example.com",
+    "http://example.com/site.i2p",
+    "/a",
+    "site.i2p:8080",
+    "http://user:secret@site.i2p/",
+    "javascript:alert(1)",
+    "ftp://site.i2p/",
+    "not an address",
+    "http://",
+  ]) {
+    assert.equal(i2pAddress(text), null, text);
+  }
+  assert.equal(i2pSiteHref("site.i2p", "/a?b"), "http://site.i2p/a?b");
+});
+
+test("a title shortens a b32 name alone", () => {
+  assert.equal(i2pHostShort("site.i2p"), "site.i2p");
+  assert.equal(i2pHostShort(`${B32}.b32.i2p`), i2pB32Short(B32));
+});
+
+test("the favourite toggle shows what the daemon has, or was asked for", () => {
+  assert.deepEqual(i2pFavoriteToggle(undefined, null), {
+    pressed: false,
+    disabled: true,
+  });
+  for (const read of [true, false]) {
+    assert.deepEqual(i2pFavoriteToggle(read, null), {
+      pressed: read,
+      disabled: false,
+    });
+    for (const taken of [true, false]) {
+      assert.deepEqual(i2pFavoriteToggle(read, { favorite: !read, taken }), {
+        pressed: !read,
+        disabled: !taken,
+      });
+    }
+  }
+});
+
+const after = (live: I2pLive, ...changes: I2pLiveChange[]): I2pLive =>
+  changes.reduce(i2pLive, live);
+let routes = 0;
+/** Weaver's page is shown at another address, on a page of `host` or none. */
+const show = (
+  host: string | null,
+  path = "/",
+  follows = false,
+): I2pLiveChange => ({
+  kind: "SHOW",
+  route: `route-${(routes += 1)}`,
+  to: host === null ? null : { host, path },
+  follows,
+});
+const activeOf = (live: I2pLive): I2pTab => {
+  const tab = i2pActiveTab(live);
+  assert.ok(tab);
+  return tab;
+};
+const tabOf = (live: I2pLive, id: number): I2pTab => {
+  const tab = live.tabs.find((tab) => tab.id === id);
+  assert.ok(tab);
+  return tab;
+};
+const siteOf = (live: I2pLive, id = activeOf(live).id): I2pLiveSite => {
+  const { site } = tabOf(live, id);
+  assert.ok(site);
+  return site;
+};
+const go = (live: I2pLive, host: string, path = "/"): I2pLive =>
+  i2pLive(live, { kind: "GO", tab: activeOf(live).id, host, path });
+const answer = (live: I2pLive, pass = "one", id = activeOf(live).id): I2pLive =>
+  i2pLive(live, {
+    kind: "ANSWERED",
+    turn: siteOf(live, id).turn,
+    answer: {
+      ok: true,
+      opened: { host: siteOf(live, id).host, pass, scripts: true },
+    },
+  });
+/** The frame of the active tab loads, and the daemon has it on `page`. */
+const load = (
+  live: I2pLive,
+  page: string | null,
+  icon: string | null = null,
+  transitions: number | null = null,
+): I2pLive => {
+  const tab = activeOf(live).id;
+  const pass = siteOf(live).opened?.pass ?? "";
+  const loaded = i2pLive(live, { kind: "LOADED", tab, pass });
+  assert.deepEqual(
+    [siteOf(loaded).loading, siteOf(loaded).unread],
+    [false, true],
+  );
+  return i2pLive(loaded, {
+    kind: "REPORTED",
+    tab,
+    pass,
+    page,
+    icon,
+    transitions,
+  });
+};
+/** One tab, which went over `pages` of a site. */
+const browsed = (...pages: string[]): I2pLive =>
+  pages.reduce(
+    (live, page) => load(live, page),
+    answer(after(NO_I2P_LIVE, show("a.i2p", pages[0]))),
+  );
+/** Back or forward in the active tab, once the daemon was asked of the page. */
+const move = (live: I2pLive, kind: "BACK" | "FORWARD"): I2pLive =>
+  after(live, { kind }, { kind: "REVISITED", tab: activeOf(live).id });
+/** What the history of the active tab has, with what it is on marked. */
+const history = (live: I2pLive) => {
+  const { entries, index, site } = activeOf(live);
+  assert.deepEqual([site?.going ?? null, site?.unread ?? false], [null, false]);
+  return entries.map((entry, at) => {
+    const name =
+      entry.kind === "BOOK"
+        ? "book"
+        : entry.host === "a.i2p"
+          ? entry.path
+          : entry.host + entry.path;
+    return at === index ? `>${name}` : name;
+  });
+};
+
+test("the browser starts with what its address says", () => {
+  const book = after(NO_I2P_LIVE, show(null));
+  assert.equal(book.tabs.length, 1);
+  assert.deepEqual(activeOf(book).entries, [{ kind: "BOOK" }]);
+  assert.equal(activeOf(book).site, null);
+  assert.equal(i2pTabAddress(activeOf(book)), "");
+  assert.equal(i2pBrowsingTo(book), "/i2p-browsing");
+  assert.equal(i2pBrowsingTo(NO_I2P_LIVE), "/i2p-browsing");
+  // An address of a tab that is gone, as after a reload, is one to start at.
+  for (const follows of [true, false]) {
+    const site = after(NO_I2P_LIVE, show("a.i2p", "/x", follows));
+    assert.equal(site.tabs.length, 1);
+    assert.equal(siteOf(site).from, "/x");
+    assert.equal(siteOf(site).loading, true);
+    assert.equal(
+      i2pBrowsingTo(site),
+      i2pBrowsingRoute({ host: "a.i2p", path: "/x" }),
+    );
+  }
+});
+
+test("the tabs go on while other pages are shown", () => {
+  const open = browsed("/x", "/y");
+  const away = i2pLive(open, { kind: "HIDE" });
+  assert.equal(away.route, null);
+  assert.equal(away.tabs, open.tabs);
+  assert.equal(i2pBrowsingTo(away), "/i2p-browsing/site/a.i2p?path=%2Fy");
+  // Its own address, or one that names no site, moves nothing.
+  for (const change of [
+    show("a.i2p", "/y"),
+    show(null),
+    show("a.i2p", "/x", true),
+  ]) {
+    const back = i2pLive(away, change);
+    assert.equal(back.tabs, open.tabs);
+    assert.notEqual(back.route, null);
+  }
+  // A link to another page is one to follow, in the tab that is active.
+  const linked = after(away, show("a.i2p", "/z"));
+  assert.equal(linked.tabs.length, 1);
+  assert.equal(siteOf(linked).going?.path, "/z");
+  assert.equal(siteOf(after(away, show("b.i2p"))).host, "b.i2p");
+});
+
+test("tabs open, close and take turns, up to the most there can be", () => {
+  let live = browsed("/x");
+  const first = activeOf(live).id;
+  live = i2pLive(live, { kind: "OPEN" });
+  const second = activeOf(live).id;
+  live = i2pLive(live, { kind: "OPEN" });
+  const third = activeOf(live).id;
+  assert.deepEqual(
+    live.tabs.map(({ id, slot }) => [id, slot]),
+    [
+      [first, 0],
+      [second, 1],
+      [third, 2],
+    ],
+  );
+  assert.equal(activeOf(live).site, null);
+  // The one shown before goes on.
+  assert.deepEqual(history(browsedAs(live, first)), [">/x"]);
+
+  // The next takes the place of the one closed, else the one before.
+  const middle = after(
+    live,
+    { kind: "ACTIVATE", tab: second },
+    { kind: "CLOSE", tab: second },
+  );
+  assert.equal(middle.active, third);
+  assert.equal(i2pLive(live, { kind: "CLOSE", tab: third }).active, second);
+  // Closing another leaves the active one.
+  assert.equal(i2pLive(live, { kind: "CLOSE", tab: first }).active, third);
+  // The daemon's number of the closed one is free again, its id is not.
+  const again = activeOf(i2pLive(middle, { kind: "OPEN" }));
+  assert.equal(again.slot, 1);
+  assert.ok(again.id > third);
+  // The last leaves another on the address book.
+  const last = browsed("/x");
+  const none = i2pLive(last, { kind: "CLOSE", tab: activeOf(last).id });
+  assert.equal(none.tabs.length, 1);
+  assert.notEqual(none.active, last.active);
+  assert.deepEqual(history(none), [">book"]);
+  // None is open once browsing is off.
+  const off = i2pLive(live, { kind: "CLOSE_ALL" });
+  assert.deepEqual([off.tabs, off.active], [[], null]);
+  assert.equal(i2pLive(off, { kind: "BACK" }), off);
+
+  while (live.tabs.length < I2P_TABS_MAX)
+    live = i2pLive(live, { kind: "OPEN" });
+  assert.deepEqual(
+    live.tabs.map(({ slot }) => slot),
+    [0, 1, 2, 3, 4, 5, 6, 7],
+  );
+  assert.equal(i2pLive(live, { kind: "OPEN" }), live);
+  // Of tabs that are gone nothing is made.
+  for (const change of [
+    { kind: "ACTIVATE", tab: 99 },
+    { kind: "CLOSE", tab: 99 },
+    { kind: "GO", tab: 99, host: "a.i2p", path: "/" },
+  ] as const) {
+    assert.equal(i2pLive(live, change), live);
+  }
+});
+
+/** `live` with the tab of `id` active. */
+const browsedAs = (live: I2pLive, id: number): I2pLive =>
+  i2pLive(live, { kind: "ACTIVATE", tab: id });
+
+test("a tab leads from the address book over sites, and back", () => {
+  const book = after(NO_I2P_LIVE, show(null));
+  let live = load(answer(go(book, "a.i2p", "/x")), "/x");
+  assert.deepEqual(history(live), ["book", ">/x"]);
+  live = go(live, "b.i2p", "/y");
+  // Another site is another frame, in the same tab.
+  assert.equal(live.tabs.length, 1);
+  assert.equal(siteOf(live).opened, null);
+  live = load(answer(live, "two"), "/y");
+  assert.deepEqual(history(live), ["book", "/x", ">b.i2p/y"]);
+
+  live = i2pLive(live, { kind: "BACK" });
+  assert.deepEqual([siteOf(live).host, siteOf(live).from], ["a.i2p", "/x"]);
+  live = load(answer(live, "three"), "/x");
+  assert.deepEqual(history(live), ["book", ">/x", "b.i2p/y"]);
+  live = i2pLive(live, { kind: "BACK" });
+  assert.deepEqual(history(live), [">book", "/x", "b.i2p/y"]);
+  assert.deepEqual(i2pTabMoves(activeOf(live)), { back: false, forward: true });
+  assert.equal(i2pLive(live, { kind: "RELOAD" }), live);
+  live = load(answer(i2pLive(live, { kind: "FORWARD" }), "four"), "/x");
+  assert.deepEqual(history(live), ["book", ">/x", "b.i2p/y"]);
+});
+
+test("each tab has a history of its own, and what comes late is its own", () => {
+  const one = browsed("/a", "/b");
+  const first = activeOf(one).id;
+  const live = load(
+    answer(go(i2pLive(one, { kind: "OPEN" }), "a.i2p", "/q"), "two"),
+    "/q",
+  );
+  const second = activeOf(live).id;
+  assert.deepEqual(history(live), ["book", ">/q"]);
+  assert.deepEqual(history(browsedAs(live, first)), ["/a", ">/b"]);
+  // A frame that is not shown goes where it is told.
+  const led = i2pLive(live, {
+    kind: "GO",
+    tab: first,
+    host: "b.i2p",
+    path: "/",
+  });
+  assert.equal(led.active, second);
+  assert.equal(siteOf(led, first).host, "b.i2p");
+  assert.equal(siteOf(led, second), siteOf(live, second));
+  const held = i2pLive(live, { kind: "HELD", tab: first });
+  assert.deepEqual(
+    [siteOf(held, first).holds, siteOf(held, first).going?.kind],
+    [1, "RETURN"],
+  );
+  assert.equal(siteOf(held, second), siteOf(live, second));
+});
+
+test("a tab loads from when its frame sets out until a page is in", () => {
+  const live = i2pLive(browsed("/a"), { kind: "OPEN" });
+  // It is not the one shown.
+  const tab = live.tabs[0]!.id;
+  const loading = (now: I2pLive) => siteOf(now, tab).loading;
+  assert.equal(loading(live), false);
+  const out = i2pLive(live, { kind: "TRANSITION", tab, pass: "one", count: 1 });
+  assert.equal(loading(out), true);
+  assert.equal(siteOf(out, tab).loaded, true);
+  // One more changes nothing, and nor does that of a pass that is gone.
+  assert.deepEqual(
+    i2pLive(out, { kind: "TRANSITION", tab, pass: "one", count: 1 }),
+    out,
+  );
+  assert.equal(
+    i2pLive(live, { kind: "TRANSITION", tab, pass: "old", count: 1 }),
+    live,
+  );
+  assert.equal(
+    loading(i2pLive(out, { kind: "LOADED", tab, pass: "one" })),
+    false,
+  );
+  // A page in without one is fine.
+  assert.equal(
+    loading(i2pLive(live, { kind: "LOADED", tab, pass: "one" })),
+    false,
+  );
+  // A torrent held leaves no page to wait for.
+  assert.equal(loading(i2pLive(out, { kind: "HELD", tab })), false);
+  assert.equal(loading(i2pLive(out, { kind: "RETURN", tab })), false);
+
+  const on = browsed("/a", "/b");
+  for (const change of [
+    { kind: "BACK" },
+    { kind: "RELOAD" },
+    { kind: "GO", tab: 1, host: "a.i2p", path: "/c" },
+    { kind: "GO", tab: 1, host: "b.i2p", path: "/" },
+    { kind: "REOPEN", host: "a.i2p" },
+  ] as const) {
+    assert.equal(siteOf(i2pLive(on, change)).loading, true, change.kind);
+  }
+});
+
+test("a page told of late is not one that a tab waits for", () => {
+  const on = load(browsed("/a"), "/b", null, 3);
+  const { id: tab } = activeOf(on);
+  const told = (live: I2pLive, count: number) =>
+    i2pLive(live, { kind: "TRANSITION", tab, pass: "one", count });
+  const report = (live: I2pLive, transitions: number | null) =>
+    i2pLive(live, {
+      kind: "REPORTED",
+      tab,
+      pass: "one",
+      page: "/c",
+      icon: null,
+      transitions,
+    });
+  assert.equal(siteOf(told(on, 2)).loading, false);
+  assert.equal(siteOf(told(on, 3)).loading, false);
+  const out = told(on, 4);
+  assert.equal(siteOf(out).loading, true);
+
+  // Before the daemon has said which page is in, it is not known of which.
+  const loaded = i2pLive(on, { kind: "LOADED", tab, pass: "one" });
+  const late = told(loaded, 4);
+  assert.equal(siteOf(late).loading, false);
+  assert.equal(siteOf(report(late, 4)).loading, false);
+  assert.equal(siteOf(report(late, null)).loading, false);
+  // One more than what it says is of another page.
+  assert.equal(siteOf(report(told(late, 5), 4)).loading, true);
+  // Another pass counts anew.
+  const anew = load(answer(on, "two"), "/b", null, 1);
+  assert.equal(
+    siteOf(i2pLive(anew, { kind: "TRANSITION", tab, pass: "two", count: 2 }))
+      .loading,
+    true,
+  );
+});
+
+test("back and forward on a site wait for the page that was kept", () => {
+  const on = load(move(browsed("/a", "/b?c", "/c"), "BACK"), "/b?c");
+  const { id: tab } = activeOf(on);
+  const asks = (live: I2pLive) => i2pRevisits(siteOf(live));
+  assert.equal(asks(on), null);
+  assert.equal(asks(i2pLive(on, { kind: "FORWARD" })), "/c");
+  const back = i2pLive(on, { kind: "BACK" });
+  assert.equal(asks(back), "/a");
+  // No other starts meanwhile, and what comes in is not what it leads to.
+  assert.deepEqual(i2pTabMoves(activeOf(back)), {
+    back: false,
+    forward: false,
+  });
+  assert.equal(i2pLive(back, { kind: "FORWARD" }), back);
+  const other = after(
+    back,
+    { kind: "LOADED", tab, pass: "one" },
+    {
+      kind: "REPORTED",
+      tab,
+      pass: "one",
+      page: "/x",
+      icon: null,
+      transitions: 9,
+    },
+  );
+  assert.deepEqual(siteOf(other).going, siteOf(back).going);
+  assert.equal(siteOf(other).loading, true);
+  const went = i2pLive(back, { kind: "REVISITED", tab });
+  assert.equal(asks(went), null);
+  assert.equal(siteOf(went).going?.path, "/a");
+  assert.deepEqual(history(load(went, "/a")), [">/a", "/b?c", "/c"]);
+
+  // Nothing else asks, and any of it takes the place of a move that waits.
+  for (const change of [
+    { kind: "RELOAD" },
+    { kind: "GO", tab, host: "a.i2p", path: "/a" },
+    { kind: "GO", tab, host: "b.i2p", path: "/a" },
+    { kind: "HELD", tab },
+    { kind: "REOPEN", host: "a.i2p" },
+  ] as const) {
+    for (const from of [on, back]) {
+      assert.equal(asks(i2pLive(from, change)), null, change.kind);
+    }
+  }
+  // Under another pass there is none kept: its frame starts there.
+  const ended = answer(back, "two");
+  assert.equal(asks(ended), null);
+  assert.equal(siteOf(ended).from, "/a");
+  // Nor on another site, or before one is open.
+  const across = load(answer(go(on, "b.i2p"), "two"), "/");
+  assert.equal(asks(i2pLive(across, { kind: "BACK" })), null);
+  const shut = i2pLive(on, { kind: "REOPEN", host: "a.i2p" });
+  assert.equal(asks(i2pLive(shut, { kind: "BACK" })), null);
+});
+
+test("a tab shows the icon its page names, else the site's own", () => {
+  const base = "http://weaver.test/w/";
+  const at = (path: string) => i2pSiteFrameUrl(base, "one", "a.i2p", path);
+  const icon = (live: I2pLive) => i2pTabIcon(activeOf(live), base);
+  assert.equal(icon(after(NO_I2P_LIVE, show(null))), null);
+  // Not before a page is in.
+  const opening = answer(after(NO_I2P_LIVE, show("a.i2p")));
+  assert.equal(icon(opening), null);
+  const plain = load(opening, "/");
+  assert.equal(icon(plain), at("/favicon.ico"));
+  const named = load(plain, "/x", "/i.svg?v=1");
+  assert.equal(icon(named), at("/i.svg?v=1"));
+  // A page of Weaver's own names none, and takes none away.
+  assert.equal(icon(load(named, null)), at("/i.svg?v=1"));
+  assert.equal(icon(load(named, "/y")), at("/favicon.ico"));
+
+  const failed = i2pLive(named, {
+    kind: "ICON_FAILED",
+    tab: activeOf(named).id,
+    address: at("/i.svg?v=1"),
+  });
+  assert.equal(icon(failed), null);
+  assert.equal(icon(load(failed, "/z", "/i.svg?v=1")), null);
+  assert.equal(icon(load(failed, "/z", "/j.png")), at("/j.png"));
+});
+
+test("a tab's history follows its frame", () => {
+  assert.deepEqual(history(browsed("/a")), [">/a"]);
+  // The first page reported is where it opened, wherever it was sent.
+  assert.deepEqual(
+    history(load(answer(after(NO_I2P_LIVE, show("a.i2p", "/x"))), "/y")),
+    [">/y"],
+  );
+  let live = browsed("/a", "/b", "/b", "/c");
+  assert.deepEqual(history(live), ["/a", "/b", ">/c"]);
+  live = load(live, null);
+  assert.deepEqual(history(live), ["/a", "/b", ">/c"]);
+  assert.deepEqual(i2pTabMoves(activeOf(live)), { back: true, forward: false });
+
+  const back = move(live, "BACK");
+  // It is on its way: the page it is on is the last until then.
+  assert.equal(i2pTabAddress(activeOf(back)), "a.i2p/b");
+  assert.equal(i2pTabPlace(activeOf(back))?.path, "/c");
+  const twice = move(back, "BACK");
+  assert.deepEqual(siteOf(twice).going, {
+    kind: "ENTRY",
+    index: 0,
+    path: "/a",
+    starts: false,
+    waits: false,
+  });
+  assert.deepEqual(i2pTabMoves(activeOf(twice)), {
+    back: false,
+    forward: true,
+  });
+  assert.equal(i2pLive(twice, { kind: "BACK" }), twice);
+  assert.deepEqual(history(load(twice, "/a")), [">/a", "/b", "/c"]);
+  live = load(back, "/b");
+  assert.deepEqual(history(live), ["/a", ">/b", "/c"]);
+  const forward = load(move(live, "FORWARD"), "/c");
+  assert.deepEqual(history(forward), ["/a", "/b", ">/c"]);
+  assert.equal(i2pLive(forward, { kind: "FORWARD" }), forward);
+
+  live = load(i2pLive(live, { kind: "RELOAD" }), "/b");
+  assert.deepEqual(history(live), ["/a", ">/b", "/c"]);
+  // A page that sends it on takes its place.
+  assert.deepEqual(history(load(back, "/z")), ["/a", ">/z", "/c"]);
+  // Another page drops what was ahead.
+  assert.deepEqual(history(load(live, "/d")), ["/a", "/b", ">/d"]);
+});
+
+test("the history is bounded, and drops the oldest", () => {
+  const pages = Array.from({ length: I2P_PAGES_MAX + 5 }, (_, n) => `/${n}`);
+  const { entries, index } = activeOf(browsed(...pages));
+  assert.deepEqual(
+    entries,
+    pages.slice(5).map((path) => ({ kind: "SITE", host: "a.i2p", path })),
+  );
+  assert.equal(index, I2P_PAGES_MAX - 1);
+});
+
+test("an address given is the next page", () => {
+  const on = browsed("/a", "/b");
+  const to = (path: string) => go(on, "a.i2p", path);
+  assert.equal(siteOf(to("/c")).going?.kind, "ADDRESS");
+  assert.deepEqual(history(load(to("/c"), "/c")), ["/a", "/b", ">/c"]);
+  assert.deepEqual(history(load(to("/c"), "/d")), ["/a", "/b", ">/d"]);
+  // One that no page came of is there to be tried again.
+  assert.deepEqual(history(load(to("/c"), null)), ["/a", "/b", ">/c"]);
+  assert.deepEqual(history(load(to("/b"), "/b")), ["/a", ">/b"]);
+});
+
+test("a held torrent takes the frame back to its page", () => {
+  const held = (live: I2pLive) =>
+    i2pLive(live, { kind: "HELD", tab: activeOf(live).id });
+  const on = browsed("/a", "/b");
+  const back = held(on);
+  const to = (path: string) => ({ kind: "RETURN", path, starts: false });
+  assert.deepEqual(siteOf(back).going, to("/b"));
+  // The daemon knows of no page while its own is shown.
+  assert.deepEqual(history(load(back, null)), ["/a", ">/b"]);
+  assert.deepEqual(history(load(back, "/b")), ["/a", ">/b"]);
+  // The next one does the same.
+  assert.deepEqual(siteOf(held(load(back, "/b"))).going, to("/b"));
+  // Where an address or an entry leads to it, the page before is returned to.
+  for (const led of [go(on, "a.i2p", "/t"), i2pLive(on, { kind: "BACK" })]) {
+    assert.deepEqual(siteOf(held(led)).going, to("/b"));
+  }
+
+  // With no page yet it is the front page, which is then where it opened.
+  const front = held(answer(after(NO_I2P_LIVE, show("a.i2p", "/t"))));
+  assert.deepEqual(siteOf(front).going, to("/"));
+  assert.equal(i2pTabPlace(activeOf(front))?.path, "/");
+  assert.deepEqual(history(load(front, "/")), [">/"]);
+  // A page that leads to one itself is left for the front page, and no more.
+  const again = held(back);
+  assert.deepEqual(siteOf(again).going, to("/"));
+  assert.equal(siteOf(held(again)).going, null);
+  assert.equal(siteOf(held(again)).loading, false);
+  // Before the site is open there is no frame to take back.
+  assert.deepEqual(
+    siteOf(held(after(NO_I2P_LIVE, show("a.i2p", "/t")))).going?.path,
+    "/t",
+  );
+});
+
+test("a toggle opens each tab on the site again, where it was", () => {
+  let live = browsed("/a");
+  const first = activeOf(live).id;
+  live = load(
+    answer(go(i2pLive(live, { kind: "OPEN" }), "a.i2p", "/q"), "two"),
+    "/q",
+  );
+  const second = activeOf(live).id;
+  live = load(
+    answer(go(i2pLive(live, { kind: "OPEN" }), "b.i2p", "/"), "three"),
+    "/",
+  );
+  const third = activeOf(live).id;
+  const reopened = i2pLive(live, { kind: "REOPEN", host: "a.i2p" });
+  assert.equal(siteOf(reopened, third), siteOf(live, third));
+  const turns = [first, second].map((id) => siteOf(reopened, id).turn);
+  assert.notEqual(turns[0], turns[1]);
+  for (const [id, page] of [
+    [first, "/a"],
+    [second, "/q"],
+  ] as const) {
+    assert.equal(siteOf(reopened, id).opened, null);
+    const answered = answer(reopened, `new-${id}`, id);
+    assert.equal(siteOf(answered, id).from, page);
+    assert.equal(siteOf(answered, id).opened?.pass, `new-${id}`);
+  }
+});
+
+test("a site opened again is on the page it was on, with its history", () => {
+  const on = load(move(browsed("/a", "/b", "/c"), "BACK"), "/b");
+  const tab = activeOf(on).id;
+  // The same pass leaves the frame as it is.
+  assert.deepEqual(answer(on).tabs, on.tabs);
+
+  const ended = answer(on, "two");
+  assert.equal(siteOf(ended).from, "/b");
+  assert.equal(siteOf(ended).loaded, false);
+  assert.equal(siteOf(ended).going?.starts, true);
+  assert.deepEqual(history(load(ended, "/b")), ["/a", ">/b", "/c"]);
+
+  const reopened = i2pLive(on, { kind: "REOPEN", host: "a.i2p" });
+  // What came of an earlier asking, or a frame that is gone, says nothing.
+  const late: I2pLiveChange = {
+    kind: "ANSWERED",
+    turn: siteOf(on).turn,
+    answer: { ok: true, opened: { host: "a.i2p", pass: "one", scripts: true } },
+  };
+  assert.equal(i2pLive(reopened, late), reopened);
+  for (const change of [
+    { kind: "LOADED", tab, pass: "one" },
+    {
+      kind: "REPORTED",
+      tab,
+      pass: "one",
+      page: "/x",
+      icon: null,
+      transitions: null,
+    },
+  ] as const) {
+    assert.equal(i2pLive(reopened, change), reopened);
+  }
+  assert.deepEqual(history(load(answer(reopened, "two"), "/b")), [
+    "/a",
+    ">/b",
+    "/c",
+  ]);
+  // A move made meanwhile is where the next frame starts.
+  const moved = answer(i2pLive(reopened, { kind: "FORWARD" }), "two");
+  assert.equal(siteOf(moved).from, "/c");
+  assert.deepEqual(history(load(moved, "/c")), ["/a", "/b", ">/c"]);
+  // A reload asks again, as the pass may have ended.
+  const reload = i2pLive(on, { kind: "RELOAD" });
+  assert.notEqual(siteOf(reload).turn, siteOf(on).turn);
+  assert.equal(siteOf(reload).opened, siteOf(on).opened);
+  assert.equal(siteOf(answer(reload)).going, siteOf(reload).going);
+  assert.equal(siteOf(answer(reload, "two")).from, "/b");
+});
+
+test("no answer takes nothing from the frame shown, and is told", () => {
+  const error = { message: "", graphQLErrors: [] };
+  const fail = (live: I2pLive) =>
+    i2pLive(live, {
+      kind: "ANSWERED",
+      turn: siteOf(live).turn,
+      answer: { ok: false, error },
+    });
+  const on = browsed("/a");
+  assert.deepEqual(siteOf(fail(on)), { ...siteOf(on), error });
+  assert.deepEqual(answer(fail(on)).tabs, on.tabs);
+  const failed = fail(after(NO_I2P_LIVE, show("a.i2p")));
+  const none = siteOf(failed);
+  assert.deepEqual(
+    [none.opened, none.error, none.loading],
+    [null, error, false],
+  );
+  const again = siteOf(i2pLive(failed, { kind: "RELOAD" }));
+  assert.deepEqual([again.error, again.loading], [null, true]);
 });
