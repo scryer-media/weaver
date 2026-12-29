@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": "Αποστολή των κλικ σε ιστότοπους .i2p στο Weaver"
   },
+  "catching": {
+    "message": "Σύλληψη κλικ"
+  },
+  "catchingNotLinked": {
+    "message": "Χωρίς σύνδεση"
+  },
+  "catchingSwitchedOff": {
+    "message": "Απενεργοποιημένο"
+  },
   "category": {
     "message": "Κατηγορία"
   },

@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": "Trimite la Weaver clicurile de pe site-urile .i2p"
   },
+  "catching": {
+    "message": "Captarea clicurilor"
+  },
+  "catchingNotLinked": {
+    "message": "Neasociată"
+  },
+  "catchingSwitchedOff": {
+    "message": "Dezactivată"
+  },
   "category": {
     "message": "Categorie"
   },

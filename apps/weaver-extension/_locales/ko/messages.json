@@ -38,6 +38,15 @@
   "catchClicks": {
     "message": ".i2p 사이트에서 클릭한 링크를 Weaver로 보내기"
   },
+  "catching": {
+    "message": "클릭 가로채기"
+  },
+  "catchingNotLinked": {
+    "message": "연결되지 않음"
+  },
+  "catchingSwitchedOff": {
+    "message": "꺼 놓음"
+  },
   "category": {
     "message": "카테고리"
   },
