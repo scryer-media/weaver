@@ -163,6 +163,7 @@ export function NetworkingWorkspace({
         kind: "custom",
         id: "flow",
         title: t("next.networking.overview.flow"),
+        full: true,
         searchText: [
           ...consumers.map((consumer) => consumer.name),
           ...egresses.map((egress) => egress.name),

@@ -44,6 +44,7 @@ import {
   SheetRow,
   type RecordCardModel,
 } from "@/next/components/cards";
+import { onTv } from "@/next/components/tv-frame";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
@@ -664,6 +665,8 @@ export interface SettingsTableModel {
    * need more than a tablet's width. `columns` takes over at 1024px.
    */
   columnsSm?: string;
+  /** Its columns need more than the panel's column: see `PANEL_COLUMN`. */
+  wide?: boolean;
   headers: ReactNode[];
   /** The columns whose header and cells sit centred, such as a lone toggle. */
   centered?: number[];
@@ -713,6 +716,10 @@ export interface SettingsCustomModel {
   note?: ReactNode;
   searchText: string;
   body: ReactNode;
+  /** The body needs more than the panel's column: see `PANEL_COLUMN`. */
+  wide?: boolean;
+  /** The body takes the page's whole width, for a drawing that needs it. */
+  full?: boolean;
   /** At touch width the body draws its own cards, so it is not put in one. */
   touchCards?: boolean;
 }
@@ -861,6 +868,8 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
     <section
       aria-label={block.title}
       data-testid={testIds.section(block.id)}
+      data-wv-wide={block.kind !== "section" && block.wide ? "" : undefined}
+      data-wv-full={block.kind === "custom" && block.full ? "" : undefined}
       className="flex flex-none flex-col"
     >
       <SectionHeader
@@ -1253,6 +1262,15 @@ export function useSettingsPanelActive(): boolean {
 }
 
 /**
+ * How wide what a panel draws may get, from the left edge: each part of its
+ * page takes up to 720px, and one marked `data-wv-wide` up to 960px, one marked `data-wv-full` all of it. It goes
+ * on whatever holds the parts, so a panel says nothing of it. The TV app lays
+ * its panels out itself.
+ */
+const PANEL_COLUMN =
+  "[&>*]:max-w-[720px] [&>.contents>*]:max-w-[720px] [&>[data-wv-wide]]:max-w-[960px] [&>[data-wv-full]]:max-w-none";
+
+/**
  * One panel's place in the settings area.
  *
  * Without a query it draws the panel's page. With one it hides the page — the
@@ -1285,6 +1303,7 @@ export function SettingsPanelScope({
   );
   const scope = useMemo<PanelScope>(() => ({ slug, active }), [active, slug]);
   const shown = searching && found > 0;
+  const column = onTv() ? undefined : PANEL_COLUMN;
 
   return (
     <PanelScopeContext.Provider value={scope}>
@@ -1295,7 +1314,12 @@ export function SettingsPanelScope({
           hidden={!shown}
           className="flex flex-none flex-col"
         >
-          <div className="flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6">
+          <div
+            className={cn(
+              "flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6",
+              !onTv() && "max-w-[720px]",
+            )}
+          >
             {active ? (
               <span className="text-[13px] font-medium text-wv-fg">
                 {title}
@@ -1331,11 +1355,13 @@ export function SettingsPanelScope({
             <div
               ref={setResultsHost}
               inert={!active}
-              className="flex flex-col"
+              className={cn("flex flex-col", column)}
             />
           </div>
         </section>
-        <div className={searching ? "hidden" : "contents"}>{children}</div>
+        <div className={cn(searching ? "hidden" : "contents", column)}>
+          {children}
+        </div>
       </ResultsHostContext.Provider>
     </PanelScopeContext.Provider>
   );

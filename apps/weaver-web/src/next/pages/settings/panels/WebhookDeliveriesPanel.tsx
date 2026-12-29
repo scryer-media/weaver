@@ -87,6 +87,7 @@ export function WebhookDeliveriesPanel() {
       kind: "table",
       id: "webhookDeliveries",
       title: t("next.webhooks.deliveries"),
+      wide: true,
       columns: "152px minmax(128px, 1fr) minmax(0, 1.4fr) 92px 78px 72px",
       columnsSm: "136px minmax(0, 1fr) minmax(0, 1.4fr) 56px 64px 64px",
       headers: [

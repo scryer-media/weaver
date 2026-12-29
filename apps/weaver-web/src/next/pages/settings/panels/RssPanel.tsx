@@ -737,6 +737,7 @@ export function RssPanel() {
       id: "seen",
       title: t("next.rss.recentlySeen"),
       note: countLabel(t, "next.rss.remembered", seenItems.length),
+      wide: true,
       columns: "minmax(0, 1.6fr) minmax(0, 1fr) 96px 92px minmax(0, 140px)",
       headers: [
         t("next.rss.item"),
