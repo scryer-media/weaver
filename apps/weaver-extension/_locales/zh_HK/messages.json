@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "之前已新增"
   },
+  "ask": {
+    "message": "詢問…"
+  },
   "askFirst": {
     "message": "傳送前詢問"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "代理由其他程式控制"
   },
+  "duplicateBlocked": {
+    "message": "已封鎖重複項目"
+  },
+  "edit": {
+    "message": "編輯"
+  },
   "extDescription": {
     "message": "透過你的 Weaver 瀏覽 I2P 網站和下載"
+  },
+  "failed": {
+    "message": "失敗"
   },
   "fetchFailed": {
     "message": "無法取得"
   },
+  "fetching": {
+    "message": "正在取得"
+  },
+  "finished": {
+    "message": "已完成"
+  },
+  "forbidden": {
+    "message": "Weaver 不允許"
+  },
   "host": {
     "message": "主機"
   },
+  "interrupted": {
+    "message": "已中斷"
+  },
   "invalid": {
     "message": "無效"
+  },
+  "limit": {
+    "message": "限速"
   },
   "link": {
     "message": "連結"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "無法連線"
   },
+  "noLimit": {
+    "message": "不限速"
+  },
   "noLinks": {
     "message": "沒有連結"
+  },
+  "noRecent": {
+    "message": "未有傳送"
   },
   "none": {
     "message": "無"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "未監聽"
   },
+  "notPausable": {
+    "message": "NZB 無法以暫停狀態加入"
+  },
   "notWeaver": {
     "message": "此地址沒有 Weaver"
+  },
+  "notifyEnds": {
+    "message": "下載完成或失敗時通知"
   },
   "off": {
     "message": "關"
@@ -125,11 +164,23 @@
   "options": {
     "message": "設定"
   },
+  "otherDevicesOff": {
+    "message": "其他裝置已在 Weaver 中關閉"
+  },
+  "pageUnreadable": {
+    "message": "無法讀取此頁面"
+  },
   "password": {
     "message": "密碼"
   },
   "pauseAll": {
     "message": "暫停 Weaver"
+  },
+  "pauseFor": {
+    "message": "暫停時間"
+  },
+  "paused": {
+    "message": "已暫停"
   },
   "permissionDenied": {
     "message": "未允許存取該網站"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "全部繼續"
   },
+  "resumesAt": {
+    "message": "恢復時間"
+  },
   "save": {
     "message": "儲存"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "全部傳送"
   },
+  "sendPaused": {
+    "message": "傳送並暫停"
+  },
   "sendTab": {
     "message": "傳送此分頁"
   },
   "sendToWeaver": {
     "message": "傳送到 Weaver"
+  },
+  "sending": {
+    "message": "正在傳送"
   },
   "siteRefused": {
     "message": "被網站拒絕"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "過大"
+  },
+  "tooMany": {
+    "message": "一次太多"
+  },
+  "torrentsOff": {
+    "message": "Torrent 已在 Weaver 中關閉"
   },
   "unlink": {
     "message": "取消連結"

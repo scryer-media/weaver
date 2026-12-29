@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Већ је додато"
   },
+  "ask": {
+    "message": "Питај…"
+  },
   "askFirst": {
     "message": "Питај пре слања"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "Проксијем се управља са другог места"
   },
+  "duplicateBlocked": {
+    "message": "Дупликат блокиран"
+  },
+  "edit": {
+    "message": "Измени"
+  },
   "extDescription": {
     "message": "I2P сајтови и преузимања преко вашег Weaver-а"
+  },
+  "failed": {
+    "message": "Неуспешно"
   },
   "fetchFailed": {
     "message": "Није могуће преузети"
   },
+  "fetching": {
+    "message": "Преузимање"
+  },
+  "finished": {
+    "message": "Завршено"
+  },
+  "forbidden": {
+    "message": "Weaver не дозвољава"
+  },
   "host": {
     "message": "Хост"
   },
+  "interrupted": {
+    "message": "Прекинуто"
+  },
   "invalid": {
     "message": "Није исправно"
+  },
+  "limit": {
+    "message": "Ограничење"
   },
   "link": {
     "message": "Повежи"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "Недоступан"
   },
+  "noLimit": {
+    "message": "Без ограничења"
+  },
   "noLinks": {
     "message": "Нема веза"
+  },
+  "noRecent": {
+    "message": "Ништа није послато"
   },
   "none": {
     "message": "Ниједна"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "Не ослушкује"
   },
+  "notPausable": {
+    "message": "NZB не може да се дода паузиран"
+  },
   "notWeaver": {
     "message": "На овој адреси нема Weaver-а"
+  },
+  "notifyEnds": {
+    "message": "Обавести када се преузимање заврши или не успе"
   },
   "off": {
     "message": "Искључено"
@@ -125,11 +164,23 @@
   "options": {
     "message": "Подешавања"
   },
+  "otherDevicesOff": {
+    "message": "Други уређаји су искључени у Weaver-у"
+  },
+  "pageUnreadable": {
+    "message": "Ова страница не може да се прочита"
+  },
   "password": {
     "message": "Лозинка"
   },
   "pauseAll": {
     "message": "Паузирај Weaver"
+  },
+  "pauseFor": {
+    "message": "Паузирај на"
+  },
+  "paused": {
+    "message": "Паузирано"
   },
   "permissionDenied": {
     "message": "Приступ сајту није дозвољен"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "Настави све"
   },
+  "resumesAt": {
+    "message": "Наставља се"
+  },
   "save": {
     "message": "Сачувај"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "Пошаљи све"
   },
+  "sendPaused": {
+    "message": "Пошаљи паузирано"
+  },
   "sendTab": {
     "message": "Пошаљи ову картицу"
   },
   "sendToWeaver": {
     "message": "Пошаљи у Weaver"
+  },
+  "sending": {
+    "message": "Слање"
   },
   "siteRefused": {
     "message": "Сајт је одбио"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Превелико"
+  },
+  "tooMany": {
+    "message": "Превише одједном"
+  },
+  "torrentsOff": {
+    "message": "Торенти су искључени у Weaver-у"
   },
   "unlink": {
     "message": "Прекини везу"

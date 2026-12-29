@@ -77,7 +77,7 @@ for (const target of ["chrome", "firefox"]) {
     outdir: out,
     bundle: true,
     format: "iife",
-    target: target === "chrome" ? "chrome120" : "firefox128",
+    target: target === "chrome" ? "chrome123" : "firefox128",
     define: { __TARGET__: JSON.stringify(target) },
     logLevel: "warning",
   });

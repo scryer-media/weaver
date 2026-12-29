@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "追加済み"
   },
+  "ask": {
+    "message": "確認…"
+  },
   "askFirst": {
     "message": "送信前に確認"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "プロキシは別の場所で制御されています"
   },
+  "duplicateBlocked": {
+    "message": "重複のためブロック"
+  },
+  "edit": {
+    "message": "編集"
+  },
   "extDescription": {
     "message": "Weaver 経由の I2P サイトとダウンロード"
+  },
+  "failed": {
+    "message": "失敗"
   },
   "fetchFailed": {
     "message": "取得できませんでした"
   },
+  "fetching": {
+    "message": "取得中"
+  },
+  "finished": {
+    "message": "完了"
+  },
+  "forbidden": {
+    "message": "Weaver で許可されていません"
+  },
   "host": {
     "message": "ホスト"
   },
+  "interrupted": {
+    "message": "中断"
+  },
   "invalid": {
     "message": "無効"
+  },
+  "limit": {
+    "message": "上限"
   },
   "link": {
     "message": "連携"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "到達不能"
   },
+  "noLimit": {
+    "message": "上限なし"
+  },
   "noLinks": {
     "message": "リンクなし"
+  },
+  "noRecent": {
+    "message": "送信なし"
   },
   "none": {
     "message": "なし"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "待ち受けていません"
   },
+  "notPausable": {
+    "message": "NZB は一時停止で追加できません"
+  },
   "notWeaver": {
     "message": "このアドレスに Weaver はありません"
+  },
+  "notifyEnds": {
+    "message": "ダウンロードの完了または失敗を通知"
   },
   "off": {
     "message": "オフ"
@@ -125,11 +164,23 @@
   "options": {
     "message": "設定"
   },
+  "otherDevicesOff": {
+    "message": "ほかのデバイスは Weaver でオフです"
+  },
+  "pageUnreadable": {
+    "message": "このページは読み取れません"
+  },
   "password": {
     "message": "パスワード"
   },
   "pauseAll": {
     "message": "Weaver を一時停止"
+  },
+  "pauseFor": {
+    "message": "一時停止する時間"
+  },
+  "paused": {
+    "message": "一時停止中"
   },
   "permissionDenied": {
     "message": "サイトへのアクセスが許可されていません"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "すべて再開"
   },
+  "resumesAt": {
+    "message": "再開"
+  },
   "save": {
     "message": "保存"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "すべて送信"
   },
+  "sendPaused": {
+    "message": "一時停止で送信"
+  },
   "sendTab": {
     "message": "このタブを送信"
   },
   "sendToWeaver": {
     "message": "Weaver に送信"
+  },
+  "sending": {
+    "message": "送信中"
   },
   "siteRefused": {
     "message": "サイトに拒否されました"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "大きすぎます"
+  },
+  "tooMany": {
+    "message": "一度に多すぎます"
+  },
+  "torrentsOff": {
+    "message": "トレントは Weaver でオフです"
   },
   "unlink": {
     "message": "連携解除"

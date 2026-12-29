@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Уже додано"
   },
+  "ask": {
+    "message": "Запитати…"
+  },
   "askFirst": {
     "message": "Запитувати перед надсиланням"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "Проксі керується ззовні"
   },
+  "duplicateBlocked": {
+    "message": "Дублікат заблоковано"
+  },
+  "edit": {
+    "message": "Змінити"
+  },
   "extDescription": {
     "message": "Сайти I2P та завантаження через ваш Weaver"
+  },
+  "failed": {
+    "message": "Помилка"
   },
   "fetchFailed": {
     "message": "Не вдалося отримати"
   },
+  "fetching": {
+    "message": "Отримання"
+  },
+  "finished": {
+    "message": "Завершено"
+  },
+  "forbidden": {
+    "message": "Weaver не дозволяє"
+  },
   "host": {
     "message": "Хост"
   },
+  "interrupted": {
+    "message": "Перервано"
+  },
   "invalid": {
     "message": "Недійсне"
+  },
+  "limit": {
+    "message": "Ліміт"
   },
   "link": {
     "message": "Пов'язати"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "Недоступний"
   },
+  "noLimit": {
+    "message": "Без ліміту"
+  },
   "noLinks": {
     "message": "Немає посилань"
+  },
+  "noRecent": {
+    "message": "Нічого не надіслано"
   },
   "none": {
     "message": "Немає"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "Не прослуховується"
   },
+  "notPausable": {
+    "message": "NZB не можна додати призупиненим"
+  },
   "notWeaver": {
     "message": "За цією адресою немає Weaver"
+  },
+  "notifyEnds": {
+    "message": "Сповіщати про завершення або помилку завантаження"
   },
   "off": {
     "message": "Вимк."
@@ -125,11 +164,23 @@
   "options": {
     "message": "Налаштування"
   },
+  "otherDevicesOff": {
+    "message": "Інші пристрої вимкнено у Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Цю сторінку не можна прочитати"
+  },
   "password": {
     "message": "Пароль"
   },
   "pauseAll": {
     "message": "Призупинити Weaver"
+  },
+  "pauseFor": {
+    "message": "Призупинити на"
+  },
+  "paused": {
+    "message": "Призупинено"
   },
   "permissionDenied": {
     "message": "Доступ до сайту не дозволено"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "Продовжити все"
   },
+  "resumesAt": {
+    "message": "Продовження"
+  },
   "save": {
     "message": "Зберегти"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "Надіслати все"
   },
+  "sendPaused": {
+    "message": "Надіслати призупиненим"
+  },
   "sendTab": {
     "message": "Надіслати цю вкладку"
   },
   "sendToWeaver": {
     "message": "Надіслати у Weaver"
+  },
+  "sending": {
+    "message": "Надсилання"
   },
   "siteRefused": {
     "message": "Відхилено сайтом"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Завелике"
+  },
+  "tooMany": {
+    "message": "Забагато одночасно"
+  },
+  "torrentsOff": {
+    "message": "Торенти вимкнено у Weaver"
   },
   "unlink": {
     "message": "Від'єднати"

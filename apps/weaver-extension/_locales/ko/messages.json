@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "이미 추가됨"
   },
+  "ask": {
+    "message": "묻기…"
+  },
   "askFirst": {
     "message": "보내기 전에 묻기"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "프록시가 다른 곳에서 제어됨"
   },
+  "duplicateBlocked": {
+    "message": "중복 차단됨"
+  },
+  "edit": {
+    "message": "편집"
+  },
   "extDescription": {
     "message": "내 Weaver를 통한 I2P 사이트 및 다운로드"
+  },
+  "failed": {
+    "message": "실패"
   },
   "fetchFailed": {
     "message": "가져올 수 없음"
   },
+  "fetching": {
+    "message": "가져오는 중"
+  },
+  "finished": {
+    "message": "완료"
+  },
+  "forbidden": {
+    "message": "Weaver에서 허용하지 않음"
+  },
   "host": {
     "message": "호스트"
   },
+  "interrupted": {
+    "message": "중단됨"
+  },
   "invalid": {
     "message": "올바르지 않음"
+  },
+  "limit": {
+    "message": "제한"
   },
   "link": {
     "message": "연결"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "연결할 수 없음"
   },
+  "noLimit": {
+    "message": "제한 없음"
+  },
   "noLinks": {
     "message": "링크 없음"
+  },
+  "noRecent": {
+    "message": "보낸 항목 없음"
   },
   "none": {
     "message": "없음"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "수신하지 않음"
   },
+  "notPausable": {
+    "message": "NZB는 일시 정지 상태로 추가할 수 없음"
+  },
   "notWeaver": {
     "message": "이 주소에 Weaver가 없음"
+  },
+  "notifyEnds": {
+    "message": "다운로드가 완료되거나 실패하면 알림"
   },
   "off": {
     "message": "끔"
@@ -125,11 +164,23 @@
   "options": {
     "message": "설정"
   },
+  "otherDevicesOff": {
+    "message": "Weaver에서 다른 기기가 꺼져 있음"
+  },
+  "pageUnreadable": {
+    "message": "이 페이지를 읽을 수 없음"
+  },
   "password": {
     "message": "비밀번호"
   },
   "pauseAll": {
     "message": "Weaver 일시정지"
+  },
+  "pauseFor": {
+    "message": "일시 정지 시간"
+  },
+  "paused": {
+    "message": "일시 정지됨"
   },
   "permissionDenied": {
     "message": "사이트 접근이 허용되지 않음"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "모두 재개"
   },
+  "resumesAt": {
+    "message": "재개"
+  },
   "save": {
     "message": "저장"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "모두 보내기"
   },
+  "sendPaused": {
+    "message": "일시 정지 상태로 보내기"
+  },
   "sendTab": {
     "message": "이 탭 보내기"
   },
   "sendToWeaver": {
     "message": "Weaver로 보내기"
+  },
+  "sending": {
+    "message": "보내는 중"
   },
   "siteRefused": {
     "message": "사이트에서 거부함"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "너무 큽니다"
+  },
+  "tooMany": {
+    "message": "한 번에 너무 많음"
+  },
+  "torrentsOff": {
+    "message": "Weaver에서 토렌트가 꺼져 있음"
   },
   "unlink": {
     "message": "연결 해제"

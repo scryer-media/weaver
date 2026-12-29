@@ -90,11 +90,12 @@ export function readRedirect(
     return { reason: "notOurAnswer" };
   }
   const error = params.get("error");
-  if (error === "access_denied") return { reason: "cancelled" };
   const code = params.get("code");
-  return error !== null || code === null
-    ? { reason: "refused", code: toWireCode(error) }
-    : { code };
+  if (error === null && code !== null) return { code };
+  const refusal = toWireCode(error);
+  return refusal === "accessDenied"
+    ? { reason: "cancelled" }
+    : { reason: "refused", code: refusal };
 }
 
 export async function linkWeaver(

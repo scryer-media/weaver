@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Zaten eklendi"
   },
+  "ask": {
+    "message": "Sor…"
+  },
   "askFirst": {
     "message": "Göndermeden önce sor"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "Proxy başka bir yerden denetleniyor"
   },
+  "duplicateBlocked": {
+    "message": "Yinelenen engellendi"
+  },
+  "edit": {
+    "message": "Düzenle"
+  },
   "extDescription": {
     "message": "Weaver'ınız üzerinden I2P siteleri ve indirmeler"
+  },
+  "failed": {
+    "message": "Başarısız"
   },
   "fetchFailed": {
     "message": "Alınamadı"
   },
+  "fetching": {
+    "message": "Alınıyor"
+  },
+  "finished": {
+    "message": "Tamamlandı"
+  },
+  "forbidden": {
+    "message": "Weaver izin vermiyor"
+  },
   "host": {
     "message": "Ana makine"
   },
+  "interrupted": {
+    "message": "Kesildi"
+  },
   "invalid": {
     "message": "Geçerli değil"
+  },
+  "limit": {
+    "message": "Sınır"
   },
   "link": {
     "message": "Bağla"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "Ulaşılamıyor"
   },
+  "noLimit": {
+    "message": "Sınır yok"
+  },
   "noLinks": {
     "message": "Bağlantı yok"
+  },
+  "noRecent": {
+    "message": "Hiçbir şey gönderilmedi"
   },
   "none": {
     "message": "Yok"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "Dinlemiyor"
   },
+  "notPausable": {
+    "message": "NZB duraklatılmış olarak eklenemez"
+  },
   "notWeaver": {
     "message": "Bu adreste Weaver yok"
+  },
+  "notifyEnds": {
+    "message": "İndirme bittiğinde veya başarısız olduğunda bildir"
   },
   "off": {
     "message": "Kapalı"
@@ -125,11 +164,23 @@
   "options": {
     "message": "Ayarlar"
   },
+  "otherDevicesOff": {
+    "message": "Diğer cihazlar Weaver'da kapalı"
+  },
+  "pageUnreadable": {
+    "message": "Bu sayfa okunamıyor"
+  },
   "password": {
     "message": "Parola"
   },
   "pauseAll": {
     "message": "Weaver'ı duraklat"
+  },
+  "pauseFor": {
+    "message": "Duraklatma süresi"
+  },
+  "paused": {
+    "message": "Duraklatıldı"
   },
   "permissionDenied": {
     "message": "Site erişimine izin verilmedi"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "Tümünü sürdür"
   },
+  "resumesAt": {
+    "message": "Sürdürülecek"
+  },
   "save": {
     "message": "Kaydet"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "Tümünü gönder"
   },
+  "sendPaused": {
+    "message": "Duraklatılmış gönder"
+  },
   "sendTab": {
     "message": "Bu sekmeyi gönder"
   },
   "sendToWeaver": {
     "message": "Weaver'a gönder"
+  },
+  "sending": {
+    "message": "Gönderiliyor"
   },
   "siteRefused": {
     "message": "Site reddetti"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Çok büyük"
+  },
+  "tooMany": {
+    "message": "Aynı anda çok fazla"
+  },
+  "torrentsOff": {
+    "message": "Torrentler Weaver'da kapalı"
   },
   "unlink": {
     "message": "Bağlantıyı kaldır"

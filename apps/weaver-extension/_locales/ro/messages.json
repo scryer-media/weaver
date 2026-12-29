@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Deja adăugat"
   },
+  "ask": {
+    "message": "Întreabă…"
+  },
   "askFirst": {
     "message": "Întreabă înainte de trimitere"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "Proxy-ul este controlat din altă parte"
   },
+  "duplicateBlocked": {
+    "message": "Duplicat blocat"
+  },
+  "edit": {
+    "message": "Editează"
+  },
   "extDescription": {
     "message": "Site-uri I2P și descărcări prin Weaver"
+  },
+  "failed": {
+    "message": "Eșuat"
   },
   "fetchFailed": {
     "message": "Nu a putut fi preluat"
   },
+  "fetching": {
+    "message": "Se preia"
+  },
+  "finished": {
+    "message": "Terminat"
+  },
+  "forbidden": {
+    "message": "Nepermis de Weaver"
+  },
   "host": {
     "message": "Gazdă"
   },
+  "interrupted": {
+    "message": "Întrerupt"
+  },
   "invalid": {
     "message": "Nu este valid"
+  },
+  "limit": {
+    "message": "Limită"
   },
   "link": {
     "message": "Leagă"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "Inaccesibilă"
   },
+  "noLimit": {
+    "message": "Fără limită"
+  },
   "noLinks": {
     "message": "Niciun link"
+  },
+  "noRecent": {
+    "message": "Nimic trimis"
   },
   "none": {
     "message": "Niciuna"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "Nu ascultă"
   },
+  "notPausable": {
+    "message": "Un NZB nu poate fi adăugat întrerupt"
+  },
   "notWeaver": {
     "message": "Niciun Weaver la această adresă"
+  },
+  "notifyEnds": {
+    "message": "Anunță când o descărcare se termină sau eșuează"
   },
   "off": {
     "message": "Oprit"
@@ -125,11 +164,23 @@
   "options": {
     "message": "Setări"
   },
+  "otherDevicesOff": {
+    "message": "Celelalte dispozitive sunt oprite în Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Această pagină nu poate fi citită"
+  },
   "password": {
     "message": "Parolă"
   },
   "pauseAll": {
     "message": "Întrerupe Weaver"
+  },
+  "pauseFor": {
+    "message": "Întrerupe pentru"
+  },
+  "paused": {
+    "message": "În pauză"
   },
   "permissionDenied": {
     "message": "Accesul la site nu este permis"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "Reia tot"
   },
+  "resumesAt": {
+    "message": "Se reia"
+  },
   "save": {
     "message": "Salvează"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "Trimite tot"
   },
+  "sendPaused": {
+    "message": "Trimite întrerupt"
+  },
   "sendTab": {
     "message": "Trimite această filă"
   },
   "sendToWeaver": {
     "message": "Trimite la Weaver"
+  },
+  "sending": {
+    "message": "Se trimite"
   },
   "siteRefused": {
     "message": "Refuzat de site"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "Prea mare"
+  },
+  "tooMany": {
+    "message": "Prea multe deodată"
+  },
+  "torrentsOff": {
+    "message": "Torrentele sunt oprite în Weaver"
   },
   "unlink": {
     "message": "Dezleagă"

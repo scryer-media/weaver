@@ -17,6 +17,9 @@
   "alreadyAdded": {
     "message": "Redan tillagd"
   },
+  "ask": {
+    "message": "Fråga…"
+  },
   "askFirst": {
     "message": "Fråga före sändning"
   },
@@ -53,17 +56,41 @@
   "controlledElsewhere": {
     "message": "Proxyn styrs från annat håll"
   },
+  "duplicateBlocked": {
+    "message": "Dubblett blockerad"
+  },
+  "edit": {
+    "message": "Redigera"
+  },
   "extDescription": {
     "message": "I2P-webbplatser och nedladdningar via din Weaver"
+  },
+  "failed": {
+    "message": "Misslyckades"
   },
   "fetchFailed": {
     "message": "Kunde inte hämtas"
   },
+  "fetching": {
+    "message": "Hämtar"
+  },
+  "finished": {
+    "message": "Klar"
+  },
+  "forbidden": {
+    "message": "Tillåts inte av Weaver"
+  },
   "host": {
     "message": "Värd"
   },
+  "interrupted": {
+    "message": "Avbruten"
+  },
   "invalid": {
     "message": "Inte giltigt"
+  },
+  "limit": {
+    "message": "Gräns"
   },
   "link": {
     "message": "Koppla"
@@ -92,8 +119,14 @@
   "noAnswer": {
     "message": "Kan inte nås"
   },
+  "noLimit": {
+    "message": "Ingen gräns"
+  },
   "noLinks": {
     "message": "Inga länkar"
+  },
+  "noRecent": {
+    "message": "Inget skickat"
   },
   "none": {
     "message": "Ingen"
@@ -113,8 +146,14 @@
   "notListening": {
     "message": "Lyssnar inte"
   },
+  "notPausable": {
+    "message": "En NZB kan inte läggas till pausad"
+  },
   "notWeaver": {
     "message": "Ingen Weaver på den här adressen"
+  },
+  "notifyEnds": {
+    "message": "Meddela när en hämtning blir klar eller misslyckas"
   },
   "off": {
     "message": "Av"
@@ -125,11 +164,23 @@
   "options": {
     "message": "Inställningar"
   },
+  "otherDevicesOff": {
+    "message": "Andra enheter är av i Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Sidan kan inte läsas"
+  },
   "password": {
     "message": "Lösenord"
   },
   "pauseAll": {
     "message": "Pausa Weaver"
+  },
+  "pauseFor": {
+    "message": "Pausa i"
+  },
+  "paused": {
+    "message": "Pausad"
   },
   "permissionDenied": {
     "message": "Åtkomst till webbplatsen tillåts inte"
@@ -155,6 +206,9 @@
   "resumeAll": {
     "message": "Återuppta alla"
   },
+  "resumesAt": {
+    "message": "Återupptas"
+  },
   "save": {
     "message": "Spara"
   },
@@ -167,11 +221,17 @@
   "sendAll": {
     "message": "Skicka alla"
   },
+  "sendPaused": {
+    "message": "Skicka pausad"
+  },
   "sendTab": {
     "message": "Skicka den här fliken"
   },
   "sendToWeaver": {
     "message": "Skicka till Weaver"
+  },
+  "sending": {
+    "message": "Skickar"
   },
   "siteRefused": {
     "message": "Nekad av webbplatsen"
@@ -184,6 +244,12 @@
   },
   "tooLarge": {
     "message": "För stort"
+  },
+  "tooMany": {
+    "message": "För många på en gång"
+  },
+  "torrentsOff": {
+    "message": "Torrenter är av i Weaver"
   },
   "unlink": {
     "message": "Koppla bort"
