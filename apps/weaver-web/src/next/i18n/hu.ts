@@ -2323,7 +2323,7 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "Egy I2P-proxy csak a lánc utolsó proxyja lehet.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "I2P-proxyt csak torrentútvonal használhat.",
+    "I2P-proxyt csak a torrentek, az RSS-hírcsatornák és a cross-seed keresés útvonalai használhatnak.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Az I2P-t használó útvonal csak I2P-proxykat használhat, közvetlen út nélkül.",
   "next.i2p.fetch.unreachable": "Nem érhető el",
@@ -3128,6 +3128,9 @@ export const nextHu: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS-hiba",
   "next.crossSeed.status.CONNECTION_FAILED": "A kapcsolódás sikertelen",
   "next.crossSeed.status.BAD_URL": "Érvénytelen URL",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P-cím I2P nélküli útvonalon",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "Nem I2P-cím I2P-útvonalon",
+  "next.crossSeed.status.HTTPS_ON_I2P": "Az I2P-címhez http kell, nem https",
   "next.crossSeed.status.TOO_LARGE": "A válasz túl nagy",
   "next.crossSeed.empty": "Nincs cross-seed tevékenység.",
   "next.crossSeed.decision.ADDED": "Hozzáadva",

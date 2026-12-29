@@ -492,6 +492,8 @@ fn endpoint_failure(error: &DialError) -> Option<LookupError> {
         | DialError::AtCapacity(_)
         | DialError::SessionBudget
         | DialError::I2p(_)
+        | DialError::I2pNameOffI2p { .. }
+        | DialError::NotAnI2pName { .. }
         | DialError::Timeout { .. } => None,
     }
 }
@@ -540,9 +542,12 @@ impl LookupCause for DialError {
             | Self::Bind(error) => error.lookup_failure(),
             Self::Hop { source, .. } | Self::Fatal(source) => source.lookup_failure(),
             Self::Timeout { .. } => LookupFailure::TimedOut,
-            Self::Skipped(_) | Self::AtCapacity(_) | Self::SessionBudget | Self::I2p(_) => {
-                LookupFailure::Other
-            }
+            Self::Skipped(_)
+            | Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::I2p(_)
+            | Self::I2pNameOffI2p { .. }
+            | Self::NotAnI2pName { .. } => LookupFailure::Other,
         }
     }
 }

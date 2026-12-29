@@ -537,6 +537,17 @@ pub enum CrossSeedSearchSourceStatusGql {
     ConnectionFailed,
     /// Its request, or one it redirects to, cannot be made.
     BadUrl,
+    /// It, or an address it redirects to, is an I2P host, and the route does not
+    /// end at an I2P proxy.
+    #[graphql(name = "I2P_HOST_OFF_I2P")]
+    I2pHostOffI2p,
+    /// The route ends at an I2P proxy, and it, or an address it redirects to, is
+    /// no I2P host.
+    #[graphql(name = "OTHER_HOST_ON_I2P")]
+    OtherHostOnI2p,
+    /// It, or an address it redirects to, is an I2P host asked over https.
+    #[graphql(name = "HTTPS_ON_I2P")]
+    HttpsOnI2p,
     /// It does not take the secret.
     Unauthorized,
     /// It answered with an HTTP error.
@@ -568,6 +579,9 @@ impl CrossSeedSearchSourceStatusGql {
             SearchFault::TimedOut => Self::TimedOut,
             SearchFault::Connection => Self::ConnectionFailed,
             SearchFault::Url => Self::BadUrl,
+            SearchFault::I2pHostOffI2p => Self::I2pHostOffI2p,
+            SearchFault::OtherHostOnI2p => Self::OtherHostOnI2p,
+            SearchFault::HttpsOnI2p => Self::HttpsOnI2p,
             SearchFault::Unauthorized => Self::Unauthorized,
             SearchFault::Status(status) => return (Self::HttpError, status),
             SearchFault::TooLarge | SearchFault::TooMany => Self::TooLarge,
@@ -695,6 +709,9 @@ impl CrossSeedSearchSourceTestGql {
             Err(SearchSourceFault::TimedOut) => Status::TimedOut,
             Err(SearchSourceFault::Connection) => Status::ConnectionFailed,
             Err(SearchSourceFault::Url) => Status::BadUrl,
+            Err(SearchSourceFault::I2pHostOffI2p) => Status::I2pHostOffI2p,
+            Err(SearchSourceFault::OtherHostOnI2p) => Status::OtherHostOnI2p,
+            Err(SearchSourceFault::HttpsOnI2p) => Status::HttpsOnI2p,
             Err(SearchSourceFault::Unauthorized) => Status::Unauthorized,
             Err(SearchSourceFault::Status(status)) => {
                 http_status = Some(status);

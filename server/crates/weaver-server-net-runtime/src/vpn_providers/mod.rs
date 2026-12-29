@@ -441,9 +441,12 @@ fn refused(label: &'static str, url: &reqwest::Url, failure: &FetchFailure) -> V
         FetchFailureKind::Refused => VpnProviderRefusal::ConnectionRefused { host },
         FetchFailureKind::Connection => VpnProviderRefusal::ConnectionFailed { host },
         FetchFailureKind::Redirect => VpnProviderRefusal::Redirected { host },
-        FetchFailureKind::NoRoute | FetchFailureKind::RoutesChanging | FetchFailureKind::Url => {
-            VpnProviderRefusal::Unreachable { host }
-        }
+        FetchFailureKind::NoRoute
+        | FetchFailureKind::RoutesChanging
+        | FetchFailureKind::Url
+        | FetchFailureKind::I2pHostOffI2p
+        | FetchFailureKind::OtherHostOnI2p
+        | FetchFailureKind::HttpsOnI2p => VpnProviderRefusal::Unreachable { host },
     }
 }
 

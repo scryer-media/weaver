@@ -1619,7 +1619,7 @@ impl NetworkRuntime {
                     // An I2P router is handed every name it is asked for,
                     // and only I2P names.
                     naming: if profile.kind == ProxyKind::I2p {
-                        Naming::ProxyOnly { suffix: ".i2p" }
+                        Naming::I2pOnly
                     } else {
                         Naming::Refused(NamesRefused::Unscoped)
                     },

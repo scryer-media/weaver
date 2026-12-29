@@ -2313,7 +2313,7 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "I2P プロキシはチェーンの最後のプロキシにしかできません。",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "I2P プロキシを使えるのは Torrent 経路だけです。",
+    "I2P プロキシを使えるのは、Torrent、RSS フィード、クロスシードの検索の経路だけです。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P を使うルートは I2P プロキシのみを使え、直接経路は使えません。",
   "next.i2p.fetch.unreachable": "到達不能",
@@ -3126,6 +3126,10 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS に失敗",
   "next.crossSeed.status.CONNECTION_FAILED": "接続に失敗",
   "next.crossSeed.status.BAD_URL": "URL が無効",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P を通らない経路の I2P アドレス",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "I2P 経路の I2P 以外のアドレス",
+  "next.crossSeed.status.HTTPS_ON_I2P":
+    "I2P アドレスには https ではなく http が必要",
   "next.crossSeed.status.TOO_LARGE": "応答が大きすぎます",
   "next.crossSeed.empty": "クロスシードの記録はありません。",
   "next.crossSeed.decision.ADDED": "追加済み",

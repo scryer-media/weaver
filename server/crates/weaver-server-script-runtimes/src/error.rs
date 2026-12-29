@@ -36,6 +36,9 @@ fn route_cause(kind: FetchFailureKind) -> &'static str {
         FetchFailureKind::Connection => "the connection failed",
         FetchFailureKind::Url => "the address may not be used",
         FetchFailureKind::Redirect => "it was redirected where it may not go",
+        FetchFailureKind::I2pHostOffI2p => "the host is on I2P, which the route does not reach",
+        FetchFailureKind::OtherHostOnI2p => "the route reaches only I2P hosts",
+        FetchFailureKind::HttpsOnI2p => "an I2P host is reached over http, not https",
     }
 }
 

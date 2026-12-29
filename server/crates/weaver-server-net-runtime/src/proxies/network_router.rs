@@ -198,7 +198,9 @@ pub fn dial_fault(error: &weaver_tunnel::pipe::DialError) -> RouteFault {
         DialError::AtCapacity(_) | DialError::SessionBudget => RouteFault::Capacity,
         DialError::Bind(_) | DialError::Egress(_) => RouteFault::Egress,
         DialError::Hop { source, .. } | DialError::Fatal(source) => tunnel_fault(source),
-        DialError::Destination(_) => RouteFault::PeerUnreachable,
+        DialError::Destination(_)
+        | DialError::I2pNameOffI2p { .. }
+        | DialError::NotAnI2pName { .. } => RouteFault::PeerUnreachable,
         DialError::Refused(_) => RouteFault::PeerRefused,
         // The route below a built-in router carries no I2P leg; an
         // answer from one is a hop's.

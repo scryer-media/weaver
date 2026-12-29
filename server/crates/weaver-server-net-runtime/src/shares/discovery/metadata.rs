@@ -86,6 +86,9 @@ fn refused(kind: FetchFailureKind) -> FetchRefused {
         FetchFailureKind::Resolve
         | FetchFailureKind::AddressRefused
         | FetchFailureKind::Connection
-        | FetchFailureKind::Url => FetchRefused::Unreachable,
+        | FetchFailureKind::Url
+        | FetchFailureKind::I2pHostOffI2p
+        | FetchFailureKind::OtherHostOnI2p
+        | FetchFailureKind::HttpsOnI2p => FetchRefused::Unreachable,
     }
 }

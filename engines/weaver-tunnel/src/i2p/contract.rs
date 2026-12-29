@@ -419,7 +419,7 @@ pub async fn a_revoked_route_ends_its_streams_and_listener(network: impl I2pNetw
             provider: leg.route.clone(),
             inner: Arc::new(crate::test_support::loopback::egress(1, timeout)),
             timeout,
-            naming: Naming::ProxyOnly { suffix: ".i2p" },
+            naming: Naming::I2pOnly,
             capacity: Default::default(),
             sockets: Default::default(),
             activity: Default::default(),

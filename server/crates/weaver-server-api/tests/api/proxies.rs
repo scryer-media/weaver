@@ -1802,7 +1802,7 @@ async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
         )
     };
 
-    // Only a torrent route reaches it.
+    // The Default outbound route does not reach it.
     assert_eq!(
         code(
             &h.execute(&save("OUTBOUND", format!("{{ proxy: {i2p} }}")))

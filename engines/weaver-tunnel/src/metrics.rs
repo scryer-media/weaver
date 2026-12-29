@@ -99,7 +99,11 @@ impl DialResult {
             Err(DialError::Bind(_)) => Self::Bind,
             Err(DialError::Egress(_)) => Self::Egress,
             Err(DialError::Hop { .. }) => Self::Hop,
-            Err(DialError::Destination(_)) => Self::Destination,
+            Err(
+                DialError::Destination(_)
+                | DialError::I2pNameOffI2p { .. }
+                | DialError::NotAnI2pName { .. },
+            ) => Self::Destination,
             Err(DialError::Refused(_)) => Self::Refused,
             // The far side's failure, or the I2P leg's own.
             Err(DialError::I2p(fault)) if fault.is_destinations() => Self::Destination,

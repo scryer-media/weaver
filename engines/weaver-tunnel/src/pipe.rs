@@ -200,12 +200,11 @@ pub enum Naming {
     },
     // Nothing may answer: every lookup fails, saying why.
     Refused(NamesRefused),
-    // The proxy is handed every name, whatever the names of the route
-    // dialling it say, and only names ending in `suffix`. An address, or any
-    // other name, is refused before anything is sent or asked.
-    ProxyOnly {
-        suffix: &'static str,
-    },
+    // An I2P proxy's: it is handed every name, whatever the names of the
+    // route dialling it say, and only I2P names. An address, or any other
+    // name, is refused before anything is sent or asked. Every other naming
+    // refuses an I2P name alike.
+    I2pOnly,
 }
 
 impl Naming {
@@ -268,28 +267,33 @@ impl Naming {
             sessions: Arc::new(sessions),
         }
     }
-    // Whether a dial of `target` may go through a hop of this naming: one
-    // that hands its proxy only certain names refuses an address pinned or
-    // named, and every other name, before anything is sent or asked.
+    // Whether a dial of `target` may go through a hop of this naming: an I2P
+    // name goes through an I2P proxy alone, and nothing else goes through
+    // one, an address pinned or named included. Refused before anything is
+    // sent or asked.
     pub(crate) fn admit(&self, target: &Target) -> Result<(), DialError> {
-        let Self::ProxyOnly { suffix } = self else {
-            return Ok(());
-        };
-        let named = target.addresses.is_empty()
-            && target.host.parse::<IpAddr>().is_err()
-            && crate::i2p::strip_suffix_ignore_case(&target.host, suffix).is_some();
-        if named {
-            return Ok(());
+        self.admits(&target.host, &target.addresses)
+            .map_err(|refused| refused_toward(&target.purpose, refused))
+    }
+    // The same of a lookup of `host`.
+    fn admits(&self, host: &str, pinned: &[IpAddr]) -> Result<(), DialError> {
+        match self {
+            Self::I2pOnly => {
+                if pinned.is_empty() && crate::i2p::is_i2p_name(host) {
+                    return Ok(());
+                }
+                let refused = DialError::NotAnI2pName {
+                    host: crate::i2p::shown(host),
+                };
+                record::failed(host, LookupFailure::Other, || refused.to_string());
+                Err(refused)
+            }
+            Self::Host
+            | Self::Servers { .. }
+            | Self::Proxy
+            | Self::ProxyServers { .. }
+            | Self::Refused(_) => admits_off_i2p(host),
         }
-        let refused = OutsideNaming {
-            host: crate::i2p::shown(&target.host),
-            suffix,
-        };
-        record::failed(&target.host, LookupFailure::Other, || refused.to_string());
-        Err(DialError::Destination(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            refused,
-        )))
     }
     // What `host` resolves to for a dial through `hop`, the hop of proxy
     // `proxy`, or `Unresolved` when the proxy is handed the name.
@@ -300,14 +304,7 @@ impl Naming {
         host: &str,
         timeout: Duration,
     ) -> Result<Resolution, DialError> {
-        if let Self::ProxyOnly { .. } = self {
-            self.admit(&Target {
-                host: host.to_owned(),
-                port: 0,
-                purpose: Purpose::Probe,
-                addresses: Vec::new(),
-            })?;
-        }
+        self.admits(host, &[])?;
         if let Ok(ip) = host.parse() {
             return Ok(Resolution::Addresses(vec![ip]));
         }
@@ -359,7 +356,7 @@ impl Naming {
     fn resolver<'a>(&'a self, hop: &'a dyn Dialer) -> Resolving<'a> {
         match self {
             Self::Host => Resolving::Host(HostResolver(())),
-            Self::Proxy | Self::ProxyOnly { .. } => Resolving::Exit(ExitResolver),
+            Self::Proxy | Self::I2pOnly => Resolving::Exit(ExitResolver),
             Self::Servers {
                 servers,
                 trust,
@@ -384,6 +381,29 @@ impl Naming {
             Self::Refused(reason) => Resolving::Refusing(Refusing(reason)),
         }
     }
+}
+
+// Refuses an I2P name on a leg that does not end at an I2P proxy, before any
+// resolver is asked: only an I2P router finds one, and anything else asked
+// learns what was looked for.
+fn admits_off_i2p(host: &str) -> Result<(), DialError> {
+    if !crate::i2p::is_i2p_name(host) {
+        return Ok(());
+    }
+    let refused = DialError::I2pNameOffI2p {
+        host: crate::i2p::shown(host),
+    };
+    record::failed(host, LookupFailure::Other, || refused.to_string());
+    Err(refused)
+}
+
+// A name refused on a dial for `purpose`. A proxy's own address that its
+// route cannot dial is the route's failure, not the destination's.
+fn refused_toward(purpose: &Purpose, refused: DialError) -> DialError {
+    if matches!(purpose, Purpose::ProxyEndpoint { .. }) {
+        return DialError::Egress(io::Error::other(crate::HopFault::Dial(Box::new(refused))));
+    }
+    refused
 }
 
 // The resolver a naming stands for, borrowed from it for one lookup. One
@@ -681,15 +701,6 @@ impl NoRouteVia {
     }
 }
 
-// A dial a hop refused because its proxy reaches only names ending in
-// `suffix`, and `host` is an address or another name. Nothing was sent.
-#[derive(Debug, thiserror::Error)]
-#[error("{host} cannot be reached through this proxy: it reaches only {suffix} names")]
-pub struct OutsideNaming {
-    pub host: String,
-    pub suffix: &'static str,
-}
-
 impl ResolveTimedOut {
     // Whether `error` is a lookup that ran out its window.
     fn is(error: &DialError) -> bool {
@@ -756,6 +767,13 @@ pub enum DialError {
     // router's, by its cause.
     #[error("{0}")]
     I2p(weaver_i2p_proto::session::Fault),
+    // An I2P name on a leg that does not end at an I2P proxy. No resolver
+    // was asked and nothing was sent.
+    #[error("{host} is an I2P name, and this path does not end at an I2P proxy")]
+    I2pNameOffI2p { host: String },
+    // An address or another name on an I2P leg. Nothing was sent.
+    #[error("{host} cannot be reached through an I2P proxy: it reaches only I2P names")]
+    NotAnI2pName { host: String },
     #[error("{stage} timed out")]
     Timeout { stage: TimedOut },
     #[error("{0}")]
@@ -904,6 +922,7 @@ impl DialError {
                 Some(DialCause::Name(NameFault::Unknown))
             }
             Self::I2p(fault) if fault.is_destinations() => Some(DialCause::Unreachable),
+            Self::I2pNameOffI2p { .. } | Self::NotAnI2pName { .. } => Some(DialCause::Unreachable),
             Self::Skipped(_)
             | Self::AtCapacity(_)
             | Self::SessionBudget
@@ -921,7 +940,10 @@ impl DialError {
     // full or changing.
     pub fn is_destinations(&self) -> bool {
         match self {
-            Self::Refused(_) | Self::Destination(_) => true,
+            Self::Refused(_)
+            | Self::Destination(_)
+            | Self::I2pNameOffI2p { .. }
+            | Self::NotAnI2pName { .. } => true,
             Self::Hop { source, .. } => crate::transport::is_destination_unreachable(source),
             Self::I2p(fault) => fault.is_destinations(),
             Self::Skipped(
@@ -970,7 +992,9 @@ impl DialError {
             | Self::AtCapacity(_)
             | Self::SessionBudget
             | Self::Destination(_)
-            | Self::Refused(_) => false,
+            | Self::Refused(_)
+            | Self::I2pNameOffI2p { .. }
+            | Self::NotAnI2pName { .. } => false,
         }
     }
     pub fn destination(error: io::Error) -> Self {
@@ -1034,6 +1058,8 @@ impl Replicate for DialError {
             Self::Destination(error) => Self::Destination(error.replicate()),
             Self::Refused(error) => Self::Refused(error.replicate()),
             Self::I2p(fault) => Self::I2p(*fault),
+            Self::I2pNameOffI2p { host } => Self::I2pNameOffI2p { host: host.clone() },
+            Self::NotAnI2pName { host } => Self::NotAnI2pName { host: host.clone() },
             Self::Timeout { stage } => Self::Timeout {
                 stage: stage.clone(),
             },
@@ -1393,6 +1419,7 @@ impl Egress {
     // What the naming in use resolves `host` to, as addresses this egress
     // can reach, in the order the naming gives them.
     async fn lookup(&self, host: &str, endpoint: bool) -> Result<Vec<IpAddr>, DialError> {
+        admits_off_i2p(host)?;
         let addresses = match self.naming_for(Names::current().as_ref(), endpoint) {
             None => host_dns::lookup(host)
                 .await
@@ -1453,6 +1480,7 @@ impl Egress {
     // stops on it. With no runtime the servers cannot be asked, and the
     // lookup fails.
     pub fn resolve_blocking(&self, host: &str) -> io::Result<Vec<IpAddr>> {
+        admits_off_i2p(host).map_err(blocking_lookup_failed)?;
         let names = Names::current();
         if self.naming_for(names.as_ref(), false).is_none() {
             return Ok(host_dns::lookup_blocking(host)?
@@ -1526,6 +1554,7 @@ impl Dialer for Egress {
         None
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
+        admits_off_i2p(&target.host).map_err(|refused| refused_toward(&target.purpose, refused))?;
         let started = tokio::time::Instant::now();
         let endpoint = matches!(target.purpose, Purpose::ProxyEndpoint { .. });
         let send_buffer = send_buffer::send_bytes(&target.purpose);
@@ -1733,6 +1762,7 @@ impl Dialer for TransportHop {
         None
     }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
+        self.naming.admit(target)?;
         let endpoint = Target {
             host: self.spec.host.clone(),
             port: self.spec.port,
@@ -2232,7 +2262,7 @@ impl SessionHop {
     // of the route dialling, else the hop's own.
     fn naming_now(&self) -> Naming {
         // A hop whose proxy reaches only names of its own hands it each one.
-        if let Naming::ProxyOnly { .. } = self.naming {
+        if let Naming::I2pOnly = self.naming {
             return self.naming.clone();
         }
         match Names::current() {
@@ -2631,6 +2661,7 @@ impl Dialer for SessionHop {
         if !tunnel_resolver_serves(servers, *trust) || (scoped && *servers != self.tunnel_dns) {
             return naming.resolve(self, self.id, host, self.timeout).await;
         }
+        naming.admits(host, &[])?;
         if host.parse::<IpAddr>().is_err() {
             record::asking(host, || Asker::proxy_servers(self.id, servers, *trust));
         }

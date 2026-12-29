@@ -149,6 +149,14 @@ pub enum SearchSourceFault {
     Connection,
     /// Its request, or an address it redirects to, is not one to make.
     Url,
+    /// It, or an address it redirects to, is an I2P host, and the route
+    /// does not end at an I2P proxy.
+    I2pHostOffI2p,
+    /// The route ends at an I2P proxy, and it, or an address it redirects
+    /// to, is no I2P host.
+    OtherHostOnI2p,
+    /// It, or an address it redirects to, is an I2P host asked over https.
+    HttpsOnI2p,
     /// The secret is wrong, or may not do this.
     Unauthorized,
     /// It answered with this HTTP status.
@@ -182,6 +190,9 @@ impl std::fmt::Display for SearchSourceFault {
             Self::TimedOut => "it did not answer in time",
             Self::Connection => "the connection to it failed",
             Self::Url => "its request is not one that can be made",
+            Self::I2pHostOffI2p => "it is on I2P, which the route does not reach",
+            Self::OtherHostOnI2p => "the route reaches only I2P hosts, and it is none",
+            Self::HttpsOnI2p => "an I2P host is asked over http, not https",
             Self::Unauthorized => "it does not take the secret",
             Self::Status(status) => return write!(f, "it answered HTTP {status}"),
             Self::TooLarge => "its answer is too large",
@@ -213,6 +224,9 @@ impl SearchSourceFault {
             | Self::TimedOut
             | Self::Connection
             | Self::Url
+            | Self::I2pHostOffI2p
+            | Self::OtherHostOnI2p
+            | Self::HttpsOnI2p
             | Self::Unauthorized
             | Self::Status(_)
             | Self::TooLarge
@@ -238,6 +252,9 @@ impl SearchSourceFault {
             Self::TimedOut => SearchFault::TimedOut,
             Self::Connection => SearchFault::Connection,
             Self::Url => SearchFault::Url,
+            Self::I2pHostOffI2p => SearchFault::I2pHostOffI2p,
+            Self::OtherHostOnI2p => SearchFault::OtherHostOnI2p,
+            Self::HttpsOnI2p => SearchFault::HttpsOnI2p,
             Self::Unauthorized => SearchFault::Unauthorized,
             Self::Status(status) => SearchFault::Status(Some(status)),
             Self::TooLarge => SearchFault::TooLarge,
@@ -272,6 +289,9 @@ impl SearchSourceFault {
             | Self::TimedOut
             | Self::Connection
             | Self::Url
+            | Self::I2pHostOffI2p
+            | Self::OtherHostOnI2p
+            | Self::HttpsOnI2p
             | Self::Unauthorized
             | Self::Store => false,
         }
@@ -289,6 +309,9 @@ impl From<FetchFailureKind> for SearchSourceFault {
             FetchFailureKind::TimedOut => Self::TimedOut,
             FetchFailureKind::Refused | FetchFailureKind::Connection => Self::Connection,
             FetchFailureKind::Url | FetchFailureKind::Redirect => Self::Url,
+            FetchFailureKind::I2pHostOffI2p => Self::I2pHostOffI2p,
+            FetchFailureKind::OtherHostOnI2p => Self::OtherHostOnI2p,
+            FetchFailureKind::HttpsOnI2p => Self::HttpsOnI2p,
         }
     }
 }

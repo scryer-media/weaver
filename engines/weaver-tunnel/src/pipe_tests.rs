@@ -5447,9 +5447,15 @@ fn an_error_naming_an_i2p_destination_shows_only_its_kind() {
         let errors = [
             unanswered(&at(host, Purpose::Probe), host, 1),
             unanswered(&at(host, endpoint.clone()), host, 1),
-            Naming::ProxyOnly { suffix: ".onion" }
-                .admit(&at(host, Purpose::Probe))
-                .unwrap_err(),
+            // An I2P name off I2P, and a whole destination, no name at all,
+            // on it.
+            if crate::i2p::is_i2p_name(host) {
+                Naming::Proxy
+            } else {
+                Naming::I2pOnly
+            }
+            .admit(&at(host, Purpose::Probe))
+            .unwrap_err(),
             Refusing(&NamesRefused::Unscoped).refuse(host).unwrap_err(),
             DialError::Hop {
                 proxy: 1,

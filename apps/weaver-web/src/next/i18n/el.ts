@@ -2385,7 +2385,7 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "Ένα proxy I2P μπορεί να είναι μόνο το τελευταίο proxy μιας αλυσίδας.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "Μόνο μια διαδρομή torrent μπορεί να χρησιμοποιεί proxy I2P.",
+    "Μόνο οι διαδρομές για torrent, ροές RSS και αναζήτηση cross-seed μπορούν να χρησιμοποιούν proxy I2P.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Μια διαδρομή που χρησιμοποιεί I2P μπορεί να χρησιμοποιεί μόνο διακομιστές μεσολάβησης I2P, χωρίς απευθείας διαδρομή.",
   "next.i2p.fetch.unreachable": "Μη προσβάσιμη",
@@ -3219,6 +3219,12 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "Το TLS απέτυχε",
   "next.crossSeed.status.CONNECTION_FAILED": "Η σύνδεση απέτυχε",
   "next.crossSeed.status.BAD_URL": "Μη έγκυρο URL",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P":
+    "Διεύθυνση I2P σε διαδρομή χωρίς I2P",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P":
+    "Διεύθυνση εκτός I2P σε διαδρομή I2P",
+  "next.crossSeed.status.HTTPS_ON_I2P":
+    "Η διεύθυνση I2P χρειάζεται http, όχι https",
   "next.crossSeed.status.TOO_LARGE": "Πολύ μεγάλη απάντηση",
   "next.crossSeed.empty": "Καμία δραστηριότητα cross-seed.",
   "next.crossSeed.decision.ADDED": "Προστέθηκε",

@@ -59,6 +59,12 @@ pub enum DeliveryCause {
     TimedOut,
     Connection,
     BadAddress,
+    // An I2P address, on a route that does not end at an I2P proxy.
+    I2pHostOffI2p,
+    // Any other address, on a route that does.
+    OtherHostOnI2p,
+    // An I2P address over https.
+    HttpsOnI2p,
     MessageTooLong,
     SecretUnreadable,
     // A linked secret holds what cannot stand where it is linked.
@@ -71,7 +77,7 @@ pub enum DeliveryCause {
 }
 
 impl DeliveryCause {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 18] = [
         Self::HttpStatus,
         Self::NoRoute,
         Self::RoutesChanging,
@@ -81,6 +87,9 @@ impl DeliveryCause {
         Self::TimedOut,
         Self::Connection,
         Self::BadAddress,
+        Self::I2pHostOffI2p,
+        Self::OtherHostOnI2p,
+        Self::HttpsOnI2p,
         Self::MessageTooLong,
         Self::SecretUnreadable,
         Self::SecretUnusable,
@@ -100,6 +109,9 @@ impl DeliveryCause {
             Self::TimedOut => "timed_out",
             Self::Connection => "connection",
             Self::BadAddress => "bad_address",
+            Self::I2pHostOffI2p => "i2p_host_off_i2p",
+            Self::OtherHostOnI2p => "other_host_on_i2p",
+            Self::HttpsOnI2p => "https_on_i2p",
             Self::MessageTooLong => "message_too_long",
             Self::SecretUnreadable => "secret_unreadable",
             Self::SecretUnusable => "secret_unusable",
@@ -124,6 +136,9 @@ impl DeliveryCause {
             | Self::TimedOut
             | Self::Connection
             | Self::BadAddress
+            | Self::I2pHostOffI2p
+            | Self::OtherHostOnI2p
+            | Self::HttpsOnI2p
             | Self::MessageTooLong
             | Self::SecretUnreadable
             | Self::SecretUnusable

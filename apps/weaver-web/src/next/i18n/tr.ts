@@ -2291,7 +2291,7 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "Bir I2P proksi yalnızca zincirin son proksisi olabilir.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "I2P proksiyi yalnızca bir torrent rotası kullanabilir.",
+    "I2P proksiyi yalnızca torrent, RSS akışı ve cross-seed araması rotaları kullanabilir.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P kullanan bir rota yalnızca I2P proxy'leri kullanabilir, doğrudan yol olmadan.",
   "next.i2p.fetch.unreachable": "Ulaşılamıyor",
@@ -3084,6 +3084,10 @@ export const nextTr: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS başarısız",
   "next.crossSeed.status.CONNECTION_FAILED": "Bağlantı başarısız",
   "next.crossSeed.status.BAD_URL": "URL geçersiz",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P olmayan rotada I2P adresi",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "I2P rotasında I2P dışı adres",
+  "next.crossSeed.status.HTTPS_ON_I2P":
+    "I2P adresi https değil http gerektirir",
   "next.crossSeed.status.TOO_LARGE": "Yanıt çok büyük",
   "next.crossSeed.empty": "Cross-seed etkinliği yok.",
   "next.crossSeed.decision.ADDED": "Eklendi",

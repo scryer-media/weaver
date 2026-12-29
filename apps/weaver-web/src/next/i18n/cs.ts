@@ -2323,7 +2323,7 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "Proxy I2P může být jen poslední proxy řetězce.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "Proxy I2P může používat jen torrentová trasa.",
+    "Proxy I2P mohou používat jen trasy torrentů, kanálů RSS a vyhledávání cross-seedů.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "Trasa, která používá I2P, může používat jen proxy I2P, bez přímé cesty.",
   "next.i2p.fetch.unreachable": "Nedostupné",
@@ -3125,6 +3125,9 @@ export const nextCs: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS selhalo",
   "next.crossSeed.status.CONNECTION_FAILED": "Připojení selhalo",
   "next.crossSeed.status.BAD_URL": "Neplatná URL",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "Adresa I2P na trase bez I2P",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "Adresa mimo I2P na trase I2P",
+  "next.crossSeed.status.HTTPS_ON_I2P": "Adresa I2P vyžaduje http, ne https",
   "next.crossSeed.status.TOO_LARGE": "Odpověď je příliš velká",
   "next.crossSeed.empty": "Žádná aktivita cross-seedů.",
   "next.crossSeed.decision.ADDED": "Přidáno",

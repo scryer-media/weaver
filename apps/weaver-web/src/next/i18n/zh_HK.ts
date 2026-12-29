@@ -2152,7 +2152,8 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.PROXY_SSH_PASSWORD_UNSUPPORTED":
     "SSH 使用 Ed25519 或 ML-DSA 私鑰，而不是密碼。",
   "next.refusal.ROUTE_I2P_LAST_HOP": "I2P 代理只能是代理鏈中的最後一個代理。",
-  "next.refusal.ROUTE_I2P_TORRENT_ONLY": "只有 Torrent 路由可以使用 I2P 代理。",
+  "next.refusal.ROUTE_I2P_TORRENT_ONLY":
+    "只有 Torrent、RSS 摘要及輔種搜尋的路由可以使用 I2P 代理。",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "使用 I2P 的路由只能使用 I2P 代理，且不能直連。",
   "next.i2p.fetch.unreachable": "無法連線",
@@ -2882,6 +2883,9 @@ export const nextZhHk: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS 失敗",
   "next.crossSeed.status.CONNECTION_FAILED": "連線失敗",
   "next.crossSeed.status.BAD_URL": "URL 無效",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P 地址所用路由不經過 I2P",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "I2P 路由上的非 I2P 地址",
+  "next.crossSeed.status.HTTPS_ON_I2P": "I2P 地址須使用 http，而非 https",
   "next.crossSeed.status.TOO_LARGE": "回應過大",
   "next.crossSeed.empty": "沒有輔種活動。",
   "next.crossSeed.decision.ADDED": "已加入",

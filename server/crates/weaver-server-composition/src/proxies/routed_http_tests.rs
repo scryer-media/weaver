@@ -2409,3 +2409,64 @@ async fn a_receiver_that_never_answers_a_routed_send_is_the_one_at_fault() {
     assert!(!failure.never_left());
     runtime.stop_all().await;
 }
+
+// A route that does not end at an I2P proxy reaches no I2P host, asked for
+// or sent on to, over http or https, and asks no one for its name.
+#[tokio::test]
+async fn an_i2p_host_off_an_i2p_route_is_refused_and_its_name_asked_of_no_one() {
+    let app = Router::new().fallback(|| async {
+        (
+            StatusCode::FOUND,
+            [(header::LOCATION, "http://sent-on.i2p/feed")],
+        )
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let leading = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    for (url, kind, asked) in [
+        (
+            "http://asked-for.i2p/feed".to_owned(),
+            FetchFailureKind::I2pHostOffI2p,
+            false,
+        ),
+        (
+            "https://asked-for.i2p/feed".to_owned(),
+            FetchFailureKind::HttpsOnI2p,
+            false,
+        ),
+        (
+            format!("http://{leading}/"),
+            FetchFailureKind::I2pHostOffI2p,
+            true,
+        ),
+    ] {
+        let failure = routed_fetch(
+            &runtime,
+            Consumer::Outbound,
+            &url.parse().unwrap(),
+            &options(true),
+            |request, _, _| request,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.kind, kind, "{url}: {failure:?}");
+        assert_eq!(failure.asked, asked, "{url}: {failure:?}");
+    }
+    let failure = told_failure(&runtime, &told("http://asked-for.i2p/")).await;
+    assert_eq!(failure.kind, FetchFailureKind::I2pHostOffI2p);
+    assert!(failure.never_left());
+    let failure = told_failure(&runtime, &told("https://asked-for.i2p/")).await;
+    assert_eq!(failure.kind, FetchFailureKind::HttpsOnI2p);
+    assert_eq!(
+        weaver_tunnel::resolution::host_asked::count(|host| {
+            ["asked-for.i2p", "sent-on.i2p"].contains(&host)
+        }),
+        0
+    );
+    runtime.stop_all().await;
+    task.abort();
+}

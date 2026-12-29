@@ -2318,7 +2318,7 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.ROUTE_I2P_LAST_HOP":
     "I2P-välityspalvelin voi olla vain ketjun viimeinen välityspalvelin.",
   "next.refusal.ROUTE_I2P_TORRENT_ONLY":
-    "Vain torrent-reitti voi käyttää I2P-välityspalvelinta.",
+    "Vain torrentien, RSS-syötteiden ja cross-seed-haun reitit voivat käyttää I2P-välityspalvelinta.",
   "next.refusal.ROUTE_I2P_NOT_MIXED":
     "I2P:tä käyttävä reitti voi käyttää vain I2P-välityspalvelimia ilman suoraa yhteyttä.",
   "next.i2p.fetch.unreachable": "Ei tavoitettavissa",
@@ -3134,6 +3134,9 @@ export const nextFi: LocaleDictionary = {
   "next.crossSeed.status.TLS_FAILED": "TLS epäonnistui",
   "next.crossSeed.status.CONNECTION_FAILED": "Yhteys epäonnistui",
   "next.crossSeed.status.BAD_URL": "URL ei kelpaa",
+  "next.crossSeed.status.I2P_HOST_OFF_I2P": "I2P-osoite reitillä ilman I2P:tä",
+  "next.crossSeed.status.OTHER_HOST_ON_I2P": "Muu kuin I2P-osoite I2P-reitillä",
+  "next.crossSeed.status.HTTPS_ON_I2P": "I2P-osoite vaatii http:n, ei https:ää",
   "next.crossSeed.status.TOO_LARGE": "Vastaus on liian suuri",
   "next.crossSeed.empty": "Ei cross-seed-toimintaa.",
   "next.crossSeed.decision.ADDED": "Lisätty",

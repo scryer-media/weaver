@@ -1053,10 +1053,10 @@ fn a_backup_keeps_which_i2p_names_are_the_operators() {
 }
 
 // A save of a route that reaches an I2P proxy is refused for every consumer
-// but a torrent one, and so is a pool edit that brings one into such a
-// route; an I2P proxy above another hop ends the chain.
+// but a torrent, a feed and the search one, and so is a pool edit that brings
+// one into such a route; an I2P proxy above another hop ends the chain.
 #[test]
-fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
+fn only_a_torrent_feed_or_search_route_is_saved_over_an_i2p_proxy() {
     let db = Database::open_in_memory().unwrap();
     db.save_proxy_profile(&profile(1)).unwrap();
     db.save_proxy_profile(&i2p_profile(2)).unwrap();
@@ -1072,12 +1072,7 @@ fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
         ..Default::default()
     };
     let torrent = Consumer::Torrent(TorrentScope::Default);
-    for consumer in [
-        Consumer::Server(1),
-        Consumer::Rss(3),
-        Consumer::Outbound,
-        Consumer::SignIn,
-    ] {
+    for consumer in [Consumer::Server(1), Consumer::Outbound, Consumer::SignIn] {
         for rung in [Rung::Proxy { id: 2 }, Rung::Chain { ids: vec![1, 2] }] {
             assert_eq!(
                 refused(db.save_proxy_routing_policy(consumer, &policy(rung.clone()))),
@@ -1098,14 +1093,25 @@ fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
             "ROUTE_I2P_TORRENT_ONLY"
         );
     }
-    db.save_proxy_routing_policy(torrent, &policy(Rung::Proxy { id: 2 }))
-        .unwrap();
-    db.save_proxy_routing_policy(torrent, &policy(Rung::Chain { ids: vec![1, 2] }))
-        .unwrap();
-    assert_eq!(
-        refused(db.save_proxy_routing_policy(torrent, &policy(Rung::Chain { ids: vec![2, 1] }))),
-        "ROUTE_I2P_LAST_HOP"
-    );
+    for consumer in [torrent, Consumer::Rss(3), Consumer::CrossSeedSearch] {
+        for rung in [Rung::Proxy { id: 2 }, Rung::Chain { ids: vec![1, 2] }] {
+            db.save_proxy_routing_policy(consumer, &policy(rung))
+                .unwrap();
+        }
+        assert_eq!(
+            refused(
+                db.save_proxy_routing_policy(consumer, &policy(Rung::Chain { ids: vec![2, 1] }))
+            ),
+            "ROUTE_I2P_LAST_HOP",
+            "{consumer:?}"
+        );
+        let mixed = ladder_policy(vec![Rung::Proxy { id: 2 }, Rung::Proxy { id: 1 }], false);
+        assert_eq!(
+            refused(db.save_proxy_routing_policy(consumer, &mixed)),
+            "ROUTE_I2P_NOT_MIXED",
+            "{consumer:?}"
+        );
+    }
 
     // A SOCKS5 pool a server routes over cannot become an I2P pool.
     let mut pool = db

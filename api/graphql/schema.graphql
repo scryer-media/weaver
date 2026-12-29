@@ -1367,6 +1367,20 @@ enum CrossSeedSearchSourceStatus {
 	"""
 	BAD_URL
 	"""
+	It, or an address it redirects to, is an I2P host, and the route does not
+	end at an I2P proxy.
+	"""
+	I2P_HOST_OFF_I2P
+	"""
+	The route ends at an I2P proxy, and it, or an address it redirects to, is
+	no I2P host.
+	"""
+	OTHER_HOST_ON_I2P
+	"""
+	It, or an address it redirects to, is an I2P host asked over https.
+	"""
+	HTTPS_ON_I2P
+	"""
 	It does not take the secret.
 	"""
 	UNAUTHORIZED
@@ -15681,6 +15695,18 @@ enum WebhookFailure {
 	The address, with the event's facts in it, is not one.
 	"""
 	BAD_ADDRESS
+	"""
+	The address is an I2P host, and the route does not end at an I2P proxy.
+	"""
+	I2P_HOST_OFF_I2P
+	"""
+	The route ends at an I2P proxy, and the address is no I2P host.
+	"""
+	OTHER_HOST_ON_I2P
+	"""
+	The address is an I2P host asked over https.
+	"""
+	HTTPS_ON_I2P
 	"""
 	The address or the body, with the event's facts in it, is too long.
 	"""

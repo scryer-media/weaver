@@ -448,7 +448,10 @@ impl DialError {
             Self::Skipped(reason) => ProxyFault::Other {
                 detail: reason.to_string(),
             },
-            Self::AtCapacity(_) | Self::SessionBudget => ProxyFault::Other {
+            Self::AtCapacity(_)
+            | Self::SessionBudget
+            | Self::I2pNameOffI2p { .. }
+            | Self::NotAnI2pName { .. } => ProxyFault::Other {
                 detail: self.to_string(),
             },
             Self::Bind(error) => ProxyFault::EgressUnusable {

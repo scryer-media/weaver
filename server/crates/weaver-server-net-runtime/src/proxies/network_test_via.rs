@@ -342,7 +342,7 @@ impl NetworkRuntime {
         };
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
-        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // A test names no consumer, so the rules of one that may reach I2P apply:
         // a route that reaches I2P reaches nothing else.
         Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
             route,
@@ -696,7 +696,7 @@ impl NetworkRuntime {
     ) -> Result<Result<Arc<dyn Dialer>, ProxyFault>, NetworkRefusal> {
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
-        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // A test names no consumer, so the rules of one that may reach I2P apply:
         // a route that reaches I2P reaches nothing else.
         Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
             route,

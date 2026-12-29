@@ -99,6 +99,9 @@ fn refused(error: &DialError) -> DialRefused {
                 .map_or(DialRefused::Unreachable, refused_beyond)
         }
         DialError::Refused(_) => DialRefused::Refused,
+        DialError::I2pNameOffI2p { .. } | DialError::NotAnI2pName { .. } => {
+            DialRefused::Unreachable
+        }
         DialError::I2p(_) => error
             .dial_cause()
             .map_or(DialRefused::RouteDown, refused_beyond),
