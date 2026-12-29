@@ -2376,7 +2376,6 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Proxybeállítások megnyitása",
   "next.i2p.browsing.setUp": "Beállítás",
   "next.i2p.browsing.empty": "Nincsenek nevek a címjegyzékben.",
-  "next.i2p.browsing.openHere": "Megnyitás itt",
   "next.i2p.browsing.openNewTab": "Megnyitás új lapon",
   "next.i2p.browsing.heldGone": "Ez a torrent már nem érhető el.",
   "next.i2p.browsing.siteFailed":

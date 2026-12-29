@@ -2469,7 +2469,6 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "Відкрити налаштування проксі",
   "next.i2p.browsing.setUp": "Налаштувати",
   "next.i2p.browsing.empty": "В адресній книзі немає імен.",
-  "next.i2p.browsing.openHere": "Відкрити тут",
   "next.i2p.browsing.openNewTab": "Відкрити в новій вкладці",
   "next.i2p.browsing.heldGone": "Цей торент більше не доступний.",
   "next.i2p.browsing.siteFailed": "Weaver не вдалося відкрити цей сайт.",

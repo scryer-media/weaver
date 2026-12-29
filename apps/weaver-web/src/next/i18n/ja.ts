@@ -2370,7 +2370,6 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "プロキシ設定を開く",
   "next.i2p.browsing.setUp": "設定する",
   "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
-  "next.i2p.browsing.openHere": "ここで開く",
   "next.i2p.browsing.openNewTab": "新しいタブで開く",
   "next.i2p.browsing.heldGone": "このトレントは利用できなくなりました。",
   "next.i2p.browsing.siteFailed": "Weaverはこのサイトを開けませんでした。",

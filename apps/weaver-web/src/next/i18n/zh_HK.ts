@@ -2201,7 +2201,6 @@ export const nextZhHk: LocaleDictionary = {
   "next.i2p.browsing.openSettings": "開啟代理設定",
   "next.i2p.browsing.setUp": "設定",
   "next.i2p.browsing.empty": "地址簿中沒有名稱。",
-  "next.i2p.browsing.openHere": "在此開啟",
   "next.i2p.browsing.openNewTab": "在新分頁開啟",
   "next.i2p.browsing.heldGone": "此種子已無法使用。",
   "next.i2p.browsing.siteFailed": "Weaver 無法開啟此網站。",
