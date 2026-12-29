@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "./context/translate-context";
+import { SYSTEM_DNS_PROFILE_ID } from "./dns.ts";
 import { codedSentence, refusalKey, type FailedRequest } from "./refusal.ts";
 import {
   I2P_BOUNDS,
@@ -113,6 +114,26 @@ export const EMPTY_FIRST_ENABLE: I2pFirstEnableDraft = {
   proxyIds: null,
   dnsProfileId: null,
 };
+
+/**
+ * `draft` with each part not chosen yet set to what is offered first: the
+ * first egress, a direct path, and the System DNS profile where it is offered.
+ */
+export function i2pFirstEnableFilled(
+  draft: I2pFirstEnableDraft,
+  egressIds: readonly number[],
+  dnsProfileIds: readonly number[],
+): I2pFirstEnableDraft {
+  return {
+    egressId: draft.egressId ?? egressIds[0] ?? null,
+    proxyIds: draft.proxyIds ?? [],
+    dnsProfileId:
+      draft.dnsProfileId ??
+      (dnsProfileIds.includes(SYSTEM_DNS_PROFILE_ID)
+        ? SYSTEM_DNS_PROFILE_ID
+        : (dnsProfileIds[0] ?? null)),
+  };
+}
 
 /** The choice to send, or null while any part of it is still open. */
 export function i2pFirstEnableInput({
@@ -520,7 +541,8 @@ export type BrowserPlatform = "WINDOWS" | "MACOS" | "OTHER";
 /** The address that opens each system's proxy settings; null where none does. */
 export const proxySettingsHref: Record<BrowserPlatform, string | null> = {
   WINDOWS: "ms-settings:network-proxy",
-  MACOS: "x-apple.systempreferences:com.apple.Network-Settings.extension",
+  // No address opens the Proxies sheet of a connection there.
+  MACOS: null,
   OTHER: null,
 };
 
