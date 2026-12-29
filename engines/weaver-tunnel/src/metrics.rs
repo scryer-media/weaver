@@ -368,7 +368,26 @@ pub fn record_socket_idle_retired(connections: u64) {
     SOCKET_IDLE_RETIRED.fetch_add(connections, Ordering::Relaxed);
 }
 
-// The way a browser's or a site's body went through the browser proxy.
+// What the browser proxy opened a site's stream for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingRequest {
+    Http,
+    // A `CONNECT`.
+    Tunnel,
+}
+
+impl BrowsingRequest {
+    pub const ALL: [Self; 2] = [Self::Http, Self::Tunnel];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Tunnel => "tunnel",
+        }
+    }
+}
+
+// The way a browser's or a site's body, or a tunnel's bytes, went through the browser proxy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrowsingBytes {
     // To sites.
@@ -389,7 +408,8 @@ impl BrowsingBytes {
 
 static BROWSING_ACCEPTED: AtomicU64 = AtomicU64::new(0);
 static BROWSING_OPEN: AtomicU64 = AtomicU64::new(0);
-static BROWSING_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static BROWSING_REQUESTS: [AtomicU64; BrowsingRequest::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingRequest::ALL.len()];
 static BROWSING_REFUSALS: [AtomicU64; BrowsingRefusal::ALL.len()] =
     [const { AtomicU64::new(0) }; BrowsingRefusal::ALL.len()];
 static BROWSING_BYTES: [AtomicU64; BrowsingBytes::ALL.len()] =
@@ -406,8 +426,8 @@ pub fn record_browsing_closed() {
 }
 
 // A site's stream opened for a request.
-pub fn record_browsing_request() {
-    BROWSING_REQUESTS.fetch_add(1, Ordering::Relaxed);
+pub fn record_browsing_request(request: BrowsingRequest) {
+    BROWSING_REQUESTS[request as usize].fetch_add(1, Ordering::Relaxed);
 }
 
 pub fn record_browsing_refusal(refusal: BrowsingRefusal) {
@@ -424,7 +444,7 @@ pub fn record_browsing_bytes(way: BrowsingBytes, bytes: u64) {
 pub struct BrowsingMetricsSnapshot {
     pub accepted: u64,
     pub open: u64,
-    pub requests: u64,
+    pub requests: Vec<(BrowsingRequest, u64)>,
     pub refusals: Vec<(BrowsingRefusal, u64)>,
     pub bytes: Vec<(BrowsingBytes, u64)>,
 }
@@ -434,7 +454,10 @@ pub fn browsing_snapshot() -> BrowsingMetricsSnapshot {
     BrowsingMetricsSnapshot {
         accepted: load(&BROWSING_ACCEPTED),
         open: load(&BROWSING_OPEN),
-        requests: load(&BROWSING_REQUESTS),
+        requests: BrowsingRequest::ALL
+            .into_iter()
+            .map(|request| (request, load(&BROWSING_REQUESTS[request as usize])))
+            .collect(),
         refusals: BrowsingRefusal::ALL
             .into_iter()
             .map(|refusal| (refusal, load(&BROWSING_REFUSALS[refusal as usize])))

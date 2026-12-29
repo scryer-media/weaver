@@ -1240,12 +1240,12 @@ fn sample_dns() -> weaver_server_core::proxies::network_metrics::tunnel::DnsMetr
 fn sample_i2p_browsing()
 -> weaver_server_core::proxies::network_metrics::tunnel::BrowsingMetricsSnapshot {
     use weaver_server_core::proxies::network_metrics::tunnel::{
-        BrowsingBytes, BrowsingMetricsSnapshot, BrowsingRefusal,
+        BrowsingBytes, BrowsingMetricsSnapshot, BrowsingRefusal, BrowsingRequest,
     };
     BrowsingMetricsSnapshot {
         accepted: 9,
         open: 2,
-        requests: 7,
+        requests: BrowsingRequest::ALL.into_iter().zip([7, 5]).collect(),
         refusals: BrowsingRefusal::ALL.into_iter().map(|r| (r, 3)).collect(),
         bytes: BrowsingBytes::ALL.into_iter().zip([10, 2048]).collect(),
     }

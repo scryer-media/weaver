@@ -514,8 +514,8 @@ installed line: it gets no safe update. The downloads leave on the **Default out
 
 Weaver can carry a browser's requests to `.i2p` sites through its built-in I2P
 router. The browser is pointed at a proxy port of Weaver's own, 4444 unless
-changed. Off until switched on. The port carries plain `http` to `.i2p` names
-only, and refuses everything else, `https` included, with 403.
+changed. Off until switched on. The port carries `http` and `https` to `.i2p`
+names only, and refuses every other host with 403.
 
 1. `I2pBrowsing`. `i2pBrowsingInBuild` false: this build has none of it, every
    write here is refused with `NOT_IN_BUILD`, and only another build brings it.

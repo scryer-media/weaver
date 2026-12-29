@@ -840,6 +840,11 @@ fn renders_collected_instrumentation_snapshots() {
     let rendered = fully_populated_render();
     assert_valid_prometheus_exposition(&rendered);
 
+    for (kind, count) in [("http", 7), ("tunnel", 5)] {
+        let line = format!("weaver_i2p_browsing_requests_total{{kind=\"{kind}\"}} {count}");
+        assert!(rendered.contains(&line), "{line}");
+    }
+
     // Per-server attempts: 6 outcomes x recovery true/false, all present.
     assert_label_set(
         &rendered,

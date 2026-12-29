@@ -2162,7 +2162,7 @@ async fn the_browsing_listener_follows_its_settings_and_the_routes() {
         .unwrap();
     let mut browser = tokio::net::TcpStream::connect(at).await.unwrap();
     browser
-        .write_all(b"CONNECT site.i2p:443 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
     let mut answer = String::new();

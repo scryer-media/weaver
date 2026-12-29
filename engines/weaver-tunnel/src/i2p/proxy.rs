@@ -2,9 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! The proxy a browser reaches sites on I2P through: HTTP/1.1, requests that
-//! name their whole URL, `http` to an I2P host and nothing else. A `CONNECT`
-//! and every other host are refused before anything is dialled or looked up,
-//! but for [`CHECK_HOST`], which the proxy answers itself.
+//! name their whole URL, `http` to an I2P host, and a `CONNECT` to one, whose
+//! bytes pass both ways unread. Every other host is refused before anything is
+//! dialled or looked up, but for [`CHECK_HOST`], which the proxy answers
+//! itself.
 //! It neither binds nor dials: its host gives it a listener, says who may
 //! use it, and opens each site's stream. Connections are accepted and ended
 //! as the SOCKS5 front's are, and a site is asked as every HTTP host on I2P
@@ -28,7 +29,10 @@ pub use hyper::header::HeaderValue;
 use hyper::header::{self, HeaderMap, HeaderName};
 use hyper::http::request::Parts;
 use hyper::http::uri::{Authority, Scheme as UriScheme};
+use hyper::rt::{Read as _, Write as _};
+use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
+use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
@@ -38,10 +42,11 @@ use weaver_i2p_router::AcceptError;
 use super::http::{
     self, Answer, Connection, HEAD_CAP, HEADERS, HttpFault, Scheme, Target, exchange, host_header,
 };
+use super::is_i2p_name;
 use crate::error::DialCause;
 use crate::front::{self, Front};
 use crate::hyper_io::{Io, Timer};
-use crate::metrics::{self, BrowsingBytes};
+use crate::metrics::{self, BrowsingBytes, BrowsingRequest};
 use crate::pipe::DialError;
 use crate::{TunnelStream, metrics::record_browsing_refusal};
 
@@ -58,7 +63,8 @@ const ACCEPT_REST: Duration = Duration::from_secs(1);
 /// the connection's start or the answer before.
 pub const HEAD_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a site's stream, or a browser that is written to, may go without
-/// moving a byte.
+/// moving a byte. A tunnel's stream is a site's: with none either way for this
+/// long, the tunnel ends.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// The user agent every site is told, the one i2pd's proxy sends for all of
 /// its users.
@@ -114,7 +120,6 @@ pub enum Refusal {
     Full,
     /// What came was not a request within its bounds.
     Malformed,
-    Connect,
     /// A request to the proxy itself: its target is no whole URL.
     NotProxied,
     /// A scheme other than `http`.
@@ -129,13 +134,12 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::OtherDevice,
         Self::Login,
         Self::TooManyFailures,
         Self::Full,
         Self::Malformed,
-        Self::Connect,
         Self::NotProxied,
         Self::Scheme,
         Self::OffI2p,
@@ -148,7 +152,7 @@ impl Refusal {
 
     pub const fn status(self) -> StatusCode {
         match self {
-            Self::OtherDevice | Self::Connect | Self::NotProxied | Self::Scheme | Self::OffI2p => {
+            Self::OtherDevice | Self::NotProxied | Self::Scheme | Self::OffI2p => {
                 StatusCode::FORBIDDEN
             }
             Self::Login => StatusCode::PROXY_AUTHENTICATION_REQUIRED,
@@ -168,7 +172,6 @@ impl Refusal {
             Self::TooManyFailures => "Too many failed sign-ins. Try again in a minute.\n",
             Self::Full => "The I2P proxy is serving as many connections as it can.\n",
             Self::Malformed => "The request could not be read.\n",
-            Self::Connect => "HTTPS is not carried on I2P. Use an http:// address.\n",
             Self::NotProxied => "This port is a proxy for I2P sites.\n",
             Self::Scheme => "Only http:// addresses are carried on I2P.\n",
             Self::OffI2p => "This proxy reaches .i2p sites only.\n",
@@ -187,7 +190,6 @@ impl Refusal {
             Self::TooManyFailures => "too_many_failures",
             Self::Full => "full",
             Self::Malformed => "malformed",
-            Self::Connect => "connect",
             Self::NotProxied => "not_proxied",
             Self::Scheme => "scheme",
             Self::OffI2p => "off_i2p",
@@ -283,7 +285,8 @@ impl Reach {
             let (head, body) = request.into_parts();
             match Asked::of(&head.method, &head.uri)? {
                 Asked::Site(site) => self.ask(head, site, body, Some(slot)).await,
-                Asked::Check(_) => Err(Refusal::OffI2p),
+                // Neither is a page of a site.
+                Asked::Check(_) | Asked::Tunnel { .. } => Err(Refusal::OffI2p),
             }
         }
         .await;
@@ -309,7 +312,7 @@ impl Reach {
             .sites
             .open(&site.host, site.port.unwrap_or(http::PORT))
             .await?;
-        metrics::record_browsing_request();
+        metrics::record_browsing_request(BrowsingRequest::Http);
         let mut request = Request::new(Sent(body));
         *request.method_mut() = head.method;
         *request.uri_mut() = site.path;
@@ -415,9 +418,11 @@ impl Proxy {
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
         let _open = Open::new();
+        let tunnel = Arc::new(Mutex::new(None));
+        let opened = Arc::clone(&tunnel);
         let service = hyper::service::service_fn(move |request| {
-            let proxy = Arc::clone(&self);
-            async move { Ok::<_, std::convert::Infallible>(proxy.answer(request, peer).await) }
+            let (proxy, opened) = (Arc::clone(&self), Arc::clone(&opened));
+            async move { Ok::<_, std::convert::Infallible>(proxy.answer(request, peer, &opened).await) }
         });
         // Only a write that stalls ends a browser's connection: while a site
         // is waited for it is still, and rightly.
@@ -428,16 +433,29 @@ impl Proxy {
             .max_buf_size(HEAD_CAP)
             .max_headers(HEADERS)
             .serve_connection(io, service)
+            .with_upgrades()
             .await;
         if let Err(error) = served
             && error.is_parse()
         {
             record_browsing_refusal(Refusal::Malformed);
         }
+        // Carried here, in the connection's own task: the tunnel keeps its slot
+        // for as long as it lasts, and ends when the front ends the task.
+        let tunnel = tunnel.lock().take();
+        if let Some(tunnel) = tunnel {
+            tunnel.carry().await;
+        }
     }
 
-    async fn answer(&self, request: Request<Incoming>, peer: SocketAddr) -> Response<Body> {
-        match self.forward(request, peer).await {
+    // A `CONNECT` that is granted leaves its tunnel in `opened`.
+    async fn answer(
+        &self,
+        request: Request<Incoming>,
+        peer: SocketAddr,
+        opened: &Mutex<Option<Tunnel>>,
+    ) -> Response<Body> {
+        match self.forward(request, peer, opened).await {
             Ok(answer) => answer,
             Err(Refused { refusal, json }) => {
                 record_browsing_refusal(refusal);
@@ -448,8 +466,9 @@ impl Proxy {
 
     async fn forward(
         &self,
-        request: Request<Incoming>,
+        mut request: Request<Incoming>,
         peer: SocketAddr,
+        opened: &Mutex<Option<Tunnel>>,
     ) -> Result<Response<Body>, Refused> {
         let credentials = request.headers().get(header::PROXY_AUTHORIZATION);
         match self.gate.admit(peer, credentials) {
@@ -463,11 +482,25 @@ impl Proxy {
                 });
             }
         }
-        let (head, body) = request.into_parts();
-        let site = match Asked::of(&head.method, &head.uri)? {
+        let site = match Asked::of(request.method(), request.uri())? {
             Asked::Site(site) => site,
             Asked::Check(check) => return Ok(checked(check)),
+            Asked::Tunnel { host, port } => {
+                let site = self
+                    .reach
+                    .sites
+                    .open(&host, port)
+                    .await
+                    .map_err(Refusal::from)?;
+                metrics::record_browsing_request(BrowsingRequest::Tunnel);
+                *opened.lock() = Some(Tunnel {
+                    browser: hyper::upgrade::on(&mut request),
+                    site,
+                });
+                return Ok(Response::new(Body::Text(None)));
+            }
         };
+        let (head, body) = request.into_parts();
         // Its connection has a slot already.
         let answer = self.reach.ask(head, site, body, None).await?;
         Ok(answer.map(Body::Site))
@@ -554,6 +587,8 @@ enum Asked {
     Site(Site),
     // `CHECK_HOST`, which is no site.
     Check(Check),
+    // A `CONNECT` to an I2P name.
+    Tunnel { host: String, port: u16 },
 }
 
 enum Check {
@@ -573,7 +608,7 @@ struct Site {
 impl Asked {
     fn of(method: &Method, uri: &Uri) -> Result<Self, Refusal> {
         if method == Method::CONNECT {
-            return Err(Refusal::Connect);
+            return Self::tunnel(uri);
         }
         let (Some(scheme), Some(authority)) = (uri.scheme_str(), uri.authority()) else {
             return Err(Refusal::NotProxied);
@@ -600,6 +635,25 @@ impl Asked {
             None => Uri::from_static("/"),
         };
         Ok(Self::Site(Site { host, port, path }))
+    }
+
+    // A `CONNECT`'s target is a host and a port, and nothing else.
+    fn tunnel(uri: &Uri) -> Result<Self, Refusal> {
+        let (None, None, Some(authority)) = (uri.scheme(), uri.path_and_query(), uri.authority())
+        else {
+            return Err(Refusal::Malformed);
+        };
+        let Some(port) = authority.port_u16().filter(|port| *port != 0) else {
+            return Err(Refusal::Malformed);
+        };
+        if authority.host().is_empty() || authority.as_str().contains('@') {
+            return Err(Refusal::Malformed);
+        }
+        let (host, _) = place(authority);
+        if !is_i2p_name(&host) {
+            return Err(Refusal::OffI2p);
+        }
+        Ok(Self::Tunnel { host, port })
     }
 }
 
@@ -768,6 +822,81 @@ impl hyper::body::Body for SiteBody {
     }
 }
 
+// A `CONNECT` that was granted: the browser's connection, once its answer is
+// sent, and the site's stream.
+struct Tunnel {
+    browser: OnUpgrade,
+    site: Box<dyn TunnelStream>,
+}
+
+impl Tunnel {
+    // Pass bytes both ways until either side ends or fails, or none moves for
+    // `IDLE_TIMEOUT`. The browser has its answer, so there is nobody left to
+    // tell why.
+    async fn carry(self) {
+        let Ok(browser) = self.browser.await else {
+            return;
+        };
+        let (mut from_browser, mut to_browser) = tokio::io::split(Browser(browser));
+        let (mut from_site, mut to_site) = tokio::io::split(Stalls::both(self.site));
+        // The side that did not end is told of the end, once it has every byte.
+        let sent = async {
+            tokio::io::copy(&mut from_browser, &mut to_site).await?;
+            to_site.shutdown().await
+        };
+        let received = async {
+            tokio::io::copy(&mut from_site, &mut to_browser).await?;
+            to_browser.shutdown().await
+        };
+        tokio::select! {
+            _ = sent => {}
+            _ = received => {}
+        }
+    }
+}
+
+// The browser's side of a tunnel, counted as bodies are.
+struct Browser(Upgraded);
+
+impl AsyncRead for Browser {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let read = {
+            let mut room = hyper::rt::ReadBuf::new(buf.initialize_unfilled());
+            std::task::ready!(Pin::new(&mut self.0).poll_read(cx, room.unfilled()))?;
+            room.filled().len()
+        };
+        buf.advance(read);
+        metrics::record_browsing_bytes(BrowsingBytes::Sent, read as u64);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Browser {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.0).poll_write(cx, buf);
+        if let Poll::Ready(Ok(wrote)) = &polled {
+            metrics::record_browsing_bytes(BrowsingBytes::Received, *wrote as u64);
+        }
+        polled
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
 // The body of an answer to a browser.
 enum Body {
     // The proxy's own words.
@@ -904,7 +1033,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Stalls<S> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
+        let this = &mut *self;
+        match Pin::new(&mut this.stream).poll_shutdown(cx) {
+            Poll::Ready(shut) => Poll::Ready(shut),
+            Poll::Pending => this.waited(Poll::Pending, cx),
+        }
     }
 }
 
