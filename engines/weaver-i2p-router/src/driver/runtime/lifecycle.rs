@@ -106,7 +106,8 @@ impl Configured {
                 },
             };
             status.send_modify(|s| {
-                s.state = result.as_ref().err().map_or(State::Off, State::failure)
+                s.state = result.as_ref().err().map_or(State::Off, State::failure);
+                s.bound_port = None;
             });
             result
         });

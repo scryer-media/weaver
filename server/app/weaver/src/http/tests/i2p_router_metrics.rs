@@ -15,6 +15,7 @@ pub(super) fn sample_i2p() -> Snapshot {
         settings: Default::default(),
         inbound: false,
         outbound_only: true,
+        bound_port: None,
         known_routers: 101,
         current_routers: 99,
         floodfills: 61,

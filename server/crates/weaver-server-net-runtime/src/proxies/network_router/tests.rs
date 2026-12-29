@@ -192,6 +192,7 @@ async fn socks_udp_needs_a_live_association_and_accounts_for_its_control_stream(
     let relay = wire(false);
     let sockets = open(relay.clone()).await.unwrap();
     assert_eq!(sockets.account.held(), 2);
+    assert_eq!(sockets.bound_port(), None);
     let caps = sockets.capabilities().borrow().clone();
     assert!(caps.ipv6.is_none());
     assert_eq!(caps.ipv4.unwrap().udp_payload_max, Some(1312));
@@ -201,6 +202,8 @@ async fn socks_udp_needs_a_live_association_and_accounts_for_its_control_stream(
         to: to.into(),
         payload: b"via relay",
     });
+    // An association has no local endpoint, so there is no port to tell.
+    assert_eq!(sockets.bound_port(), None);
     assert_eq!(poll_fn(|cx| udp.poll_send(cx, &batch)).await.unwrap(), 2);
     assert_eq!(
         *relay.tx.lock().unwrap(),
@@ -588,6 +591,50 @@ async fn retained_ports_and_verified_observations_are_generation_bound() {
     explicit.verified_endpoint(([1, 1, 1, 1], 12345).into());
     assert!(explicit.next_endpoint().is_none());
     assert!(explicit.check().is_ok());
+}
+
+#[tokio::test]
+async fn the_bound_port_is_told_only_while_the_open_sockets_share_one() {
+    struct Held(Option<u16>);
+    impl Bound for Held {
+        fn port(&self) -> Option<u16> {
+            self.0
+        }
+        fn close(&self) {}
+    }
+    let (sockets, _) = fixture(1332);
+    assert_eq!(sockets.bound_port(), None);
+    let udp = sockets.udp(Family::V4).await.unwrap().unwrap();
+    assert_eq!(sockets.bound_port(), Some(REMOTE.1));
+    let same: Arc<dyn Bound> = Arc::new(Held(Some(REMOTE.1)));
+    sockets.register(0, same.clone()).unwrap();
+    assert_eq!(sockets.bound_port(), Some(REMOTE.1));
+    let other: Arc<dyn Bound> = Arc::new(Held(Some(REMOTE.1 + 1)));
+    sockets.register(2, other.clone()).unwrap();
+    assert_eq!(sockets.bound_port(), None);
+    drop((other, same));
+    assert_eq!(sockets.bound_port(), Some(REMOTE.1));
+    drop(udp);
+    assert_eq!(sockets.bound_port(), None);
+
+    // Any free port is told as the one the socket got.
+    let chosen = Sockets::new(
+        Arc::new(weaver_tunnel::test_support::loopback::egress(
+            1,
+            Duration::from_secs(1),
+        )),
+        RouteKey([1; 32]),
+        Generation(1),
+        Some(FamilyCaps {
+            udp_payload_max: Some(1280),
+            inbound: None,
+        }),
+        None,
+    );
+    let _udp = chosen.udp(Family::V4).await.unwrap().unwrap();
+    assert!(chosen.bound_port().is_some_and(|port| port != 0));
+    chosen.revoke();
+    assert_eq!(chosen.bound_port(), None);
 }
 
 // The router dials its links as its own, so none asks its host for the send

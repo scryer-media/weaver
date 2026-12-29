@@ -189,6 +189,29 @@ async fn a_file_that_is_no_list_is_refused_with_its_reason_and_changes_nothing()
 }
 
 #[tokio::test]
+async fn a_router_that_is_not_running_has_no_bound_port_whatever_is_saved() {
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let save = "mutation {saveI2pRouterSettings(input:{listenPort:12001})}";
+    let saved = schema.execute(save).await;
+    assert!(saved.errors.is_empty(), "{:?}", saved.errors);
+    settle(&runtime).await;
+    let read = schema
+        .execute("{i2pRouterSettings {listenPort boundPort} i2pRouterStatus {state}}")
+        .await;
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    assert_eq!(
+        serde_json::to_value(&read.data).unwrap(),
+        serde_json::json!({
+            "i2pRouterSettings": {"listenPort": 12001, "boundPort": null},
+            "i2pRouterStatus": {"state": "OFF"},
+        })
+    );
+    runtime.stop_all().await;
+}
+
+#[tokio::test]
 async fn resource_limits_distinguish_omitted_pinned_and_automatic_values() {
     let Admin {
         schema, runtime, ..

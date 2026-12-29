@@ -30,6 +30,7 @@ export const I2P_SETTINGS_QUERY = gql`
       ipv4
       ipv6
       listenPort
+      boundPort
       publicEndpoint
       reachability
       relay {

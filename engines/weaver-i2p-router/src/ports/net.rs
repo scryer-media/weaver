@@ -41,6 +41,12 @@ pub trait RouterNet: Send + Sync + 'static {
     /// Forwarded ports are always selected by their own route provider.
     fn retain_port(&self, _port: u16) {}
 
+    /// The one local port the sockets open now are bound to. None while none
+    /// is open, or when they hold different ports.
+    fn bound_port(&self) -> Option<u16> {
+        None
+    }
+
     /// Pending relay discovery is operator demand even before publication.
     fn discovering_endpoint(&self) -> bool {
         false
