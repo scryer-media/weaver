@@ -1091,7 +1091,7 @@ export const nextZh: LocaleDictionary = {
   "next.proxies.i2pMode": "路由器",
   "next.proxies.i2pModeExternal": "外部",
   "next.proxies.i2pModeBuiltIn": "内置",
-  "next.i2p.shared": "共享 I2P 路由器",
+  "next.i2p.shared": "I2P 路由器",
   "next.i2p.list": "I2P 初始列表",
   "next.i2p.autoUpdate": "自动更新列表",
   "next.i2p.enableButton": "启用 I2P",

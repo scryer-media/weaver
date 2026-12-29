@@ -1168,7 +1168,7 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.i2pMode": "Рутер",
   "next.proxies.i2pModeExternal": "Спољни",
   "next.proxies.i2pModeBuiltIn": "Уграђени",
-  "next.i2p.shared": "Дељени I2P рутер",
+  "next.i2p.shared": "I2P рутер",
   "next.i2p.list": "Почетни I2P списак",
   "next.i2p.autoUpdate": "Аутоматски ажурирај списак",
   "next.i2p.enableButton": "Укључи I2P",

@@ -49,6 +49,7 @@ import { useSaveProxy } from "@/next/features/networking/save-proxy";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds } from "@/next/testids";
 import {
+  FieldControlView,
   SettingsBlocks,
   type FieldSpec,
   type SettingsBlock,
@@ -483,43 +484,54 @@ function RouterForm({
       : value === null
         ? "unlimited"
         : "limit";
+    const choice: FieldSpec = {
+      id: inherit,
+      label,
+      control: {
+        kind: "select",
+        value: mode,
+        options: [
+          { value: "inherit", label: t("next.seeding.leafInherit") },
+          { value: "unlimited", label: t("next.networking.unlimited") },
+          { value: "limit", label: t("next.schedules.speedSet") },
+        ],
+        onChange: (next) =>
+          edit({
+            [inherit]: next === "inherit",
+            [key]:
+              next === "unlimited"
+                ? null
+                : next === "limit"
+                  ? (value ?? 1024)
+                  : value,
+          }),
+      },
+    };
+    if (mode !== "limit") return [choice];
+    // The value goes under the choice in one row, so the label is said once.
+    const amount = number(
+      key,
+      label,
+      value!,
+      5,
+      10000000,
+      (n) => edit({ [key]: n }),
+      "KiB/s",
+    );
     return [
       {
         id: inherit,
         label,
         control: {
-          kind: "select",
-          value: mode,
-          options: [
-            { value: "inherit", label: t("next.seeding.leafInherit") },
-            { value: "unlimited", label: t("next.networking.unlimited") },
-            { value: "limit", label: t("next.schedules.speedSet") },
-          ],
-          onChange: (next) =>
-            edit({
-              [inherit]: next === "inherit",
-              [key]:
-                next === "unlimited"
-                  ? null
-                  : next === "limit"
-                    ? (value ?? 1024)
-                    : value,
-            }),
+          kind: "custom",
+          control: (
+            <div className="flex flex-col items-start gap-[8px] sm:items-end">
+              <FieldControlView spec={choice} />
+              <FieldControlView spec={amount} />
+            </div>
+          ),
         },
       },
-      ...(mode === "limit"
-        ? [
-            number(
-              key,
-              label,
-              value!,
-              5,
-              10000000,
-              (n) => edit({ [key]: n }),
-              "KiB/s",
-            ),
-          ]
-        : []),
     ];
   };
   const resource = (
@@ -714,7 +726,7 @@ function RouterForm({
               [
                 {
                   id: "routerDns",
-                  label: t("next.dnsWire.HTTPS"),
+                  label: t("next.dns.routeProfile"),
                   control: {
                     kind: "select",
                     value: String(draft.dnsProfileId ?? ""),

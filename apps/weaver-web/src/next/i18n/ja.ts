@@ -1140,7 +1140,7 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.i2pMode": "ルーター",
   "next.proxies.i2pModeExternal": "外部",
   "next.proxies.i2pModeBuiltIn": "内蔵",
-  "next.i2p.shared": "共有 I2P ルーター",
+  "next.i2p.shared": "I2P ルーター",
   "next.i2p.list": "I2P 初期リスト",
   "next.i2p.autoUpdate": "リストを自動更新",
   "next.i2p.enableButton": "I2P を有効化",

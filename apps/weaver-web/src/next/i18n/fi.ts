@@ -1151,7 +1151,7 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.i2pMode": "Reititin",
   "next.proxies.i2pModeExternal": "Ulkoinen",
   "next.proxies.i2pModeBuiltIn": "Sisäänrakennettu",
-  "next.i2p.shared": "Jaettu I2P-reititin",
+  "next.i2p.shared": "I2P-reititin",
   "next.i2p.list": "I2P-aloitusluettelo",
   "next.i2p.autoUpdate": "Päivitä luettelo automaattisesti",
   "next.i2p.enableButton": "Ota I2P käyttöön",

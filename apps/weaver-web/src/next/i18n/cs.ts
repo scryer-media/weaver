@@ -1166,7 +1166,7 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Externí",
   "next.proxies.i2pModeBuiltIn": "Vestavěný",
-  "next.i2p.shared": "Sdílený směrovač I2P",
+  "next.i2p.shared": "Směrovač I2P",
   "next.i2p.list": "Počáteční seznam I2P",
   "next.i2p.autoUpdate": "Automaticky aktualizovat seznam",
   "next.i2p.enableButton": "Zapnout I2P",

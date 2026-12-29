@@ -1203,7 +1203,7 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.i2pMode": "Router",
   "next.proxies.i2pModeExternal": "Extern",
   "next.proxies.i2pModeBuiltIn": "Integrat",
-  "next.i2p.shared": "Router I2P partajat",
+  "next.i2p.shared": "Router I2P",
   "next.i2p.list": "Listă inițială I2P",
   "next.i2p.autoUpdate": "Actualizează lista automat",
   "next.i2p.enableButton": "Activează I2P",
