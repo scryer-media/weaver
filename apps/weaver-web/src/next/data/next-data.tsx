@@ -26,6 +26,7 @@ import {
   DNS_PROFILE_CHOICES_QUERY,
   DNS_PROFILE_NAMES_QUERY,
 } from "@/graphql/dns";
+import { I2P_BROWSING_ENABLED_QUERY } from "@/graphql/i2p";
 import type { DnsProfileChoice, DnsProfileName } from "@/lib/dns";
 import {
   CATEGORIES_QUERY,
@@ -72,7 +73,12 @@ import type { ProviderState } from "../i18n/labels";
 import { useHistoryLiveRefresh } from "./use-history-live-refresh";
 import { useLiveQueue, type LiveQueue } from "./use-live-queue";
 import { usePageVisible, useVisibleInterval } from "./timers";
-import { partsInBuild, type PartsAnswer } from "./parts-in-build";
+import {
+  i2pBrowsingPresence,
+  partsInBuild,
+  type I2pBrowsingPresence,
+  type PartsAnswer,
+} from "./parts-in-build";
 
 /**
  * Everything the Next chrome needs, resolved once above the router.
@@ -220,6 +226,18 @@ export interface NextData {
    * never here.
    */
   rssInBuild: boolean;
+  /**
+   * Whether the server's build can browse I2P sites. Read through
+   * `useI2pBrowsingInBuild`, never here.
+   */
+  i2pBrowsingInBuild: boolean;
+  /**
+   * Whether I2P sites can be browsed. Read through `useI2pBrowsingPresence`,
+   * never here.
+   */
+  i2pBrowsing: I2pBrowsingPresence;
+  /** Re-read whether I2P sites can be browsed after the setting is saved. */
+  refreshI2pBrowsing: () => void;
   /** When a timed pause resumes on its own, in epoch milliseconds; null when none is set. */
   resumeAt: number | null;
   /** When the timed pause of every torrent lifts, in epoch milliseconds; null when none is set. */
@@ -519,8 +537,23 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
   }, [versionData]);
   const scriptsShown = scriptsOffered(versionData?.scriptOffer);
   // As with scripts, an answer not here yet takes nothing away.
-  const { crossSeedInBuild, searchInBuild, rssInBuild } =
+  const { crossSeedInBuild, searchInBuild, rssInBuild, i2pBrowsingInBuild } =
     partsInBuild(versionData);
+  const [{ data: browsingData }, reexecuteBrowsing] = useQuery<{
+    i2pBrowsing: { enabled: boolean };
+  }>({
+    query: I2P_BROWSING_ENABLED_QUERY,
+    // Asked once the version has said the build has it.
+    pause: versionData === undefined || !i2pBrowsingInBuild,
+  });
+  const i2pBrowsing = i2pBrowsingPresence(
+    i2pBrowsingInBuild,
+    browsingData?.i2pBrowsing.enabled,
+  );
+  const refreshI2pBrowsing = useCallback(
+    () => reexecuteBrowsing({ requestPolicy: "network-only" }),
+    [reexecuteBrowsing],
+  );
   const [{ data: updateStatusData }] = useQuery<{ updateStatus: UpdateStatus }>(
     {
       query: UPDATE_STATUS_QUERY,
@@ -730,6 +763,9 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       crossSeedInBuild,
       searchInBuild,
       rssInBuild,
+      i2pBrowsingInBuild,
+      i2pBrowsing,
+      refreshI2pBrowsing,
       resumeAt,
       torrentsResumeAt,
       speedLimit,
@@ -780,6 +816,9 @@ export function NextDataProvider({ children }: { children: ReactNode }) {
       crossSeedInBuild,
       searchInBuild,
       rssInBuild,
+      i2pBrowsingInBuild,
+      i2pBrowsing,
+      refreshI2pBrowsing,
       pausedClasses,
       update,
       version,

@@ -150,6 +150,7 @@ test("only a route that may reach I2P is offered an I2P proxy or pool", () => {
     OUTBOUND: false,
     SIGN_IN: false,
     CROSS_SEED_SEARCH: true,
+    I2P_BROWSING: true,
     SHARE: false,
     SHARE_DISCOVERY: false,
     TORRENT_DEFAULT: true,

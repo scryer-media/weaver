@@ -31,6 +31,8 @@ pub(crate) mod history_retention_v89;
 pub(crate) mod history_search_key_v88;
 mod history_swept_v91;
 #[cfg(test)]
+pub(crate) mod i2p_browsing_v208;
+#[cfg(test)]
 pub(crate) mod i2p_first_enable_v204;
 #[cfg(test)]
 pub(crate) mod i2p_source_kinds_v201;
@@ -1984,7 +1986,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 207);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 208);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

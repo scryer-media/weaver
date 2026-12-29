@@ -62,6 +62,7 @@ import {
   type SettingsCustomModel,
   usePanelStatus,
 } from "../framework";
+import { useI2pBrowsingSection } from "./I2pBrowsing";
 import { I2pStarterList } from "./I2pStarterList";
 
 function RouterStatus({ status }: { status: I2pStatus }) {
@@ -483,22 +484,25 @@ function RouterForm({
     compatibleDns(profiles, id) && (dns === undefined || !isUnknown(id));
   useEffect(() => saver.judgeDns(dnsFits));
   const unsavable = i2pUnsavable(saved, draft, dnsFits);
+  const browsing = useI2pBrowsingSection();
   const edited =
+    browsing.status.edited ||
     (typed !== null && typed !== (draft.publicEndpoint ?? "")) ||
     (!saving && Object.keys(i2pUnsent(state)).length > 0);
-  const failed =
+  const routerFailed =
     failure === null
       ? unsavable && unsavableText(t, unsavable)
       : failure.kind === "unread"
         ? t("next.networking.loadFailed")
         : i2pChangeFailure(t, failure.error, t("next.settings.saveFailed"));
+  const failed = routerFailed ?? browsing.status.failed;
   usePanelStatus(
     failed ??
-      (saving
+      (saving || browsing.status.saving
         ? t("settings.saving")
         : edited
           ? t("next.settings.unsaved")
-          : state.done
+          : state.done || browsing.status.done
             ? t("next.settings.saved")
             : null),
     failed !== null,
@@ -507,6 +511,7 @@ function RouterForm({
       revert: () => {
         setTyped(null);
         saver.revert();
+        browsing.status.revert();
       },
       inHeader: true,
     },
@@ -816,6 +821,7 @@ function RouterForm({
       />
       <SettingsBlocks
         blocks={[
+          ...browsing.blocks,
           {
             kind: "custom",
             id: "i2p-list",
@@ -832,6 +838,7 @@ function RouterForm({
           },
         ]}
       />
+      {browsing.dialog}
     </>
   );
 }

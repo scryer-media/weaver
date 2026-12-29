@@ -751,6 +751,11 @@ pub(crate) async fn run(
     let starter_lists_task =
         weaver_server_core::i2p_starter::StarterListService::new(proxies.clone())
             .start_background_loop(update_check.ticks());
+    // Browsers reach I2P sites through a port of its own while that is on.
+    let i2p_browsing_task = tokio::spawn(
+        Arc::clone(&proxies.network)
+            .serve_i2p_browsing(http::BrowsingAccess::new(security.clone())),
+    );
     let update_check_task = update_check.start_background_loop(Some(script_runtimes));
     let vpn_accounts_task = vpn_accounts.start_background_loop();
     watch_folder.reconcile_from_config().await?;
@@ -935,6 +940,7 @@ pub(crate) async fn run(
             maintenance_task.abort();
             update_check_task.abort();
             starter_lists_task.abort();
+            i2p_browsing_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -987,6 +993,7 @@ pub(crate) async fn run(
             maintenance_task.abort();
             update_check_task.abort();
             starter_lists_task.abort();
+            i2p_browsing_task.abort();
             vpn_accounts_task.abort();
             semantic_promotion_task.abort();
             server_transfer_maintenance.abort();
@@ -1020,6 +1027,7 @@ pub(crate) async fn run(
     }
     update_check_task.abort();
     starter_lists_task.abort();
+    i2p_browsing_task.abort();
     vpn_accounts_task.abort();
     auto_backup_scheduler.abort();
     bounded_shutdown_step("automatic backup scheduler", auto_backup_scheduler).await;

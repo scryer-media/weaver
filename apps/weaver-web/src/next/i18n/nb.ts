@@ -11,6 +11,7 @@ export const nextNb: LocaleDictionary = {
   "next.nav.monitoring": "Overvåking",
   "next.nav.logs": "Logger",
   "next.nav.crossSeeds": "Cross-seeds",
+  "next.nav.i2pBrowsing": "I2P-surfing",
   "next.nav.analyzer": "Analyse",
   "next.nav.linkDevice": "Koble til en enhet",
   "next.settings.browserSetup": "Konfigurer i en nettleser",
@@ -2304,6 +2305,7 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.fetch.status": "Uventet svar",
   "next.i2p.fetch.signature": "Ikke bekreftet",
   "next.i2p.fetch.older": "Eldre enn listen i bruk",
+  "next.i2p.fetch.unknownVersion": "Versjonen støttes ikke",
   "next.i2p.fetch.malformed": "Kan ikke leses",
   "next.i2p.listFault.version":
     "Denne versjonen av listeformatet støttes ikke.",
@@ -2323,6 +2325,25 @@ export const nextNb: LocaleDictionary = {
     "En annen endring av I2P-ruteren pågår fortsatt. Prøv igjen når den er ferdig.",
   "next.i2p.conflict.stopping":
     "I2P-ruteren avsluttes. Prøv igjen etter at Weaver er startet på nytt.",
+  "next.i2p.conflict.browsingOff":
+    "I2P-surfing er slått av. Slå det på og prøv igjen.",
+  "next.i2p.browsing.portInUse": "Et annet program bruker denne porten.",
+  "next.i2p.browsing.notPermitted":
+    "Systemet tillater ikke at Weaver bruker denne porten.",
+  "next.i2p.browsing.portFailed": "Weaver kunne ikke lytte på denne porten.",
+  "next.i2p.browsing.title": "Surfing",
+  "next.i2p.browsing.reach": "Rekkevidde",
+  "next.i2p.browsing.thisDevice": "Bare denne enheten",
+  "next.i2p.browsing.otherDevices": "Andre enheter",
+  "next.i2p.browsing.listening": "Lytter",
+  "next.i2p.browsing.notListening": "Lytter ikke",
+  "next.i2p.browsing.passwordSet": "Angitt",
+  "next.i2p.browsing.newPasswordConfirm":
+    "Det nåværende passordet slutter å virke.",
+  "next.i2p.browsing.configFile": "Proxykonfigurasjonsfil",
+  "next.i2p.browsing.addressBook": "Adressebok",
+  "next.i2p.browsing.update": "Oppdater",
+  "next.i2p.browsing.empty": "Ingen navn i adresseboken.",
   "next.i2p.route.noPath":
     "Ingen lagret rute ender i en aktivert proxy med innebygd I2P.",
   "next.i2p.route.pathsDiffer":

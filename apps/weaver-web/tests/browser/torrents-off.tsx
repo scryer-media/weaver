@@ -220,6 +220,9 @@ const nextData: NextData = {
   crossSeedInBuild: true,
   searchInBuild: true,
   rssInBuild: true,
+  i2pBrowsingInBuild: true,
+  i2pBrowsing: "OFF",
+  refreshI2pBrowsing: () => {},
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

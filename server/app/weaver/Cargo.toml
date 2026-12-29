@@ -15,7 +15,7 @@ name = "weaver-tray"
 path = "src/tray.rs"
 
 [features]
-default = ["cross-seed", "rss", "search"]
+default = ["cross-seed", "rss", "search", "i2p-browsing"]
 # Cross-seeding. A build without it (`cargo build -p weaver
 # --no-default-features`) cannot make a cross-seed, search for one or have
 # either turned on, whatever its settings hold; the cross-seeds it is started
@@ -28,6 +28,9 @@ rss = []
 # cannot have the search for cross-seeds turned on; cross-seeding goes on
 # without them.
 search = []
+# Browsing I2P sites. A build without it runs no browser proxy, fetches no
+# address book and changes neither; what is stored is kept as it is.
+i2p-browsing = []
 # e2e builds only (`cargo build --profile e2e -p weaver --features
 # e2e-local-trackers`): a torrent's trackers may be announced to at local
 # addresses. It refuses to build without debug assertions, so no release

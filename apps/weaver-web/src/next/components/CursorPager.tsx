@@ -10,12 +10,14 @@ export function CursorPager({
   range,
   onPrevious,
   onNext,
+  testIds,
 }: {
   /** What the page shows of the whole, where that is known. */
   range?: ReactNode;
   /** Null when there is no page that way, or one is being read. */
   onPrevious: (() => void) | null;
   onNext: (() => void) | null;
+  testIds?: { previous: string; next: string };
 }) {
   const t = useTranslate();
   return (
@@ -27,6 +29,7 @@ export function CursorPager({
       )}
       <SecondaryButton
         size="compact"
+        testId={testIds?.previous}
         disabled={onPrevious === null}
         onClick={() => onPrevious?.()}
       >
@@ -34,6 +37,7 @@ export function CursorPager({
       </SecondaryButton>
       <SecondaryButton
         size="compact"
+        testId={testIds?.next}
         disabled={onNext === null}
         onClick={() => onNext?.()}
       >

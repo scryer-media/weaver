@@ -1164,6 +1164,9 @@ pub enum NetworkConsumerKind {
     // Everything asked of the search sources for cross-seeds; closed until
     // a route is saved. There is one, so its id is ignored.
     CrossSeedSearch,
+    // The I2P browsing proxy. It takes the built-in I2P router's own path, so
+    // no route is saved for it. There is one, so its id is ignored.
+    I2pBrowsing,
     // The torrent route every category without its own takes. There is one,
     // so its id is ignored.
     TorrentDefault,
@@ -1190,6 +1193,7 @@ impl NetworkConsumerKind {
             Self::Outbound => core::Consumer::Outbound,
             Self::SignIn => core::Consumer::SignIn,
             Self::CrossSeedSearch => core::Consumer::CrossSeedSearch,
+            Self::I2pBrowsing => core::Consumer::I2pBrowsing,
             Self::TorrentDefault => core::Consumer::Torrent(core::TorrentScope::Default),
             Self::TorrentCategory => core::Consumer::Torrent(core::TorrentScope::Category(id)),
             Self::TorrentTracker => core::Consumer::Torrent(core::TorrentScope::TrackerRule(id)),
@@ -1206,6 +1210,7 @@ impl NetworkConsumerKind {
             core::Consumer::Outbound => (Self::Outbound, 0),
             core::Consumer::SignIn => (Self::SignIn, 0),
             core::Consumer::CrossSeedSearch => (Self::CrossSeedSearch, 0),
+            core::Consumer::I2pBrowsing => (Self::I2pBrowsing, 0),
             core::Consumer::Torrent(core::TorrentScope::Default) => (Self::TorrentDefault, 0),
             core::Consumer::Torrent(core::TorrentScope::Category(id)) => {
                 (Self::TorrentCategory, id)
@@ -2080,6 +2085,8 @@ impl NetworkingMutation {
                     db.tracker_rule_exists(id)?
                 }
                 core::Consumer::Share(id) => db.share_exists(id)?,
+                // Its route is the I2P router's path, never a saved one.
+                core::Consumer::I2pBrowsing => false,
             };
             if !exists {
                 return Err(NetworkRefusal::RouteConsumerGone.into());

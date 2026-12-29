@@ -73,6 +73,13 @@ export const nextRouter = createBrowserRouter(
           ),
         },
         {
+          path: "i2p-browsing",
+          ...lazyRoute(
+            () => import("./pages/I2pBrowsingPage"),
+            "I2pBrowsingPage",
+          ),
+        },
+        {
           path: "tools/analyzer",
           ...lazyRoute(() => import("./pages/AnalyzerPage"), "AnalyzerPage"),
         },

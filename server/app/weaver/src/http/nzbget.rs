@@ -550,22 +550,10 @@ fn basic_password_token(value: Option<&HeaderValue>) -> Result<Option<String>, S
     let Some(value) = value else {
         return Ok(None);
     };
-    let value = value.to_str().map_err(|_| StatusCode::UNAUTHORIZED)?;
-    // Auth schemes are case-insensitive (RFC 9110 11.1).
-    let Some((scheme, encoded)) = value.trim_start().split_once(char::is_whitespace) else {
+    let Some(login) = super::auth::basic_login(value).map_err(|_| StatusCode::UNAUTHORIZED)? else {
         return Ok(None);
     };
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return Ok(None);
-    }
-    let decoded = BASE64_STANDARD
-        .decode(encoded.trim())
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
-    let decoded = String::from_utf8(decoded).map_err(|_| StatusCode::UNAUTHORIZED)?;
-    let Some((_username, password)) = decoded.split_once(':') else {
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-    let password = password.trim();
+    let password = login.password.trim();
     if password.is_empty() {
         return Err(StatusCode::UNAUTHORIZED);
     }

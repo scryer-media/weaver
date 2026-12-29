@@ -158,6 +158,21 @@ pub enum SqlConn<'c> {
     Postgres(&'c mut sqlx::PgConnection),
 }
 
+/// The `LIKE` pattern, with `\` for `ESCAPE`, that finds `needle` anywhere in
+/// a text.
+pub fn contains_pattern(needle: &str) -> String {
+    let mut pattern = String::with_capacity(needle.len() + 2);
+    pattern.push('%');
+    for c in needle.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
+}
+
 pub fn max_rows_for_engine(engine: SqlEngine, binds_per_row: usize) -> usize {
     let bind_limit = match engine {
         SqlEngine::Sqlite => SQLITE_BATCH_BIND_LIMIT,

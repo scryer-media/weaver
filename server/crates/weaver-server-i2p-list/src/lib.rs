@@ -79,7 +79,7 @@ impl From<NonZeroU32> for Release {
     }
 }
 
-/// Why no newer signed list was taken.
+/// Why no newer signed list, or address book, was taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The route could not reach the host, or the transfer broke off or ran
@@ -91,8 +91,10 @@ pub enum Failure {
     Status,
     /// The bundle does not show `signer` signed these exact bytes.
     Signature,
-    /// The signed bytes are not a starter list.
+    /// The signed bytes are not a starter list, or not an address book.
     Malformed,
+    /// The signed bytes are of a version this build does not read.
+    UnknownVersion,
     /// A later release is in use here already.
     Older,
     /// The list could not be read or saved.

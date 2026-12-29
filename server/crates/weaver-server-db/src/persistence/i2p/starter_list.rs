@@ -41,14 +41,6 @@ pub struct StoredSignedList {
     pub bundle: Vec<u8>,
 }
 
-fn flag(row: &SqlRow, column: &str) -> I2pResult<bool> {
-    match row.i32(column).map_err(storage)? {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(refused()),
-    }
-}
-
 impl SqlRouterStore {
     pub async fn list_settings(&self) -> I2pResult<ListSettings> {
         let row = Sql::fetch_optional(

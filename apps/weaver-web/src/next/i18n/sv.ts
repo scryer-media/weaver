@@ -11,6 +11,7 @@ export const nextSv: LocaleDictionary = {
   "next.nav.monitoring": "Övervakning",
   "next.nav.logs": "Loggar",
   "next.nav.crossSeeds": "Cross-seeds",
+  "next.nav.i2pBrowsing": "I2P-surfning",
   "next.nav.analyzer": "Analysverktyg",
   "next.nav.linkDevice": "Länka en enhet",
   "next.settings.browserSetup": "Konfigurera i en webbläsare",
@@ -2301,6 +2302,7 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.fetch.status": "Oväntat svar",
   "next.i2p.fetch.signature": "Inte verifierad",
   "next.i2p.fetch.older": "Äldre än listan som används",
+  "next.i2p.fetch.unknownVersion": "Versionen stöds inte",
   "next.i2p.fetch.malformed": "Oläslig",
   "next.i2p.listFault.version": "Den här versionen av listformatet stöds inte.",
   "next.i2p.listFault.incomplete": "Listan saknar källor eller undertecknare.",
@@ -2318,6 +2320,25 @@ export const nextSv: LocaleDictionary = {
     "En annan ändring av I2P-routern tillämpas fortfarande. Försök igen när den är klar.",
   "next.i2p.conflict.stopping":
     "I2P-routern stängs av. Försök igen när Weaver har startats om.",
+  "next.i2p.conflict.browsingOff":
+    "I2P-surfning är avstängd. Slå på den och försök igen.",
+  "next.i2p.browsing.portInUse": "Ett annat program använder den här porten.",
+  "next.i2p.browsing.notPermitted":
+    "Systemet tillåter inte att Weaver använder den här porten.",
+  "next.i2p.browsing.portFailed": "Weaver kunde inte lyssna på den här porten.",
+  "next.i2p.browsing.title": "Surfning",
+  "next.i2p.browsing.reach": "Räckvidd",
+  "next.i2p.browsing.thisDevice": "Endast den här enheten",
+  "next.i2p.browsing.otherDevices": "Andra enheter",
+  "next.i2p.browsing.listening": "Lyssnar",
+  "next.i2p.browsing.notListening": "Lyssnar inte",
+  "next.i2p.browsing.passwordSet": "Angivet",
+  "next.i2p.browsing.newPasswordConfirm":
+    "Det nuvarande lösenordet slutar fungera.",
+  "next.i2p.browsing.configFile": "Proxykonfigurationsfil",
+  "next.i2p.browsing.addressBook": "Adressbok",
+  "next.i2p.browsing.update": "Uppdatera",
+  "next.i2p.browsing.empty": "Inga namn i adressboken.",
   "next.i2p.route.noPath":
     "Ingen sparad rutt slutar i en aktiverad proxy med inbyggd I2P.",
   "next.i2p.route.pathsDiffer":

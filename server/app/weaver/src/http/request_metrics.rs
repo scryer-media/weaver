@@ -184,7 +184,7 @@ impl RouteLabel {
             "/oauth/authorize/decision" => return Self::OauthDecision,
             "/oauth/token" => return Self::OauthToken,
             "/oauth/revoke" => return Self::OauthRevoke,
-            "/healthz" | "/readyz" => return Self::Other,
+            "/healthz" | "/readyz" | "/i2p/proxy.pac" => return Self::Other,
             _ => {}
         }
         if let Some(label) = Self::classify_nzbget_rpc(path) {

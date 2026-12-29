@@ -31,7 +31,7 @@ use weaver_server_core::proxies::network_metrics::i2p::{
     events::{Events as I2pEvents, Role as I2pRole},
 };
 use weaver_server_core::proxies::network_metrics::tunnel::{
-    DnsMetricsSnapshot, TunnelMetricsSnapshot,
+    BrowsingMetricsSnapshot, DnsMetricsSnapshot, TunnelMetricsSnapshot,
 };
 use weaver_server_core::proxies::network_metrics::{
     EgressHealthLabel, EgressMetrics, LegMetrics, LegStateLabel, NetworkMetricsSnapshot,
@@ -101,6 +101,7 @@ pub(crate) struct PrometheusRenderInput<'a> {
     pub(crate) i2p_events: &'a [(I2pRole, std::sync::Arc<I2pEvents>)],
     pub(crate) tunnel: Option<&'a TunnelMetricsSnapshot>,
     pub(crate) dns: Option<&'a DnsMetricsSnapshot>,
+    pub(crate) i2p_browsing: Option<&'a BrowsingMetricsSnapshot>,
     pub(crate) speed_tests: Option<&'a weaver_server_core::speed_test::SpeedTestMetricsSnapshot>,
     // The torrents as their service last published them. Absent when the
     // server runs no torrent service.
@@ -155,6 +156,7 @@ impl<'a> PrometheusRenderInput<'a> {
             i2p_events: &[],
             tunnel: None,
             dns: None,
+            i2p_browsing: None,
             speed_tests: None,
             torrents: None,
             build: BuildInfo {
@@ -227,6 +229,7 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
         i2p_events,
         tunnel,
         dns,
+        i2p_browsing,
         speed_tests,
         torrents,
         build,
@@ -362,6 +365,9 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     }
     if let Some(metrics) = dns {
         render_dns(&mut out, metrics);
+    }
+    if let Some(metrics) = i2p_browsing {
+        render_i2p_browsing(&mut out, metrics);
     }
     if let Some(metrics) = speed_tests {
         render_speed_tests(&mut out, metrics);
@@ -2498,6 +2504,28 @@ pub(crate) fn render_dns(out: &mut Encoder, metrics: &DnsMetricsSnapshot) {
         );
     }
     out.sample(&f::NETWORK_DNSSEC_QUERIES, &[], metrics.dnssec_queries);
+}
+
+// The proxy browsers reach I2P sites through. Each label set comes from the
+// engine's enum, so every series is present from the first scrape.
+pub(crate) fn render_i2p_browsing(out: &mut Encoder, metrics: &BrowsingMetricsSnapshot) {
+    out.sample(&f::I2P_BROWSING_CONNECTIONS, &[], metrics.open);
+    out.sample(&f::I2P_BROWSING_ACCEPTED, &[], metrics.accepted);
+    out.sample(&f::I2P_BROWSING_REQUESTS, &[], metrics.requests);
+    for &(refusal, count) in &metrics.refusals {
+        out.sample(
+            &f::I2P_BROWSING_REFUSALS,
+            &[("reason", refusal.as_str())],
+            count,
+        );
+    }
+    for &(way, count) in &metrics.bytes {
+        out.sample(
+            &f::I2P_BROWSING_BYTES,
+            &[("direction", way.as_str())],
+            count,
+        );
+    }
 }
 
 // Speed tests. The run counter's label set comes from the kind and status

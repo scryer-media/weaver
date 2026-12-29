@@ -60,6 +60,7 @@ fn tunnel_capture_path(dir: Option<&std::ffi::OsStr>, proxy: u32) -> Option<std:
 #[path = "network_fetch.rs"]
 pub mod fetch;
 pub use fetch::FetchAttempt;
+pub(crate) use fetch::OpenFault;
 #[path = "network_draft.rs"]
 pub mod draft;
 pub use draft::DraftNetworkRoute;
@@ -70,6 +71,9 @@ pub use torrent::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use torrent::{TorrentProvider, member_names};
+#[path = "network_browsing.rs"]
+pub mod browsing;
+pub use browsing::{BrowsingBindFault, BrowsingListener, BrowsingUnrouted, I2pBrowsingState};
 #[path = "network_test_via.rs"]
 pub mod test_via;
 pub use test_via::{
@@ -128,6 +132,7 @@ impl Configuration {
             policies: db.list_proxy_routes()?.into_iter().collect(),
             dns: Arc::new(db.load_dns()?),
         };
+        configuration.route_browsing(browsing::wanted(db)?);
         let servers: Vec<_> = db
             .list_servers()?
             .into_iter()
@@ -420,6 +425,7 @@ impl Configuration {
             | Consumer::Outbound
             | Consumer::SignIn
             | Consumer::CrossSeedSearch
+            | Consumer::I2pBrowsing
             | Consumer::Share(_)
             | Consumer::ShareDiscovery => position,
         };
@@ -503,7 +509,47 @@ pub struct LiveNetworkRoute {
 }
 
 type StagedPoolMembers = HashMap<PoolKey, Vec<(u32, Arc<dyn Dialer>)>>;
-// The pools running now, by pool and egress.
+/// Whose streams an I2P session carries. Each has a destination of its own,
+/// so a site cannot tie what one tenant asks of it to another's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SessionTenant {
+    /// Torrent peers and trackers.
+    Torrents,
+    /// Feeds and searches, which share one between themselves.
+    Fetch,
+    /// The browsing proxy.
+    Browsing,
+}
+
+impl SessionTenant {
+    /// The tenant `consumer`'s streams belong to.
+    pub fn of(consumer: Consumer) -> Self {
+        match consumer {
+            Consumer::I2pBrowsing => Self::Browsing,
+            Consumer::Rss(_) | Consumer::CrossSeedSearch => Self::Fetch,
+            Consumer::Torrent(_)
+            | Consumer::Server(_)
+            | Consumer::Post(_)
+            | Consumer::Outbound
+            | Consumer::SignIn
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => Self::Torrents,
+        }
+    }
+    // The tenant a session on a proxy of `kind` is kept by: only an I2P
+    // session has a destination to keep apart, so every other is shared.
+    fn on(self, kind: ProxyKind) -> Self {
+        match kind {
+            ProxyKind::I2p => self,
+            ProxyKind::Socks5
+            | ProxyKind::HttpConnect
+            | ProxyKind::Ssh
+            | ProxyKind::WireGuard
+            | ProxyKind::Http3Connect => Self::Torrents,
+        }
+    }
+}
+
 // What one hop's session is kept by: the egress and the proxies it is built
 // on, each with its revision. Two hops with equal keys share a session.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -515,13 +561,42 @@ pub struct SessionKey {
     // The run of the built-in router the session belongs to, when the hop is
     // that router's.
     pub built_in_epoch: Option<u64>,
+    // Whose streams it carries, when the hop is an I2P router's.
+    pub tenant: SessionTenant,
 }
 // A WireGuard session's path, its bytes, and the task that answers its
 // asks to give bytes back, ended with the entry.
 pub(super) type SessionSocketMap =
     Arc<Mutex<HashMap<SessionKey, (SessionPath, Arc<SessionSockets>, GiveBackTask)>>>;
-// Running pools by pool and egress.
-pub(super) type PoolKey = (u32, u32);
+// What a running pool is kept by. Its members are sessions, so an I2P pool
+// runs once for each tenant that dials it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PoolKey {
+    pub pool: u32,
+    pub egress: u32,
+    pub tenant: SessionTenant,
+}
+
+impl PoolKey {
+    pub fn torrents(pool: u32, egress: u32) -> Self {
+        Self {
+            pool,
+            egress,
+            tenant: SessionTenant::Torrents,
+        }
+    }
+    // The pool `pool` on `egress` that `tenant` dials.
+    fn of(config: &Configuration, pool: u32, egress: u32, tenant: SessionTenant) -> Self {
+        Self {
+            pool,
+            egress,
+            tenant: config
+                .pools
+                .get(&pool)
+                .map_or(SessionTenant::Torrents, |saved| tenant.on(saved.kind)),
+        }
+    }
+}
 pub(super) type RunningPools = Arc<Mutex<HashMap<PoolKey, Arc<PoolStage>>>>;
 
 // The owner of the slot a proxy's hop looks its own address up with: this
@@ -1236,15 +1311,44 @@ impl NetworkRuntime {
         weaver_nntp::candidate_plan::PlanSnapshot<u32>,
         Vec<PoolMemberStatus>,
     )> {
-        self.pools
+        let mut stages: Vec<_> = self
+            .pools
             .lock()
             .expect("network pools")
             .iter()
-            .map(|(&(pool, egress), stage)| {
-                let (plan, members) = stage.snapshot();
-                (pool, egress, plan, members)
-            })
-            .collect()
+            .map(|(key, stage)| (*key, stage.clone()))
+            .collect();
+        stages.sort_by_key(|(key, _)| (key.pool, key.egress, key.tenant));
+        // A pool several tenants run is one pool to whoever reads this: the
+        // first tenant's plan, with what every tenant's members carry.
+        let mut rows: Vec<(
+            u32,
+            u32,
+            weaver_nntp::candidate_plan::PlanSnapshot<u32>,
+            Vec<_>,
+        )> = Vec::with_capacity(stages.len());
+        for (key, stage) in stages {
+            let (plan, members) = stage.snapshot();
+            match rows.last_mut() {
+                Some((pool, egress, held, carried))
+                    if (*pool, *egress) == (key.pool, key.egress) =>
+                {
+                    held.races_won += plan.races_won;
+                    held.races_failed += plan.races_failed;
+                    for member in members {
+                        match carried
+                            .iter_mut()
+                            .find(|held: &&mut PoolMemberStatus| held.id == member.id)
+                        {
+                            Some(held) => held.add(member),
+                            None => carried.push(member),
+                        }
+                    }
+                }
+                _ => rows.push((key.pool, key.egress, plan, members)),
+            }
+        }
+        rows
     }
     // [`refresh_health`](Self::refresh_health) only when the interfaces or
     // the quota-blocked set moved since the last publish. Configuration
@@ -1321,7 +1425,7 @@ impl NetworkRuntime {
     // Proxy `id` above `inner`, for a route on DNS profile `dns`. A session
     // it opens names its own endpoint, when it looks one up, by the names of
     // the route dialling it, and from its own tasks by that profile's names,
-    // which a reload swaps in place.
+    // which a reload swaps in place. `tenant` is whose streams it carries.
     pub fn hop(
         &self,
         config: &Configuration,
@@ -1329,6 +1433,7 @@ impl NetworkRuntime {
         inner: Arc<dyn Dialer>,
         bottom: Arc<Egress>,
         prefix: &[u32],
+        tenant: SessionTenant,
     ) -> Result<Arc<dyn Dialer>, RouteError> {
         let profile = config.profiles.get(&id).ok_or(MissingPart::Proxy)?;
         if !profile.enabled {
@@ -1369,6 +1474,7 @@ impl NetworkRuntime {
                     .epoch
                     .load(std::sync::atomic::Ordering::Acquire)
             }),
+            tenant: tenant.on(profile.kind),
         };
         if let Some(stage) = sessions
             .get(&key)
@@ -1641,9 +1747,10 @@ impl NetworkRuntime {
         id: u32,
         bottom: Arc<Egress>,
         whole: bool,
+        tenant: SessionTenant,
     ) -> Result<Arc<dyn Dialer>, RouteError> {
         let pool = config.pools.get(&id).ok_or(MissingPart::Pool)?;
-        let key = (id, bottom.id());
+        let key = PoolKey::of(config, id, bottom.id(), tenant);
         if !pool.enabled {
             if let Some(stage) = self.pools.lock().expect("network pools").get(&key) {
                 if self.compiling {
@@ -1664,7 +1771,7 @@ impl NetworkRuntime {
             .map(|id| {
                 Ok((
                     *id,
-                    self.hop(config, *id, bottom.clone(), bottom.clone(), &[])?,
+                    self.hop(config, *id, bottom.clone(), bottom.clone(), &[], tenant)?,
                 ))
             })
             .collect::<Result<Vec<_>, RouteError>>()?;
@@ -1726,6 +1833,7 @@ impl NetworkRuntime {
                 signature: LegSignature::MissingEgress(leg.egress_id),
             });
         }
+        let tenant = SessionTenant::of(consumer);
         let bottom = Self::bottom(config, leg.egress_id, timeout)?;
         let names = self.leg_names(config, consumer, leg.egress_id, &leg.path, profile);
         let mut address_plan = None;
@@ -1758,7 +1866,7 @@ impl NetworkRuntime {
                     stages.push(match rung {
                         Rung::Proxy { id } => {
                             versions.push((*id, config.profiles.get(id).map(|p| p.revision)));
-                            self.hop(config, *id, bottom.clone(), bottom.clone(), &[])?
+                            self.hop(config, *id, bottom.clone(), bottom.clone(), &[], tenant)?
                         }
                         Rung::Pool { id } => {
                             let pool = config.pools.get(id).ok_or(MissingPart::Pool)?;
@@ -1772,14 +1880,20 @@ impl NetworkRuntime {
                             // A torrent session holds one member of it;
                             // every other consumer dials the pool whole.
                             let whole = !matches!(consumer, Consumer::Torrent(_));
-                            self.pool(config, *id, bottom.clone(), whole)?
+                            self.pool(config, *id, bottom.clone(), whole, tenant)?
                         }
                         Rung::Chain { ids } => {
                             let mut stage: Arc<dyn Dialer> = bottom.clone();
                             for (index, id) in ids.iter().enumerate() {
                                 versions.push((*id, config.profiles.get(id).map(|p| p.revision)));
-                                stage =
-                                    self.hop(config, *id, stage, bottom.clone(), &ids[..index])?;
+                                stage = self.hop(
+                                    config,
+                                    *id,
+                                    stage,
+                                    bottom.clone(),
+                                    &ids[..index],
+                                    tenant,
+                                )?;
                             }
                             stage
                         }
@@ -2214,7 +2328,7 @@ impl NetworkRuntime {
             // A member edit kept the leg, so its block goes once the pool
             // holds a member that is not blocked.
             for (position, leg) in fresh.iter().enumerate() {
-                let unblocked = pool_keys(&leg.definition).any(|key| {
+                let unblocked = pool_keys(&next, route.consumer, &leg.definition).any(|key| {
                     changed_pools.contains(&key)
                         && self
                             .pools
@@ -2421,14 +2535,23 @@ fn shared_leg(routes: &[Arc<LiveNetworkRoute>], signature: &LegSignature) -> Opt
                 .cloned()
         })
 }
-// The running pools `leg` dials through, by pool and egress.
-fn pool_keys(leg: &RouteLeg) -> impl Iterator<Item = PoolKey> + '_ {
+// The running pools `leg` of `consumer`'s route dials through.
+fn pool_keys<'a>(
+    config: &'a Configuration,
+    consumer: Consumer,
+    leg: &'a RouteLeg,
+) -> impl Iterator<Item = PoolKey> + 'a {
     let rungs = match &leg.path {
         LegPath::Ladder { rungs, .. } => rungs.as_slice(),
         LegPath::Direct => &[],
     };
     rungs.iter().filter_map(move |rung| match rung {
-        Rung::Pool { id } => Some((*id, leg.egress_id)),
+        Rung::Pool { id } => Some(PoolKey::of(
+            config,
+            *id,
+            leg.egress_id,
+            SessionTenant::of(consumer),
+        )),
         _ => None,
     })
 }

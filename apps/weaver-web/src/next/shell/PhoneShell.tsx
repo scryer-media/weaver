@@ -90,6 +90,7 @@ function besideMore(pathname: string): boolean {
     pathname === "/system-info" ||
     pathname === "/logs" ||
     pathname === "/cross-seeds" ||
+    pathname === "/i2p-browsing" ||
     pathname.startsWith("/tools/")
   );
 }

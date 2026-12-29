@@ -5,6 +5,7 @@
 //! actions so queued saves see the same generation. Secret key material
 //! never enters SQL arguments or error messages in the clear.
 
+mod browsing;
 mod directory;
 mod identity;
 pub mod name_storage;
@@ -14,6 +15,10 @@ mod starter_list;
 #[cfg(test)]
 mod tests;
 
+pub use browsing::{
+    BOOK_B32_LEN, BROWSING_PORT, BookEntry, BookRelease, BrowsingBind, BrowsingLogin,
+    BrowsingSettings, BrowsingStore, MAX_BOOK_NAMES, MAX_BOOK_PAGE,
+};
 pub use settings::{
     Automatic, Reachability, Settings, confirm_first_enable, first_enable_confirmed,
 };
@@ -22,7 +27,7 @@ pub use sources::{
     SourceKind, canonical,
 };
 pub use starter_list::{ListSettings, MAX_BUNDLE_BYTES, MAX_LIST_BYTES, StoredSignedList};
-pub use weaver_i2p_router::StoreFault;
+pub use weaver_i2p_router::{StoreFault, UnixSeconds};
 
 use super::{
     StateError,
@@ -36,7 +41,7 @@ use std::sync::{
 use tokio::sync::Mutex;
 use weaver_i2p_router::{
     BoxFuture, Delta, HistoryBytes, Identity, IdentityError, Page, Prune, RouterHash,
-    RouterInfoBytes, RouterStore, StoredHistory, StoredRouter, UnixSeconds,
+    RouterInfoBytes, RouterStore, StoredHistory, StoredRouter,
 };
 
 pub struct SqlRouterStore {
@@ -138,6 +143,14 @@ fn fault_of(error: StateError) -> I2pFault {
         | StateError::Script(_)
         | StateError::TaskEnded(_)
         | StateError::NoRandomBytes(_) => I2pFault::Storage,
+    }
+}
+
+fn flag(row: &SqlRow, column: &str) -> I2pResult<bool> {
+    match row.i32(column).map_err(storage)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(refused()),
     }
 }
 

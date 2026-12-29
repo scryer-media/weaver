@@ -6,6 +6,8 @@ import test from "node:test";
 import type { ConsumerKind } from "../src/lib/networking.ts";
 import {
   consumerInBuild,
+  i2pBrowsingListed,
+  i2pBrowsingPresence,
   partsInBuild,
   type PartsInBuild,
 } from "../src/next/data/parts-in-build.ts";
@@ -18,6 +20,7 @@ const WHOLE: PartsInBuild = {
   crossSeedInBuild: true,
   searchInBuild: true,
   rssInBuild: true,
+  i2pBrowsingInBuild: true,
 };
 
 test("an answer not here yet takes no part away, and one that is here is taken as it is", () => {
@@ -34,6 +37,7 @@ test("a part left out takes its own routes away and no others", () => {
     "SERVER",
     "RSS",
     "CROSS_SEED_SEARCH",
+    "I2P_BROWSING",
     "TORRENT_DEFAULT",
   ];
   const gone = (parts: Partial<PartsInBuild>) =>
@@ -41,7 +45,22 @@ test("a part left out takes its own routes away and no others", () => {
   assert.deepEqual(gone({}), []);
   assert.deepEqual(gone({ rssInBuild: false }), ["RSS"]);
   assert.deepEqual(gone({ searchInBuild: false }), ["CROSS_SEED_SEARCH"]);
+  assert.deepEqual(gone({ i2pBrowsingInBuild: false }), ["I2P_BROWSING"]);
   assert.deepEqual(gone({ crossSeedInBuild: false }), []);
+});
+
+test("the I2P Browsing page is listed only once browsing is known to be on", () => {
+  assert.equal(i2pBrowsingPresence(true, true), "ON");
+  assert.equal(i2pBrowsingPresence(true, false), "OFF");
+  assert.equal(i2pBrowsingPresence(true, undefined), "UNKNOWN");
+  for (const enabled of [true, false, undefined]) {
+    assert.equal(i2pBrowsingPresence(false, enabled), "OFF");
+  }
+  assert.deepEqual((["ON", "OFF", "UNKNOWN"] as const).map(i2pBrowsingListed), [
+    true,
+    false,
+    false,
+  ]);
 });
 
 test("a schedule's actions show for what the server has", () => {

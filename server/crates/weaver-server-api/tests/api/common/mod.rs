@@ -23,7 +23,7 @@ use weaver_server_core::SchedulerHandle;
 use weaver_server_core::auth::ApiKeyCache;
 use weaver_server_core::jobs::handle::SharedPipelineState;
 use weaver_server_core::operations::metrics::PipelineMetrics;
-use weaver_server_core::settings::model::{CrossSeeding, RssFeeds, SearchSources};
+use weaver_server_core::settings::model::{CrossSeeding, I2pBrowsing, RssFeeds, SearchSources};
 use weaver_server_core::settings::service::SettingsServiceQueries;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, JobHistoryRow};
@@ -34,6 +34,7 @@ pub struct InBuild {
     pub cross_seeding: CrossSeeding,
     pub rss_feeds: RssFeeds,
     pub search_sources: SearchSources,
+    pub i2p_browsing: I2pBrowsing,
 }
 
 // Self-contained test harness that provides a fully-wired GraphQL schema
@@ -356,6 +357,7 @@ impl TestHarness {
         db.set_cross_seeding(in_build.cross_seeding);
         db.set_rss_feeds(in_build.rss_feeds);
         db.set_search_sources(in_build.search_sources);
+        db.set_i2p_browsing(in_build.i2p_browsing);
         let torrent = match torrent_port_pin {
             Some(pin) => {
                 db.set_torrent_port_pin(Some(pin));

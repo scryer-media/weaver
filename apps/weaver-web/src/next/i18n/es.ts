@@ -12,6 +12,7 @@ export const nextEs: LocaleDictionary = {
   "next.nav.monitoring": "Supervisión",
   "next.nav.logs": "Registros",
   "next.nav.crossSeeds": "Cross-seeds",
+  "next.nav.i2pBrowsing": "Navegación I2P",
   "next.nav.analyzer": "Analizador",
   "next.nav.linkDevice": "Vincular un dispositivo",
   "next.settings.browserSetup": "Configurar en un navegador",
@@ -2350,6 +2351,7 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.fetch.status": "Respuesta inesperada",
   "next.i2p.fetch.signature": "No verificada",
   "next.i2p.fetch.older": "Más antigua que la lista en uso",
+  "next.i2p.fetch.unknownVersion": "Versión no compatible",
   "next.i2p.fetch.malformed": "Ilegible",
   "next.i2p.listFault.version":
     "Esta versión del formato de lista no es compatible.",
@@ -2369,6 +2371,25 @@ export const nextEs: LocaleDictionary = {
     "Otro cambio del router I2P aún se está aplicando. Vuelve a intentarlo cuando termine.",
   "next.i2p.conflict.stopping":
     "El router I2P se está deteniendo. Vuelve a intentarlo cuando Weaver se reinicie.",
+  "next.i2p.conflict.browsingOff":
+    "La navegación por I2P está desactivada. Actívala e inténtalo de nuevo.",
+  "next.i2p.browsing.portInUse": "Otro programa está usando este puerto.",
+  "next.i2p.browsing.notPermitted":
+    "El sistema no permite que Weaver use este puerto.",
+  "next.i2p.browsing.portFailed": "Weaver no pudo escuchar en este puerto.",
+  "next.i2p.browsing.title": "Navegación",
+  "next.i2p.browsing.reach": "Alcance",
+  "next.i2p.browsing.thisDevice": "Solo este dispositivo",
+  "next.i2p.browsing.otherDevices": "Otros dispositivos",
+  "next.i2p.browsing.listening": "Escuchando",
+  "next.i2p.browsing.notListening": "Sin escuchar",
+  "next.i2p.browsing.passwordSet": "Establecida",
+  "next.i2p.browsing.newPasswordConfirm":
+    "La contraseña actual deja de funcionar.",
+  "next.i2p.browsing.configFile": "Archivo de configuración del proxy",
+  "next.i2p.browsing.addressBook": "Libreta de direcciones",
+  "next.i2p.browsing.update": "Actualizar",
+  "next.i2p.browsing.empty": "No hay nombres en la libreta de direcciones.",
   "next.i2p.route.noPath":
     "Ninguna ruta guardada termina en un proxy activado con I2P integrado.",
   "next.i2p.route.pathsDiffer":

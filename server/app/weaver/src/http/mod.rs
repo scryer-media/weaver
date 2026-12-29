@@ -9,6 +9,7 @@ mod diagnostics;
 mod facade_shared;
 mod graphql;
 mod health;
+mod i2p_browsing;
 mod jobs;
 mod json_response;
 mod mcp;
@@ -51,6 +52,7 @@ use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::model::SharedConfig;
 
 pub(crate) use self::auth::hash_to_hex;
+pub(crate) use self::i2p_browsing::BrowsingAccess;
 pub(crate) use self::metrics::PrometheusMetricsExporter;
 pub(crate) use self::request_metrics::HttpMetricsHandle;
 pub(crate) use self::upgrade_splash::UpgradeSplash;

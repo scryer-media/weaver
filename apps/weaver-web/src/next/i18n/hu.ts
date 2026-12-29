@@ -11,6 +11,7 @@ export const nextHu: LocaleDictionary = {
   "next.nav.monitoring": "Megfigyelés",
   "next.nav.logs": "Naplók",
   "next.nav.crossSeeds": "Cross-seedek",
+  "next.nav.i2pBrowsing": "I2P-böngészés",
   "next.nav.analyzer": "Elemző",
   "next.nav.linkDevice": "Eszköz társítása",
   "next.settings.browserSetup": "Beállítás böngészőben",
@@ -2332,6 +2333,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.fetch.status": "Váratlan válasz",
   "next.i2p.fetch.signature": "Nincs ellenőrizve",
   "next.i2p.fetch.older": "Régebbi a használt listánál",
+  "next.i2p.fetch.unknownVersion": "Nem támogatott verzió",
   "next.i2p.fetch.malformed": "Nem olvasható",
   "next.i2p.listFault.version": "A listaformátum ezen verziója nem támogatott.",
   "next.i2p.listFault.incomplete": "A listában nincs forrás vagy aláíró.",
@@ -2347,6 +2349,25 @@ export const nextHu: LocaleDictionary = {
     "Az I2P-útválasztó egy másik módosítása még folyamatban van. Próbálja újra, ha befejeződött.",
   "next.i2p.conflict.stopping":
     "Az I2P-útválasztó leáll. Próbálja újra a Weaver újraindítása után.",
+  "next.i2p.conflict.browsingOff":
+    "Az I2P-böngészés ki van kapcsolva. Kapcsold be, majd próbáld újra.",
+  "next.i2p.browsing.portInUse": "Egy másik program használja ezt a portot.",
+  "next.i2p.browsing.notPermitted":
+    "A rendszer nem engedi, hogy a Weaver ezt a portot használja.",
+  "next.i2p.browsing.portFailed": "A Weaver nem tudott figyelni ezen a porton.",
+  "next.i2p.browsing.title": "Böngészés",
+  "next.i2p.browsing.reach": "Elérhetőség",
+  "next.i2p.browsing.thisDevice": "Csak ez az eszköz",
+  "next.i2p.browsing.otherDevices": "Más eszközök",
+  "next.i2p.browsing.listening": "Figyel",
+  "next.i2p.browsing.notListening": "Nem figyel",
+  "next.i2p.browsing.passwordSet": "Beállítva",
+  "next.i2p.browsing.newPasswordConfirm":
+    "A jelenlegi jelszó nem működik tovább.",
+  "next.i2p.browsing.configFile": "Proxybeállítási fájl",
+  "next.i2p.browsing.addressBook": "Címjegyzék",
+  "next.i2p.browsing.update": "Frissítés",
+  "next.i2p.browsing.empty": "Nincsenek nevek a címjegyzékben.",
   "next.i2p.route.noPath":
     "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",
   "next.i2p.route.pathsDiffer":

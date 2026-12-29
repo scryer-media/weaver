@@ -287,12 +287,14 @@ export function i2pChangeOutcome(
 }
 
 /** Why a router change is refused with `CONFLICT`. */
-export type I2pConflictReason = "I2P_CHANGE_IN_PROGRESS" | "I2P_STOPPING";
+export type I2pConflictReason =
+  "I2P_CHANGE_IN_PROGRESS" | "I2P_STOPPING" | "I2P_BROWSING_OFF";
 
 /** The dictionary key for each reason a router change is refused with `CONFLICT`. */
 export const i2pConflictKey: Record<I2pConflictReason, string> = {
   I2P_CHANGE_IN_PROGRESS: "next.i2p.conflict.changeInProgress",
   I2P_STOPPING: "next.i2p.conflict.stopping",
+  I2P_BROWSING_OFF: "next.i2p.conflict.browsingOff",
 };
 
 /** Why the built-in router's path does not fit. */
@@ -337,6 +339,7 @@ export type I2pListUpdateFailure =
   | "STATUS"
   | "SIGNATURE"
   | "MALFORMED"
+  | "UNKNOWN_VERSION"
   | "OLDER"
   | "STORAGE";
 
@@ -347,9 +350,121 @@ export const i2pUpdateFailureKey: Record<I2pListUpdateFailure, string> = {
   STATUS: "next.i2p.fetch.status",
   SIGNATURE: "next.i2p.fetch.signature",
   MALFORMED: "next.i2p.fetch.malformed",
+  UNKNOWN_VERSION: "next.i2p.fetch.unknownVersion",
   OLDER: "next.i2p.fetch.older",
   STORAGE: "next.i2p.blocked.storage",
 };
+
+/** Why there is no route to browse I2P sites on. */
+export type I2pBrowsingUnrouted = "NO_PATH" | "PATHS_DIFFER";
+
+/** The dictionary key that words each cause of browsing having no route. */
+export const i2pBrowsingUnroutedKey: Record<I2pBrowsingUnrouted, string> = {
+  NO_PATH: "next.i2p.route.noPath",
+  PATHS_DIFFER: "next.i2p.route.pathsDiffer",
+};
+
+/** Why the I2P browsing proxy could not listen on its port. */
+export type I2pBrowsingBindFault = "PORT_IN_USE" | "NOT_PERMITTED" | "OTHER";
+
+/** The dictionary key that words each fault of the browsing proxy's port. */
+export const i2pBrowsingBindFaultKey: Record<I2pBrowsingBindFault, string> = {
+  PORT_IN_USE: "next.i2p.browsing.portInUse",
+  NOT_PERMITTED: "next.i2p.browsing.notPermitted",
+  OTHER: "next.i2p.browsing.portFailed",
+};
+
+/** The interfaces the browser proxy listens on. */
+export type I2pBrowsingBind = "LOOPBACK" | "ALL_INTERFACES";
+
+/** The dictionary key that words what each choice of interfaces reaches. */
+export const i2pBrowsingBindKey: Record<I2pBrowsingBind, string> = {
+  LOOPBACK: "next.i2p.browsing.thisDevice",
+  ALL_INTERFACES: "next.i2p.browsing.otherDevices",
+};
+
+export const I2P_BROWSING_BINDS = Object.keys(
+  i2pBrowsingBindKey,
+) as I2pBrowsingBind[];
+
+/** What the browser proxy's port is doing. */
+export type I2pBrowsingListener = "OFF" | "LISTENING" | "FAILED";
+
+/** The dictionary key that words each state of the browser proxy's port. */
+export const i2pBrowsingListenerKey: Record<I2pBrowsingListener, string> = {
+  OFF: "next.common.off",
+  LISTENING: "next.i2p.browsing.listening",
+  FAILED: "next.i2p.browsing.notListening",
+};
+
+/** Browsing I2P sites, as the settings page reads it. */
+export interface I2pBrowsing extends I2pBrowsingSettings {
+  /** Null until browsing is first enabled. */
+  username: string | null;
+  listener: I2pBrowsingListener;
+  bindFault: I2pBrowsingBindFault | null;
+  unrouted: I2pBrowsingUnrouted | null;
+}
+
+/** What a browser signs in with; the daemon gives the password this once. */
+export interface I2pBrowsingLogin {
+  username: string;
+  password: string;
+}
+
+/** The address book held, without its names. */
+export interface I2pAddressBookState {
+  release: number | null;
+  fetchedAt: string | null;
+  updating: boolean;
+  updateFailure: I2pListUpdateFailure | null;
+}
+
+/** One site of the address book; `b32` is what precedes `.b32.i2p`. */
+export interface I2pAddressBookName {
+  name: string;
+  b32: string;
+}
+
+/** The dictionary keys that word the browser proxy's port, and what is wrong. */
+export function i2pBrowsingStatusKeys({
+  listener,
+  bindFault,
+  unrouted,
+}: Pick<I2pBrowsing, "listener" | "bindFault" | "unrouted">): string[] {
+  return [
+    i2pBrowsingListenerKey[listener],
+    ...(bindFault === null ? [] : [i2pBrowsingBindFaultKey[bindFault]]),
+    ...(unrouted === null ? [] : [i2pBrowsingUnroutedKey[unrouted]]),
+  ];
+}
+
+/** The address of an I2P site. */
+export function i2pSiteHref(name: string): string {
+  return `http://${name}/`;
+}
+
+const B32_ENDING = ".b32.i2p";
+const B32_SHOWN = 8;
+
+/** A site's whole b32 name. */
+export function i2pB32Name(b32: string): string {
+  return b32 + B32_ENDING;
+}
+
+/** A site's b32 name with its middle left out. */
+export function i2pB32Short(b32: string): string {
+  const short =
+    b32.length <= 2 * B32_SHOWN
+      ? b32
+      : `${b32.slice(0, B32_SHOWN)}…${b32.slice(-B32_SHOWN)}`;
+  return short + B32_ENDING;
+}
+
+/** The browser proxy's configuration file, beneath the address Weaver is served at. */
+export function i2pProxyConfigUrl(baseUri: string): string {
+  return new URL("i2p/proxy.pac", baseUri).href;
+}
 
 /** Why the operator's own list file is refused with `INVALID_INPUT`. */
 export type I2pListFault =
@@ -640,28 +755,35 @@ export type I2pSaveFailure =
   /** It was written, and the settings could not be read back. */
   | { kind: "unread" };
 
-export interface I2pSaveCalls {
+/** What a saver asks of the daemon for settings `S`, written as changes `W`. */
+export interface SaveCalls<S, W> {
   write: (
-    input: ReturnType<typeof settingsPatch>,
+    input: W,
   ) => Promise<{ ok: true } | { ok: false; error: FailedRequest | undefined }>;
   /** The settings as the daemon holds them, or null when they cannot be read. */
-  read: () => Promise<I2pSettings | null>;
+  read: () => Promise<S | null>;
   /** How the router took the last change, once it has. */
   applied: () => Promise<I2pChangeOutcome>;
 }
 
-export interface I2pSaveState {
-  saved: I2pSettings;
-  draft: I2pSettings;
-  /** The endpoint is to be bound to the current route with the next save. */
+export interface SaveState<S> {
+  saved: S;
+  draft: S;
+  /** A value bound by being sent is to be sent again with the next save. */
   rebind: boolean;
   /** What was written and not read back yet; it is never written again. */
-  written: I2pSettings | null;
+  written: S | null;
   saving: boolean;
   failure: I2pSaveFailure | null;
   /** The router has applied the last save. */
   done: boolean;
 }
+
+export type I2pSaveCalls = SaveCalls<
+  I2pSettings,
+  ReturnType<typeof settingsPatch>
+>;
+export type I2pSaveState = SaveState<I2pSettings>;
 
 /** What is still to be written. */
 export function i2pUnsent({
@@ -676,18 +798,17 @@ export function i2pUnsent({
 const isEmpty = (patch: object) => Object.keys(patch).length === 0;
 
 /**
- * Writes the router's settings as each is committed, one save at a time. An
- * edit committed during a save is written once that save has finished, with
- * every other edit not written yet.
+ * Writes settings as each is committed, one save at a time. An edit committed
+ * during a save is written once that save has finished, with every other edit
+ * not written yet.
  */
-export class I2pSettingsSaver {
-  #state: I2pSaveState;
-  #calls: I2pSaveCalls;
-  #dnsFits: I2pDnsFits = () => true;
+abstract class SettingsSaver<S extends object, W extends object> {
+  #state: SaveState<S>;
+  #calls: SaveCalls<S, W>;
   #again = false;
   #listeners = new Set<() => void>();
 
-  constructor(saved: I2pSettings, calls: I2pSaveCalls) {
+  constructor(saved: S, calls: SaveCalls<S, W>) {
     this.#calls = calls;
     this.#state = {
       saved,
@@ -700,36 +821,40 @@ export class I2pSettingsSaver {
     };
   }
 
-  readonly state = (): I2pSaveState => this.#state;
+  /** What takes `saved` to `draft`. */
+  protected abstract patch(saved: S, draft: S, rebind: boolean): W;
+  /** `saved` with the edits made since `submitted`. */
+  protected abstract merge(submitted: S, current: S, saved: S): S;
+  /** Whether `draft` can replace `saved`. */
+  protected abstract savable(saved: S, draft: S): boolean;
+
+  readonly state = (): SaveState<S> => this.#state;
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   };
 
-  judgeDns(fits: I2pDnsFits): void {
-    this.#dnsFits = fits;
-  }
-
   /** Settings read elsewhere take the place of the saved ones, under the edits. */
-  adopt(next: I2pSettings): void {
+  adopt(next: S): void {
     const { saved, draft, written } = this.#state;
     if (next === saved) return;
     this.#set({
       saved: next,
-      draft: draftAfterSave(written ?? saved, draft, next),
+      draft: this.merge(written ?? saved, draft, next),
       written: null,
     });
   }
 
-  /** Take an edit and write it. The endpoint is bound again only with `rebind`. */
-  commit(edit: Partial<I2pSettings>, rebind = this.#state.rebind): void {
+  /** Take an edit and write it. A bound value is bound again only with `rebind`. */
+  commit(edit: Partial<S>, rebind = this.#state.rebind): void {
     this.#set({ draft: { ...this.#state.draft, ...edit }, rebind });
     if (this.#state.saving) {
       this.#again = true;
       return;
     }
-    if (this.#state.written === null && isEmpty(i2pUnsent(this.#state))) {
+    const { saved, draft, written } = this.#state;
+    if (written === null && isEmpty(this.patch(saved, draft, rebind))) {
       this.#set({ failure: null });
       return;
     }
@@ -747,7 +872,7 @@ export class I2pSettingsSaver {
     });
   }
 
-  #set(change: Partial<I2pSaveState>): void {
+  #set(change: Partial<SaveState<S>>): void {
     this.#state = { ...this.#state, ...change };
     for (const listener of this.#listeners) listener();
   }
@@ -766,14 +891,14 @@ export class I2pSettingsSaver {
   }
 
   async #save(): Promise<I2pSaveFailure | null> {
-    // A failed read must never replay a successful endpoint rebind.
+    // A failed read must never replay a successful rebind.
     if (this.#state.written !== null) {
       const unread = await this.#readBack();
       if (unread) return unread;
     }
     const { saved, draft, rebind } = this.#state;
-    const input = settingsPatch(saved, draft, rebind);
-    if (isEmpty(input) || i2pUnsavable(saved, draft, this.#dnsFits)) {
+    const input = this.patch(saved, draft, rebind);
+    if (isEmpty(input) || !this.savable(saved, draft)) {
       return null;
     }
     this.#set({ done: false });
@@ -795,6 +920,87 @@ export class I2pSettingsSaver {
     // The router refuses a change while it still applies the last one.
     this.#set({ done: (await applied) === "done" });
     return null;
+  }
+}
+
+/** Writes the router's settings. */
+export class I2pSettingsSaver extends SettingsSaver<
+  I2pSettings,
+  ReturnType<typeof settingsPatch>
+> {
+  #dnsFits: I2pDnsFits = () => true;
+
+  judgeDns(fits: I2pDnsFits): void {
+    this.#dnsFits = fits;
+  }
+
+  protected patch(saved: I2pSettings, draft: I2pSettings, rebind: boolean) {
+    return settingsPatch(saved, draft, rebind);
+  }
+
+  protected merge(
+    submitted: I2pSettings,
+    current: I2pSettings,
+    saved: I2pSettings,
+  ) {
+    return draftAfterSave(submitted, current, saved);
+  }
+
+  protected savable(saved: I2pSettings, draft: I2pSettings) {
+    return i2pUnsavable(saved, draft, this.#dnsFits) === null;
+  }
+}
+
+/** The settings of browsing I2P sites. */
+export interface I2pBrowsingSettings {
+  enabled: boolean;
+  port: number;
+  bind: I2pBrowsingBind;
+}
+
+/** The port the browser proxy has until another is chosen. */
+export const I2P_BROWSING_DEFAULT_PORT = 4444;
+
+/** What the browser proxy's port may be. */
+export const I2P_BROWSING_PORTS = { min: 1, max: 65535 };
+
+/** The browsing settings `draft` changes. */
+export function i2pBrowsingPatch(
+  saved: I2pBrowsingSettings,
+  draft: I2pBrowsingSettings,
+): Partial<I2pBrowsingSettings> {
+  return {
+    ...(draft.enabled !== saved.enabled && { enabled: draft.enabled }),
+    ...(draft.port !== saved.port && { port: draft.port }),
+    ...(draft.bind !== saved.bind && { bind: draft.bind }),
+  };
+}
+
+/** Whether the browser proxy can have this port. */
+export function i2pBrowsingPortFits(port: number): boolean {
+  const { min, max } = I2P_BROWSING_PORTS;
+  return Number.isInteger(port) && port >= min && port <= max;
+}
+
+/** Writes the settings of browsing I2P sites. */
+export class I2pBrowsingSaver extends SettingsSaver<
+  I2pBrowsingSettings,
+  Partial<I2pBrowsingSettings>
+> {
+  protected patch(saved: I2pBrowsingSettings, draft: I2pBrowsingSettings) {
+    return i2pBrowsingPatch(saved, draft);
+  }
+
+  protected merge(
+    submitted: I2pBrowsingSettings,
+    current: I2pBrowsingSettings,
+    saved: I2pBrowsingSettings,
+  ) {
+    return { ...saved, ...i2pBrowsingPatch(submitted, current) };
+  }
+
+  protected savable(_: I2pBrowsingSettings, draft: I2pBrowsingSettings) {
+    return i2pBrowsingPortFits(draft.port);
   }
 }
 

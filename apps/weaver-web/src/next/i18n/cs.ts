@@ -12,6 +12,7 @@ export const nextCs: LocaleDictionary = {
   "next.nav.monitoring": "Monitorování",
   "next.nav.logs": "Protokoly",
   "next.nav.crossSeeds": "Cross-seedy",
+  "next.nav.i2pBrowsing": "Procházení I2P",
   "next.nav.analyzer": "Analyzátor",
   "next.nav.linkDevice": "Propojit zařízení",
   "next.settings.browserSetup": "Nastavit v prohlížeči",
@@ -2332,6 +2333,7 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.fetch.status": "Neočekávaná odpověď",
   "next.i2p.fetch.signature": "Neověřeno",
   "next.i2p.fetch.older": "Starší než používaný seznam",
+  "next.i2p.fetch.unknownVersion": "Nepodporovaná verze",
   "next.i2p.fetch.malformed": "Nečitelné",
   "next.i2p.listFault.version": "Tato verze formátu seznamu není podporována.",
   "next.i2p.listFault.incomplete":
@@ -2348,6 +2350,24 @@ export const nextCs: LocaleDictionary = {
     "Jiná změna routeru I2P se ještě provádí. Zkuste to znovu, až skončí.",
   "next.i2p.conflict.stopping":
     "Router I2P se vypíná. Zkuste to znovu po restartu Weaveru.",
+  "next.i2p.conflict.browsingOff":
+    "Procházení I2P je vypnuté. Zapněte ho a zkuste to znovu.",
+  "next.i2p.browsing.portInUse": "Tento port používá jiný program.",
+  "next.i2p.browsing.notPermitted":
+    "Systém nedovoluje Weaveru tento port používat.",
+  "next.i2p.browsing.portFailed": "Weaver nemohl na tomto portu naslouchat.",
+  "next.i2p.browsing.title": "Procházení",
+  "next.i2p.browsing.reach": "Dostupnost",
+  "next.i2p.browsing.thisDevice": "Jen toto zařízení",
+  "next.i2p.browsing.otherDevices": "Další zařízení",
+  "next.i2p.browsing.listening": "Naslouchá",
+  "next.i2p.browsing.notListening": "Nenaslouchá",
+  "next.i2p.browsing.passwordSet": "Nastaveno",
+  "next.i2p.browsing.newPasswordConfirm": "Stávající heslo přestane fungovat.",
+  "next.i2p.browsing.configFile": "Konfigurační soubor proxy",
+  "next.i2p.browsing.addressBook": "Adresář",
+  "next.i2p.browsing.update": "Aktualizovat",
+  "next.i2p.browsing.empty": "V adresáři nejsou žádné názvy.",
   "next.i2p.route.noPath":
     "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",
   "next.i2p.route.pathsDiffer":

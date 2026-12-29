@@ -1237,6 +1237,20 @@ fn sample_dns() -> weaver_server_core::proxies::network_metrics::tunnel::DnsMetr
     }
 }
 
+fn sample_i2p_browsing()
+-> weaver_server_core::proxies::network_metrics::tunnel::BrowsingMetricsSnapshot {
+    use weaver_server_core::proxies::network_metrics::tunnel::{
+        BrowsingBytes, BrowsingMetricsSnapshot, BrowsingRefusal,
+    };
+    BrowsingMetricsSnapshot {
+        accepted: 9,
+        open: 2,
+        requests: 7,
+        refusals: BrowsingRefusal::ALL.into_iter().map(|r| (r, 3)).collect(),
+        bytes: BrowsingBytes::ALL.into_iter().zip([10, 2048]).collect(),
+    }
+}
+
 fn sample_server_health() -> metrics::ServerHealthInfo {
     metrics::ServerHealthInfo {
         label: "news.example:563".into(),
@@ -2263,6 +2277,8 @@ fn fully_populated_render() -> String {
     input.i2p_events = &i2p_events;
     input.tunnel = Some(&tunnel);
     input.dns = Some(&dns);
+    let i2p_browsing = sample_i2p_browsing();
+    input.i2p_browsing = Some(&i2p_browsing);
     input.speed_tests = Some(&speed_tests);
     input.torrents = Some(&torrents);
     // The fixture's seeding torrent has series of its own only under `All`.

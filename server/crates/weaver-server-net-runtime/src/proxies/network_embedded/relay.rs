@@ -3,7 +3,7 @@
 
 //! A saved relay holds its route independently of tracker demand.
 
-use super::super::{I2pMode, NetworkRuntime, test_via};
+use super::super::{I2pMode, NetworkRuntime, SessionTenant, test_via};
 use super::{Instance, path_key};
 use std::collections::HashSet;
 use std::sync::{Arc, atomic::Ordering};
@@ -109,7 +109,14 @@ impl NetworkRuntime {
     ) -> bool {
         let mut stage: Arc<dyn Dialer> = bottom.clone();
         for (i, id) in ids.iter().enumerate() {
-            match self.hop(config, *id, stage, bottom.clone(), &ids[..i]) {
+            match self.hop(
+                config,
+                *id,
+                stage,
+                bottom.clone(),
+                &ids[..i],
+                SessionTenant::Torrents,
+            ) {
                 Ok(next) => stage = next,
                 Err(_) => return false,
             }

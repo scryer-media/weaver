@@ -717,6 +717,19 @@ mod tests {
         .await;
     }
 
+    // 0208: browsing I2P sites starts off, and is held from there.
+    #[tokio::test]
+    async fn postgres_0208_browsing_starts_off_and_is_held_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_browsing_v208::browsing_starts_off_and_is_held;
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 207, |_| async {}).await;
+            browsing_starts_off_and_is_held(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

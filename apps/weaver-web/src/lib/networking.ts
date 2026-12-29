@@ -179,6 +179,7 @@ export type ConsumerKind =
   | "OUTBOUND"
   | "SIGN_IN"
   | "CROSS_SEED_SEARCH"
+  | "I2P_BROWSING"
   | "SHARE"
   | "SHARE_DISCOVERY"
   | "TORRENT_DEFAULT"
@@ -206,6 +207,7 @@ export function mayReachI2p(kind: ConsumerKind): boolean {
     case "TORRENT_TRACKER":
     case "RSS":
     case "CROSS_SEED_SEARCH":
+    case "I2P_BROWSING":
       return true;
     case "SERVER":
     case "SERVER_POSTING":

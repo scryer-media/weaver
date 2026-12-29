@@ -12,6 +12,7 @@ export const nextNl: LocaleDictionary = {
   "next.nav.monitoring": "Monitoring",
   "next.nav.logs": "Logboeken",
   "next.nav.crossSeeds": "Cross-seeds",
+  "next.nav.i2pBrowsing": "Browsen via I2P",
   "next.nav.analyzer": "Analyse",
   "next.nav.linkDevice": "Apparaat koppelen",
   "next.settings.browserSetup": "Instellen in een browser",
@@ -2352,6 +2353,7 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.fetch.status": "Onverwacht antwoord",
   "next.i2p.fetch.signature": "Niet geverifieerd",
   "next.i2p.fetch.older": "Ouder dan de gebruikte lijst",
+  "next.i2p.fetch.unknownVersion": "Niet-ondersteunde versie",
   "next.i2p.fetch.malformed": "Onleesbaar",
   "next.i2p.listFault.version":
     "Deze versie van de lijstindeling wordt niet ondersteund.",
@@ -2372,6 +2374,25 @@ export const nextNl: LocaleDictionary = {
     "Een andere wijziging van de I2P-router wordt nog toegepast. Probeer het opnieuw zodra die klaar is.",
   "next.i2p.conflict.stopping":
     "De I2P-router wordt afgesloten. Probeer het opnieuw nadat Weaver opnieuw is gestart.",
+  "next.i2p.conflict.browsingOff":
+    "Browsen via I2P staat uit. Zet het aan en probeer het opnieuw.",
+  "next.i2p.browsing.portInUse": "Een ander programma gebruikt deze poort.",
+  "next.i2p.browsing.notPermitted":
+    "Het systeem staat Weaver niet toe deze poort te gebruiken.",
+  "next.i2p.browsing.portFailed": "Weaver kon niet luisteren op deze poort.",
+  "next.i2p.browsing.title": "Browsen",
+  "next.i2p.browsing.reach": "Bereik",
+  "next.i2p.browsing.thisDevice": "Alleen dit apparaat",
+  "next.i2p.browsing.otherDevices": "Andere apparaten",
+  "next.i2p.browsing.listening": "Luistert",
+  "next.i2p.browsing.notListening": "Luistert niet",
+  "next.i2p.browsing.passwordSet": "Ingesteld",
+  "next.i2p.browsing.newPasswordConfirm":
+    "Het huidige wachtwoord werkt dan niet meer.",
+  "next.i2p.browsing.configFile": "Proxyconfiguratiebestand",
+  "next.i2p.browsing.addressBook": "Adresboek",
+  "next.i2p.browsing.update": "Bijwerken",
+  "next.i2p.browsing.empty": "Geen namen in het adresboek.",
   "next.i2p.route.noPath":
     "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",
   "next.i2p.route.pathsDiffer":

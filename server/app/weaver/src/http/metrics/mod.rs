@@ -283,6 +283,8 @@ impl PrometheusMetricsExporter {
             .unwrap_or_default();
         let tunnel = weaver_server_core::proxies::network_metrics::tunnel::snapshot();
         let dns = weaver_server_core::proxies::network_metrics::tunnel::dns_snapshot();
+        let i2p_browsing =
+            weaver_server_core::proxies::network_metrics::tunnel::browsing_snapshot();
         let speed_tests = weaver_server_core::speed_test::speed_test_metrics_snapshot();
         // What the torrent service last published, and its event counters.
         let torrents = self.torrents.as_ref().map(|torrents| torrents.metrics());
@@ -333,6 +335,7 @@ impl PrometheusMetricsExporter {
         input.i2p_events = &i2p_events;
         input.tunnel = Some(&tunnel);
         input.dns = Some(&dns);
+        input.i2p_browsing = Some(&i2p_browsing);
         input.speed_tests = Some(&speed_tests);
         input.torrents = torrents.as_ref();
         input.build = self.build;

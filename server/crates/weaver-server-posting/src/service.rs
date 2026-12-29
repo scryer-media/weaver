@@ -204,10 +204,8 @@ fn fresh_seed() -> Result<[u8; 32], getrandom::Error> {
 
 // The longest archive password, in characters.
 pub const MAX_PASSWORD_CHARS: usize = 128;
-// The length of a password Weaver makes, and its characters.
+// The length of a password Weaver makes.
 pub const GENERATED_PASSWORD_CHARS: usize = 32;
-const PASSWORD_ALPHABET: &[u8; 62] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
 // Why an archive password was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,26 +250,8 @@ pub fn new_archive_password() -> Result<String, PostingError> {
     password_from(getrandom::fill).map_err(PostingError::PasswordRandomness)
 }
 
-// A password drawn from `fill`: a byte past the last whole multiple of the
-// alphabet is dropped, so no character is likelier than another.
-pub(crate) fn password_from<E>(
-    mut fill: impl FnMut(&mut [u8]) -> Result<(), E>,
-) -> Result<String, E> {
-    let limit = (256 / PASSWORD_ALPHABET.len() * PASSWORD_ALPHABET.len()) as u8;
-    let mut out = String::with_capacity(GENERATED_PASSWORD_CHARS);
-    let mut bytes = [0u8; 64];
-    while out.len() < GENERATED_PASSWORD_CHARS {
-        fill(&mut bytes)?;
-        for &byte in bytes.iter().filter(|&&byte| byte < limit) {
-            if out.len() == GENERATED_PASSWORD_CHARS {
-                break;
-            }
-            out.push(char::from(
-                PASSWORD_ALPHABET[usize::from(byte) % PASSWORD_ALPHABET.len()],
-            ));
-        }
-    }
-    Ok(out)
+pub(crate) fn password_from<E>(fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<String, E> {
+    weaver_server_base::random_text::letters_and_digits(GENERATED_PASSWORD_CHARS, fill)
 }
 
 #[derive(Debug, thiserror::Error)]

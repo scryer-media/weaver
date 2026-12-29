@@ -15,6 +15,7 @@ use weaver_server_base::operations::instrumentation::DbRuntimeMetricsSnapshot;
 use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
 
 use crate::persistence::cross_seeding::CrossSeeding;
+use crate::persistence::i2p_browsing::I2pBrowsing;
 use crate::persistence::rss_feeds::RssFeeds;
 use crate::persistence::search_sources::SearchSources;
 
@@ -33,6 +34,7 @@ pub struct Database {
     // Whether the build can make cross-seeds, handed over the same way.
     cross_seeding: CrossSeeding,
     rss_feeds: RssFeeds,
+    i2p_browsing: I2pBrowsing,
     search_sources: SearchSources,
     _ephemeral_dir: Option<Arc<tempfile::TempDir>>,
     // How many times the datastore was taken for a statement, read or write.
@@ -61,6 +63,7 @@ impl Database {
             torrent_port_pin: None,
             cross_seeding: CrossSeeding::default(),
             rss_feeds: RssFeeds::default(),
+            i2p_browsing: I2pBrowsing::default(),
             search_sources: SearchSources::default(),
             _ephemeral_dir: None,
         })
@@ -256,6 +259,16 @@ impl Database {
 
     pub fn rss_feeds(&self) -> RssFeeds {
         self.rss_feeds
+    }
+
+    // Say whether this build can browse I2P sites. What listens, fetches or
+    // changes any of it goes by it.
+    pub fn set_i2p_browsing(&mut self, i2p_browsing: I2pBrowsing) {
+        self.i2p_browsing = i2p_browsing;
+    }
+
+    pub fn i2p_browsing(&self) -> I2pBrowsing {
+        self.i2p_browsing
     }
 
     // Say whether this build has search sources. The settings load goes by

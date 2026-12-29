@@ -125,3 +125,82 @@ export const I2P_RESET_MUTATION = gql`
     resetI2pIdentity
   }
 `;
+
+/** Whether browsing is on: what the navigation reads. */
+export const I2P_BROWSING_ENABLED_QUERY = gql`
+  query I2pBrowsingEnabled {
+    i2pBrowsing {
+      enabled
+    }
+  }
+`;
+
+export const I2P_BROWSING_QUERY = gql`
+  query I2pBrowsing {
+    i2pBrowsing {
+      enabled
+      port
+      bind
+      username
+      listener
+      bindFault
+      unrouted
+    }
+    i2pAddressBook {
+      release
+      fetchedAt
+      updating
+      updateFailure
+    }
+  }
+`;
+
+export const I2P_BROWSING_SETTINGS_QUERY = gql`
+  query I2pBrowsingSettings {
+    i2pBrowsing {
+      enabled
+      port
+      bind
+    }
+  }
+`;
+
+export const I2P_BROWSING_SAVE_MUTATION = gql`
+  mutation SaveI2pBrowsing($input: I2pBrowsingInput!) {
+    saveI2pBrowsing(input: $input) {
+      login {
+        username
+        password
+      }
+    }
+  }
+`;
+
+export const I2P_BROWSING_NEW_PASSWORD_MUTATION = gql`
+  mutation NewI2pBrowsingPassword {
+    newI2pBrowsingPassword {
+      username
+      password
+    }
+  }
+`;
+
+/** One page of the address book's names. */
+export const I2P_ADDRESS_BOOK_QUERY = gql`
+  query I2pAddressBook($filter: String, $first: Int, $after: String) {
+    i2pAddressBook(filter: $filter, first: $first, after: $after) {
+      items {
+        name
+        b32
+      }
+      nextAfter
+      updating
+    }
+  }
+`;
+
+export const I2P_ADDRESS_BOOK_UPDATE_MUTATION = gql`
+  mutation UpdateI2pAddressBook {
+    updateI2pAddressBook
+  }
+`;

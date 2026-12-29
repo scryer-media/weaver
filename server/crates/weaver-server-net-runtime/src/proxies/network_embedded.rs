@@ -80,6 +80,7 @@ pub(super) struct Registry {
     checkpoint_failed: Arc<AtomicBool>,
     gate: Arc<Semaphore>,
     lists: Arc<super::i2p_list::I2pLists>,
+    browsing: Arc<super::I2pBrowsingState>,
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -99,6 +100,7 @@ impl Default for Registry {
             checkpoint_failed: Default::default(),
             gate: Arc::new(Semaphore::new(1)),
             lists: Default::default(),
+            browsing: Default::default(),
         }
     }
 }

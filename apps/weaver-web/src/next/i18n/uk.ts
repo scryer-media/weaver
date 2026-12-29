@@ -11,6 +11,7 @@ export const nextUk: LocaleDictionary = {
   "next.nav.monitoring": "Моніторинг",
   "next.nav.logs": "Журнали",
   "next.nav.crossSeeds": "Крос-сиди",
+  "next.nav.i2pBrowsing": "Перегляд сайтів I2P",
   "next.nav.analyzer": "Аналізатор",
   "next.nav.linkDevice": "Прив’язати пристрій",
   "next.settings.browserSetup": "Налаштувати в браузері",
@@ -2425,6 +2426,7 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.fetch.status": "Неочікувана відповідь",
   "next.i2p.fetch.signature": "Не підтверджено",
   "next.i2p.fetch.older": "Старіший за список у використанні",
+  "next.i2p.fetch.unknownVersion": "Версія не підтримується",
   "next.i2p.fetch.malformed": "Не читається",
   "next.i2p.listFault.version": "Ця версія формату списку не підтримується.",
   "next.i2p.listFault.incomplete": "У списку немає джерел або підписувачів.",
@@ -2441,6 +2443,24 @@ export const nextUk: LocaleDictionary = {
     "Інша зміна маршрутизатора I2P ще застосовується. Спробуйте ще раз, коли вона завершиться.",
   "next.i2p.conflict.stopping":
     "Маршрутизатор I2P зупиняється. Спробуйте ще раз після перезапуску Weaver.",
+  "next.i2p.conflict.browsingOff":
+    "Перегляд сайтів I2P вимкнено. Увімкніть його та спробуйте ще раз.",
+  "next.i2p.browsing.portInUse": "Цей порт використовує інша програма.",
+  "next.i2p.browsing.notPermitted":
+    "Система не дозволяє Weaver використовувати цей порт.",
+  "next.i2p.browsing.portFailed": "Weaver не вдалося відкрити цей порт.",
+  "next.i2p.browsing.title": "Перегляд сайтів",
+  "next.i2p.browsing.reach": "Доступ",
+  "next.i2p.browsing.thisDevice": "Лише цей пристрій",
+  "next.i2p.browsing.otherDevices": "Інші пристрої",
+  "next.i2p.browsing.listening": "Прослуховується",
+  "next.i2p.browsing.notListening": "Не прослуховується",
+  "next.i2p.browsing.passwordSet": "Задано",
+  "next.i2p.browsing.newPasswordConfirm": "Поточний пароль перестане діяти.",
+  "next.i2p.browsing.configFile": "Файл налаштувань проксі",
+  "next.i2p.browsing.addressBook": "Адресна книга",
+  "next.i2p.browsing.update": "Оновити",
+  "next.i2p.browsing.empty": "В адресній книзі немає імен.",
   "next.i2p.route.noPath":
     "Жоден збережений маршрут не закінчується ввімкненим проксі з вбудованим I2P.",
   "next.i2p.route.pathsDiffer":

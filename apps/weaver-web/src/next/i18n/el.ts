@@ -11,6 +11,7 @@ export const nextEl: LocaleDictionary = {
   "next.nav.monitoring": "Παρακολούθηση",
   "next.nav.logs": "Αρχεία καταγραφής",
   "next.nav.crossSeeds": "Cross-seed",
+  "next.nav.i2pBrowsing": "Περιήγηση I2P",
   "next.nav.analyzer": "Αναλυτής",
   "next.nav.linkDevice": "Σύνδεση συσκευής",
   "next.settings.browserSetup": "Ρύθμιση σε πρόγραμμα περιήγησης",
@@ -2394,6 +2395,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.fetch.status": "Μη αναμενόμενη απάντηση",
   "next.i2p.fetch.signature": "Μη επαληθευμένη",
   "next.i2p.fetch.older": "Παλαιότερη από τη λίστα σε χρήση",
+  "next.i2p.fetch.unknownVersion": "Μη υποστηριζόμενη έκδοση",
   "next.i2p.fetch.malformed": "Μη αναγνώσιμη",
   "next.i2p.listFault.version":
     "Αυτή η έκδοση μορφής λίστας δεν υποστηρίζεται.",
@@ -2413,6 +2415,27 @@ export const nextEl: LocaleDictionary = {
     "Μια άλλη αλλαγή του δρομολογητή I2P εφαρμόζεται ακόμη. Δοκιμάστε ξανά όταν ολοκληρωθεί.",
   "next.i2p.conflict.stopping":
     "Ο δρομολογητής I2P τερματίζεται. Δοκιμάστε ξανά μετά την επανεκκίνηση του Weaver.",
+  "next.i2p.conflict.browsingOff":
+    "Η περιήγηση I2P είναι απενεργοποιημένη. Ενεργοποιήστε την και δοκιμάστε ξανά.",
+  "next.i2p.browsing.portInUse":
+    "Ένα άλλο πρόγραμμα χρησιμοποιεί αυτή τη θύρα.",
+  "next.i2p.browsing.notPermitted":
+    "Το σύστημα δεν επιτρέπει στο Weaver να χρησιμοποιήσει αυτή τη θύρα.",
+  "next.i2p.browsing.portFailed":
+    "Το Weaver δεν μπόρεσε να ακούσει σε αυτή τη θύρα.",
+  "next.i2p.browsing.title": "Περιήγηση",
+  "next.i2p.browsing.reach": "Πρόσβαση",
+  "next.i2p.browsing.thisDevice": "Μόνο αυτή η συσκευή",
+  "next.i2p.browsing.otherDevices": "Άλλες συσκευές",
+  "next.i2p.browsing.listening": "Σε ακρόαση",
+  "next.i2p.browsing.notListening": "Όχι σε ακρόαση",
+  "next.i2p.browsing.passwordSet": "Ορισμένος",
+  "next.i2p.browsing.newPasswordConfirm":
+    "Ο τρέχων κωδικός πρόσβασης παύει να λειτουργεί.",
+  "next.i2p.browsing.configFile": "Αρχείο ρυθμίσεων proxy",
+  "next.i2p.browsing.addressBook": "Βιβλίο διευθύνσεων",
+  "next.i2p.browsing.update": "Ενημέρωση",
+  "next.i2p.browsing.empty": "Δεν υπάρχουν ονόματα στο βιβλίο διευθύνσεων.",
   "next.i2p.route.noPath":
     "Καμία αποθηκευμένη διαδρομή δεν καταλήγει σε ενεργό διακομιστή μεσολάβησης με ενσωματωμένο I2P.",
   "next.i2p.route.pathsDiffer":

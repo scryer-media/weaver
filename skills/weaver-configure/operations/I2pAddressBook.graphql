@@ -1,0 +1,19 @@
+# Read. The I2P sites Weaver knows by name, and the address book they come from.
+# filter: only names that have it in them. first: 50 unless given, 200 at
+# most. after: the nextAfter of the page before. updating: an update asked for
+# has not ended. updateFailure: why the last one gave no book. Empty while
+# browsing is off. Contacts nobody. Scope: ADMIN.
+# Variables: {"filter": "tracker", "first": 50, "after": null}
+query I2pAddressBook($filter: String, $first: Int, $after: String) {
+  i2pAddressBook(filter: $filter, first: $first, after: $after) {
+    items {
+      name
+      b32
+    }
+    nextAfter
+    release
+    fetchedAt
+    updating
+    updateFailure
+  }
+}

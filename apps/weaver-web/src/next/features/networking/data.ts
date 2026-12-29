@@ -34,6 +34,7 @@ import { NETWORK_POSTING_SERVERS_QUERY } from "@/graphql/posting";
 import { withoutTorrentOnly } from "../../data/torrents-shown";
 import { usePostingShown } from "../../data/use-posting-shown";
 import { consumerInBuild } from "../../data/parts-in-build";
+import { useI2pBrowsingInBuild } from "../../data/use-i2p-browsing";
 import { useRssInBuild } from "../../data/use-rss-in-build";
 import { useSearchInBuild } from "../../data/use-search-in-build";
 import { useTorrentsShown } from "../../data/use-torrents-shown";
@@ -340,6 +341,7 @@ export function useNetworkingWorkspace(page: string) {
   const torrentsOn = useTorrentsShown();
   const rssInBuild = useRssInBuild();
   const searchInBuild = useSearchInBuild();
+  const i2pBrowsingInBuild = useI2pBrowsingInBuild();
   // A server's posting route is drawn and listed only while posting things
   // show, and only for a server that may post; which may is read only then.
   const postingOn = usePostingShown();
@@ -357,7 +359,11 @@ export function useNetworkingWorkspace(page: string) {
       flowConsumers(measured, data, t).filter(
         ({ kind }) =>
           (kind !== "SIGN_IN" || androidApp() === null) &&
-          consumerInBuild(kind, { rssInBuild, searchInBuild }),
+          consumerInBuild(kind, {
+            rssInBuild,
+            searchInBuild,
+            i2pBrowsingInBuild,
+          }),
       ),
       torrentsOn,
       (consumer) => isTorrentOnlyConsumer(consumer.kind),

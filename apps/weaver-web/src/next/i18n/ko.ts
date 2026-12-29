@@ -12,6 +12,7 @@ export const nextKo: LocaleDictionary = {
   "next.nav.monitoring": "모니터링",
   "next.nav.logs": "로그",
   "next.nav.crossSeeds": "크로스 시드",
+  "next.nav.i2pBrowsing": "I2P 탐색",
   "next.nav.analyzer": "분석기",
   "next.nav.linkDevice": "기기 연결",
   "next.settings.browserSetup": "브라우저에서 설정",
@@ -2267,6 +2268,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.fetch.status": "예기치 않은 응답",
   "next.i2p.fetch.signature": "확인되지 않음",
   "next.i2p.fetch.older": "사용 중인 목록보다 오래됨",
+  "next.i2p.fetch.unknownVersion": "지원되지 않는 버전",
   "next.i2p.fetch.malformed": "읽을 수 없음",
   "next.i2p.listFault.version": "이 목록 형식 버전은 지원되지 않습니다.",
   "next.i2p.listFault.incomplete": "목록에 출처 또는 서명자가 없습니다.",
@@ -2282,6 +2284,26 @@ export const nextKo: LocaleDictionary = {
     "다른 I2P 라우터 변경 사항을 아직 적용하는 중입니다. 완료된 후 다시 시도하세요.",
   "next.i2p.conflict.stopping":
     "I2P 라우터가 종료되는 중입니다. Weaver가 다시 시작된 후 다시 시도하세요.",
+  "next.i2p.conflict.browsingOff":
+    "I2P 탐색이 꺼져 있습니다. 켠 다음 다시 시도하세요.",
+  "next.i2p.browsing.portInUse": "다른 프로그램이 이 포트를 사용하고 있습니다.",
+  "next.i2p.browsing.notPermitted":
+    "시스템에서 Weaver가 이 포트를 사용하도록 허용하지 않습니다.",
+  "next.i2p.browsing.portFailed":
+    "Weaver가 이 포트에서 수신 대기하지 못했습니다.",
+  "next.i2p.browsing.title": "탐색",
+  "next.i2p.browsing.reach": "접근 범위",
+  "next.i2p.browsing.thisDevice": "이 기기만",
+  "next.i2p.browsing.otherDevices": "다른 기기",
+  "next.i2p.browsing.listening": "수신 중",
+  "next.i2p.browsing.notListening": "수신하지 않음",
+  "next.i2p.browsing.passwordSet": "설정됨",
+  "next.i2p.browsing.newPasswordConfirm":
+    "현재 비밀번호는 더 이상 작동하지 않습니다.",
+  "next.i2p.browsing.configFile": "프록시 구성 파일",
+  "next.i2p.browsing.addressBook": "주소록",
+  "next.i2p.browsing.update": "업데이트",
+  "next.i2p.browsing.empty": "주소록에 이름이 없습니다.",
   "next.i2p.route.noPath":
     "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",
   "next.i2p.route.pathsDiffer":

@@ -1030,6 +1030,7 @@ fn only_a_torrent_feed_or_search_route_reaches_an_i2p_proxy() {
             Consumer::Torrent(TorrentScope::TrackerRule(5)),
             Consumer::Rss(4),
             Consumer::CrossSeedSearch,
+            Consumer::I2pBrowsing,
         ] {
             assert_eq!(
                 consumer.validate_route_proxies(&route, &profiles, &pools),

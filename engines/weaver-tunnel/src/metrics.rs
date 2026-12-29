@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::dns::WireKind;
+pub use crate::i2p::proxy::Refusal as BrowsingRefusal;
 use crate::pipe::DialError;
 use crate::resolution::record::TrustOutcome;
 
@@ -365,6 +366,84 @@ pub fn record_socket_peers_dropped(peers: u64) {
 // Idle usenet connections retired to give a tunnel's bytes back.
 pub fn record_socket_idle_retired(connections: u64) {
     SOCKET_IDLE_RETIRED.fetch_add(connections, Ordering::Relaxed);
+}
+
+// The way a browser's or a site's body went through the browser proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingBytes {
+    // To sites.
+    Sent,
+    Received,
+}
+
+impl BrowsingBytes {
+    pub const ALL: [Self; 2] = [Self::Sent, Self::Received];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Received => "received",
+        }
+    }
+}
+
+static BROWSING_ACCEPTED: AtomicU64 = AtomicU64::new(0);
+static BROWSING_OPEN: AtomicU64 = AtomicU64::new(0);
+static BROWSING_REQUESTS: AtomicU64 = AtomicU64::new(0);
+static BROWSING_REFUSALS: [AtomicU64; BrowsingRefusal::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingRefusal::ALL.len()];
+static BROWSING_BYTES: [AtomicU64; BrowsingBytes::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingBytes::ALL.len()];
+
+// The browser proxy took a connection.
+pub fn record_browsing_opened() {
+    BROWSING_ACCEPTED.fetch_add(1, Ordering::Relaxed);
+    BROWSING_OPEN.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn record_browsing_closed() {
+    BROWSING_OPEN.fetch_sub(1, Ordering::Relaxed);
+}
+
+// A site's stream opened for a request.
+pub fn record_browsing_request() {
+    BROWSING_REQUESTS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn record_browsing_refusal(refusal: BrowsingRefusal) {
+    BROWSING_REFUSALS[refusal as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn record_browsing_bytes(way: BrowsingBytes, bytes: u64) {
+    BROWSING_BYTES[way as usize].fetch_add(bytes, Ordering::Relaxed);
+}
+
+// The browser proxy's counters, apart from the tunnel snapshot as the DNS
+// counters are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowsingMetricsSnapshot {
+    pub accepted: u64,
+    pub open: u64,
+    pub requests: u64,
+    pub refusals: Vec<(BrowsingRefusal, u64)>,
+    pub bytes: Vec<(BrowsingBytes, u64)>,
+}
+
+pub fn browsing_snapshot() -> BrowsingMetricsSnapshot {
+    let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+    BrowsingMetricsSnapshot {
+        accepted: load(&BROWSING_ACCEPTED),
+        open: load(&BROWSING_OPEN),
+        requests: load(&BROWSING_REQUESTS),
+        refusals: BrowsingRefusal::ALL
+            .into_iter()
+            .map(|refusal| (refusal, load(&BROWSING_REFUSALS[refusal as usize])))
+            .collect(),
+        bytes: BrowsingBytes::ALL
+            .into_iter()
+            .map(|way| (way, load(&BROWSING_BYTES[way as usize])))
+            .collect(),
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -74,7 +74,7 @@ enum I2pListOrigin {
 
 #[derive(Clone, Copy, PartialEq, Eq, Enum)]
 #[graphql(name = "I2pListUpdateFailure")]
-enum I2pListUpdateFailure {
+pub(super) enum I2pListUpdateFailure {
     /// The outbound route did not reach the host.
     Unreachable,
     NotPublished,
@@ -84,6 +84,8 @@ enum I2pListUpdateFailure {
     Signature,
     /// What was signed is not a starter list.
     Malformed,
+    /// It is of a version this Weaver does not read.
+    UnknownVersion,
     /// The published release is older than the one in use.
     Older,
     Storage,
@@ -123,6 +125,7 @@ impl From<Failure> for I2pListUpdateFailure {
             Failure::Status => Self::Status,
             Failure::Signature => Self::Signature,
             Failure::Malformed => Self::Malformed,
+            Failure::UnknownVersion => Self::UnknownVersion,
             Failure::Older => Self::Older,
             Failure::Storage => Self::Storage,
         }

@@ -31,6 +31,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::error::TunnelError;
+use crate::front::Front;
 use crate::provider::{TunnelObserver, TunnelProvider, TunnelStream};
 
 const SOCKS5_VERSION: u8 = 0x05;
@@ -105,6 +106,46 @@ pub fn peer_is_permitted(peer: &SocketAddr) -> bool {
     peer.ip().is_loopback()
 }
 
+#[async_trait::async_trait]
+impl Front for Socks5Front {
+    const HELD: usize = 1024;
+
+    fn slots(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.slots
+    }
+
+    fn permits(&self, peer: &SocketAddr) -> bool {
+        let permitted = peer_is_permitted(peer);
+        if !permitted {
+            tracing::warn!(
+                proxy_config_id = self.proxy_config_id.as_str(),
+                %peer,
+                "refused a non-loopback peer on a tunnel SOCKS5 front"
+            );
+        }
+        permitted
+    }
+
+    async fn carry(self: Arc<Self>, stream: TcpStream, _: SocketAddr) {
+        if let Err(failure) = self.handle_connection(stream).await {
+            tracing::debug!(
+                proxy_config_id = self.proxy_config_id.as_str(),
+                failure = %failure,
+                "tunnel SOCKS5 connection ended early"
+            );
+        }
+    }
+
+    fn accept_failed(&self, error: std::io::Error) -> Option<Duration> {
+        tracing::warn!(
+            proxy_config_id = self.proxy_config_id.as_str(),
+            error = %error,
+            "tunnel SOCKS5 front stopped accepting"
+        );
+        None
+    }
+}
+
 impl Socks5Front {
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(
@@ -144,51 +185,7 @@ impl Socks5Front {
 
     // Accept loop. Runs until `shutdown` is notified or the listener dies.
     pub async fn serve(self: Arc<Self>, listener: TcpListener, shutdown: Arc<tokio::sync::Notify>) {
-        // Owning the tasks closes every carried stream when the front is revoked.
-        let mut connections = tokio::task::JoinSet::new();
-        loop {
-            let accepted = tokio::select! {
-                biased;
-                () = shutdown.notified() => break,
-                _ = connections.join_next(), if !connections.is_empty() => continue,
-                accepted = listener.accept(), if connections.len() < 1024 => accepted,
-            };
-            match accepted {
-                Ok((stream, peer)) => {
-                    let Ok(slot) = self.slots.clone().try_acquire_owned() else {
-                        continue;
-                    };
-                    if !peer_is_permitted(&peer) {
-                        tracing::warn!(
-                            proxy_config_id = self.proxy_config_id.as_str(),
-                            %peer,
-                            "refused a non-loopback peer on a tunnel SOCKS5 front"
-                        );
-                        continue;
-                    }
-                    let front = Arc::clone(&self);
-                    connections.spawn(async move {
-                        let _slot = slot;
-                        if let Err(failure) = front.handle_connection(stream).await {
-                            tracing::debug!(
-                                proxy_config_id = front.proxy_config_id.as_str(),
-                                failure = %failure,
-                                "tunnel SOCKS5 connection ended early"
-                            );
-                        }
-                    });
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        proxy_config_id = self.proxy_config_id.as_str(),
-                        error = %error,
-                        "tunnel SOCKS5 front stopped accepting"
-                    );
-                    break;
-                }
-            }
-        }
-        connections.shutdown().await;
+        crate::front::serve(Arc::clone(&self), listener, shutdown).await;
         tracing::debug!(
             proxy_config_id = self.proxy_config_id.as_str(),
             "tunnel SOCKS5 front stopped"

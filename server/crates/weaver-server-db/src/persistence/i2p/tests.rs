@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 /// The table 0203 takes a row out of.
 const SETTINGS: &str = "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
-const SQLITE: [&str; 4] = [
+const SQLITE: [&str; 5] = [
     SETTINGS,
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/sqlite.sql"
@@ -21,8 +21,11 @@ const SQLITE: [&str; 4] = [
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0203_i2p_starter_list/sqlite.sql"
     ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0208_i2p_browsing/sqlite.sql"
+    ),
 ];
-const POSTGRES: [&str; 4] = [
+const POSTGRES: [&str; 5] = [
     SETTINGS,
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0167_i2p_router/postgres.sql"
@@ -33,8 +36,12 @@ const POSTGRES: [&str; 4] = [
     include_str!(
         "../../../../weaver-server-migrations/src/db/migrations/0203_i2p_starter_list/postgres.sql"
     ),
+    include_str!(
+        "../../../../weaver-server-migrations/src/db/migrations/0208_i2p_browsing/postgres.sql"
+    ),
 ];
 
+mod browsing;
 mod names;
 mod postgres;
 mod storage;

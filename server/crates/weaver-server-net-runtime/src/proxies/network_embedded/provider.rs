@@ -3,6 +3,7 @@
 
 //! Each session follows the running router and replaces its leg across generations.
 
+use super::super::NetDb;
 use super::{Instance, Unavailable, router};
 use std::sync::{
     Arc, Mutex, Weak,
@@ -10,10 +11,14 @@ use std::sync::{
 };
 use tokio::sync::watch;
 use weaver_i2p_router::driver::{Reason, State};
+use weaver_server_db::persistence::i2p::BrowsingStore;
 use weaver_tunnel::i2p::session::Capabilities;
 use weaver_tunnel::{
     TunnelError, TunnelProvider, TunnelStream,
-    i2p::{BuiltInLeg, I2pLeg, I2pSessionOptions, Peer, SessionState},
+    i2p::{
+        BuiltInLeg, DestHash, I2pLeg, I2pSessionOptions, NameLookup, Peer, SessionState,
+        base32_decode_hash,
+    },
     metrics::TunnelKind,
     pipe::{DialError, Dialed, InboundListener},
 };
@@ -44,6 +49,20 @@ struct Session {
     last_generation: AtomicU64,
     state: watch::Sender<SessionState>,
     closed: AtomicBool,
+}
+
+// The address book of site names, as the last place a name is looked for.
+// The router's own table, of the starter names and the operator's, was asked
+// first.
+struct AddressBook(NetDb);
+
+#[async_trait::async_trait]
+impl NameLookup for AddressBook {
+    async fn hash_of(&self, name: &str) -> Option<DestHash> {
+        self.0.i2p_browsing().required().ok()?;
+        let book = BrowsingStore::new(self.0.datastore());
+        base32_decode_hash(&book.book_b32(name).await.ok()??).map(DestHash::new)
+    }
 }
 
 struct Binding {
@@ -109,7 +128,8 @@ impl Provider {
             return Ok(binding.leg.clone());
         }
         let leg =
-            BuiltInLeg::with_names(control.handle().clone(), session.options, run.names.clone());
+            BuiltInLeg::with_names(control.handle().clone(), session.options, run.names.clone())
+                .with_lookup(Arc::new(AddressBook(instance.route.db.clone())));
         let mut changes = leg.session_state();
         *slot = Some(Binding {
             run: token,
