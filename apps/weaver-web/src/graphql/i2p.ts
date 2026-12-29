@@ -212,6 +212,17 @@ export const I2P_ADDRESS_BOOK_QUERY = gql`
   }
 `;
 
+/** The first favourites, by name. */
+export const I2P_FAVORITE_TILES_QUERY = gql`
+  query I2pFavoriteTiles($first: Int!) {
+    i2pAddressBook(favorites: true, first: $first) {
+      items {
+        name
+      }
+    }
+  }
+`;
+
 /** Leave to show one I2P site in a frame here. */
 export const I2P_SITE_OPEN_MUTATION = gql`
   mutation OpenI2pSite($host: String!, $tab: Int!) {

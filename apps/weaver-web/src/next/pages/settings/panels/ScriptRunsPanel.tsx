@@ -458,6 +458,7 @@ export function ScriptRunsPanel() {
       kind: "table",
       id: "runs",
       title: t("next.job.scriptRuns"),
+      wide: true,
       columns:
         "152px minmax(124px, 1fr) minmax(118px, 0.8fr) minmax(72px, 1.2fr) 78px 72px 72px",
       columnsSm:
@@ -637,7 +638,7 @@ export function ScriptRunsPanel() {
       <SettingsBlocks blocks={blocks} loading={page === null} />
 
       {page === null ? null : (
-        <div aria-busy={loading}>
+        <div aria-busy={loading} data-wv-wide="">
           <Pagination
             pageIndex={pageIndex}
             pageCount={pageCount}

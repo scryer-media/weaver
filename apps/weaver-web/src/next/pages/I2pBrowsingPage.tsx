@@ -6,6 +6,7 @@ import { Link, Navigate } from "react-router";
 import { useMutation, useQuery } from "urql";
 import {
   I2P_ADDRESS_BOOK_QUERY,
+  I2P_FAVORITE_TILES_QUERY,
   I2P_SITE_FAVORITE_MUTATION,
 } from "@/graphql/i2p";
 import { copyText } from "@/lib/clipboard";
@@ -22,7 +23,7 @@ import {
   type I2pFavoriteMarks,
 } from "@/lib/i2p";
 import { usePageVisible } from "@/lib/page-visible";
-import { EmptyState } from "../components/chrome";
+import { EmptyState, Eyebrow } from "../components/chrome";
 import { SecondaryButton, TextField } from "../components/controls";
 import { CursorPager } from "../components/CursorPager";
 import { Icon } from "../components/icons";
@@ -35,9 +36,12 @@ import { testIds } from "../testids";
 
 const COLUMNS = {
   base: "28px minmax(0,1fr) minmax(0,1.2fr)",
-  sm: "28px minmax(0,1fr) minmax(0,1fr)",
+  sm: "28px minmax(0,2fr) minmax(0,3fr)",
 };
 const PAGE_SIZE = 50;
+const TILES = 24;
+/** What the address book is laid out in, in the middle of a wide window. */
+const COLUMN = "mx-auto flex w-full max-w-[960px] flex-none flex-col";
 const SEARCH_SETTLE_MS = 300;
 /** How often a page is read again while the address book is being updated. */
 const UPDATING_REFRESH_MS = 2000;
@@ -99,6 +103,30 @@ function AddressBook() {
   const updating = page?.updating === true;
   useVisibleInterval(refresh, updating ? UPDATING_REFRESH_MS : null);
   const nextAfter = page?.nextAfter ?? null;
+
+  const [tiles, rereadTiles] = useQuery<{
+    i2pAddressBook: { items: Pick<I2pAddressBookName, "name">[] };
+  }>({
+    query: I2P_FAVORITE_TILES_QUERY,
+    variables: { first: TILES },
+    requestPolicy: "network-only",
+    pause: !visible || !whole,
+  });
+  const refreshTiles = () => {
+    // While they are not shown, they are read as they come back.
+    if (whole) rereadTiles({ requestPolicy: "network-only" });
+  };
+  const tileNames =
+    !whole || tiles.error !== undefined
+      ? []
+      : (tiles.data?.i2pAddressBook.items ?? []);
+  // The tiles stand above the rest, which is not drawn first to be moved.
+  const placing =
+    whole &&
+    tiles.data === undefined &&
+    tiles.error === undefined &&
+    error === undefined;
+
   const [copied, setCopied] = useState<string | null>(null);
 
   const [marks, setMarks] = useState<I2pFavoriteMarks>(() => new Map());
@@ -107,11 +135,16 @@ function AddressBook() {
     I2P_SITE_FAVORITE_MUTATION,
   );
   // An answer comes to the page as it is then, not as it was when asked.
-  const current = useRef({ items: page?.items ?? null, readFirst: refresh });
+  const current = useRef({
+    items: page?.items ?? null,
+    readFirst: refresh,
+    refreshTiles,
+  });
   useEffect(() => {
     current.current = {
       items: page?.items ?? null,
       readFirst: starts.length === 1 ? refresh : () => turn([null]),
+      refreshTiles,
     };
   });
   const toggleFavorite = async (name: string, favorite: boolean) => {
@@ -127,7 +160,7 @@ function AddressBook() {
       name,
       favorite,
     });
-    const { items, readFirst } = current.current;
+    const { items, readFirst, refreshTiles: readTiles } = current.current;
     if (refused || !done) {
       setMarks((held) => i2pFavoriteMarked(held, items, name, null));
       setMarkFailure(
@@ -139,6 +172,7 @@ function AddressBook() {
       i2pFavoriteMarked(held, items, name, { favorite, over: items }),
     );
     readFirst();
+    readTiles();
   };
   const failure =
     markFailure ??
@@ -147,164 +181,225 @@ function AddressBook() {
       : i2pChangeFailure(t, error, t("next.networking.loadFailed")));
   const label = t("next.completed.filterPlaceholder");
 
+  if (placing) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        <div className={COLUMN}>
+          <EmptyState loading title={t("next.common.loading")} />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-      <div className="flex min-h-[50px] flex-none items-center gap-3 border-b border-wv-hairline px-4 py-2 sm:px-[22px]">
-        <TextField
-          label={label}
-          placeholder={label}
-          mono={false}
-          value={query}
-          onChange={setQuery}
-          className="min-w-0 flex-1 sm:max-w-[320px]"
-          testId={testIds.field(`${TABLE}-filter`)}
-        />
-        <RowIconButton
-          icon="favorite"
-          label={t("next.i2p.browsing.favoritesOnly")}
-          pressed={favorites}
-          testId={testIds.tableAction(`${TABLE}-favorites`)}
-          onClick={() => setFavorites(!favorites)}
-        />
-        <SecondaryButton
-          testId={testIds.tableAction(`${TABLE}-refresh`)}
-          disabled={fetching}
-          onClick={refresh}
-        >
-          {t("action.refresh")}
-        </SecondaryButton>
-      </div>
-      {failure === null ? null : (
-        <div
-          role="alert"
-          data-testid={testIds.sectionNote(TABLE)}
-          className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
-        >
-          {failure}
+      <div className={COLUMN}>
+        {tileNames.length === 0 ? null : (
+          <FavoriteTiles names={tileNames.map(({ name }) => name)} />
+        )}
+        <Eyebrow className="px-4 pt-4 sm:px-[22px]">
+          {t("next.i2p.browsing.addressBook")}
+        </Eyebrow>
+        <div className="flex min-h-[50px] flex-none items-center gap-3 border-b border-wv-hairline px-4 py-2 sm:px-[22px]">
+          <TextField
+            label={label}
+            placeholder={label}
+            mono={false}
+            value={query}
+            onChange={setQuery}
+            className="min-w-0 flex-1 sm:max-w-[320px]"
+            testId={testIds.field(`${TABLE}-filter`)}
+          />
+          <RowIconButton
+            icon="favorite"
+            label={t("next.i2p.browsing.favoritesOnly")}
+            pressed={favorites}
+            testId={testIds.tableAction(`${TABLE}-favorites`)}
+            onClick={() => setFavorites(!favorites)}
+          />
+          <SecondaryButton
+            testId={testIds.tableAction(`${TABLE}-refresh`)}
+            disabled={fetching}
+            onClick={() => {
+              refresh();
+              refreshTiles();
+            }}
+          >
+            {t("action.refresh")}
+          </SecondaryButton>
         </div>
-      )}
-      {page === undefined ? (
-        error === undefined ? (
-          <EmptyState loading title={t("next.common.loading")} />
-        ) : null
-      ) : page.items.length === 0 && starts.length === 1 ? (
-        updating && whole ? (
-          <EmptyState loading title={t("next.torrent.tracker.UPDATING")} />
+        {failure === null ? null : (
+          <div
+            role="alert"
+            data-testid={testIds.sectionNote(TABLE)}
+            className="border-b border-wv-hairline px-4 py-3 text-[13px] text-wv-error-text sm:px-[22px]"
+          >
+            {failure}
+          </div>
+        )}
+        {page === undefined ? (
+          error === undefined ? (
+            <EmptyState loading title={t("next.common.loading")} />
+          ) : null
+        ) : page.items.length === 0 && starts.length === 1 ? (
+          updating && whole ? (
+            <EmptyState loading title={t("next.torrent.tracker.UPDATING")} />
+          ) : (
+            <EmptyState
+              testId={testIds.tableEmpty(TABLE)}
+              title={t(
+                whole
+                  ? "next.i2p.browsing.empty"
+                  : "next.rules.candidates.none",
+              )}
+            />
+          )
         ) : (
-          <EmptyState
-            testId={testIds.tableEmpty(TABLE)}
-            title={t(
-              whole ? "next.i2p.browsing.empty" : "next.rules.candidates.none",
-            )}
-          />
-        )
-      ) : (
-        <div className="flex flex-col" aria-busy={fetching}>
-          <GridHeader
-            columns={COLUMNS}
-            gap={14}
-            cells={[
-              <span key="favorite" className="sr-only">
-                {t("next.i2p.browsing.favorite")}
-              </span>,
-              t("next.files.name"),
-              t("next.dns.address"),
-            ]}
-          />
-          {i2pFavoritesShown(page.items, marks).map(
-            ({ name, b32, favorite }) => {
-              const address = b32 === null ? null : i2pB32Name(b32);
-              return (
-                <GridRow
-                  key={name}
-                  testId={testIds.row(TABLE, name)}
-                  columns={COLUMNS}
-                  gap={14}
-                  className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
-                >
-                  <RowIconButton
-                    icon="favorite"
-                    label={t(
-                      favorite
-                        ? "next.i2p.browsing.removeFavorite"
-                        : "next.i2p.browsing.addFavorite",
-                    )}
-                    pressed={favorite}
-                    testId={testIds.tableAction(`${TABLE}-favorite-${name}`)}
-                    onClick={() => void toggleFavorite(name, !favorite)}
-                  />
-                  <Link
-                    to={i2pSiteRoute(name)}
-                    // The tab keeps where it was, not the browser.
-                    replace
-                    title={name}
-                    data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
-                    className="min-w-0 justify-self-start truncate text-wv-fg underline-offset-2 hover:underline"
+          <div className="flex flex-col" aria-busy={fetching}>
+            <GridHeader
+              columns={COLUMNS}
+              gap={14}
+              cells={[
+                <span key="favorite" className="sr-only">
+                  {t("next.i2p.browsing.favorite")}
+                </span>,
+                t("next.files.name"),
+                t("next.dns.address"),
+              ]}
+            />
+            {i2pFavoritesShown(page.items, marks).map(
+              ({ name, b32, favorite }) => {
+                const address = b32 === null ? null : i2pB32Name(b32);
+                return (
+                  <GridRow
+                    key={name}
+                    testId={testIds.row(TABLE, name)}
+                    columns={COLUMNS}
+                    gap={14}
+                    className="min-h-[38px] border-b border-wv-hairline px-4 py-2 text-[12.5px] sm:px-[22px]"
                   >
-                    {name}
-                  </Link>
-                  <span className="flex min-w-0 items-center gap-2">
-                    {b32 === null || address === null ? null : (
-                      <span
-                        title={address}
-                        className="truncate font-wv-mono text-[12px] text-wv-muted"
-                      >
-                        {i2pB32Short(b32)}
-                      </span>
-                    )}
-                    {address === null || onTv() ? null : (
-                      <RowIconButton
-                        icon={copied === name ? "copied" : "copy"}
-                        label={t(
-                          copied === name
-                            ? "next.security.copied"
-                            : "next.oidc.copyAddress",
-                        )}
-                        testId={testIds.tableAction(`${TABLE}-copy-${name}`)}
-                        onClick={() => {
-                          void copyText(address).then((taken) =>
-                            setCopied(taken ? name : null),
-                          );
-                        }}
-                      />
-                    )}
-                    <a
-                      href={i2pSiteHref(name)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-testid={testIds.tableAction(`${TABLE}-open-${name}`)}
-                      className="ml-auto inline-flex flex-none items-center gap-[5px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+                    <RowIconButton
+                      icon="favorite"
+                      label={t(
+                        favorite
+                          ? "next.i2p.browsing.removeFavorite"
+                          : "next.i2p.browsing.addFavorite",
+                      )}
+                      pressed={favorite}
+                      testId={testIds.tableAction(`${TABLE}-favorite-${name}`)}
+                      onClick={() => void toggleFavorite(name, !favorite)}
+                    />
+                    <Link
+                      to={i2pSiteRoute(name)}
+                      // The tab keeps where it was, not the browser.
+                      replace
+                      title={name}
+                      data-testid={testIds.tableAction(`${TABLE}-here-${name}`)}
+                      className="min-w-0 justify-self-start truncate text-wv-fg underline-offset-2 hover:underline"
                     >
-                      {t("next.i2p.browsing.openNewTab")}
-                      <Icon name="external" size={13} className="flex-none" />
-                    </a>
-                  </span>
-                </GridRow>
-              );
-            },
-          )}
-          {starts.length === 1 && nextAfter === null ? null : (
-            <div className="flex items-center justify-end gap-3 px-4 py-3 sm:px-[22px]">
-              <CursorPager
-                testIds={{
-                  previous: testIds.paginationPrevious,
-                  next: testIds.paginationNext,
-                }}
-                onPrevious={
-                  fetching || starts.length === 1
-                    ? null
-                    : () => turn(starts.slice(0, -1))
-                }
-                onNext={
-                  fetching || nextAfter === null
-                    ? null
-                    : () => turn([...starts, nextAfter])
-                }
-              />
-            </div>
-          )}
-        </div>
-      )}
+                      {name}
+                    </Link>
+                    <span className="flex min-w-0 items-center gap-2">
+                      {b32 === null || address === null ? null : (
+                        <span
+                          title={address}
+                          className="truncate font-wv-mono text-[12px] text-wv-muted"
+                        >
+                          {i2pB32Short(b32)}
+                        </span>
+                      )}
+                      {address === null || onTv() ? null : (
+                        <RowIconButton
+                          icon={copied === name ? "copied" : "copy"}
+                          label={t(
+                            copied === name
+                              ? "next.security.copied"
+                              : "next.oidc.copyAddress",
+                          )}
+                          testId={testIds.tableAction(`${TABLE}-copy-${name}`)}
+                          onClick={() => {
+                            void copyText(address).then((taken) =>
+                              setCopied(taken ? name : null),
+                            );
+                          }}
+                        />
+                      )}
+                      <a
+                        href={i2pSiteHref(name)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid={testIds.tableAction(
+                          `${TABLE}-open-${name}`,
+                        )}
+                        className="ml-auto inline-flex flex-none items-center gap-[5px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline"
+                      >
+                        {t("next.i2p.browsing.openNewTab")}
+                        <Icon name="external" size={13} className="flex-none" />
+                      </a>
+                    </span>
+                  </GridRow>
+                );
+              },
+            )}
+            {starts.length === 1 && nextAfter === null ? null : (
+              <div className="flex items-center justify-end gap-3 px-4 py-3 sm:px-[22px]">
+                <CursorPager
+                  testIds={{
+                    previous: testIds.paginationPrevious,
+                    next: testIds.paginationNext,
+                  }}
+                  onPrevious={
+                    fetching || starts.length === 1
+                      ? null
+                      : () => turn(starts.slice(0, -1))
+                  }
+                  onNext={
+                    fetching || nextAfter === null
+                      ? null
+                      : () => turn([...starts, nextAfter])
+                  }
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+/** The favourites, each opened in the current tab as its name in the list is. */
+function FavoriteTiles({ names }: { names: readonly string[] }) {
+  const t = useTranslate();
+  const label = t("next.i2p.browsing.favoritesOnly");
+  return (
+    <section
+      aria-label={label}
+      data-testid={testIds.section(`${TABLE}-tiles`)}
+      className="flex flex-none flex-col gap-3 px-4 pt-4 pb-1 sm:px-[22px]"
+    >
+      <Eyebrow>{label}</Eyebrow>
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+        {names.map((name) => (
+          <li key={name} className="flex min-w-0">
+            <Link
+              to={i2pSiteRoute(name)}
+              // The tab keeps where it was, not the browser.
+              replace
+              title={name}
+              aria-label={name}
+              data-testid={testIds.tableAction(`${TABLE}-tile-${name}`)}
+              className="flex h-24 min-w-0 flex-1 flex-col items-center justify-center gap-2 border border-wv-hairline bg-wv-list px-3 text-[12.5px] text-wv-fg hover:bg-wv-row-hover wv-touch:rounded-wv-card"
+            >
+              <Icon
+                name="egress"
+                size={24}
+                className="flex-none text-wv-muted"
+              />
+              <span className="max-w-full truncate">{name}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
