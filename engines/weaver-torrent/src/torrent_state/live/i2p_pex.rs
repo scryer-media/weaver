@@ -18,7 +18,6 @@ use tokio::time::Instant;
 
 use crate::buffers::ByteBufOwned;
 use crate::peer_book::DestHash;
-use crate::peer_connection::WriterRequest;
 use crate::peer_protocol::extended::i2p_pex::I2pPex;
 use crate::type_aliases::PeerSourceFlag;
 
@@ -174,7 +173,7 @@ impl TorrentStateLive {
                 Some(_) => diff.current(),
             };
             if let Some(message) = message
-                && tx.send(WriterRequest::I2pPex(message)).is_err()
+                && !tx.i2p_pex(message)
             {
                 return Ok(());
             }

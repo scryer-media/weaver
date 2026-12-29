@@ -6,7 +6,8 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    sync::Arc,
+    net::SocketAddr,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -21,6 +22,9 @@ use crate::peer_protocol::{
     extended::{
         ExtendedMessage, PeerExtendedMessageIds,
         handshake::ExtendedHandshake,
+        i2p_dht::I2pDhtPorts,
+        i2p_pex::I2pPex,
+        ut_holepunch::UtHolepunch,
         ut_metadata::{UtMetadata, UtMetadataData},
         ut_pex::UtPex,
     },
@@ -39,6 +43,7 @@ use crate::{
 use futures::TryFutureExt;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 use tracing::{Instrument, debug, trace, trace_span};
 
@@ -289,9 +294,9 @@ pub trait PeerConnectionHandler {
     fn dht_port(&self) -> Option<u16> {
         None
     }
-    /// The answers to the peer's requests queued and not yet written. While
+    /// The answers to the peer's messages queued and not yet written. While
     /// they hold [`ANSWER_BACKLOG_LIMIT`] bytes or more, nothing more is read
-    /// from the peer. A handler that answers no requests has none.
+    /// from the peer. A handler that answers nothing has none.
     fn answers(&self) -> Option<&AnswerBacklog> {
         None
     }
@@ -303,7 +308,7 @@ pub trait PeerConnectionHandler {
     }
 }
 
-/// The most bytes of answers to a peer's requests that may wait for the
+/// The most bytes of answers to a peer's messages that may wait for the
 /// writer before the connection stops reading from the peer. libtorrent
 /// bounds none of these: a hash request is answered at once whatever its
 /// send buffer holds (bt_peer_connection.cpp:1162-1233, v2.0.15), as is a
@@ -320,13 +325,20 @@ pub(crate) const ANSWER_BACKLOG_LIMIT: usize = 500 * 1024;
 pub struct AnswerBacklog {
     bytes: std::sync::atomic::AtomicUsize,
     drained: tokio::sync::Notify,
+    // The most bytes queued at once, for a test to read.
+    #[cfg(test)]
+    most: std::sync::atomic::AtomicUsize,
 }
 
 impl AnswerBacklog {
-    /// `answer` is queued for the writer.
-    pub(crate) fn queued(&self, answer: &Answer) {
-        self.bytes
-            .fetch_add(answer.wire_len(), std::sync::atomic::Ordering::AcqRel);
+    /// Answers of `bytes` in all are queued for the writer.
+    fn queued(&self, bytes: usize) {
+        let _held = self
+            .bytes
+            .fetch_add(bytes, std::sync::atomic::Ordering::AcqRel);
+        #[cfg(test)]
+        self.most
+            .fetch_max(_held + bytes, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// Answers of `bytes` in all left the queue, written or dropped.
@@ -340,6 +352,12 @@ impl AnswerBacklog {
             |held| Some(held.saturating_sub(bytes)),
         );
         self.drained.notify_waiters();
+    }
+
+    /// The most bytes queued at once so far.
+    #[cfg(test)]
+    pub(crate) fn most(&self) -> usize {
+        self.most.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The bytes queued now.
@@ -361,30 +379,62 @@ impl AnswerBacklog {
     }
 }
 
-/// An answer to one of the peer's requests, counted in its connection's
-/// [`AnswerBacklog`] while it waits for the writer.
+/// A message queued because of what the peer sent, counted in its
+/// connection's [`AnswerBacklog`] while it waits for the writer. What a
+/// message of the peer's brings about is one of these, never one of the
+/// messages [`PeerTx`] sends of our own accord.
 #[derive(Debug)]
 pub enum Answer {
     /// A Reject of a block request (BEP 6).
     Reject(Request),
     HashReject(HashRequest),
     Hashes(Hashes<ByteBufOwned>),
-    /// A piece of the metadata (BEP 9).
+    /// A piece of the metadata, or a Reject of a request for one (BEP 9).
     Metadata(UtMetadata<ByteBufOwned>),
+    Choke,
+    Unchoke,
+    /// A piece the peer may fetch while choked (BEP 6), on its first
+    /// Interested.
+    AllowedFast(u32),
+    /// We want something of what the peer says it has.
+    Interested,
+    NotInterested,
+    /// The next piece a super-seeded peer is handed, once it has the last.
+    SuperSeed(u32),
+    /// Our DHT node's port (BEP 5).
+    Port(u16),
+    /// Our I2P DHT node's ports.
+    I2pDht(I2pDhtPorts),
+    /// The answer to the peer's rendezvous (BEP 55).
+    Holepunch(UtHolepunch),
+    /// The peer at the address asked to be introduced to this one, which is
+    /// told to connect to it: counted in that peer's backlog, not in this
+    /// one's ([`PeerTx::introduction`]).
+    Introduction {
+        addr: SocketAddr,
+        // Kept for its drop alone.
+        _charge: Charge,
+    },
 }
 
 impl Answer {
     /// The bytes the answer takes on the wire, near enough: its frame
-    /// header, fixed fields and payload.
+    /// header, fixed fields and payload. None for one counted elsewhere.
     pub(crate) fn wire_len(&self) -> usize {
         match self {
+            Self::Choke | Self::Unchoke | Self::Interested | Self::NotInterested => 5,
+            Self::Port(_) => 7,
+            Self::AllowedFast(_) | Self::SuperSeed(_) => 9,
             Self::Reject(_) => 17,
+            Self::Holepunch(_) => HOLEPUNCH_LEN,
+            Self::I2pDht(_) => 36,
             Self::HashReject(_) => 53,
             Self::Hashes(hashes) => 53 + hashes.hashes.as_ref().len(),
             Self::Metadata(utm) => match utm.as_borrowed() {
                 UtMetadata::Data(data) => 64 + data.len(),
                 _ => 64,
             },
+            Self::Introduction { .. } => 0,
         }
     }
 
@@ -393,17 +443,27 @@ impl Answer {
         out: &mut [u8],
         ext_msg_ids: &dyn Fn() -> PeerExtendedMessageIds,
     ) -> std::result::Result<usize, SerializeError> {
-        match self {
-            Self::Reject(request) => Message::Reject(*request).serialize(out, ext_msg_ids),
-            Self::HashReject(request) => Message::HashReject(*request).serialize(out, ext_msg_ids),
-            Self::Hashes(hashes) => {
-                Message::Hashes(hashes.as_borrowed()).serialize(out, ext_msg_ids)
-            }
+        let message = match self {
+            Self::Reject(request) => Message::Reject(*request),
+            Self::HashReject(request) => Message::HashReject(*request),
+            Self::Hashes(hashes) => Message::Hashes(hashes.as_borrowed()),
             Self::Metadata(utm) => {
                 Message::Extended(ExtendedMessage::UtMetadata(utm.as_borrowed()))
-                    .serialize(out, ext_msg_ids)
             }
-        }
+            Self::Choke => Message::Choke,
+            Self::Unchoke => Message::Unchoke,
+            Self::AllowedFast(piece) => Message::AllowedFast(*piece),
+            Self::Interested => Message::Interested,
+            Self::NotInterested => Message::NotInterested,
+            Self::SuperSeed(piece) => Message::Have(*piece),
+            Self::Port(port) => Message::Port(*port),
+            Self::I2pDht(ports) => Message::Extended(ExtendedMessage::I2pDht(*ports)),
+            Self::Holepunch(message) => Message::Extended(ExtendedMessage::UtHolepunch(*message)),
+            Self::Introduction { addr, .. } => {
+                Message::Extended(ExtendedMessage::UtHolepunch(UtHolepunch::Connect(*addr)))
+            }
+        };
+        message.serialize(out, ext_msg_ids)
     }
 }
 
@@ -414,13 +474,174 @@ impl Answer {
     }
 }
 
+// The longest holepunch message: its frame and extension header, its type,
+// an IPv6 address and its kind, a port and an error code.
+const HOLEPUNCH_LEN: usize = 6 + 2 + 16 + 2 + 4;
+
+/// What an answer queued on one connection takes of another's backlog, given
+/// back once it is dropped: taken by the writer it waited for, or left in
+/// the queue of a connection that ended.
+#[derive(Debug)]
+pub struct Charge {
+    // Weak, so an answer waiting on one connection does not hold another's
+    // queue open.
+    to: Weak<Outgoing>,
+    bytes: usize,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        if let Some(to) = self.to.upgrade() {
+            to.answers.written(self.bytes);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Outgoing {
+    queue: UnboundedSender<WriterRequest>,
+    answers: AnswerBacklog,
+}
+
+/// A connection's queue to its writer, with the backlog of its answers. What
+/// a peer's message brings about is queued by [`Self::answer`] alone, which
+/// counts it; the rest are what we send of our own accord, one method each,
+/// so that nothing else can be queued uncounted. Each is false once the
+/// writer is gone.
+#[derive(Debug, Clone)]
+pub struct PeerTx(Arc<Outgoing>);
+
+impl PeerTx {
+    /// A connection's queue, and the end its writer takes.
+    pub(crate) fn channel() -> (Self, UnboundedReceiver<WriterRequest>) {
+        let (queue, rx) = unbounded_channel();
+        let answers = AnswerBacklog::default();
+        (Self(Arc::new(Outgoing { queue, answers })), rx)
+    }
+
+    /// The answers queued and not yet written.
+    pub(crate) fn answers(&self) -> &AnswerBacklog {
+        &self.0.answers
+    }
+
+    /// How many hold the queue open.
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.queue.is_closed()
+    }
+
+    pub(crate) fn same_channel(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn send(&self, request: WriterRequest) -> bool {
+        self.0.queue.send(request).is_ok()
+    }
+
+    /// Queues `answer`, counted until it is written.
+    pub(crate) fn answer(&self, answer: Answer) -> bool {
+        self.0.answers.queued(answer.wire_len());
+        self.send(WriterRequest::Answer(answer))
+    }
+
+    /// The answer that tells another peer to connect to this connection's,
+    /// at `addr`, which asked for it: counted here until that peer's writer
+    /// takes it.
+    pub(crate) fn introduction(&self, addr: SocketAddr) -> Answer {
+        self.0.answers.queued(HOLEPUNCH_LEN);
+        Answer::Introduction {
+            addr,
+            _charge: Charge {
+                to: Arc::downgrade(&self.0),
+                bytes: HOLEPUNCH_LEN,
+            },
+        }
+    }
+
+    /// We ask for a block.
+    pub(crate) fn request(&self, request: Request) -> bool {
+        self.send(WriterRequest::Message(Message::Request(request)))
+    }
+
+    /// We take a request for a block back.
+    pub(crate) fn cancel(&self, request: Request) -> bool {
+        self.send(WriterRequest::Message(Message::Cancel(request)))
+    }
+
+    /// We ask for hashes.
+    pub(crate) fn request_hashes(&self, request: HashRequest) -> bool {
+        self.send(WriterRequest::Message(Message::HashRequest(request)))
+    }
+
+    /// We ask for a piece of the metadata.
+    pub(crate) fn request_metadata(&self, piece: u32) -> bool {
+        self.send(WriterRequest::Message(Message::Extended(
+            ExtendedMessage::UtMetadata(UtMetadata::Request(piece)),
+        )))
+    }
+
+    /// We ask to be introduced to the peer at `addr` (BEP 55).
+    pub(crate) fn request_introduction(&self, addr: SocketAddr) -> bool {
+        self.send(WriterRequest::Message(Message::Extended(
+            ExtendedMessage::UtHolepunch(UtHolepunch::Rendezvous(addr)),
+        )))
+    }
+
+    /// We completed a piece.
+    pub(crate) fn have(&self, piece: u32) -> bool {
+        self.send(WriterRequest::Message(Message::Have(piece)))
+    }
+
+    /// We only upload the torrent now, or no longer only do.
+    pub(crate) fn upload_only(&self, enabled: bool) -> bool {
+        self.send(WriterRequest::Message(Message::Extended(
+            ExtendedMessage::UploadOnly(enabled),
+        )))
+    }
+
+    pub(crate) fn pex(&self, message: UtPex<ByteBufOwned>) -> bool {
+        self.send(WriterRequest::UtPex(message))
+    }
+
+    pub(crate) fn i2p_pex(&self, message: I2pPex<ByteBufOwned>) -> bool {
+        self.send(WriterRequest::I2pPex(message))
+    }
+
+    /// A block the peer's send buffer has room for: how many wait is bounded
+    /// apart, by the peer's upload ledger.
+    pub(crate) fn upload(&self, chunk: ChunkInfo) -> bool {
+        self.send(WriterRequest::ReadChunkRequest(chunk))
+    }
+
+    /// What we have, written again.
+    pub(crate) fn bitfield(&self) -> bool {
+        self.send(WriterRequest::Bitfield)
+    }
+
+    pub(crate) fn read_turns(&self, turns: ReadTurns) -> bool {
+        self.send(WriterRequest::ReadTurns(turns))
+    }
+
+    pub(crate) fn hand_over(&self) -> bool {
+        self.send(WriterRequest::HandOver)
+    }
+
+    pub(crate) fn disconnect(&self, why: anyhow::Result<()>) -> bool {
+        self.send(WriterRequest::Disconnect(why))
+    }
+}
+
 #[derive(Debug)]
 pub enum WriterRequest {
     Message(Message<'static>),
     UtPex(UtPex<ByteBufOwned>),
     /// An I2P PEX message; see [`crate::peer_protocol::extended::i2p_pex`].
-    I2pPex(crate::peer_protocol::extended::i2p_pex::I2pPex<ByteBufOwned>),
-    /// An answer to a request of the peer's; see [`AnswerBacklog`].
+    I2pPex(I2pPex<ByteBufOwned>),
+    /// An answer to a message of the peer's; see [`AnswerBacklog`].
     Answer(Answer),
     ReadChunkRequest(ChunkInfo),
     /// What we have, written again as the connection's first message is
@@ -1998,9 +2219,20 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let num_pieces = self.handler.num_pieces();
             loop {
                 // A peer whose answers pile up, unread, is not read from
-                // until the writer has sent enough of them.
-                if let Some(answers) = self.handler.answers() {
-                    answers.below(ANSWER_BACKLOG_LIMIT).await;
+                // until the writer has sent enough of them. A stop comes
+                // here too: the writer that asks for it sends nothing until
+                // the reader has stopped.
+                if let Some(answers) = self.handler.answers()
+                    && answers.held() >= ANSWER_BACKLOG_LIMIT
+                {
+                    tokio::select! {
+                        biased;
+                        () = stop.notified() => {
+                            stopped.notify_one();
+                            return Ok::<_, Error>(read);
+                        }
+                        () = answers.below(ANSWER_BACKLOG_LIMIT) => {}
+                    }
                 }
                 // A connection the disk is behind waits for it first.
                 self.handler.disk_room().await;
@@ -2860,8 +3092,7 @@ mod tests {
     /// Answers every Have with 512 hashes, about 16 KiB, as a peer's hash
     /// requests are answered.
     struct Answering {
-        tx: mpsc::UnboundedSender<WriterRequest>,
-        answers: super::AnswerBacklog,
+        tx: super::PeerTx,
         received: AtomicU64,
     }
 
@@ -2891,8 +3122,7 @@ mod tests {
                 let hashes = vec![crate::core::hash_id::Id32::new([2; 32]); 512];
                 let answer =
                     super::Answer::Hashes(crate::peer_protocol::Hashes::new(request, &hashes));
-                self.answers.queued(&answer);
-                let _ = self.tx.send(WriterRequest::Answer(answer));
+                self.tx.answer(answer);
             }
             Ok(())
         }
@@ -2901,7 +3131,7 @@ mod tests {
             Ok(())
         }
         fn answers(&self) -> Option<&super::AnswerBacklog> {
-            Some(&self.answers)
+            Some(self.tx.answers())
         }
     }
 
@@ -2912,10 +3142,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_peer_that_reads_no_answers_is_not_read_from_past_the_backlog_limit() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = super::PeerTx::channel();
         let answering = Answering {
             tx,
-            answers: Default::default(),
             received: AtomicU64::new(0),
         };
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
@@ -2978,7 +3207,7 @@ mod tests {
             received <= (super::ANSWER_BACKLOG_LIMIT + (1 << 16)) / answer_len + 2,
             "{received}"
         );
-        assert!(answering.answers.held() >= super::ANSWER_BACKLOG_LIMIT - (1 << 16));
+        assert!(answering.tx.answers().held() >= super::ANSWER_BACKLOG_LIMIT - (1 << 16));
     }
 
     /// Takes blocks into buffers of `pool`'s and keeps them, as queued

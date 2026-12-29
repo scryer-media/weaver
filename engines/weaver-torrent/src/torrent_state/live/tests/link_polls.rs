@@ -371,7 +371,7 @@ async fn a_delivered_block_and_the_request_after_it_take_one_poll() {
     let h = Harness::for_link("one_poll_per_block").await;
     let (checked, _slot, mut theirs) = h.metered_incoming("192.0.2.1:6881");
     let addr = checked.peer;
-    let (tx, rx) = unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     h.live
         .peers
         .add_incoming(
@@ -442,7 +442,7 @@ async fn delivered_blocks_set_no_timer() {
     let h = Harness::for_link("no_timer_per_block").await;
     let (checked, _slot, mut theirs) = h.metered_incoming("192.0.2.1:6881");
     let addr = checked.peer;
-    let (tx, rx) = unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     h.live
         .peers
         .add_incoming(
@@ -512,7 +512,7 @@ async fn a_read_that_waits_past_the_timeout_ends_the_connection_on_the_next_tick
         .read_write_timeout_over(ConnectionKind::Tcp);
     let (checked, _slot, mut theirs) = h.metered_incoming("192.0.2.1:6881");
     let addr = checked.peer;
-    let (tx, rx) = unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     h.live
         .peers
         .add_incoming(
@@ -650,7 +650,7 @@ async fn a_block_in_small_writes_wakes_the_connection_once() {
     let h = Harness::for_link("marked_block_polls").await;
     let (checked, _slot, feed, mut theirs) = h.marked_incoming("192.0.2.1:6881", 1 << 16);
     let addr = checked.peer;
-    let (tx, rx) = unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     let handler = h.marked_handler(&tx);
     let _held = h.hold(addr, &tx);
     let connection = connection_of(&h, &handler, addr);
@@ -729,7 +729,7 @@ async fn small_messages_alone_wake_the_connection_at_once() {
     let h = Harness::for_link("marked_small_messages").await;
     let (checked, _slot, feed, mut theirs) = h.marked_incoming("192.0.2.1:6881", 1 << 16);
     let addr = checked.peer;
-    let (tx, rx) = unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     let handler = h.marked_handler(&tx);
     let _held = h.hold(addr, &tx);
     let connection = connection_of(&h, &handler, addr);
@@ -784,7 +784,7 @@ async fn the_end_of_the_stream_below_the_mark_ends_the_connection_at_once() {
     let h = Harness::for_link("marked_end").await;
     let (checked, _slot, feed, mut theirs) = h.marked_incoming("192.0.2.1:6881", 1 << 16);
     let addr = checked.peer;
-    let (tx, rx) = unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     let handler = h.marked_handler(&tx);
     let _held = h.hold(addr, &tx);
     let connection = connection_of(&h, &handler, addr);
@@ -834,7 +834,7 @@ async fn a_write_that_waits_past_the_timeout_ends_the_connection_on_the_next_tic
         .read_write_timeout_over(ConnectionKind::Tcp);
     let (checked, _slot, feed, mut theirs) = h.marked_incoming("192.0.2.1:6881", 32);
     let addr = checked.peer;
-    let (tx, rx) = unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     let handler = h.marked_handler(&tx);
     let _held = h.hold(addr, &tx);
     let connection = connection_of(&h, &handler, addr);

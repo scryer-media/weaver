@@ -16,8 +16,6 @@ use crate::buffers::ByteBufOwned;
 use crate::peer_protocol::extended::ut_pex::{PexPeerInfo, UtPex};
 use tracing::trace;
 
-use crate::peer_connection::WriterRequest;
-
 use super::{peer::PeerTx, peers::holepunch::is_local};
 
 use super::{TorrentStateLive, pex_interval};
@@ -64,7 +62,7 @@ impl TorrentStateLive {
 
             if let Some(pex_msg) = self.next_pex_message(this_peer_addr, &mut told) {
                 trace!(?pex_msg, "sending PEX");
-                if tx.send(WriterRequest::UtPex(pex_msg)).is_err() {
+                if !tx.pex(pex_msg) {
                     return Ok(()); // Peer disconnected
                 }
             }

@@ -295,8 +295,7 @@ async fn a_seed_answers_hash_requests_from_its_layers_and_rejects_the_rest() {
     // `bt_peer_connection::on_hash_request`).
     let request = ask(tree.root(), 0, 512, 512, 9);
     peer.on_hash_request(request).unwrap();
-    let Ok(WriterRequest::Answer(crate::peer_connection::Answer::Hashes(answer))) = rx.try_recv()
-    else {
+    let Ok(WriterRequest::Answer(Answer::Hashes(answer))) = rx.try_recv() else {
         panic!("expected hashes");
     };
     assert_eq!(answer.request, request);
@@ -320,7 +319,7 @@ async fn a_seed_answers_hash_requests_from_its_layers_and_rejects_the_rest() {
     ] {
         peer.on_hash_request(bad).unwrap();
         assert!(
-            matches!(rx.try_recv(), Ok(WriterRequest::Answer(crate::peer_connection::Answer::HashReject(r))) if r == bad),
+            matches!(rx.try_recv(), Ok(WriterRequest::Answer(Answer::HashReject(r))) if r == bad),
             "{bad:?}"
         );
     }

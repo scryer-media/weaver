@@ -11,6 +11,11 @@ pub struct RawValue<T>(pub T);
 
 pub(crate) const TAG: &str = "::librqbit_bencode::RawValue";
 
+/// What a reader of a v2 file tree asks the deserializer for once the paths
+/// it keeps pass their limit: `Error::TreePathLimit`, which serde's own
+/// error constructors cannot carry.
+pub(crate) const TREE_PATH_LIMIT_TAG: &str = "::weaver_torrent::TreePathLimit";
+
 impl<T> Serialize for RawValue<T>
 where
     T: AsRef<[u8]>,

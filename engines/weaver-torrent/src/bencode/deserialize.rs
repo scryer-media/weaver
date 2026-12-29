@@ -13,7 +13,7 @@ use arrayvec::ArrayVec;
 use atoi::{FromRadix10, FromRadix10Checked, FromRadix10SignedChecked};
 use serde::{Deserialize, Serialize, forward_to_deserialize_any};
 
-use crate::bencode::raw_value::TAG;
+use crate::bencode::raw_value::{TAG, TREE_PATH_LIMIT_TAG};
 
 /// The default maximum nesting depth accepted when deserializing.
 ///
@@ -225,6 +225,8 @@ pub enum Error {
     DepthLimit(usize),
     #[error("more tokens than the limit")]
     TokenLimit,
+    #[error("the paths of the file tree take more than the limit")]
+    TreePathLimit,
     #[error("eof")]
     Eof,
 }
@@ -466,6 +468,9 @@ impl<'de> serde::de::Deserializer<'de> for &mut BencodeDeserializer<'de> {
                 de: self,
                 buf: None,
             });
+        }
+        if name == TREE_PATH_LIMIT_TAG {
+            return Err(Error::TreePathLimit);
         }
         Err(Error::NotSupported)
     }

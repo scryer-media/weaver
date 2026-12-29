@@ -106,7 +106,6 @@ use crate::{
     disk::{Block, PeerDisk},
     file_ops::FileOps,
     limits::Channel,
-    peer_connection::AnswerBacklog,
     peer_handle::Candidate,
     piece_tracker::PieceTracker,
     session_stats::{
@@ -537,11 +536,7 @@ impl TorrentStateLive {
         let turns = self.files.read_turns();
         self.reads.store(Arc::new(turns.clone()));
         self.peers.for_each_live(|_, _, live| {
-            let _ = live
-                .tx
-                .send(crate::peer_connection::WriterRequest::ReadTurns(
-                    turns.clone(),
-                ));
+            live.tx.read_turns(turns.clone());
         });
     }
 
@@ -844,9 +839,8 @@ struct PeerHandler {
     // only while the peer's entry holds this connection.
     connection: peer::ConnectionNo,
     incoming: bool,
+    // The connection's queue to its writer, and the backlog of its answers.
     tx: PeerTx,
-    // The answers to the peer's requests that wait for the writer.
-    answers: AnswerBacklog,
 
     first_message_received: AtomicBool,
 

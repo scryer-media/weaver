@@ -13,9 +13,8 @@ use std::{
 
 use crate::buffers::ByteBuf;
 use crate::peer_protocol::{
-    Message, Request,
+    Request,
     extended::{
-        ExtendedMessage,
         ut_holepunch::{self, UtHolepunch},
         ut_metadata::UtMetadataData,
         ut_pex::{MAX_PEX_MESSAGE_LEN, UtPex},
@@ -24,7 +23,7 @@ use crate::peer_protocol::{
 use tracing::{debug, trace, warn};
 
 use crate::{
-    peer_connection::{Answer, WriterRequest},
+    peer_connection::Answer,
     session_stats::{
         network::HolepunchEvent,
         swarm::{self, Direction},
@@ -33,7 +32,7 @@ use crate::{
 
 use super::{
     choker::CHOKED_REQUEST_GRACE,
-    peer::{Close, PeerState, PeerTx, Refused, UploadLedger, empty_bitfield, ingest_bitfield},
+    peer::{Close, PeerState, Refused, UploadLedger, empty_bitfield, ingest_bitfield},
     peers::holepunch::is_local,
 };
 
@@ -65,13 +64,6 @@ impl PeerHandler {
     // The peer's send buffer, once the connection is live.
     pub(super) fn upload_ledger(&self) -> Option<&Arc<UploadLedger>> {
         self.upload.get()
-    }
-
-    /// Queues `answer` for the writer, counted until it is written. False
-    /// once the writer is gone.
-    pub(super) fn answer(&self, answer: Answer) -> bool {
-        self.answers.queued(&answer);
-        self.tx.send(WriterRequest::Answer(answer)).is_ok()
     }
 
     /// The DHT a peer of this torrent hears of: none for a private torrent,
@@ -114,7 +106,7 @@ impl PeerHandler {
             return;
         };
         if !self.sent_dht_port.swap(true, Ordering::Relaxed) {
-            let _ = self.tx.send(WriterRequest::Message(Message::Port(port)));
+            self.tx.answer(Answer::Port(port));
         }
     }
 
@@ -192,11 +184,6 @@ impl PeerHandler {
     /// `bt_peer_connection::on_holepunch`, `rendezvous`). A private torrent
     /// introduces no one: the peer is told "no support".
     fn on_rendezvous(&self, me: SocketAddr, target: SocketAddr, private: bool) {
-        let send = |tx: &PeerTx, msg: UtHolepunch| {
-            let _ = tx.send(WriterRequest::Message(Message::Extended(
-                ExtendedMessage::UtHolepunch(msg),
-            )));
-        };
         let found = self.state.peers.with_live(target.into(), |live| {
             (live.supports_holepunch, live.tx.clone())
         });
@@ -209,7 +196,8 @@ impl PeerHandler {
         };
         if let Some(code) = refused {
             self.count_holepunch(HolepunchEvent::Refused);
-            send(&self.tx, UtHolepunch::Error(target, code));
+            self.tx
+                .answer(Answer::Holepunch(UtHolepunch::Error(target, code)));
             return;
         }
         if is_local(target.ip()) != is_local(me.ip()) {
@@ -219,8 +207,10 @@ impl PeerHandler {
         }
         if let Some((_, target_tx)) = found {
             self.count_holepunch(HolepunchEvent::Introduced);
-            send(&self.tx, UtHolepunch::Connect(target));
-            send(&target_tx, UtHolepunch::Connect(me));
+            self.tx
+                .answer(Answer::Holepunch(UtHolepunch::Connect(target)));
+            // Counted against the peer that asked, not the one told.
+            target_tx.answer(self.tx.introduction(me));
         }
     }
     pub(super) fn on_peer_died(self, error: Option<crate::Error>) -> crate::Result<()> {
@@ -384,9 +374,7 @@ impl PeerHandler {
             && let Some(introducer) = peers.introducer(at)
         {
             self.count_holepunch(HolepunchEvent::Asked);
-            let _ = introducer.send(WriterRequest::Message(Message::Extended(
-                ExtendedMessage::UtHolepunch(UtHolepunch::Rendezvous(at)),
-            )));
+            introducer.request_introduction(at);
         }
         if let Some(held_slot) = held_slot
             && let Some(session) = self.state.shared.session.upgrade()
@@ -474,7 +462,7 @@ impl PeerHandler {
         let peer_chokes_us = self.choked_by_peer();
         let keep = self.live_mut("invalid_request", |live| {
             live.invalid_request(request, peer_chokes_us, |request| {
-                self.answer(Answer::Reject(request));
+                self.tx.answer(Answer::Reject(request));
             })
         });
         if keep == Some(false) {
@@ -665,7 +653,7 @@ impl PeerHandler {
         };
         let data = UtMetadataData::piece_of(info, piece_id)?;
         anyhow::ensure!(
-            self.answer(Answer::metadata(data)),
+            self.tx.answer(Answer::metadata(data)),
             "error sending UtMetadata: channel closed"
         );
         Ok(())

@@ -91,7 +91,6 @@ impl Harness {
             flow_control: Mutex::new(PeerFlowControl::new(self.live.max_request_window())),
             state: self.live.clone(),
             tx,
-            answers: Default::default(),
             counters,
             first_message_received: AtomicBool::new(true),
             transport: AtomicU8::new(0),
@@ -286,7 +285,7 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
     let h = Harness::seeding("saved_peers_come_back").await;
     // Connected to us over uTP: we can connect back to where it is.
     let connectable: SocketAddr = "127.0.0.3:6881".parse().unwrap();
-    let (tx, _rx) = unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     h.peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(connectable),
@@ -677,7 +676,6 @@ impl Harness {
             flow_control: Mutex::new(PeerFlowControl::new(self.live.max_request_window())),
             state: self.live.clone(),
             tx,
-            answers: Default::default(),
             counters,
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),

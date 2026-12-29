@@ -21,20 +21,14 @@ use crate::core::{hash_id::Id20, lengths::ValidPieceIndex};
 use dashmap::DashMap;
 use indexmap::IndexSet;
 use parking_lot::{Mutex, RwLock};
-use tokio::{
-    sync::{Notify, mpsc::unbounded_channel},
-    time::Instant,
-};
+use tokio::{sync::Notify, time::Instant};
 use tracing::warn;
 
 use crate::{
     mse::Encryption,
     peer_book::{BookEntry, DestHash, Endpoint, PeerBook},
-    peer_connection::{DEFAULT_HANDSHAKE_TIMEOUT, WriterRequest},
-    peer_protocol::{
-        Message,
-        extended::{ExtendedMessage, ut_pex::PEX_ENCRYPTION},
-    },
+    peer_connection::DEFAULT_HANDSHAKE_TIMEOUT,
+    peer_protocol::extended::ut_pex::PEX_ENCRYPTION,
     stream_connect::ConnectionKind,
     torrent_state::utils::{TimedExistence, atomic_inc},
     type_aliases::{BF, PeerHandle, PeerSourceFlag},
@@ -2247,7 +2241,7 @@ impl PeerStates {
     /// [`WebSeeds`]: super::web_seed::WebSeeds
     pub fn admit_web_seed(&self, handle: PeerHandle) -> Option<(PeerRx, PeerTx)> {
         let _admission = self.admission.lock();
-        let (tx, rx) = unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         if let Some(known) = self.with_peer_mut(handle, "admit_web_seed", |peer| {
             if matches!(
                 peer.get_state(),
@@ -2923,9 +2917,7 @@ impl PeerStates {
     pub(crate) fn announce_have(&self, piece: ValidPieceIndex) {
         self.for_each_live(|_, _, live| {
             if live.hears_haves() {
-                let _ = live
-                    .tx
-                    .send(WriterRequest::Message(Message::Have(piece.get())));
+                live.tx.have(piece.get());
             }
         });
     }
@@ -2935,9 +2927,7 @@ impl PeerStates {
     pub(crate) fn send_upload_only(&self, enabled: bool) {
         self.for_each_live(|_, _, live| {
             if live.supports_upload_only {
-                let _ = live.tx.send(WriterRequest::Message(Message::Extended(
-                    ExtendedMessage::UploadOnly(enabled),
-                )));
+                live.tx.upload_only(enabled);
             }
         });
     }

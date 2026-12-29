@@ -409,7 +409,7 @@ fn a_peer_id_is_held_by_one_connection_until_it_closes() {
     let below = Id20::new([0x10; 20]);
     let live = |addr: &str, id: Id20| {
         let addr: SocketAddr = addr.parse().unwrap();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         peers
             .add_incoming(
                 crate::peer_handle::PeerHandle::from(addr),

@@ -16,7 +16,7 @@ use std::{
 };
 
 use parking_lot::Mutex;
-use tokio::sync::{OwnedSemaphorePermit, mpsc::unbounded_channel};
+use tokio::sync::OwnedSemaphorePermit;
 use tracing::{Instrument, debug, debug_span};
 
 use crate::{
@@ -24,10 +24,7 @@ use crate::{
     connection_slots::{ConnectionSlot, ConnectionSlots},
     limits::LimitKind,
     link_poll::{First, first_of},
-    peer_connection::{
-        AnswerBacklog, DEFAULT_CONNECT_TIMEOUT, PeerConnection, PeerConnectionOptions, Resumed,
-        WriterRequest,
-    },
+    peer_connection::{DEFAULT_CONNECT_TIMEOUT, PeerConnection, PeerConnectionOptions, Resumed},
     peer_handle::Network,
     peer_info_reader::KeptConnection,
     rtc::{OfferedBy, TorrentPlace},
@@ -142,7 +139,7 @@ impl TorrentStateLive {
             .then(|| self.shared.connector.i2p()?.local())
             .flatten()
             .map(|local| local.hash);
-        let (tx, rx) = unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         // Held until the newcomer holds its place, so the connection it
         // displaces keeps its own until then.
         let mut places = self.places.lock();
@@ -254,7 +251,6 @@ impl TorrentStateLive {
             flow_control: Mutex::new(PeerFlowControl::new(self.max_request_window())),
             state: self.clone(),
             tx,
-            answers: AnswerBacklog::default(),
             counters,
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),
@@ -369,7 +365,6 @@ impl TorrentStateLive {
             flow_control: Mutex::new(PeerFlowControl::new(state.max_request_window())),
             state: state.clone(),
             tx,
-            answers: AnswerBacklog::default(),
             counters,
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),
@@ -741,12 +736,12 @@ impl TorrentStateLive {
         let reason = swarm::CloseReason::Closed;
         let live = match old {
             PeerState::Connecting(tx) => {
-                let _ = tx.send(WriterRequest::Disconnect(Ok(())));
+                tx.disconnect(Ok(()));
                 swarm.closed(swarm::ClosePhase::Connecting, reason);
                 None
             }
             PeerState::Live(live) => {
-                let _ = live.tx.send(WriterRequest::Disconnect(Ok(())));
+                live.tx.disconnect(Ok(()));
                 swarm.live_ended(live.ending(counters), reason);
                 swarm.closed(swarm::ClosePhase::Live, reason);
                 Some(live)
@@ -855,7 +850,7 @@ impl TorrentStateLive {
     // that is no failure).
     fn give_up_place(places: &mut HashMap<PeerHandle, Place>, addr: PeerHandle) -> Option<Place> {
         let place = places.remove(&addr)?;
-        let _ = place.tx.send(WriterRequest::Disconnect(Ok(())));
+        place.tx.disconnect(Ok(()));
         Some(place)
     }
 

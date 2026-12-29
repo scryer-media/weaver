@@ -1145,7 +1145,7 @@ async fn a_request_we_cannot_serve_is_rejected_on_a_fast_connection() {
             .await
             .unwrap();
         match rx.try_recv() {
-            Ok(WriterRequest::Answer(crate::peer_connection::Answer::Reject(r))) => {
+            Ok(WriterRequest::Answer(Answer::Reject(r))) => {
                 assert_eq!(
                     (r.index, r.begin, r.length),
                     (asked.index, asked.begin, asked.length)
@@ -1238,7 +1238,8 @@ async fn choking_a_peer_starts_its_count_of_unservable_requests_again() {
 fn told_have(rx: &mut PeerRx) -> Vec<u32> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|r| match r {
-            WriterRequest::Message(Message::Have(i)) => Some(i),
+            WriterRequest::Message(Message::Have(i))
+            | WriterRequest::Answer(Answer::SuperSeed(i)) => Some(i),
             _ => None,
         })
         .collect()
@@ -1357,7 +1358,8 @@ async fn an_uninterested_peer_is_handed_another_piece_after_ten_seconds() {
     assert_eq!(handed.len(), 2);
 
     let mut idle: Task<'_> = Box::pin(peer.time_out_idle());
-    let WriterRequest::Message(Message::Have(next)) = next_queued(&mut idle, &mut rx).await else {
+    let WriterRequest::Answer(Answer::SuperSeed(next)) = next_queued(&mut idle, &mut rx).await
+    else {
         panic!("expected a HAVE");
     };
     assert!(tokio::time::Instant::now() - start > Duration::from_secs(10));
@@ -1546,7 +1548,7 @@ async fn turning_super_seeding_on_tells_the_connected_peers_nothing() {
     assert_eq!(rx.try_recv().ok().map(sent), Some(Sent::Reject(0, 0)));
 
     let mut idle: Task<'_> = Box::pin(idle_peer.time_out_idle());
-    let WriterRequest::Message(Message::Have(next)) = next_queued(&mut idle, &mut idle_rx).await
+    let WriterRequest::Answer(Answer::SuperSeed(next)) = next_queued(&mut idle, &mut idle_rx).await
     else {
         panic!("expected a HAVE");
     };
@@ -1809,7 +1811,7 @@ async fn a_torrent_set_to_super_seed_super_seeds_once_it_becomes_a_seed() {
     assert_eq!(rx.try_recv().ok().map(sent), Some(Sent::Reject(1, 0)));
 
     let mut idle: Task<'_> = Box::pin(idle_peer.time_out_idle());
-    let WriterRequest::Message(Message::Have(next)) = next_queued(&mut idle, &mut idle_rx).await
+    let WriterRequest::Answer(Answer::SuperSeed(next)) = next_queued(&mut idle, &mut idle_rx).await
     else {
         panic!("expected a HAVE");
     };

@@ -85,7 +85,7 @@ async fn with_multiple_connections_per_ip_bad_data_bans_the_endpoint_of_its_entr
 
     h._session.set_allow_multiple_connections_per_ip(false);
     assert!(h.peers.is_banned(sibling.addr.addr().unwrap()));
-    let (tx, _rx) = unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert_eq!(
         h.peers
             .add_incoming(
@@ -762,6 +762,8 @@ fn messages_sent(rx: &mut PeerRx) -> Vec<Message<'static>> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|r| match r {
             WriterRequest::Message(msg) => Some(msg),
+            WriterRequest::Answer(Answer::Interested) => Some(Message::Interested),
+            WriterRequest::Answer(Answer::NotInterested) => Some(Message::NotInterested),
             _ => None,
         })
         .collect()
@@ -1136,7 +1138,7 @@ async fn a_seed_let_go_in_upload_mode_is_dialled_at_once_when_it_ends() {
     loop {
         match next_queued(&mut requester, &mut seed_rx).await {
             WriterRequest::Disconnect(Ok(())) => break,
-            WriterRequest::Message(_) => {}
+            WriterRequest::Message(_) | WriterRequest::Answer(_) => {}
             other => panic!("unexpected writer request {other:?}"),
         }
     }
@@ -1180,7 +1182,7 @@ async fn a_seed_let_go_in_upload_mode_and_closed_after_it_ends_is_dialled_at_onc
     loop {
         match next_queued(&mut requester, &mut seed_rx).await {
             WriterRequest::Disconnect(Ok(())) => break,
-            WriterRequest::Message(_) => {}
+            WriterRequest::Message(_) | WriterRequest::Answer(_) => {}
             other => panic!("unexpected writer request {other:?}"),
         }
     }

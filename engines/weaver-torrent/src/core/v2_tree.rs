@@ -9,13 +9,25 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_derive::Deserialize as DeriveDeserialize;
 
 use crate::bencode::WithRawBytes;
-use crate::bencode::raw_value::TAG as RAW_TAG;
+use crate::bencode::raw_value::{TAG as RAW_TAG, TREE_PATH_LIMIT_TAG};
 use crate::buffers::ByteBuf;
 use crate::clone_to_owned::CloneToOwned;
 
 /// Directories a file tree may nest (libtorrent
 /// `load_torrent_limits::max_directory_depth`).
 pub(crate) const MAX_DIRECTORY_DEPTH: usize = 100;
+
+/// The most memory the paths of a tree's files may take as read, each file
+/// holding its own copy of every directory above it: a directory's name is
+/// written once and copied for each file under it, so the size of the
+/// .torrent does not bound the copies.
+///
+/// `MAX_TORRENT_FILE_BYTES` and `MAX_TORRENT_TOKENS` hold a tree of real
+/// files, ten tokens and some hundred bytes each, to about a million of
+/// them, which this leaves 268 bytes each: a path of five elements and 140
+/// characters. A tree of a hundred thousand files has 2,684 bytes for each,
+/// ten times a path of 260 characters, the longest Windows opens by default.
+pub(crate) const V2_TREE_PATH_BYTES: usize = 256 * 1024 * 1024;
 
 /// Bytes of a path element kept before it is cut (the 240 in libtorrent
 /// `sanitize_append_path_element`).
@@ -79,16 +91,87 @@ struct Walked {
 
 impl<'de> Deserialize<'de> for Walked {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut files = Vec::new();
+        let mut read = Reading::new(V2_TREE_PATH_BYTES);
         let top = deserializer.deserialize_map(Directory {
-            path: &mut Vec::new(),
-            files: &mut files,
+            read: &mut read,
             depth: 1,
         })?;
         Ok(Walked {
             single_file: top.entries == 1 && top.leaves == 1,
-            files,
+            files: read.files,
         })
+    }
+}
+
+/// The tree as read so far.
+struct Reading {
+    /// The names down to the node being read, and the memory a copy of them
+    /// takes.
+    path: Vec<Vec<u8>>,
+    path_bytes: usize,
+    files: Vec<TreeLeaf>,
+    /// The memory the paths of `files` take, at most `limit`.
+    held: usize,
+    limit: usize,
+}
+
+impl Reading {
+    fn new(limit: usize) -> Self {
+        Self {
+            path: Vec::new(),
+            path_bytes: 0,
+            files: Vec::new(),
+            held: 0,
+            limit,
+        }
+    }
+
+    fn enter(&mut self, name: &[u8]) {
+        self.path_bytes = self.path_bytes.saturating_add(element_bytes(name));
+        self.path.push(name.to_vec());
+    }
+
+    fn leave(&mut self) {
+        if let Some(name) = self.path.pop() {
+            self.path_bytes = self.path_bytes.saturating_sub(element_bytes(&name));
+        }
+    }
+
+    /// Counts another file's copy of the path. False, with nothing counted,
+    /// when the copies would pass the limit.
+    fn count_leaf(&mut self) -> bool {
+        match self.held.checked_add(self.path_bytes) {
+            Some(held) if held <= self.limit => {
+                self.held = held;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The memory a path element takes: its bytes and the vector they are in.
+fn element_bytes(name: &[u8]) -> usize {
+    name.len().saturating_add(size_of::<Vec<u8>>())
+}
+
+/// Reads nothing: ends the read with the deserializer's own error for a tree
+/// whose paths are past their limit.
+struct PathLimit;
+
+impl<'de> DeserializeSeed<'de> for PathLimit {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_newtype_struct(TREE_PATH_LIMIT_TAG, self)
+    }
+}
+
+impl Visitor<'_> for PathLimit {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a file tree within the limit on its paths")
     }
 }
 
@@ -101,8 +184,7 @@ struct Entries {
 
 /// A directory: a dict whose keys are names, strictly ascending.
 struct Directory<'a> {
-    path: &'a mut Vec<Vec<u8>>,
-    files: &'a mut Vec<TreeLeaf>,
+    read: &'a mut Reading,
     depth: usize,
 }
 
@@ -114,7 +196,7 @@ impl<'de> Visitor<'de> for Directory<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entries, A::Error> {
-        walk_directory(&mut map, None, self.path, self.files, self.depth)
+        walk_directory(&mut map, None, self.read, self.depth)
     }
 }
 
@@ -122,8 +204,7 @@ impl<'de> Visitor<'de> for Directory<'_> {
 fn walk_directory<'de, A: MapAccess<'de>>(
     map: &mut A,
     first: Option<&'de [u8]>,
-    path: &mut Vec<Vec<u8>>,
-    files: &mut Vec<TreeLeaf>,
+    read: &mut Reading,
     depth: usize,
 ) -> Result<Entries, A::Error> {
     use serde::de::Error;
@@ -142,13 +223,12 @@ fn walk_directory<'de, A: MapAccess<'de>>(
         if name.is_empty() {
             return Err(A::Error::custom("file tree entry with an empty name"));
         }
-        path.push(name.to_vec());
+        read.enter(name);
         let is_leaf = map.next_value_seed(Node {
-            path: &mut *path,
-            files: &mut *files,
+            read: &mut *read,
             depth,
         })?;
-        path.pop();
+        read.leave();
         seen.entries += 1;
         seen.leaves += usize::from(is_leaf);
     }
@@ -156,8 +236,7 @@ fn walk_directory<'de, A: MapAccess<'de>>(
 
 /// The value under a name: a leaf `{"": {...}}` or a directory.
 struct Node<'a> {
-    path: &'a mut Vec<Vec<u8>>,
-    files: &'a mut Vec<TreeLeaf>,
+    read: &'a mut Reading,
     depth: usize,
 }
 
@@ -186,21 +265,19 @@ impl<'de> Visitor<'de> for Node<'_> {
             if self.depth > MAX_DIRECTORY_DEPTH {
                 return Err(A::Error::custom("file tree nested too deep"));
             }
-            walk_directory(
-                &mut map,
-                Some(first.0),
-                self.path,
-                self.files,
-                self.depth + 1,
-            )?;
+            walk_directory(&mut map, Some(first.0), self.read, self.depth + 1)?;
             return Ok(false);
+        }
+        if !self.read.count_leaf() {
+            map.next_value_seed(PathLimit)?;
+            return Err(A::Error::custom("file tree paths past the limit"));
         }
         let leaf: Leaf<'de> = map.next_value()?;
         if map.next_key::<IgnoredAny>()?.is_some() {
             return Err(A::Error::custom("file tree entry with an empty name"));
         }
-        self.files.push(TreeLeaf {
-            path: self.path.clone(),
+        self.read.files.push(TreeLeaf {
+            path: self.read.path.clone(),
             length: leaf.length,
             pieces_root: leaf.pieces_root.map(|r| r.0.to_vec()),
             attr: leaf.attr.map(|a| a.0.to_vec()),
@@ -460,6 +537,140 @@ mod tests {
         assert!(tree(b"d0:d0:d6:lengthi0eeee").is_err());
         // A node that is not a dict is refused.
         assert!(tree(b"d1:ai3ee").is_err());
+    }
+
+    // One directory of a name of `name_len` bytes, with `children` empty
+    // files.
+    fn one_long_directory(name_len: usize, children: usize) -> Vec<u8> {
+        let mut raw = format!("d{name_len}:").into_bytes();
+        raw.resize(raw.len() + name_len, b'n');
+        raw.push(b'd');
+        for child in 0..children {
+            raw.extend_from_slice(format!("8:{child:08}d0:d6:lengthi0eee").as_bytes());
+        }
+        raw.extend_from_slice(b"ee");
+        raw
+    }
+
+    // Reads `raw` with its paths held to `limit`: how the read ended, and
+    // what it held then.
+    fn read_within(
+        raw: &[u8],
+        limit: usize,
+    ) -> (Result<(), crate::bencode::DeserializeError>, Reading) {
+        let mut read = Reading::new(limit);
+        let mut de = crate::bencode::BencodeDeserializer::new_from_buf(raw);
+        let ended = de.deserialize_map(Directory {
+            read: &mut read,
+            depth: 1,
+        });
+        (ended.map(|_| ()), read)
+    }
+
+    // A directory's name is written once and copied for each file under it:
+    // a name of 1 MiB over ten thousand empty files would take ten GiB.
+    #[test]
+    fn a_long_directory_name_over_many_files_is_refused_at_the_path_limit() {
+        use crate::bencode::DeserializeError;
+        const NAME: usize = 1024 * 1024;
+        let raw = one_long_directory(NAME, 10_000);
+        assert!(matches!(tree(&raw), Err(DeserializeError::TreePathLimit)));
+
+        // It ends at the copy that would pass the limit, that copy not made.
+        const LIMIT: usize = 4 * NAME;
+        let (ended, read) = read_within(&raw, LIMIT);
+        assert!(matches!(ended, Err(DeserializeError::TreePathLimit)));
+        assert_eq!(read.files.len(), 3);
+        let held: usize = read
+            .files
+            .iter()
+            .flat_map(|f| &f.path)
+            .map(|name| name.capacity() + size_of::<Vec<u8>>())
+            .sum();
+        assert_eq!(held, read.held);
+        assert!(held <= LIMIT, "{held}");
+    }
+
+    // The limit is on what is held, to the byte.
+    #[test]
+    fn paths_that_take_the_limit_exactly_are_read() {
+        let raw = one_long_directory(100, 7);
+        let each = 100 + 8 + 2 * size_of::<Vec<u8>>();
+        let (ended, read) = read_within(&raw, 7 * each);
+        assert!(ended.is_ok());
+        assert_eq!((read.files.len(), read.held), (7, 7 * each));
+        let (ended, read) = read_within(&raw, 7 * each - 1);
+        assert!(matches!(
+            ended,
+            Err(crate::bencode::DeserializeError::TreePathLimit)
+        ));
+        assert_eq!(read.files.len(), 6);
+    }
+
+    // A tree shaped as a large dataset's, a hundred thousand files in nested
+    // directories, reads to every file with its whole path, in order, and
+    // takes a small part of the limit.
+    #[test]
+    fn a_tree_of_a_hundred_thousand_files_reads_whole() {
+        const FILES: usize = 100_000;
+        let mut raw = Vec::new();
+        let mut want = Vec::with_capacity(FILES);
+        let mut seed = 0x9e37_79b9_u32;
+        let mut open: Vec<String> = Vec::new();
+        raw.push(b'd');
+        for n in 0..FILES {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let directories = [
+                "A dataset of many small files (2026)".to_owned(),
+                format!("part {:03}", n / 5_000),
+                format!("subject-{:05}", n / 50),
+            ];
+            let kept = open
+                .iter()
+                .zip(&directories)
+                .take_while(|(a, b)| a == b)
+                .count();
+            for _ in kept..open.len() {
+                raw.push(b'e');
+            }
+            open.truncate(kept);
+            for name in &directories[kept..] {
+                raw.extend_from_slice(format!("{}:{name}d", name.len()).as_bytes());
+                open.push(name.clone());
+            }
+            let extension = "x".repeat(1 + (seed >> 28) as usize);
+            let name = format!("recording {n:06}.{extension}");
+            let length = i64::from(seed >> 8) + 1;
+            raw.extend_from_slice(
+                format!(
+                    "{}:{name}d0:d6:lengthi{length}e11:pieces root32:",
+                    name.len()
+                )
+                .as_bytes(),
+            );
+            let root = [n.to_le_bytes()[0]; 32];
+            raw.extend_from_slice(&root);
+            raw.extend_from_slice(b"ee");
+            want.push(TreeLeaf {
+                path: directories
+                    .iter()
+                    .chain([&name])
+                    .map(|name| name.as_bytes().to_vec())
+                    .collect(),
+                length: Some(length),
+                pieces_root: Some(root.to_vec()),
+                attr: None,
+            });
+        }
+        raw.extend(std::iter::repeat_n(b'e', open.len() + 1));
+
+        let read = tree(&raw).unwrap();
+        assert_eq!(read.files.len(), FILES);
+        assert!(read.files == want, "the files read differ");
+        assert!(!read.single_file);
+        let (ended, read) = read_within(&raw, V2_TREE_PATH_BYTES);
+        assert!(ended.is_ok());
+        assert!(read.held * 10 < V2_TREE_PATH_BYTES, "{}", read.held);
     }
 
     #[test]

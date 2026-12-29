@@ -116,7 +116,7 @@ async fn a_peer_whose_first_message_is_interested_is_asked_once_it_has_a_wanted_
     (&peer).on_received_message(Message::Have(1)).await.unwrap();
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
-        WriterRequest::Message(Message::Interested)
+        WriterRequest::Answer(Answer::Interested)
     ));
     assert_eq!(
         next_requests(&mut requester, &mut rx, CHUNKS_PER_PIECE as usize).await,
@@ -297,7 +297,7 @@ async fn a_torrent_that_stops_wanting_says_so_at_once_and_lets_a_seed_go() {
     // We want piece 1, which the peer has; it chokes us, so we wait.
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
-        WriterRequest::Message(Message::Interested)
+        WriterRequest::Answer(Answer::Interested)
     ));
     assert!(waiting(&mut requester, &mut rx));
 
@@ -305,7 +305,7 @@ async fn a_torrent_that_stops_wanting_says_so_at_once_and_lets_a_seed_go() {
         .unwrap();
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
-        WriterRequest::Message(Message::NotInterested)
+        WriterRequest::Answer(Answer::NotInterested)
     ));
     assert!(waiting(&mut requester, &mut rx));
 
@@ -345,7 +345,7 @@ async fn a_seed_let_go_while_nothing_was_wanted_is_dialled_once_a_piece_is_wante
     loop {
         match next_queued(&mut requester, &mut seed_rx).await {
             WriterRequest::Disconnect(Ok(())) => break,
-            WriterRequest::Message(_) => {}
+            WriterRequest::Message(_) | WriterRequest::Answer(_) => {}
             other => panic!("unexpected writer request {other:?}"),
         }
     }
@@ -451,7 +451,7 @@ async fn a_peer_that_only_uploads_goes_once_we_are_finished() {
     for (task, rx, _) in &mut peers {
         assert!(matches!(
             next_queued(task, rx).await,
-            WriterRequest::Message(Message::Interested)
+            WriterRequest::Answer(Answer::Interested)
         ));
         assert!(waiting(task, rx));
     }
@@ -461,7 +461,7 @@ async fn a_peer_that_only_uploads_goes_once_we_are_finished() {
     for (task, rx, goes) in &mut peers {
         assert!(matches!(
             next_queued(task, rx).await,
-            WriterRequest::Message(Message::NotInterested)
+            WriterRequest::Answer(Answer::NotInterested)
         ));
         if *goes {
             assert!(matches!(
@@ -491,7 +491,7 @@ async fn a_peer_that_only_uploads_goes_once_it_has_nothing_we_want() {
     let mut requester: Task<'_> = Box::pin(peer.request_chunks());
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
-        WriterRequest::Message(Message::Interested)
+        WriterRequest::Answer(Answer::Interested)
     ));
     assert!(waiting(&mut requester, &mut rx));
 
@@ -500,7 +500,7 @@ async fn a_peer_that_only_uploads_goes_once_it_has_nothing_we_want() {
         .unwrap();
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
-        WriterRequest::Message(Message::NotInterested)
+        WriterRequest::Answer(Answer::NotInterested)
     ));
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
@@ -560,7 +560,7 @@ async fn a_have_of_a_wanted_piece_makes_the_peer_interesting() {
     (&peer).on_received_message(Message::Have(1)).await.unwrap();
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
-        WriterRequest::Message(Message::Interested)
+        WriterRequest::Answer(Answer::Interested)
     ));
     assert!(h.interesting(&peer));
 }
@@ -712,7 +712,7 @@ async fn a_finished_torrent_asks_for_a_piece_the_moment_it_is_wanted_again() {
         .unwrap();
     assert!(matches!(
         next_queued(&mut requester, &mut rx).await,
-        WriterRequest::Message(Message::Interested)
+        WriterRequest::Answer(Answer::Interested)
     ));
     assert_eq!(
         next_requests(&mut requester, &mut rx, CHUNKS_PER_PIECE as usize).await,

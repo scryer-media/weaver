@@ -14,7 +14,7 @@ use crate::core::net::{HttpClients, Resolver};
 use parking_lot::Mutex;
 use tracing::{debug, debug_span};
 
-use crate::{Error, peer_connection::AnswerBacklog};
+use crate::Error;
 
 use super::{
     peer::{PeerRx, PeerTx},
@@ -186,7 +186,6 @@ impl TorrentStateLive {
             flow_control: Mutex::new(PeerFlowControl::new(self.max_request_window())),
             state: self.clone(),
             tx,
-            answers: AnswerBacklog::default(),
             counters,
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),

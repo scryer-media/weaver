@@ -17,7 +17,7 @@ fn peer_having(
     has: &[u32],
     keep: &mut Vec<tokio::sync::mpsc::UnboundedReceiver<WriterRequest>>,
 ) -> PeerHandle {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     let addr = peer_addr(index);
     peers
         .add_incoming(

@@ -15,10 +15,8 @@ use std::sync::atomic::Ordering;
 use tracing::trace;
 
 use crate::i2p::dht::lookups::I2pDht;
-use crate::peer_connection::WriterRequest;
+use crate::peer_connection::Answer;
 use crate::peer_handle::Network;
-use crate::peer_protocol::Message;
-use crate::peer_protocol::extended::ExtendedMessage;
 use crate::peer_protocol::extended::i2p_dht::I2pDhtPorts;
 
 use super::{PeerHandler, TorrentStateLive};
@@ -56,9 +54,7 @@ impl PeerHandler {
         };
         if !self.sent_i2p_dht_port.swap(true, Ordering::Relaxed) {
             let ports = I2pDhtPorts::ours(node.port());
-            let _ = self.tx.send(WriterRequest::Message(Message::Extended(
-                ExtendedMessage::I2pDht(ports),
-            )));
+            self.tx.answer(Answer::I2pDht(ports));
         }
     }
 

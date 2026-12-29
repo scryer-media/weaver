@@ -19,18 +19,16 @@ use std::time::Duration;
 use crate::core::hash_id::Id20;
 use crate::core::lengths::{ChunkInfo, Lengths, ValidPieceIndex};
 use crate::core::speed_estimator::SpeedEstimator;
-use crate::peer_protocol::{Message, Request};
+use crate::peer_protocol::Request;
 use crate::sha1w::{ISha1, Sha1};
 
-use tokio::sync::{
-    Notify,
-    mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-};
+use tokio::sync::{Notify, mpsc::UnboundedReceiver};
 use tokio::time::Instant;
 
+use crate::dht::NamedDhtPorts;
 use crate::mse::Encryption;
 use crate::peer_book::BookEntry;
-use crate::peer_connection::WriterRequest;
+use crate::peer_connection::{Answer, WriterRequest};
 use crate::peer_handle::Candidate;
 use crate::peer_protocol::extended::ut_pex::{
     PEX_ENCRYPTION, PEX_HOLEPUNCH, PEX_SEED, PEX_UTP, PexPeerInfo,
@@ -52,7 +50,7 @@ use withdrawn::Withdrawn;
 
 pub(crate) type InflightRequest = ChunkInfo;
 pub(crate) type PeerRx = UnboundedReceiver<WriterRequest>;
-pub(crate) type PeerTx = UnboundedSender<WriterRequest>;
+pub(crate) use crate::peer_connection::PeerTx;
 
 // libtorrent `min_reconnect_time`: the wait unit between connection attempts to one peer.
 pub(crate) const MIN_RECONNECT_TIME: Duration = Duration::from_secs(60);
@@ -1200,9 +1198,7 @@ impl Peer {
             }
             PeerState::Dead | PeerState::NotNeeded => return,
         };
-        let _ = tx.send(WriterRequest::Disconnect(Err(anyhow::anyhow!(
-            "the peer is banned"
-        ))));
+        tx.disconnect(Err(anyhow::anyhow!("the peer is banned")));
     }
 
     pub(crate) fn trust(&self) -> Trust {
@@ -1304,7 +1300,7 @@ impl Peer {
             PeerState::Live(live) => &live.tx,
             PeerState::Queued | PeerState::Dead | PeerState::NotNeeded => return,
         };
-        let _ = tx.send(WriterRequest::Disconnect(Ok(())));
+        tx.disconnect(Ok(()));
     }
 
     /// The connection the peer has, as an incoming one turned away for it
@@ -1467,7 +1463,7 @@ impl Peer {
         if !self.is_due(now) {
             return None;
         }
-        let (tx, rx) = unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         let tx_2 = tx.clone();
         self.set_state(PeerState::Connecting(tx), counters);
         self.connection = counters.next_connection();
@@ -1724,9 +1720,9 @@ pub(crate) struct LivePeerState {
     // first (libtorrent `ut_pex_peer_plugin::m_last_pex`).
     pex_arrivals: [Option<Instant>; PEX_FLOOD_MESSAGES],
 
-    // The port of the DHT node the peer named on this connection (BEP 5
+    // The ports of the DHT nodes the peer named on this connection (BEP 5
     // PORT).
-    dht_port: Option<u16>,
+    dht_ports: NamedDhtPorts,
 
     // The main channel to send requests to peer.
     pub tx: PeerTx,
@@ -1868,7 +1864,7 @@ impl LivePeerState {
             last_seen_complete: None,
             pex_named: HashSet::new(),
             pex_arrivals: [None; PEX_FLOOD_MESSAGES],
-            dht_port: None,
+            dht_ports: NamedDhtPorts::default(),
             tx,
             connection_kind,
             fast: false,
@@ -1906,9 +1902,9 @@ impl LivePeerState {
     }
 
     /// The peer named its DHT node at `port` (BEP 5 PORT). Whether that is
-    /// news: the port it named last names nothing new, another replaces it.
-    pub fn dht_node_named(&mut self, port: u16) -> bool {
-        self.dht_port.replace(port) != Some(port)
+    /// news ([`NamedDhtPorts::news`]).
+    pub(crate) fn dht_node_named(&mut self, port: u16) -> bool {
+        self.dht_ports.news(port)
     }
 
     /// A PEX message from the peer arrived at `now`. False when it is one
@@ -2048,7 +2044,7 @@ impl LivePeerState {
             return;
         }
         self.super_seeded = [None; 2];
-        let _ = self.tx.send(WriterRequest::Bitfield);
+        self.tx.bitfield();
     }
 
     /// Tells the peer, super-seeding, that we have `new`, in place of
@@ -2064,9 +2060,7 @@ impl LivePeerState {
             self.end_super_seed();
             return;
         };
-        let _ = self
-            .tx
-            .send(WriterRequest::Message(Message::Have(new.get())));
+        self.tx.answer(Answer::SuperSeed(new.get()));
         if replace.is_some() && self.super_seeded[0] == replace {
             self.super_seeded.swap(0, 1);
         }
@@ -2451,9 +2445,7 @@ impl LivePeerState {
     /// way is let through as late (libtorrent `peer_connection::cancel_request`).
     pub fn cancel_inflight_request(&mut self, chunk: &ChunkInfo) {
         if self.inflight_requests.remove(chunk) {
-            let _ = self
-                .tx
-                .send(WriterRequest::Message(Message::Cancel(wire_request(chunk))));
+            self.tx.cancel(wire_request(chunk));
             self.withdrawn.add(*chunk, self.fast);
             self.requests_changed();
             self.request_slots_changed.notify_waiters();
@@ -2462,11 +2454,7 @@ impl LivePeerState {
 
     pub fn cancel_inflight_requests_for_piece(&mut self, piece: ValidPieceIndex) {
         for request in self.take_inflight_requests_for_piece(piece) {
-            let _ = self
-                .tx
-                .send(WriterRequest::Message(Message::Cancel(wire_request(
-                    &request,
-                ))));
+            self.tx.cancel(wire_request(&request));
         }
     }
 
@@ -2521,11 +2509,7 @@ impl LivePeerState {
     /// late (libtorrent `peer_connection::cancel_all_requests`).
     pub fn cancel_all_requests(&mut self) {
         for request in self.take_inflight_requests() {
-            let _ = self
-                .tx
-                .send(WriterRequest::Message(Message::Cancel(wire_request(
-                    &request,
-                ))));
+            self.tx.cancel(wire_request(&request));
         }
     }
 
@@ -2635,7 +2619,7 @@ impl LivePeerState {
             };
             ledger.unsent += u64::from(chunk.size);
             ledger.handed.push_back(chunk);
-            let _ = self.tx.send(WriterRequest::ReadChunkRequest(chunk));
+            self.tx.upload(chunk);
             handed += 1;
         }
         // A span a Cancel or a Choke emptied is not counted: this one
@@ -2688,7 +2672,7 @@ impl LivePeerState {
         if self.invalid_requests > 300 && !peer_chokes_us {
             return false;
         }
-        let _ = self.tx.send(WriterRequest::Message(Message::Choke));
+        self.tx.answer(Answer::Choke);
         true
     }
 
@@ -2737,9 +2721,7 @@ impl LivePeerState {
                 .collect()
         };
         for piece in &set {
-            let _ = self
-                .tx
-                .send(WriterRequest::Message(Message::AllowedFast(piece.get())));
+            self.tx.answer(Answer::AllowedFast(piece.get()));
         }
         self.allowed_fast_to_peer = Some(set.into_iter().map(|piece| (piece, 0)).collect());
     }
@@ -2772,7 +2754,7 @@ impl LivePeerState {
         }
         self.choked_at = Some(now);
         self.invalid_requests = 0;
-        let _ = self.tx.send(WriterRequest::Message(Message::Choke));
+        self.tx.answer(Answer::Choke);
         let upload = self.upload.clone();
         let mut ledger = upload.0.lock();
         let (kept, handed): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut ledger.handed)
@@ -2803,9 +2785,7 @@ impl LivePeerState {
     /// Tells a fast peer we will not answer `request`, as it named it.
     fn reject_request(&self, request: Request) {
         if self.fast {
-            let _ = self
-                .tx
-                .send(WriterRequest::Message(Message::Reject(request)));
+            self.tx.answer(Answer::Reject(request));
         }
     }
 
@@ -2818,13 +2798,13 @@ impl LivePeerState {
         self.choked_at = None;
         self.last_unchoke = now;
         self.uploaded_at_unchoke = uploaded;
-        let _ = self.tx.send(WriterRequest::Message(Message::Unchoke));
+        self.tx.answer(Answer::Unchoke);
         true
     }
 
     /// Tells the peer again that we do not choke it.
     pub(crate) fn repeat_unchoke(&self) {
-        let _ = self.tx.send(WriterRequest::Message(Message::Unchoke));
+        self.tx.answer(Answer::Unchoke);
     }
 
     /// Ends the choker's round for the peer, whose totals are now `totals`,
@@ -3096,8 +3076,8 @@ mod tests {
     use super::super::peers::connect_order::{ConnectOrder, OurEndpoints};
     use super::{
         ConnectRank, INACTIVITY_TIMEOUT, Introduction, LivePeerState, Locality, NO_REQUEST_TIMEOUT,
-        Peer, PeerHandle, PeerSourceFlag, SeedFlag, TimedOut, TransportRank, Trust,
-        allowed_fast_set, stats, unbounded_channel,
+        Peer, PeerHandle, PeerSourceFlag, PeerTx, SeedFlag, TimedOut, TransportRank, Trust,
+        allowed_fast_set, stats,
     };
     use crate::{
         core::{
@@ -3129,7 +3109,7 @@ mod tests {
             for seeder in [false, true] {
                 for encryption in [Encryption::None, Encryption::HeaderOnly, Encryption::Rc4] {
                     for holepunch in [false, true] {
-                        let (tx, _rx) = unbounded_channel();
+                        let (tx, _rx) = PeerTx::channel();
                         let counters = stats::atomic::PeerStats::default().counters;
                         let mut live =
                             LivePeerState::new(Id20::default(), tx, kind, &counters, true);
@@ -3164,7 +3144,7 @@ mod tests {
     fn the_latest_suggestion_goes_first_and_the_oldest_past_sixteen_is_dropped() {
         let lengths = Lengths::new(20 * 16384, 16384).unwrap();
         let piece = |i| lengths.validate_piece_index(i).unwrap();
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         let mut live =
             LivePeerState::new(Id20::default(), tx, ConnectionKind::Tcp, &counters, true);
@@ -3197,7 +3177,7 @@ mod tests {
                 .chunk_info_from_received_data(piece, i * 16384, 16384)
                 .unwrap()
         };
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         let fresh = || {
             LivePeerState::new(
@@ -3254,7 +3234,7 @@ mod tests {
                 .chunk_info_from_received_data(piece, n * 16384, 16384)
                 .unwrap()
         };
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         let mut live =
             LivePeerState::new(Id20::default(), tx, ConnectionKind::Tcp, &counters, true);
@@ -3297,7 +3277,7 @@ mod tests {
                 .chunk_info_from_received_data(piece, n * 16384, 16384)
                 .unwrap()
         };
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         // The peer was sent a block on an earlier connection: not this one's.
         counters.uploaded_bytes.store(16384, Ordering::Relaxed);
@@ -3345,7 +3325,7 @@ mod tests {
         let chunk = lengths
             .chunk_info_from_received_data(lengths.validate_piece_index(0).unwrap(), 0, 16384)
             .unwrap();
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         let mut live =
             LivePeerState::new(Id20::default(), tx, ConnectionKind::Tcp, &counters, true);
@@ -3392,7 +3372,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn mutually_uninterested_peers_time_out_after_ten_minutes_when_slots_run_short() {
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         let mut live =
             LivePeerState::new(Id20::default(), tx, ConnectionKind::Tcp, &counters, true);
@@ -3504,7 +3484,7 @@ mod tests {
 
     // A connection gone live now.
     fn live_now() -> LivePeerState {
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         LivePeerState::new(Id20::default(), tx, ConnectionKind::Tcp, &counters, true)
     }
@@ -3649,7 +3629,7 @@ mod tests {
 
     // A connection over `kind` gone live now, out of slow start.
     fn live_over(kind: ConnectionKind) -> LivePeerState {
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         let mut live = LivePeerState::new(Id20::default(), tx, kind, &counters, true);
         live.interest(true, Instant::now());
@@ -3825,7 +3805,7 @@ mod tests {
     // brings no more than the one before.
     #[tokio::test(start_paused = true)]
     async fn over_i2p_slow_start_outlasts_the_gaps_between_bursts() {
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         let counters = stats::atomic::PeerStats::default().counters;
         let mut live =
             LivePeerState::new(Id20::default(), tx, ConnectionKind::I2p, &counters, true);
