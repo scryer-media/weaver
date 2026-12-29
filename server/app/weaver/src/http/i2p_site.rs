@@ -33,7 +33,7 @@ mod style;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, HttpBody};
@@ -223,6 +223,100 @@ enum Given {
     Sites,
 }
 
+// Which of those it was, as the log names it.
+#[derive(Clone, Copy, Debug)]
+enum Came {
+    Weavers,
+    Failure,
+    SitesPage,
+    KeptPage,
+    Sites,
+}
+
+impl Given {
+    fn came(&self) -> Came {
+        match self {
+            Self::Weavers => Came::Weavers,
+            Self::Failure => Came::Failure,
+            Self::SitesPage(_) => Came::SitesPage,
+            Self::KeptPage(_) => Came::KeptPage,
+            Self::Sites => Came::Sites,
+        }
+    }
+}
+
+// How the page a frame set out for ended.
+#[derive(Clone, Copy, Debug)]
+enum Ended {
+    // All of it was sent.
+    Whole,
+    // It could not be read to its end.
+    BrokeOff,
+    // The browser left before its end.
+    Left,
+}
+
+// Tells the log how the page a frame set out for ended, once it has. It names
+// no site.
+struct Followed {
+    since: Instant,
+    bytes: u64,
+    ended: Ended,
+}
+
+impl Followed {
+    fn ends(mut self, ended: Ended) {
+        self.ended = ended;
+    }
+}
+
+impl Drop for Followed {
+    fn drop(&mut self) {
+        tracing::info!(
+            ended = ?self.ended,
+            bytes = self.bytes,
+            took_ms = self.since.elapsed().as_millis() as u64,
+            "I2P frame page ended"
+        );
+    }
+}
+
+// `response` as it is, with the log told how its body ended.
+fn followed(response: Response, since: Instant) -> Response {
+    let (mut parts, body) = response.into_parts();
+    // It keeps the length it tells, which a stream has none of.
+    if let Some(length) = body.size_hint().exact()
+        && !parts.headers.contains_key(header::CONTENT_LENGTH)
+    {
+        parts.headers.insert(header::CONTENT_LENGTH, length.into());
+    }
+    let told = Followed {
+        since,
+        bytes: 0,
+        ended: Ended::Left,
+    };
+    let body = Body::from_stream(stream::try_unfold(
+        (body, told),
+        |(mut body, mut told)| async move {
+            match chunk(&mut body).await {
+                None => {
+                    told.ends(Ended::Whole);
+                    Ok(None)
+                }
+                Some(Err(error)) => {
+                    told.ends(Ended::BrokeOff);
+                    Err(error)
+                }
+                Some(Ok(next)) => {
+                    told.bytes += next.len() as u64;
+                    Ok(Some((next, (body, told))))
+                }
+            }
+        },
+    ));
+    Response::from_parts(parts, body)
+}
+
 // What a page of Weaver's tells the web, which reads it in
 // `apps/weaver-web/src/lib/i2p.ts`.
 #[derive(Serialize)]
@@ -332,9 +426,11 @@ async fn site_handler(
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     request: Request,
 ) -> Response {
+    let since = Instant::now();
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     let client = login_client_id(&auth.security, request.headers(), peer);
     if shared.failures.too_many_from(&client) {
+        tracing::info!("I2P frame refused: too many failed passes");
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let uri = request.uri().clone();
@@ -343,6 +439,7 @@ async fn site_handler(
         .and_then(|(pass, host, path)| Some((pass, host, path, passes.holder(pass, host)?)));
     let Some((pass, host, path, (holder, scripts, look))) = given else {
         shared.failures.record_failure_from(&client);
+        tracing::info!("I2P frame refused: no such pass");
         return refused();
     };
     let manner = Manner {
@@ -351,6 +448,7 @@ async fn site_handler(
     };
     if !signed_in(&auth, &holder).await {
         passes.end(pass);
+        tracing::info!("I2P frame refused: its session is not the pass's");
         return refused();
     }
     shared.failures.record_success_from(&client);
@@ -440,6 +538,17 @@ async fn site_handler(
             }
         })
     };
+    if turns {
+        tracing::info!(
+            came = ?given.came(),
+            status = response.status().as_u16(),
+            gets,
+            scripts = ?manner.scripts,
+            colors = ?manner.colors,
+            waited_ms = since.elapsed().as_millis() as u64,
+            "I2P frame set out"
+        );
+    }
     // Weaver's own pages run their own script, whatever the site's may do, and
     // are in no colours but theirs.
     let held = match given {
@@ -480,6 +589,7 @@ async fn site_handler(
             }
             Given::SitesPage(_) | Given::Sites => {}
         }
+        response = followed(response, since);
     }
     let policy = policy(&site, held);
     let Ok(policy) = HeaderValue::try_from(policy) else {

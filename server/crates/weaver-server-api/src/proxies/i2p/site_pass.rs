@@ -350,12 +350,18 @@ impl I2pSitePasses {
                 Some(entry) if entry.scripts == scripts && entry.look == look => {
                     entry.holder = holder;
                     entry.used = Instant::now();
+                    tracing::info!(?tab, ?look, "I2P site pass kept");
                     return Some(entry.pass.clone());
                 }
                 // One of before the site's scripts were set, about to end, or
                 // of other colours, whose addresses may hold pages in those.
-                _ => drop(live.swap_remove(own)),
+                _ => {
+                    drop(live.swap_remove(own));
+                    tracing::info!(?tab, ?scripts, ?look, "I2P site pass replaced");
+                }
             }
+        } else {
+            tracing::info!(?tab, ?scripts, ?look, "I2P site pass given");
         }
         let pass = new_site_pass().ok()?;
         end_oldest(live, MAX_HOLDER_PASSES, |entry| {
@@ -810,7 +816,15 @@ pub(super) async fn page(ctx: &Context<'_>, host: &str, tab: i32) -> Result<Opti
     let (_, host, tab) = asked(ctx, host, tab).await?;
     let (identity, scope) = (browser(ctx)?, *ctx.data::<CallerScope>()?);
     let passes = ctx.data::<I2pSitePasses>()?;
-    Ok(passes.page(identity, scope, &host, tab))
+    let page = passes.page(identity, scope, &host, tab);
+    tracing::info!(
+        ?tab,
+        pass = page.is_some(),
+        on_a_page = page.as_ref().is_some_and(|page| page.at.is_some()),
+        transitions = page.as_ref().map(|page| page.transitions),
+        "I2P site page told"
+    );
+    Ok(page)
 }
 
 pub(super) async fn revisit(ctx: &Context<'_>, host: &str, tab: i32, at: &str) -> Result<bool> {
