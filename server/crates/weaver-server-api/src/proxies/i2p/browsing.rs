@@ -150,6 +150,16 @@ struct I2pAddressBookName {
     /// Whether the operator marked it as a favourite.
     favorite: bool,
     source: I2pAddressBookSource,
+    /// Where Weaver serves the site's icon, beneath its base URL. Null until
+    /// one is saved as the site is shown.
+    icon: Option<String>,
+}
+
+// What a listed site is read for beside its row.
+crate::selected_field::selected_fields! {
+    I2pAddressBookNameField of "I2pAddressBookName" {
+        Icon => "icon",
+    }
 }
 
 /// Where a listed I2P site is from.
@@ -506,6 +516,17 @@ pub(super) async fn book(
     } else {
         None
     };
+    let items = Field::Items.within(&fields);
+    let icons = if I2pAddressBookNameField::Icon.asked(&items) {
+        let names: Vec<&str> = page.rows.iter().map(|site| site.name.as_str()).collect();
+        book.site_icons_saved(&names).await.map_err(unavailable)?
+    } else {
+        Default::default()
+    };
+    let icon = |name: &str| {
+        let saved = icons.get(name)?;
+        Some(format!("/i2p/icon/{name}?v={}", saved.0))
+    };
     let next_after = page.rows.last().filter(|_| page.more);
     Ok(I2pAddressBookPage {
         next_after: next_after.map(|site| site.name.clone()),
@@ -513,6 +534,7 @@ pub(super) async fn book(
             .rows
             .into_iter()
             .map(|site| I2pAddressBookName {
+                icon: icon(&site.name),
                 name: site.name,
                 b32: site.b32,
                 favorite: site.favorite,

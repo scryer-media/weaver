@@ -208,7 +208,7 @@ impl RouteLabel {
             }
             return Self::Other;
         }
-        if path.starts_with("/api/") {
+        if path.starts_with("/api/") || path.starts_with("/i2p/icon/") {
             return Self::Other;
         }
         // Everything else is served by the SPA asset fallback.
@@ -444,6 +444,10 @@ mod tests {
         assert_eq!(
             RouteLabel::classify("/weaver/api/import/qbittorrent/torrent", "/weaver"),
             RouteLabel::TorrentImport
+        );
+        assert_eq!(
+            RouteLabel::classify("/weaver/i2p/icon/a.i2p", "/weaver"),
+            RouteLabel::Other
         );
     }
 

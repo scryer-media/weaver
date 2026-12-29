@@ -105,6 +105,7 @@ WriteLabel {
     Flush => "flush",
     ForgetDuplicateIdentity => "forget_duplicate_identity",
     I2pBrowsingReplaceBook => "i2p_browsing_replace_book",
+    I2pBrowsingSaveIcon => "i2p_browsing_save_icon",
     I2pBrowsingSaveSettings => "i2p_browsing_save_settings",
     I2pBrowsingSetFavorite => "i2p_browsing_set_favorite",
     I2pBrowsingSetScripts => "i2p_browsing_set_scripts",

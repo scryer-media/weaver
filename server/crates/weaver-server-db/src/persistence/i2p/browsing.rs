@@ -7,6 +7,8 @@
 
 use super::*;
 use crate::persistence::{WriteLabel, sql_runtime};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::num::{NonZeroU16, NonZeroU32};
 use weaver_server_base::runtime::environment::DeploymentEnvironment;
 
@@ -26,6 +28,10 @@ pub const MAX_BOOK_PAGE: usize = 200;
 pub const MAX_SITE_FAVORITES: usize = 256;
 /// The most sites whose scripts the operator chose for that are held.
 pub const MAX_SITE_SCRIPTS: usize = 4096;
+/// The most sites whose icon is held.
+pub const MAX_SITE_ICONS: usize = 1024;
+/// The most bytes of an icon that is held.
+pub const MAX_SITE_ICON_BYTES: usize = 64 * 1024;
 
 /// The interfaces the browser proxy listens on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,6 +184,84 @@ pub enum SiteScriptsChoice {
     NotChosen,
     On,
     Off,
+}
+
+/// The kinds of image a site's icon is held as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteIconKind {
+    Png,
+    Ico,
+    Gif,
+    Jpeg,
+    Webp,
+}
+
+impl SiteIconKind {
+    const fn code(self) -> i32 {
+        match self {
+            Self::Png => 0,
+            Self::Ico => 1,
+            Self::Gif => 2,
+            Self::Jpeg => 3,
+            Self::Webp => 4,
+        }
+    }
+
+    const fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Png),
+            1 => Some(Self::Ico),
+            2 => Some(Self::Gif),
+            3 => Some(Self::Jpeg),
+            4 => Some(Self::Webp),
+            _ => None,
+        }
+    }
+
+    /// The type an icon of this kind is served as.
+    pub const fn content_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Ico => "image/x-icon",
+            Self::Gif => "image/gif",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+        }
+    }
+
+    /// The kind that a `Content-Type` names. None for one that is not held.
+    pub fn of_content_type(given: &str) -> Option<Self> {
+        let named = given.split(';').next().unwrap_or_default().trim();
+        let is = |name: &str| named.eq_ignore_ascii_case(name);
+        if is("image/png") {
+            Some(Self::Png)
+        } else if is("image/x-icon") || is("image/vnd.microsoft.icon") {
+            Some(Self::Ico)
+        } else if is("image/gif") {
+            Some(Self::Gif)
+        } else if is("image/jpeg") {
+            Some(Self::Jpeg)
+        } else if is("image/webp") {
+            Some(Self::Webp)
+        } else {
+            None
+        }
+    }
+}
+
+/// The icon of a site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteIcon {
+    pub kind: SiteIconKind,
+    pub bytes: Vec<u8>,
+}
+
+/// What saving a site's icon came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveIcon {
+    Saved,
+    /// It is the one held, and nothing was written.
+    Held,
 }
 
 /// Which address book is held.
@@ -386,7 +470,8 @@ impl BrowsingStore {
     }
 
     /// Mark the site at `host`, as its address has it, as a favourite, or no
-    /// longer. It need not be in the address book.
+    /// longer. It need not be in the address book, and one that is not is then
+    /// listed no more, and its icon goes too.
     pub async fn set_favorite(
         &self,
         host: &str,
@@ -394,13 +479,31 @@ impl BrowsingStore {
         now: UnixSeconds,
     ) -> I2pResult<SetFavorite> {
         if !favorite {
+            let name = Arc::new([Arg::Text(host.to_owned())]);
             self.sql
-                .execute(
-                    "DELETE FROM i2p_site_favorites WHERE name = {}",
-                    vec![Arg::Text(host.to_owned())],
-                )
+                .transaction(WriteLabel::I2pBrowsingSetFavorite, move |tx| {
+                    let name = Arc::clone(&name);
+                    Box::pin(async move {
+                        let was = tx
+                            .execute(
+                                "DELETE FROM i2p_site_favorites WHERE name = {}",
+                                name.as_ref(),
+                            )
+                            .await?;
+                        if was > 0 {
+                            tx.execute(
+                                "DELETE FROM i2p_site_icons WHERE name = {}
+                                    AND NOT EXISTS (SELECT 1 FROM i2p_address_book b
+                                                     WHERE b.name = i2p_site_icons.name)",
+                                name.as_ref(),
+                            )
+                            .await?;
+                        }
+                        Ok(())
+                    })
+                })
                 .await
-                .map_err(storage)?;
+                .map_err(fault_of)?;
             return Ok(SetFavorite::Saved);
         }
         // Nothing to write: it is so already, or cannot be.
@@ -542,6 +645,156 @@ impl BrowsingStore {
             .await
             .map_err(fault_of)?;
         Ok(())
+    }
+
+    /// Hold `icon` as that of the site at `host`, as its address has it, unless
+    /// it is the one held. One site more than `MAX_SITE_ICONS` takes the place
+    /// of the one saved longest ago.
+    pub async fn save_site_icon(
+        &self,
+        host: &str,
+        icon: SiteIcon,
+        now: UnixSeconds,
+    ) -> I2pResult<SaveIcon> {
+        if icon.bytes.is_empty() || icon.bytes.len() > MAX_SITE_ICON_BYTES {
+            return Err(refused());
+        }
+        let hash = Sha256::digest(&icon.bytes).to_vec();
+        let kind = icon.kind.code();
+        let held = self
+            .sql
+            .fetch_optional(
+                "SELECT kind, hash FROM i2p_site_icons WHERE name = {}",
+                vec![Arg::Text(host.to_owned())],
+            )
+            .await
+            .map_err(storage)?;
+        if let Some(held) = held
+            && held.i32("kind").map_err(storage)? == kind
+            && held.bytes("hash").map_err(storage)? == hash
+        {
+            return Ok(SaveIcon::Held);
+        }
+        let most = i64::try_from(MAX_SITE_ICONS).map_err(|_| refused())?;
+        let row = Arc::new([
+            Arg::Text(host.to_owned()),
+            Arg::I32(kind),
+            Arg::Bytes(icon.bytes),
+            Arg::Bytes(hash),
+            Arg::I64(i64::try_from(now.0).map_err(|_| refused())?),
+        ]);
+        // The one just saved stays, also where the clock was put back.
+        let past = Arc::new([
+            Arg::Text(host.to_owned()),
+            Arg::I64(most),
+            Arg::I64(most.saturating_sub(1)),
+        ]);
+        let written = self
+            .sql
+            .transaction(WriteLabel::I2pBrowsingSaveIcon, move |tx| {
+                let (row, past) = (Arc::clone(&row), Arc::clone(&past));
+                Box::pin(async move {
+                    // Two at once would each count without the other. SQLite has
+                    // one writer.
+                    if matches!(tx, SqlTx::Postgres(_)) {
+                        tx.execute("LOCK TABLE i2p_site_icons IN SHARE ROW EXCLUSIVE MODE", &[])
+                            .await?;
+                    }
+                    // Two saves of the same one write once. A new one is told
+                    // from the last by when it was saved, so that is never the
+                    // same time.
+                    let written = tx
+                        .execute(
+                            "INSERT INTO i2p_site_icons (name, kind, bytes, hash, saved_at)
+                         VALUES ({}, {}, {}, {}, {})
+                         ON CONFLICT (name) DO UPDATE
+                            SET kind = excluded.kind, bytes = excluded.bytes,
+                                hash = excluded.hash,
+                                saved_at = CASE
+                                    WHEN excluded.saved_at > i2p_site_icons.saved_at
+                                    THEN excluded.saved_at
+                                    ELSE i2p_site_icons.saved_at + 1 END
+                          WHERE i2p_site_icons.hash <> excluded.hash
+                             OR i2p_site_icons.kind <> excluded.kind",
+                            row.as_ref(),
+                        )
+                        .await?;
+                    if written > 0 {
+                        tx.execute(
+                            "DELETE FROM i2p_site_icons WHERE name IN (
+                             SELECT name FROM i2p_site_icons
+                              WHERE name <> {}
+                              ORDER BY saved_at DESC, name DESC
+                              LIMIT {} OFFSET {})",
+                            past.as_ref(),
+                        )
+                        .await?;
+                    }
+                    Ok(written)
+                })
+            })
+            .await
+            .map_err(fault_of)?;
+        Ok(if written > 0 {
+            SaveIcon::Saved
+        } else {
+            SaveIcon::Held
+        })
+    }
+
+    /// The icon held of the site at `host`, as its address has it.
+    pub async fn site_icon(&self, host: &str) -> I2pResult<Option<SiteIcon>> {
+        let row = self
+            .sql
+            .fetch_optional(
+                "SELECT kind, bytes FROM i2p_site_icons WHERE name = {}",
+                vec![Arg::Text(host.to_owned())],
+            )
+            .await
+            .map_err(storage)?;
+        row.map(|row| {
+            Ok(SiteIcon {
+                kind: SiteIconKind::from_code(row.i32("kind").map_err(storage)?)
+                    .ok_or_else(refused)?,
+                bytes: row.bytes("bytes").map_err(storage)?,
+            })
+        })
+        .transpose()
+    }
+
+    /// When the icon held of each of `names` was saved, in one read. They are
+    /// at most the names of a page. One without an icon is not among them.
+    pub async fn site_icons_saved(
+        &self,
+        names: &[&str],
+    ) -> I2pResult<HashMap<String, UnixSeconds>> {
+        if names.is_empty() {
+            return Ok(HashMap::new());
+        }
+        if names.len() > MAX_BOOK_PAGE {
+            return Err(refused());
+        }
+        let places = vec!["{}"; names.len()].join(",");
+        let rows = self
+            .sql
+            .fetch_all(
+                format!("SELECT name, saved_at FROM i2p_site_icons WHERE name IN ({places})"),
+                names
+                    .iter()
+                    .map(|name| Arg::Text((*name).to_owned()))
+                    .collect(),
+            )
+            .await
+            .map_err(storage)?;
+        rows.iter()
+            .map(|row| {
+                let saved = u64::try_from(row.i64("saved_at").map_err(storage)?);
+                Ok((
+                    row.text("name").map_err(storage)?,
+                    UnixSeconds(saved.map_err(|_| refused())?),
+                ))
+            })
+            .collect()
     }
 
     /// The sites past `after`, of those whose name has `filter` in it: the

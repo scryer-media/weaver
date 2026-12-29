@@ -768,6 +768,94 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
     runtime.stop_all().await;
 }
 
+// The statements the database is given that read a site's icon.
+struct IconReads;
+
+static ICON_READS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+impl tracing::Subscriber for IconReads {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "sqlx::query"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        use std::fmt::Write;
+        struct Line(String);
+        impl tracing::field::Visit for Line {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                let _ = write!(self.0, " {field}={value:?}");
+            }
+        }
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        if line.0.contains("i2p_site_icons") {
+            ICON_READS.lock().unwrap().push(line.0);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn a_page_of_sites_has_the_icons_saved_in_one_read() {
+    use weaver_server_db::persistence::i2p::{
+        BookEntry, BookRelease, BrowsingSettings, SiteIcon, SiteIconKind, UnixSeconds,
+    };
+
+    let Admin {
+        schema, runtime, ..
+    } = admin();
+    let store = runtime.network.i2p_browsing_store();
+    let settings = BrowsingSettings {
+        enabled: true,
+        ..Default::default()
+    };
+    store.save_settings(&settings).await.unwrap();
+    let held = BookRelease {
+        release: 7.try_into().unwrap(),
+        fetched_at: UnixSeconds(1_800_000_000),
+    };
+    let entries = ["a.i2p", "b.i2p", "c.i2p"].map(|name| BookEntry {
+        name: name.into(),
+        b32: "a".repeat(52),
+    });
+    store.replace_book(held, entries.into()).await.unwrap();
+    for (name, saved) in [("a.i2p", 1_800_000_001), ("c.i2p", 1_800_000_002)] {
+        let icon = SiteIcon {
+            kind: SiteIconKind::Png,
+            bytes: vec![1],
+        };
+        let save = store.save_site_icon(name, icon, UnixSeconds(saved));
+        save.await.unwrap();
+    }
+
+    // The database runs on threads of its own.
+    tracing::subscriber::set_global_default(IconReads).unwrap();
+    let read = "{i2pAddressBook {items {name icon}}}";
+    let page = data(&schema, read, "i2pAddressBook").await;
+    assert_eq!(
+        page["items"],
+        serde_json::json!([
+            {"name": "a.i2p", "icon": "/i2p/icon/a.i2p?v=1800000001"},
+            {"name": "b.i2p", "icon": null},
+            {"name": "c.i2p", "icon": "/i2p/icon/c.i2p?v=1800000002"},
+        ])
+    );
+    let reads = std::mem::take(&mut *ICON_READS.lock().unwrap());
+    let [read] = reads.as_slice() else {
+        panic!("{reads:?}")
+    };
+    assert!(!read.contains("bytes"), "{read}");
+    // It is read for only where it is asked for.
+    data(&schema, "{i2pAddressBook {items {name}}}", "i2pAddressBook").await;
+    assert!(ICON_READS.lock().unwrap().is_empty());
+    runtime.stop_all().await;
+}
+
 #[tokio::test]
 async fn a_favorite_need_not_be_in_the_address_book() {
     use weaver_server_db::persistence::i2p::BrowsingSettings;

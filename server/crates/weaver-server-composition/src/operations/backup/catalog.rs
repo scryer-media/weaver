@@ -78,6 +78,8 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("i2p_site_scripts", Export, Replace),
     table!("i2p_address_book", Rebuild, Replace),
     table!("i2p_address_book_release", Rebuild, Replace),
+    // Saved again as each site is next opened.
+    table!("i2p_site_icons", Rebuild, Replace),
     // A logical restore may run alongside its source. Never clone the
     // source router's keys, published endpoint or private peer history.
     table!("i2p_router", ResetOnRestore, RequireEmpty),

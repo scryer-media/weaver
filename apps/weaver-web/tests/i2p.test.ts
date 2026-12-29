@@ -62,6 +62,7 @@ import {
   i2pB32Name,
   i2pB32Short,
   i2pAddress,
+  i2pSavedIcon,
   i2pSiteFrameUrl,
   i2pHeldFailure,
   i2pHeldQueue,
@@ -906,6 +907,7 @@ test("a favourite shows at once and until the names are read again", () => {
     name,
     b32: "a".repeat(52),
     favorite,
+    icon: null,
   });
   const items = [site("a.i2p", false), site("b.i2p", true)];
   const none: I2pFavoriteMarks = new Map();
@@ -937,6 +939,21 @@ test("a favourite shows at once and until the names are read again", () => {
     over: null,
   });
   assert.deepEqual([...next.keys()], ["b.i2p"]);
+});
+
+test("a site's saved icon is beneath the base URL until it fails", () => {
+  const base = "http://weaver.lan/base/";
+  const shown = (icon: string | null, failed: string | null = null) =>
+    i2pSavedIcon(icon, base, failed);
+  assert.equal(shown(null), null);
+  const address = shown("/i2p/icon/a.i2p?v=1");
+  assert.equal(address, "http://weaver.lan/base/i2p/icon/a.i2p?v=1");
+  assert.equal(shown("/i2p/icon/a.i2p?v=1", address), null);
+  // One saved since is another.
+  assert.equal(
+    shown("/i2p/icon/a.i2p?v=2", address),
+    "http://weaver.lan/base/i2p/icon/a.i2p?v=2",
+  );
 });
 
 test("a site past the most is refused in the page's own words", () => {

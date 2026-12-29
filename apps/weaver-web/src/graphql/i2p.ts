@@ -205,6 +205,7 @@ export const I2P_ADDRESS_BOOK_QUERY = gql`
         name
         b32
         favorite
+        icon
       }
       nextAfter
       updating
@@ -218,6 +219,7 @@ export const I2P_FAVORITE_TILES_QUERY = gql`
     i2pAddressBook(favorites: true, first: $first) {
       items {
         name
+        icon
       }
     }
   }

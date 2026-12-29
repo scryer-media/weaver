@@ -75,6 +75,9 @@ impl SiteTab {
     }
 }
 
+/// Where a site has an icon that its page does not name, as the web asks for it.
+const SITE_ICON: &str = "/favicon.ico";
+
 /// The icon a page of a site names, by its path and query. It is noted as the
 /// page is read, which goes on once the page is what its frame is on.
 #[derive(Clone, Default)]
@@ -512,6 +515,18 @@ impl I2pSitePasses {
             entry.at = at.map(str::to_owned);
             entry.icon = icon.unwrap_or_default();
         }
+    }
+
+    /// Whether `target`, a path and query, is where the icon is of the page
+    /// that the frame of `pass` to `host` is on: the one that page names, or
+    /// else where a site has one. None is while it is on no page of the site.
+    pub fn is_icon(&self, pass: &str, host: &str, target: &str) -> bool {
+        self.live()
+            .iter()
+            .find(|entry| entry.is_pass(pass, host))
+            .is_some_and(|entry| {
+                entry.at.is_some() && entry.icon.noted().unwrap_or(SITE_ICON) == target
+            })
     }
 
     /// Where the frame of the pass is that `identity` has to `host` in `tab`

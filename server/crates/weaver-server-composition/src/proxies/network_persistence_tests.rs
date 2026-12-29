@@ -966,6 +966,7 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
         "i2p_signed_list",
         "i2p_address_book",
         "i2p_address_book_release",
+        "i2p_site_icons",
     ] {
         assert!(!archive.tables.contains_key(name), "{name}");
     }
