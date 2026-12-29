@@ -3095,6 +3095,7 @@ export const nextSv: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Ingen hemlighet för {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Hemligheten nekades",
   "next.crossSeed.status.NOT_A_FEED": "Inte ett flöde",
+  "next.rss.fault.SCRIPT_FAILED": "Flödets skript misslyckades",
   "next.crossSeed.status.REFUSED": "Nekades av källan",
   "next.crossSeed.results": "Resultat: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Ogiltigt namn",

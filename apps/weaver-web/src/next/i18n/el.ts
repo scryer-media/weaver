@@ -3222,6 +3222,7 @@ export const nextEl: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Δεν υπάρχει μυστικό για το {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Το μυστικό απορρίφθηκε",
   "next.crossSeed.status.NOT_A_FEED": "Δεν είναι ροή",
+  "next.rss.fault.SCRIPT_FAILED": "Το σενάριο της ροής απέτυχε",
   "next.crossSeed.status.REFUSED": "Απορρίφθηκε από την πηγή",
   "next.crossSeed.results": "Αποτελέσματα: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Μη έγκυρο όνομα",

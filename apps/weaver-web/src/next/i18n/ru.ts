@@ -3191,6 +3191,7 @@ export const nextRu: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Нет секрета для {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Секрет отклонён",
   "next.crossSeed.status.NOT_A_FEED": "Это не лента",
+  "next.rss.fault.SCRIPT_FAILED": "Скрипт ленты завершился с ошибкой",
   "next.crossSeed.status.REFUSED": "Отклонено источником",
   "next.crossSeed.results": "Результатов: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Неверное имя",

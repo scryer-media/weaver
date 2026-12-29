@@ -753,7 +753,6 @@ const RSS_FEED_FIELDS = `
     lastModified
     lastPolledAt
     lastSuccessAt
-    lastError
     lastFault
     consecutiveFailures
     rules {

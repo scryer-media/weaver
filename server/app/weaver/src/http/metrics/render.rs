@@ -2518,6 +2518,9 @@ pub(crate) fn render_i2p_browsing(out: &mut Encoder, metrics: &BrowsingMetricsSn
             count,
         );
     }
+    for &(stream, count) in &metrics.streams {
+        out.sample(&f::I2P_BROWSING_STREAMS, &[("use", stream.as_str())], count);
+    }
     for &(refusal, count) in &metrics.refusals {
         out.sample(
             &f::I2P_BROWSING_REFUSALS,

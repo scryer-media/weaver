@@ -118,7 +118,19 @@ pub enum RssFeedFaultGql {
     /// It, or an address it redirects to, is an I2P host asked over https.
     #[graphql(name = "HTTPS_ON_I2P")]
     HttpsOnI2p,
-    /// A cause this build does not know.
+    /// What it answered is no feed.
+    NotAFeed,
+    /// It answered with a status that is no success.
+    HttpStatus,
+    /// Its answer was not read to its end, or is too large.
+    Unread,
+    /// A secret its URL or password names cannot be used.
+    SecretUnavailable,
+    /// One of its feed scripts failed.
+    ScriptFailed,
+    /// Weaver's own store did not answer.
+    StorageFailed,
+    /// A cause with no code of its own, or one this build does not know.
     Unknown,
 }
 
@@ -136,6 +148,12 @@ impl From<FeedFetchFault> for RssFeedFaultGql {
             FeedFetchFault::I2pHostOffI2p => Self::I2pHostOffI2p,
             FeedFetchFault::OtherHostOnI2p => Self::OtherHostOnI2p,
             FeedFetchFault::HttpsOnI2p => Self::HttpsOnI2p,
+            FeedFetchFault::NotAFeed => Self::NotAFeed,
+            FeedFetchFault::HttpStatus => Self::HttpStatus,
+            FeedFetchFault::Unread => Self::Unread,
+            FeedFetchFault::Secret => Self::SecretUnavailable,
+            FeedFetchFault::Script => Self::ScriptFailed,
+            FeedFetchFault::Storage => Self::StorageFailed,
             FeedFetchFault::Unknown => Self::Unknown,
         }
     }
@@ -166,8 +184,7 @@ pub struct RssFeed {
     pub last_polled_at: Option<f64>,
     pub last_success_at: Option<f64>,
     pub last_error: Option<String>,
-    /// Why the last poll got no answer, when it was for the feed's route, its
-    /// address or the connection. `lastError` words any failure.
+    /// Why the last poll failed, by its cause; null when it did not.
     pub last_fault: Option<RssFeedFaultGql>,
     pub consecutive_failures: u32,
     pub rules: Vec<RssRule>,
@@ -248,6 +265,8 @@ pub struct RssFeedSyncResult {
     pub items_submitted: u32,
     pub items_ignored: u32,
     pub errors: Vec<String>,
+    /// Why the feed was not read; null when it was.
+    pub fault: Option<RssFeedFaultGql>,
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -284,6 +303,7 @@ impl RssSyncReport {
                     items_submitted: feed.items_submitted,
                     items_ignored: feed.items_ignored,
                     errors: feed.errors.iter().map(ToString::to_string).collect(),
+                    fault: feed.fault().map(RssFeedFaultGql::from),
                 })
                 .collect(),
         }

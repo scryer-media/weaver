@@ -3130,6 +3130,7 @@ export const nextJa: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "{{key}} のシークレットがありません",
   "next.crossSeed.status.UNAUTHORIZED": "シークレットが拒否されました",
   "next.crossSeed.status.NOT_A_FEED": "フィードではありません",
+  "next.rss.fault.SCRIPT_FAILED": "フィードのスクリプトが失敗しました",
   "next.crossSeed.status.REFUSED": "検索元が拒否しました",
   "next.crossSeed.results": "結果: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "名前が無効です",

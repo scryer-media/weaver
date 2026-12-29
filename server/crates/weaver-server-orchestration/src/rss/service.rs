@@ -67,6 +67,16 @@ pub struct RssFeedSyncReport {
     pub errors: Vec<SyncFault>,
 }
 
+impl RssFeedSyncReport {
+    /// Why the feed was not read; none when it was.
+    pub fn fault(&self) -> Option<FeedFetchFault> {
+        self.errors.iter().find_map(|fault| match fault {
+            SyncFault::Feed(fault) | SyncFault::OfFeed { fault, .. } => Some(fault.fetch_fault()),
+            SyncFault::Item(_) => None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RssSyncReport {
     pub feeds_polled: u32,
@@ -138,29 +148,29 @@ pub enum FeedUnfetched {
 }
 
 impl RssServiceError {
-    /// Why no answer came to a feed, when it was for its route, its address or
-    /// the connection.
-    pub fn fetch_fault(&self) -> Option<FeedFetchFault> {
+    /// Why a feed was not read, by its cause.
+    pub fn fetch_fault(&self) -> FeedFetchFault {
         match self {
-            Self::RoutesChanging => Some(FeedFetchFault::RoutesChanging),
+            Self::RoutesChanging => FeedFetchFault::RoutesChanging,
             Self::Http(unfetched) => unfetched.fetch_fault(),
-            Self::FeedNotFound(_) | Self::Parse(_) | Self::NotInBuild(_) => None,
+            Self::Parse(FeedUnread::Script(_)) => FeedFetchFault::Script,
+            Self::Parse(FeedUnread::Xml(_)) => FeedFetchFault::NotAFeed,
+            // Neither is a poll's failure: no feed keeps one.
+            Self::FeedNotFound(_) | Self::NotInBuild(_) => FeedFetchFault::Unknown,
         }
     }
 }
 
 impl FeedUnfetched {
-    fn fetch_fault(&self) -> Option<FeedFetchFault> {
+    fn fetch_fault(&self) -> FeedFetchFault {
         match self {
-            Self::Transport(failure) => Some(fault_of(failure.kind)),
-            Self::NoRoute => Some(FeedFetchFault::NoRoute),
-            Self::Url(_) => Some(FeedFetchFault::Url),
-            Self::Task(_)
-            | Self::Store(_)
-            | Self::PreviewStatus(_)
-            | Self::Status { .. }
-            | Self::Secret(_)
-            | Self::Body(_) => None,
+            Self::Transport(failure) => fault_of(failure.kind),
+            Self::NoRoute => FeedFetchFault::NoRoute,
+            Self::Url(_) => FeedFetchFault::Url,
+            Self::Task(_) | Self::Store(_) => FeedFetchFault::Storage,
+            Self::PreviewStatus(_) | Self::Status { .. } => FeedFetchFault::HttpStatus,
+            Self::Secret(_) => FeedFetchFault::Secret,
+            Self::Body(_) => FeedFetchFault::Unread,
         }
     }
 }

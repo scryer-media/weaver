@@ -125,7 +125,6 @@ interface RssFeed {
   defaultMetadata: MetadataEntry[];
   lastPolledAt: number | null;
   lastSuccessAt: number | null;
-  lastError: string | null;
   lastFault: RssFeedFault | null;
   consecutiveFailures: number;
   rules: RssRule[];

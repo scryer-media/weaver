@@ -3221,6 +3221,7 @@ export const nextRo: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "Niciun secret pentru {{key}}",
   "next.crossSeed.status.UNAUTHORIZED": "Secretul a fost refuzat",
   "next.crossSeed.status.NOT_A_FEED": "Nu este un flux",
+  "next.rss.fault.SCRIPT_FAILED": "Scriptul fluxului a eșuat",
   "next.crossSeed.status.REFUSED": "Refuzat de sursă",
   "next.crossSeed.results": "Rezultate: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "Nume nevalid",

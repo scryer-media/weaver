@@ -3045,6 +3045,7 @@ export const nextKo: LocaleDictionary = {
   "next.crossSeed.status.SECRET_MISSING": "{{key}}에 쓸 비밀 값이 없음",
   "next.crossSeed.status.UNAUTHORIZED": "비밀 값 거부됨",
   "next.crossSeed.status.NOT_A_FEED": "피드가 아님",
+  "next.rss.fault.SCRIPT_FAILED": "피드 스크립트 실패",
   "next.crossSeed.status.REFUSED": "소스가 거부함",
   "next.crossSeed.results": "결과: {{count}}",
   "next.crossSeed.sourceReason.NAME_INVALID": "잘못된 이름",
