@@ -1,0 +1,185 @@
+{
+  "active": {
+    "message": "Activ"
+  },
+  "addPaused": {
+    "message": "Adaugă întrerupt"
+  },
+  "added": {
+    "message": "Adăugat"
+  },
+  "address": {
+    "message": "Adresa Weaver"
+  },
+  "addressMismatch": {
+    "message": "Weaver folosește altă adresă"
+  },
+  "alreadyAdded": {
+    "message": "Deja adăugat"
+  },
+  "askFirst": {
+    "message": "Întreabă înainte de trimitere"
+  },
+  "back": {
+    "message": "Înapoi"
+  },
+  "browsing": {
+    "message": "Navigare I2P"
+  },
+  "browsingOff": {
+    "message": "Oprită în Weaver"
+  },
+  "cancel": {
+    "message": "Anulează"
+  },
+  "cancelled": {
+    "message": "Anulat"
+  },
+  "category": {
+    "message": "Categorie"
+  },
+  "controlledElsewhere": {
+    "message": "Proxy-ul este controlat din altă parte"
+  },
+  "extDescription": {
+    "message": "Site-uri I2P și descărcări prin Weaver"
+  },
+  "fetchFailed": {
+    "message": "Nu a putut fi preluat"
+  },
+  "host": {
+    "message": "Gazdă"
+  },
+  "invalid": {
+    "message": "Nu este valid"
+  },
+  "link": {
+    "message": "Leagă"
+  },
+  "linkEnded": {
+    "message": "Weaver a încheiat asocierea"
+  },
+  "linked": {
+    "message": "Asociată"
+  },
+  "linksOnPage": {
+    "message": "Linkuri pe această pagină"
+  },
+  "loading": {
+    "message": "Se încarcă"
+  },
+  "loginRefused": {
+    "message": "Autentificare refuzată"
+  },
+  "newPassword": {
+    "message": "Parola nouă"
+  },
+  "newPasswordConfirm": {
+    "message": "Parola actuală nu va mai funcționa."
+  },
+  "noAnswer": {
+    "message": "Inaccesibilă"
+  },
+  "noLinks": {
+    "message": "Niciun link"
+  },
+  "none": {
+    "message": "Niciuna"
+  },
+  "notADownload": {
+    "message": "Nu este torrent sau NZB"
+  },
+  "notALink": {
+    "message": "Nu este un link de descărcare"
+  },
+  "notConfigured": {
+    "message": "Neconfigurat"
+  },
+  "notLinked": {
+    "message": "Neasociat cu un Weaver"
+  },
+  "notListening": {
+    "message": "Nu ascultă"
+  },
+  "notWeaver": {
+    "message": "Niciun Weaver la această adresă"
+  },
+  "off": {
+    "message": "Oprit"
+  },
+  "on": {
+    "message": "Pornit"
+  },
+  "options": {
+    "message": "Setări"
+  },
+  "password": {
+    "message": "Parolă"
+  },
+  "pauseAll": {
+    "message": "Întrerupe Weaver"
+  },
+  "permissionDenied": {
+    "message": "Accesul la site nu este permis"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "În coadă"
+  },
+  "recent": {
+    "message": "Recente"
+  },
+  "redirectedAway": {
+    "message": "Redirecționat către alt site"
+  },
+  "refused": {
+    "message": "Refuzat"
+  },
+  "required": {
+    "message": "Obligatoriu"
+  },
+  "resumeAll": {
+    "message": "Reia tot"
+  },
+  "save": {
+    "message": "Salvează"
+  },
+  "saved": {
+    "message": "Salvat"
+  },
+  "send": {
+    "message": "Trimite"
+  },
+  "sendAll": {
+    "message": "Trimite tot"
+  },
+  "sendTab": {
+    "message": "Trimite această filă"
+  },
+  "sendToWeaver": {
+    "message": "Trimite la Weaver"
+  },
+  "siteRefused": {
+    "message": "Refuzat de site"
+  },
+  "speed": {
+    "message": "Viteză"
+  },
+  "timedOut": {
+    "message": "Timp expirat"
+  },
+  "tooLarge": {
+    "message": "Prea mare"
+  },
+  "unlink": {
+    "message": "Dezleagă"
+  },
+  "unlinkedHereOnly": {
+    "message": "Disociat doar aici"
+  },
+  "username": {
+    "message": "Nume de utilizator"
+  }
+}

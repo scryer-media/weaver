@@ -1,0 +1,185 @@
+{
+  "active": {
+    "message": "稼働中"
+  },
+  "addPaused": {
+    "message": "一時停止で追加"
+  },
+  "added": {
+    "message": "追加しました"
+  },
+  "address": {
+    "message": "Weaver のアドレス"
+  },
+  "addressMismatch": {
+    "message": "Weaver は別のアドレスを使用しています"
+  },
+  "alreadyAdded": {
+    "message": "追加済み"
+  },
+  "askFirst": {
+    "message": "送信前に確認"
+  },
+  "back": {
+    "message": "戻る"
+  },
+  "browsing": {
+    "message": "I2P ブラウジング"
+  },
+  "browsingOff": {
+    "message": "Weaver でオフ"
+  },
+  "cancel": {
+    "message": "キャンセル"
+  },
+  "cancelled": {
+    "message": "中止"
+  },
+  "category": {
+    "message": "カテゴリ"
+  },
+  "controlledElsewhere": {
+    "message": "プロキシは別の場所で制御されています"
+  },
+  "extDescription": {
+    "message": "Weaver 経由の I2P サイトとダウンロード"
+  },
+  "fetchFailed": {
+    "message": "取得できませんでした"
+  },
+  "host": {
+    "message": "ホスト"
+  },
+  "invalid": {
+    "message": "無効"
+  },
+  "link": {
+    "message": "連携"
+  },
+  "linkEnded": {
+    "message": "Weaver が連携を終了しました"
+  },
+  "linked": {
+    "message": "連携済み"
+  },
+  "linksOnPage": {
+    "message": "このページのリンク"
+  },
+  "loading": {
+    "message": "読み込み中"
+  },
+  "loginRefused": {
+    "message": "サインインが拒否されました"
+  },
+  "newPassword": {
+    "message": "新しいパスワード"
+  },
+  "newPasswordConfirm": {
+    "message": "現在のパスワードは使えなくなります。"
+  },
+  "noAnswer": {
+    "message": "到達不能"
+  },
+  "noLinks": {
+    "message": "リンクなし"
+  },
+  "none": {
+    "message": "なし"
+  },
+  "notADownload": {
+    "message": "torrent でも NZB でもありません"
+  },
+  "notALink": {
+    "message": "ダウンロードリンクではありません"
+  },
+  "notConfigured": {
+    "message": "未設定"
+  },
+  "notLinked": {
+    "message": "Weaver と未連携"
+  },
+  "notListening": {
+    "message": "待ち受けていません"
+  },
+  "notWeaver": {
+    "message": "このアドレスに Weaver はありません"
+  },
+  "off": {
+    "message": "オフ"
+  },
+  "on": {
+    "message": "オン"
+  },
+  "options": {
+    "message": "設定"
+  },
+  "password": {
+    "message": "パスワード"
+  },
+  "pauseAll": {
+    "message": "Weaver を一時停止"
+  },
+  "permissionDenied": {
+    "message": "サイトへのアクセスが許可されていません"
+  },
+  "port": {
+    "message": "ポート"
+  },
+  "queued": {
+    "message": "キュー追加"
+  },
+  "recent": {
+    "message": "最近"
+  },
+  "redirectedAway": {
+    "message": "別のサイトにリダイレクトされました"
+  },
+  "refused": {
+    "message": "拒否"
+  },
+  "required": {
+    "message": "必須"
+  },
+  "resumeAll": {
+    "message": "すべて再開"
+  },
+  "save": {
+    "message": "保存"
+  },
+  "saved": {
+    "message": "保存しました"
+  },
+  "send": {
+    "message": "送信"
+  },
+  "sendAll": {
+    "message": "すべて送信"
+  },
+  "sendTab": {
+    "message": "このタブを送信"
+  },
+  "sendToWeaver": {
+    "message": "Weaver に送信"
+  },
+  "siteRefused": {
+    "message": "サイトに拒否されました"
+  },
+  "speed": {
+    "message": "速度"
+  },
+  "timedOut": {
+    "message": "タイムアウト"
+  },
+  "tooLarge": {
+    "message": "大きすぎます"
+  },
+  "unlink": {
+    "message": "連携解除"
+  },
+  "unlinkedHereOnly": {
+    "message": "ここでのみ連携を解除しました"
+  },
+  "username": {
+    "message": "ユーザー名"
+  }
+}

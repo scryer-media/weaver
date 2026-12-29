@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+import { isWeb } from "./address.ts";
+
+/** What a link is, told from its address and, once fetched, its content. */
+
+export type LinkKind = "magnet" | "torrent" | "nzb" | "unknown";
+export type FileKind = "torrent" | "nzb";
+
+const MIB = 1024 * 1024;
+
+/** The most bytes fetched of a file, by its kind. */
+export const FILE_CAPS: Record<FileKind | "unknown", number> = {
+  torrent: 100 * MIB,
+  nzb: 128 * MIB,
+  unknown: 128 * MIB,
+};
+
+/** Null when the address is no magnet and no web address. */
+export function classifyLink(address: string): LinkKind | null {
+  if (!URL.canParse(address)) return null;
+  const url = new URL(address);
+  if (url.protocol === "magnet:") return "magnet";
+  if (!isWeb(url)) return null;
+  const path = url.pathname.toLowerCase();
+  if (path.endsWith(".torrent")) return "torrent";
+  return /\.nzb(?:\.(?:gz|xz|zst|bz2))?$/.test(path) ? "nzb" : "unknown";
+}
+
+/** What was typed after the address bar's keyword. */
+export type TypedLink =
+  | { kind: "empty" }
+  | { kind: "notALink" }
+  | { kind: "link"; url: string; link: LinkKind };
+
+export function parseTyped(text: string): TypedLink {
+  const url = text.trim();
+  if (url === "") return { kind: "empty" };
+  const link = /\s/.test(url) ? null : classifyLink(url);
+  return link === null ? { kind: "notALink" } : { kind: "link", url, link };
+}
+
+const SNIFFED_BYTES = 4096;
+const COMPRESSED = [
+  [0x1f, 0x8b],
+  [0x28, 0xb5, 0x2f, 0xfd],
+  [0xfd, 0x37, 0x7a, 0x58, 0x5a],
+  [0x42, 0x5a, 0x68],
+];
+
+/** What a fetched file is. Its content decides; null is neither kind. */
+export function classifyContent(
+  bytes: Uint8Array,
+  contentType: string | null,
+  link: LinkKind,
+): FileKind | null {
+  const head = new TextDecoder("latin1").decode(
+    bytes.subarray(0, SNIFFED_BYTES),
+  );
+  if (/^d\d{1,5}:/.test(head)) return "torrent";
+  if (/<nzb[\s>]/i.test(head)) return "nzb";
+  // A compressed file shows nothing of itself: only its name or type can say.
+  const compressed = COMPRESSED.some((magic) =>
+    magic.every((byte, at) => bytes[at] === byte),
+  );
+  const saysNzb = /^application\/x-nzb\b/i.test(contentType ?? "");
+  return compressed && (link === "nzb" || saysNzb) ? "nzb" : null;
+}
+
+const MAX_NAME = 200;
+
+function cleanName(name: string): string {
+  return name
+    .replace(/^.*[/\\]/, "")
+    .replace(/\p{Cc}/gu, "")
+    .trim()
+    .slice(0, MAX_NAME);
+}
+
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/** The name a site gives a file it hands out, or null. */
+export function dispositionName(header: string | null): string | null {
+  if (header === null) return null;
+  const extended = /filename\*\s*=\s*utf-8'[^']*'([^;]+)/i.exec(header)?.[1];
+  const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(header);
+  const name =
+    extended === undefined
+      ? (plain?.[1]?.replace(/\\(.)/g, "$1") ?? plain?.[2])
+      : decoded(extended);
+  return name === undefined ? null : cleanName(name) || null;
+}
+
+/** What to call a link. Never its query, which can hold a key. */
+export function linkName(address: string): string {
+  if (!URL.canParse(address)) return "";
+  const url = new URL(address);
+  if (url.protocol === "magnet:") {
+    return cleanName(url.searchParams.get("dn") ?? "") || "magnet";
+  }
+  return cleanName(decoded(url.pathname)) || url.hostname;
+}
+
+export interface PageLink {
+  url: string;
+  name: string;
+  kind: Exclude<LinkKind, "unknown">;
+}
+
+/** The most links of one page that are listed, and sent by "Send all". */
+export const MAX_PAGE_LINKS = 50;
+
+function isRawLink(value: unknown): value is { url: string; text: string } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "url" in value &&
+    typeof value.url === "string" &&
+    "text" in value &&
+    typeof value.text === "string"
+  );
+}
+
+/** The links worth sending of what was found on a page, each once. */
+export function pageLinks(found: unknown): PageLink[] {
+  if (!Array.isArray(found)) return [];
+  const links = new Map<string, PageLink>();
+  for (const value of found) {
+    if (links.size === MAX_PAGE_LINKS) break;
+    if (!isRawLink(value)) continue;
+    const kind = classifyLink(value.url);
+    if (kind === null || kind === "unknown") continue;
+    const url = kind === "magnet" ? value.url : value.url.replace(/#.*$/, "");
+    if (links.has(url)) continue;
+    const text = value.text.replace(/\s+/g, " ").trim().slice(0, MAX_NAME);
+    links.set(url, { url, name: text || linkName(url), kind });
+  }
+  return [...links.values()];
+}
+
+// A multiple of three, so that only the last piece is padded.
+const BASE64_STEP = 0x6000;
+
+export function toBase64(bytes: Uint8Array): string {
+  const pieces: string[] = [];
+  for (let at = 0; at < bytes.length; at += BASE64_STEP) {
+    pieces.push(
+      btoa(String.fromCharCode(...bytes.subarray(at, at + BASE64_STEP))),
+    );
+  }
+  return pieces.join("");
+}
+
+export function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+}
