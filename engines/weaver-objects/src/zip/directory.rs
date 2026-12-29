@@ -16,7 +16,7 @@ use weaver_graph::{ByteRange, Emit, Extent, MemberId, VolumeIndex, Why};
 
 use super::map::{Entry, Map, Out};
 use super::records::{self, Central, END64_LEN, LOCAL_LEN, LOCATOR_LEN, Shape, TAIL};
-use super::{Zip, refusal};
+use super::{ENVELOPE_LIMIT, Zip, refusal};
 use crate::grid::crc32;
 use crate::kept::Kept;
 use crate::span_end;
@@ -618,7 +618,10 @@ fn local(kept: &mut Kept, map: &Map, index: usize) -> Local {
             true => span_end(start, entry.length)?,
             false => data,
         };
-        (end <= stretch_end).then_some(start)
+        // All an entry that streams nothing has up to the next header is
+        // kept in memory as envelope, so it is held to the envelope's limit.
+        (end <= stretch_end && (entry.streams || stretch_end - data <= ENVELOPE_LIMIT))
+            .then_some(start)
     });
     let Some(start) = start else {
         return Local::Unsupported;

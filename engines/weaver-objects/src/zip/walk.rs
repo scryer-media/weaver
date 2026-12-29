@@ -14,7 +14,7 @@ use weaver_graph::{ByteRange, Emit, MemberId, Why};
 use super::directory::Said;
 use super::map::{Entry, Map};
 use super::records::{self, LOCAL_LEN, Next};
-use super::{Zip, refusal};
+use super::{ENVELOPE_LIMIT, Zip, refusal};
 use crate::grid::crc32;
 use crate::span_end;
 
@@ -119,9 +119,14 @@ impl Zip {
             let Some((start, end)) = ends else {
                 return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
             };
+            let said = Said::of(&header);
+            // What an entry of no length declares as its data is kept in
+            // memory as envelope, so it is held to the envelope's limit.
+            if said.length == 0 && end - data > ENVELOPE_LIMIT {
+                return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            }
             self.basis.push((range, crc32(&bytes)));
             let member = MemberId(self.members.len() as u32);
-            let said = Said::of(&header);
             let length = self.announce(member, &header, out);
             self.want(ByteRange::new(data, start), false);
             let Some(map) = &mut self.map else {

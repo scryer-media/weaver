@@ -1028,6 +1028,28 @@ fn a_walked_entry_ending_past_any_position_goes_to_an_engine() {
     }
 }
 
+// An entry of no length that declares more data than the envelope may hold
+// goes to an engine before anything is said of it; one at the limit is read.
+#[test]
+fn a_walked_entry_of_no_length_is_held_to_the_envelope_limit() {
+    const LIMIT: u64 = 1 << 20;
+    for (name, compressed, said) in [
+        (&b"empty.bin"[..], LIMIT + 1, false),
+        (b"deep/", LIMIT + 1, false),
+        (b"empty.bin", LIMIT, true),
+        (b"deep/", LIMIT, true),
+    ] {
+        let mut bytes = local_wide(name, 0, 0, compressed);
+        bytes.extend(payload(1, 200));
+        let mut owner = Owner::single(Zip::new(), bytes);
+        owner.pull = Pull::Unseekable;
+        owner.frames(0, 64);
+        let refused = owner.said.contains(&Emit::NeedsEngine(Why::Unsupported));
+        assert_eq!(refused, !said, "{name:?} {compressed}: {:?}", owner.said);
+        assert_eq!(!owner.members.is_empty(), said, "{name:?} {compressed}");
+    }
+}
+
 // An entry its directory says is longer than any position goes to an engine
 // once its local header says where its data starts.
 #[test]

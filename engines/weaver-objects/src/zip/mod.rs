@@ -145,6 +145,11 @@ use map::{Map, Out};
 // member.
 const ENVELOPE: u32 = 0;
 
+// The most an entry with no data of its own may declare or leave before the
+// next header: it is kept in memory as envelope, to be handed back. A
+// directory's or an empty file's is a few bytes.
+const ENVELOPE_LIMIT: u64 = 1 << 20;
+
 // Its facts are all of it but its bids, which a restart makes again: the
 // directory or how far the walk got, the bytes it kept and what it said.
 #[derive(Default, Serialize, Deserialize)]
