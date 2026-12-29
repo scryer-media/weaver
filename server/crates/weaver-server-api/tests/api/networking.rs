@@ -53,15 +53,19 @@ async fn networking_browser_against_isolated_graphql() {
         })
         .get(move |ws: axum::extract::WebSocketUpgrade| {
             use graphql_turbo::futures_util::{SinkExt, StreamExt};
+            use graphql_turbo::http::{
+                MessageTransport, RequestHead, WebSocketConnection, WebSocketOptions, WsClosed,
+                WsFrame, WsMessage,
+            };
             let h = subscriptions.clone();
             async move {
                 ws.protocols(["graphql-transport-ws"])
                     .on_upgrade(move |socket| async move {
-                        let (mut sender, receiver) = socket.split();
+                        let (sender, receiver) = socket.split();
                         let input = receiver.filter_map(|message| async move {
                             match message {
                                 Ok(axum::extract::ws::Message::Text(text)) => {
-                                    Some(graphql_turbo::http::ClientMessage::from_bytes(&*text))
+                                    Some(WsFrame::Message(text.into()))
                                 }
                                 _ => None,
                             }
@@ -69,28 +73,31 @@ async fn networking_browser_against_isolated_graphql() {
                         let mut data = graphql_turbo::Data::default();
                         data.insert(CallerScope::Local);
                         data.insert(weaver_server_api::auth::CallerIdentity::Local([7; 32]));
-                        let mut output = Box::pin(
-                            graphql_turbo::http::WebSocket::from_message_stream(
-                                h.schema.clone(),
-                                input,
-                                graphql_turbo::http::WebSocketProtocols::GraphQLWS,
-                            )
-                            .connection_data(data),
+                        let accepted = WebSocketOptions::default()
+                            .accept(&RequestHead::new(
+                                "GET",
+                                "",
+                                [("sec-websocket-protocol", "graphql-transport-ws")],
+                            ))
+                            .unwrap();
+                        let transport = MessageTransport::new(
+                            input,
+                            sender,
+                            |mut sender, message| async move {
+                                let WsMessage::Text(text) = message else {
+                                    return Err(WsClosed);
+                                };
+                                sender
+                                    .send(axum::extract::ws::Message::Text(text.into()))
+                                    .await
+                                    .map_err(|_| WsClosed)?;
+                                Ok(sender)
+                            },
                         );
-                        while let Some(message) = output.next().await {
-                            match message {
-                                graphql_turbo::http::WsMessage::Text(text) => {
-                                    if sender
-                                        .send(axum::extract::ws::Message::Text(text.into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                graphql_turbo::http::WsMessage::Close(_, _) => break,
-                            }
-                        }
+                        WebSocketConnection::new(h.schema.clone(), accepted)
+                            .connection_data(data)
+                            .serve(transport, &graphql_turbo::runtime::Runtime::tokio())
+                            .await;
                     })
             }
         }),

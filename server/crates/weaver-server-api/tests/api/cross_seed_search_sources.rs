@@ -314,7 +314,7 @@ async fn a_source_shows_its_last_fault() {
         assert_eq!(
             read().await,
             json!({
-                "status": status, "httpStatus": http, "at": "2023-11-14T22:13:20+00:00",
+                "status": status, "httpStatus": http, "at": "2023-11-14T22:13:20Z",
             })
         );
     }

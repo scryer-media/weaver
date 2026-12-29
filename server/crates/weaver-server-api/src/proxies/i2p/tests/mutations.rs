@@ -699,7 +699,7 @@ async fn the_address_book_is_paged_and_fetched_only_while_browsing_is_on() {
         first,
         serde_json::json!({
             "items": [name("site1.i2p"), name("site2.i2p")], "nextAfter": "site2.i2p",
-            "release": 7, "fetchedAt": "2027-01-15T08:00:00+00:00",
+            "release": 7, "fetchedAt": "2027-01-15T08:00:00Z",
             "updating": false, "updateFailure": null,
         })
     );

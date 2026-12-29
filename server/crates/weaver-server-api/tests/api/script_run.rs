@@ -48,10 +48,25 @@ fn open_run(
 
 // Ask as the script of run `run_id` would, with the token it was handed.
 async fn as_run(harness: &TestHarness, run_id: &str, query: &str) -> Response {
+    ask_as_run(harness, run_id, Request::new(query)).await
+}
+
+// As `as_run`, for one operation of a document that has several.
+async fn as_run_named(
+    harness: &TestHarness,
+    run_id: &str,
+    document: &str,
+    operation: &str,
+) -> Response {
+    let request = Request::new(document).operation_name(operation);
+    ask_as_run(harness, run_id, request).await
+}
+
+async fn ask_as_run(harness: &TestHarness, run_id: &str, request: Request) -> Response {
     harness
         .schema
         .execute(
-            Request::new(query)
+            request
                 .data(CallerScope::ScriptRun)
                 .data(CallerIdentity::ScriptRun(run_id.into())),
         )
@@ -539,6 +554,22 @@ async fn a_script_run_reads_only_allowed_queries_and_changes_only_its_own_run() 
         .await;
         assert_no_errors(&response);
         assert_eq!(response_data(&response)["scriptRun"]["runId"], run);
+
+        // Of a document with more than one operation, the one that runs counts,
+        // wherever it stands.
+        for query in [
+            r#"query Reads { queueItems { id } }
+               mutation Changes { deleteApiKey(id: 1) { id } }"#,
+            r#"mutation Changes { deleteApiKey(id: 1) { id } }
+               query Reads { queueItems { id } }"#,
+        ] {
+            assert_no_errors(&as_run_named(&harness, run, query, "Reads").await);
+            assert_eq!(
+                refused(&as_run_named(&harness, run, query, "Changes").await).0,
+                "NOT_ALLOWED_FOR_SCRIPT_RUN",
+                "{run}: {query}"
+            );
+        }
 
         // And its own run is still its to ask of.
         let (response, taken) = tokio::join!(
