@@ -102,7 +102,7 @@ const UPLOAD_CAP_FIELDS = [
  * written through `setBandwidth`, so the two never disagree and a limit set
  * here outlives a restart. While torrents are on it holds every global limit
  * that page does: download, the split of it between usenet and torrents, and
- * upload. `setBandwidth` replaces both directions, so with torrents off the
+ * upload. It sends both directions, so with torrents off the
  * upload limit is read when the dialog opens and sent back as it was, and
  * the split is left out, which keeps it. The download limit it starts from
  * is the one the live metrics stream carries, so every opener sees a change
