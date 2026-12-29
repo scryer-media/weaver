@@ -5,10 +5,11 @@ import { requestSites, sitesOf } from "./access.ts";
 import { api, local, session } from "./api.ts";
 import { freshCategories } from "./ask.ts";
 import { applyBrowsing, type BrowsingState } from "./browsing.ts";
+import { catchingInEffect, type CatchingChanged } from "./catching.ts";
 import { fetchFile, fetchInTab } from "./fetching.ts";
-import { CHECK_HOST, I2P_ORIGINS } from "./hosts.ts";
-import { classifyLink, linkName, parseTyped } from "./links.ts";
-import { serve } from "./messages.ts";
+import { CHECK_HOST, I2P_ORIGINS, I2P_SITES } from "./hosts.ts";
+import { classifyLink, linkName, pageLinks, parseTyped } from "./links.ts";
+import { serve, type SiteHandlers } from "./messages.ts";
 import {
   newBrowsingPassword,
   readBrowsing,
@@ -238,6 +239,49 @@ api.contextMenus.onClicked.addListener(({ linkUrl }, tab) => {
   );
 });
 
+// ── Clicks on I2P sites ──
+
+async function catching(): Promise<boolean> {
+  const linked = (await local.get("link")) !== null;
+  return catchingInEffect(linked, await local.get("catchClicks"));
+}
+
+async function tellSites(): Promise<void> {
+  const changed: CatchingChanged = { inEffect: await catching() };
+  for (const { id } of await api.tabs.query({ url: I2P_SITES })) {
+    if (id === undefined) continue;
+    // A page from before the extension has no script to hear it.
+    api.tabs.sendMessage(id, changed).catch(() => undefined);
+  }
+}
+
+api.storage.local.onChanged.addListener(({ link, catchClicks }) => {
+  // A link is also written with each new token: that changes nothing here.
+  const linking =
+    link !== undefined &&
+    (link.oldValue === undefined) !== (link.newValue === undefined);
+  if (linking || catchClicks !== undefined) void tellSites();
+});
+
+async function caught(found: unknown, tabId: number | null): Promise<void> {
+  const [link] = pageLinks([found]);
+  if (link === undefined) return;
+  const items: SendItem[] = [{ url: link.url, name: link.name }];
+  const origins = sitesOf(items);
+  // The browser would not ask from here: the view that asks can.
+  const allowed =
+    origins.length === 0 || (await api.permissions.contains({ origins }));
+  await start({ items, tabId }, allowed || null);
+}
+
+const site: SiteHandlers = {
+  catching,
+  async caught(found, tabId) {
+    void caught(found, tabId);
+    return null;
+  },
+};
+
 // ── The address bar ──
 
 /** The suggestion is read as XML. */
@@ -281,7 +325,7 @@ async function glance() {
 
 // ── What the pages ask ──
 
-serve({
+serve(site, {
   async refresh({ retryLogin }) {
     await refresh(retryLogin);
     return null;

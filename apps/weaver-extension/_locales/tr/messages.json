@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "İptal edildi"
   },
+  "catchClicks": {
+    "message": ".i2p sitelerindeki tıklamaları Weaver'a gönder"
+  },
   "category": {
     "message": "Kategori"
   },

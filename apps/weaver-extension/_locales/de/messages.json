@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "Abgebrochen"
   },
+  "catchClicks": {
+    "message": "Klicks auf .i2p-Seiten an Weaver senden"
+  },
   "category": {
     "message": "Kategorie"
   },

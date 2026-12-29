@@ -7,7 +7,8 @@
 export const CHECK_HOST = "weaver-i2p-check.invalid";
 
 /** The sites the proxy is used for, as the browser's permissions write them. */
-export const I2P_ORIGINS = ["*://*.i2p/*", `http://${CHECK_HOST}/*`];
+export const I2P_SITES = "*://*.i2p/*";
+export const I2P_ORIGINS = [I2P_SITES, `http://${CHECK_HOST}/*`];
 
 const I2P_HOST = /\.i2p\.?$/i;
 

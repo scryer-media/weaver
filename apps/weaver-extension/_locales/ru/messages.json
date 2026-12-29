@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "Отменён"
   },
+  "catchClicks": {
+    "message": "Отправлять клики на сайтах .i2p в Weaver"
+  },
   "category": {
     "message": "Категория"
   },

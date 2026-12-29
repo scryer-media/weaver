@@ -35,6 +35,9 @@
   "cancelled": {
     "message": "已取消"
   },
+  "catchClicks": {
+    "message": "將 .i2p 網站上的點擊傳送到 Weaver"
+  },
   "category": {
     "message": "分類"
   },
