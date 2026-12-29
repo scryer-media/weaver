@@ -106,7 +106,7 @@ export function providerConnections(
 ): ConnectionChoice[] {
   return routeOffers(
     proxies.filter(({ enabled }) => enabled),
-    false,
+    "SERVER",
   );
 }
 

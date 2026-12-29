@@ -278,6 +278,7 @@ fn an_items_attributes_are_held_to_the_bounds() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     };
     let rule = |template: Vec<(String, String)>| RssRuleRow {
@@ -434,6 +435,7 @@ async fn an_item_past_the_attribute_bounds_fails_alone() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -586,6 +588,7 @@ async fn run_sync_submits_matching_items_and_dedupes_across_restart() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     };
     db.insert_rss_feed(&feed).unwrap();
@@ -665,6 +668,7 @@ async fn run_sync_uses_conditional_get_and_basic_auth() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -728,6 +732,7 @@ async fn failed_fetch_is_marked_seen_and_not_retried_immediately() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -840,9 +845,33 @@ async fn a_failed_feed_fetch_logs_one_warning_per_poll() {
             .as_deref()
             .is_some_and(|error| error.contains("HTTP 404"))
     );
+    // The site answered: no cause of the route's stands beside the words.
+    assert_eq!(row.last_fault, None);
     assert_eq!(row.consecutive_failures, 1);
     assert_eq!(db.get_rss_feed(2).unwrap().unwrap().last_error, None);
     server_task.abort();
+}
+
+// A feed on I2P whose route does not end there is not asked for, and the
+// poll stores that cause.
+#[tokio::test]
+async fn a_poll_the_route_refuses_stores_its_cause() {
+    let temp = TempDir::new().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let mut feed = scheduled_feed(1, None);
+    feed.url = "http://site.i2p/feed".into();
+    db.insert_rss_feed(&feed).unwrap();
+
+    let service = build_service(temp.path(), db.clone());
+    service.run_all_sync().await.unwrap();
+
+    let row = db.get_rss_feed(1).unwrap().unwrap();
+    assert_eq!(
+        row.last_fault,
+        Some(crate::rss::FeedFetchFault::I2pHostOffI2p)
+    );
+    assert!(row.last_error.is_some());
+    assert_eq!(row.consecutive_failures, 1);
 }
 
 #[tokio::test]
@@ -879,6 +908,7 @@ async fn background_due_sync_skips_when_manual_sync_is_active() {
         last_polled_at: Some(unix_now_secs() - 10),
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -996,6 +1026,7 @@ fn basic_auth_feed(url: String) -> RssFeedRow {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     }
 }
@@ -1341,6 +1372,7 @@ async fn pause_all_holds_regular_rss_but_not_manual_fetch() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
         scripts: Vec::new(),
     })
@@ -1374,6 +1406,7 @@ fn scheduled_feed(id: u32, last_polled_at: Option<i64>) -> RssFeedRow {
         last_polled_at,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
         scripts: Vec::new(),
     }
@@ -1628,6 +1661,7 @@ async fn a_new_feeds_first_sweep_leaves_its_items_for_the_rule_added_after_it() 
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();

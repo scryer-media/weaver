@@ -8,7 +8,7 @@ use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, max_rows_for_tx};
 use weaver_server_rss::rss::queries::RssInternalQueries;
-use weaver_server_rss::rss::record::{RssFeedRow, RssRuleRow, RssSeenItemRow};
+use weaver_server_rss::rss::record::{FeedFetchFault, RssFeedRow, RssRuleRow, RssSeenItemRow};
 
 use weaver_server_db::persistence::attribute_rows::{RSS_FEED_ATTRIBUTES, RSS_RULE_ATTRIBUTES};
 use weaver_server_rss::rss::repository::encode_categories;
@@ -292,6 +292,7 @@ pub trait RssPersistenceQueries {
         feed_id: u32,
         polled_at: i64,
         error: &str,
+        fault: Option<FeedFetchFault>,
     ) -> Result<(), StateError>;
 }
 
@@ -341,8 +342,8 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                 "INSERT INTO rss_feeds
                     (id, name, url, enabled, poll_interval_secs, username, password, default_category,
                      etag, last_modified, last_polled_at, last_success_at, last_error,
-                     consecutive_failures)
-                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                     last_fault, consecutive_failures)
+                 VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                 &args,
             )
             .await?;
@@ -744,6 +745,7 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
         feed_id: u32,
         polled_at: i64,
         error: &str,
+        fault: Option<FeedFetchFault>,
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         let error = error.to_string();
@@ -753,11 +755,13 @@ impl<D: NetDatabase> RssPersistenceQueries for D {
                 "UPDATE rss_feeds
                     SET last_polled_at = {},
                         last_error = {},
+                        last_fault = {},
                         consecutive_failures = consecutive_failures + 1
                   WHERE id = {}",
                 &[
                     SqlArg::I64(polled_at),
                     SqlArg::Text(error),
+                    SqlArg::OptText(fault.map(|fault| fault.code().to_owned())),
                     SqlArg::I64(i64::from(feed_id)),
                 ],
             )
@@ -811,7 +815,7 @@ fn update_feed<D: NetDatabase>(
                     SET name = {}, url = {}, enabled = {}, poll_interval_secs = {}, username = {},
                         password = {}, default_category = {}, etag = {},
                         last_modified = {}, last_polled_at = {}, last_success_at = {},
-                        last_error = {}, consecutive_failures = {}
+                        last_error = {}, last_fault = {}, consecutive_failures = {}
                   WHERE id = {}",
                         &args,
                     )
@@ -866,6 +870,7 @@ fn rss_feed_args(
         SqlArg::OptI64(feed.last_polled_at),
         SqlArg::OptI64(feed.last_success_at),
         SqlArg::OptText(feed.last_error.clone()),
+        SqlArg::OptText(feed.last_fault.map(|fault| fault.code().to_owned())),
         SqlArg::I64(i64::from(feed.consecutive_failures)),
     ]
 }
@@ -888,7 +893,7 @@ fn rss_rule_args(rule: &RssRuleRow) -> Result<Vec<SqlArg>, StateError> {
 
 const RSS_POLL_SUCCESS_SQL: &str = "UPDATE rss_feeds
     SET last_polled_at = {}, last_success_at = {}, last_error = NULL,
-        consecutive_failures = 0, etag = {}, last_modified = {}
+        last_fault = NULL, consecutive_failures = 0, etag = {}, last_modified = {}
   WHERE id = {}";
 
 fn poll_success_args(

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useTranslate } from "@/lib/context/translate-context";
+import type { ConsumerKind } from "@/lib/networking";
 import { proxyLabel, routeOffers } from "@/lib/proxies";
 import { Select } from "../../components/controls";
 import type {
@@ -19,7 +20,7 @@ export function ConnectionSelect({
   none,
   value,
   proxies,
-  torrent,
+  kind,
   disabled,
   onChange,
   testId,
@@ -28,7 +29,8 @@ export function ConnectionSelect({
   none: string;
   value: Connection;
   proxies: readonly ConnectionChoice[];
-  torrent: boolean;
+  /** What owns the route the choice is for. */
+  kind: ConsumerKind;
   disabled: boolean;
   onChange: (connection: ChosenConnection) => void;
   testId: string;
@@ -50,7 +52,7 @@ export function ConnectionSelect({
         { value: NONE, label: none },
         ...routeOffers(
           proxies.filter(({ enabled }) => enabled),
-          torrent,
+          kind,
         ).map((proxy) => ({
           value: String(proxy.id),
           label: `${proxy.name} · ${proxyLabel(t, proxy)}`,

@@ -18,7 +18,7 @@ use crate::persistence::sql_runtime::Commit;
 use crate::pipeline::claim_complete_destination_path;
 use crate::post_processing::model::QueueEvent;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
-use crate::proxies::TorrentScope;
+use crate::proxies::{Consumer, TorrentScope, i2p_address_fault};
 use crate::settings::model::TrackerRule;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::{SeedingPolicy, TorrentConfig};
@@ -2559,6 +2559,8 @@ impl TorrentService {
     /// the route of its matched tracker rule, else its category's, else the
     /// default (see [`TorrentSettings::scope`]), as that rule's client. A leg
     /// that is down fetches nothing: the add fails for the route being down.
+    /// Nor is an I2P host asked for on a route that does not end at an I2P
+    /// proxy, or any other host on one that does.
     pub async fn fetch_url(
         &self,
         proxies: &crate::proxies::ProxyRuntime,
@@ -2569,6 +2571,13 @@ impl TorrentService {
         let rules = self.rules();
         let rule = rules.rule_for([url.as_str()]);
         let scope = self.scope_of(category, rule);
+        // Before the route's state: an I2P name is never handed to a route
+        // that would name it outside I2P, up or down.
+        let policy = proxies.policy(Consumer::Torrent(scope));
+        let on_i2p = proxies.network.policy_ends_in_i2p(&policy);
+        if let Some(fault) = i2p_address_fault(url, on_i2p) {
+            return Err(TorrentFetchError::Address(fault));
+        }
         let plan = self.inner.sessions.routes().plan(scope);
         if let Some(reason) = plan.down {
             return Err(TorrentFetchError::RouteDown(reason));

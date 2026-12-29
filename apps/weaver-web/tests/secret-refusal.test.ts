@@ -36,6 +36,9 @@ test("each reason a text is refused for is said in words", () => {
     ["SECRET_UNKNOWN", null, "This secret no longer exists."],
     ["SECRET_INVALID", "Token", "Secret not valid: Token"],
     ["SECRET_INVALID", null, "Secret not valid"],
+    ["I2P_HOST_OFF_I2P", null, "I2P address on a route without I2P"],
+    ["OTHER_HOST_ON_I2P", null, "Not an I2P address, on an I2P route"],
+    ["HTTPS_ON_I2P", null, "I2P address needs http, not https"],
   ] as const;
   for (const [reason, name, text] of cases) {
     const refusal = secretTextRefusal(

@@ -12,7 +12,9 @@ use graphql_turbo::{
     Context, Enum, ErrorExtensions, InputObject, MaybeUndefined, Object, Result, SimpleObject,
 };
 use weaver_server_core::Database;
-use weaver_server_core::proxies::{Consumer, LegPath, ProxiesPersistenceQueries};
+use weaver_server_core::proxies::{
+    Consumer, I2pAddressFault, LegPath, ProxiesPersistenceQueries, i2p_address_fault,
+};
 use weaver_server_core::rss::search_request::{
     MAX_BODY_BYTES, MAX_HEADER_NAME_BYTES, MAX_HEADER_VALUE_BYTES, MAX_HEADERS, MAX_NAME_CHARS,
     MAX_URL_BYTES, RequestTemplate, TemplateFault, linked_secrets, shown,
@@ -226,6 +228,19 @@ crate::wire_word::wire_words! {
         BodyTooLong => "BODY_TOO_LONG",
         ContentTypeMissing => "CONTENT_TYPE_MISSING",
         SecretUnknown => "SECRET_UNKNOWN",
+        I2pHostOffI2p => "I2P_HOST_OFF_I2P",
+        OtherHostOnI2p => "OTHER_HOST_ON_I2P",
+        HttpsOnI2p => "HTTPS_ON_I2P",
+    }
+}
+
+impl From<I2pAddressFault> for SearchSourceReason {
+    fn from(fault: I2pAddressFault) -> Self {
+        match fault {
+            I2pAddressFault::HostOffI2p => Self::I2pHostOffI2p,
+            I2pAddressFault::OtherHostOnI2p => Self::OtherHostOnI2p,
+            I2pAddressFault::HttpsOnI2p => Self::HttpsOnI2p,
+        }
     }
 }
 
@@ -342,6 +357,13 @@ impl SearchSourceReason {
             Self::BodyTooLong => format!("a body has at most {MAX_BODY_BYTES} bytes"),
             Self::ContentTypeMissing => "a body needs a Content-Type header".to_owned(),
             Self::SecretUnknown => "no secret has the name the request links".to_owned(),
+            Self::I2pHostOffI2p => "the URL names an I2P host, and the cross-seed search route \
+                                    does not end at an I2P proxy"
+                .to_owned(),
+            Self::OtherHostOnI2p => "the cross-seed search route ends at an I2P proxy, and the \
+                                     URL names no I2P host"
+                .to_owned(),
+            Self::HttpsOnI2p => "an I2P host is reached over http, not https".to_owned(),
         };
         invalid_input(message).extend_with(|_, extensions| extensions.set("reason", self))
     }
@@ -420,15 +442,28 @@ impl CrossSeedSearchSourceInput {
     }
 }
 
-// What `input` makes of the source `id`, or of a new one, and whether only who
-// may change secrets may save it: it links a named secret that source does not,
+// `url`, a checked request's, is one the cross-seed search route can ask. Its
+// host is as written: a placeholder stands in its path and query alone.
+fn check_host(url: &str, on_i2p: bool) -> Result<()> {
+    let url = reqwest::Url::parse(url).map_err(|_| SearchSourceReason::UrlInvalid.refusal())?;
+    match i2p_address_fault(&url, on_i2p) {
+        Some(fault) => Err(SearchSourceReason::from(fault).refusal()),
+        None => Ok(()),
+    }
+}
+
+// What `input` makes of the source `id`, or of a new one, asked over a route
+// that ends at an I2P proxy when `on_i2p`, and whether only who may change
+// secrets may save it: it links a named secret that source does not,
 // or has one sent to another scheme, host or port than that source is asked at.
 fn prepare(
     db: &Database,
     id: Option<u32>,
     input: CrossSeedSearchSourceInput,
+    on_i2p: bool,
 ) -> Result<(SearchSourceEdit, bool)> {
     let edit = input.edit(|names| db.secrets_named(names).map_err(state_error))?;
+    check_host(&edit.url, on_i2p)?;
     // Each is one a request can be filled with, as the source's own is.
     let values = db.secret_values(&edit.linked).map_err(state_error)?;
     for id in &edit.linked {
@@ -463,9 +498,14 @@ async fn save(
 ) -> Result<CrossSeedSearchSourceGql> {
     require_cross_seeding(ctx).await?;
     let db = ctx.data::<Database>()?.clone();
+    let on_i2p = {
+        let runtime = crate::proxies::runtime(ctx)?;
+        let policy = runtime.policy(Consumer::CrossSeedSearch);
+        runtime.network.policy_ends_in_i2p(&policy)
+    };
     let (edit, needs_fresh_admin) = {
         let db = db.clone();
-        spawn_blocking_with(move || prepare(&db, id, input), |error| error).await?
+        spawn_blocking_with(move || prepare(&db, id, input, on_i2p), |error| error).await?
     };
     if needs_fresh_admin {
         require_fresh_admin(ctx).await?;

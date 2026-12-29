@@ -8536,11 +8536,63 @@ type RssFeed {
 	lastPolledAt: Float
 	lastSuccessAt: Float
 	lastError: String
+	"""
+	Why the last poll got no answer, when it was for the feed's route, its
+	address or the connection. `lastError` words any failure.
+	"""
+	lastFault: RssFeedFault
 	consecutiveFailures: Int!
 	rules: [RssRule!]!
 	route: Route!
 	routing: RoutingPolicy! @deprecated(reason: "Use route for the full route; routing is the first-leg projection.")
 	routingStatus: RoutingStatus!
+}
+
+"""
+Why no answer came to a feed's poll.
+"""
+enum RssFeedFault {
+	"""
+	The feed's route is closed or down.
+	"""
+	NO_ROUTE
+	"""
+	The routes were being changed.
+	"""
+	ROUTES_CHANGING
+	"""
+	Its name does not resolve.
+	"""
+	NAME_UNRESOLVED
+	"""
+	Its address is not one Weaver may ask.
+	"""
+	ADDRESS_REFUSED
+	TLS_FAILED
+	TIMED_OUT
+	CONNECTION_FAILED
+	"""
+	Its URL, or one it redirects to, cannot be asked.
+	"""
+	BAD_URL
+	"""
+	It, or an address it redirects to, is an I2P host, and the route does not
+	end at an I2P proxy.
+	"""
+	I2P_HOST_OFF_I2P
+	"""
+	The route ends at an I2P proxy, and it, or an address it redirects to, is
+	no I2P host.
+	"""
+	OTHER_HOST_ON_I2P
+	"""
+	It, or an address it redirects to, is an I2P host asked over https.
+	"""
+	HTTPS_ON_I2P
+	"""
+	A cause this build does not know.
+	"""
+	UNKNOWN
 }
 
 input RssFeedInput {

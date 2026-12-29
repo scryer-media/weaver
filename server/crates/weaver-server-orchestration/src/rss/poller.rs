@@ -322,10 +322,12 @@ impl RssService {
                     // One line per failed poll of a feed: a feed is polled
                     // again only at its next interval, so this is bounded.
                     warn!(feed_id = feed.id, feed = %feed.name, error = %message, "RSS feed poll failed");
-                    let _ = self
-                        .inner
-                        .db
-                        .record_rss_poll_failure(feed.id, now, &message);
+                    let _ = self.inner.db.record_rss_poll_failure(
+                        feed.id,
+                        now,
+                        &message,
+                        error.fetch_fault(),
+                    );
                     report.feeds_polled += 1;
                     let fault = Arc::new(error);
                     report.errors.push(SyncFault::OfFeed {

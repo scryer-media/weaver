@@ -137,6 +137,7 @@ async fn rig_seated(
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();

@@ -847,7 +847,7 @@ function ProviderStep({
                   none={t("next.networking.route.direct")}
                   value={connection}
                   proxies={offered}
-                  torrent={false}
+                  kind="SERVER"
                   disabled={testing || saving}
                   onChange={(next) => {
                     setChosen(next);

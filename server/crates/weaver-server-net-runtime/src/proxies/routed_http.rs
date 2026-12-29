@@ -108,10 +108,64 @@ fn admitted_host(url: &reqwest::Url) -> Result<&str, UrlRefused> {
         .host_str()
         .ok_or(UrlRefused::NoHost)?
         .trim_matches(['[', ']']);
-    if url.scheme() == "https" && weaver_tunnel::i2p::is_i2p_name(host) {
+    if https_on_i2p(url) {
         return Err(UrlRefused::HttpsOnI2p);
     }
     Ok(host)
+}
+
+/// Whether `url` names an I2P host.
+pub fn names_i2p_host(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(weaver_tunnel::i2p::is_i2p_name)
+}
+
+fn https_on_i2p(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" && names_i2p_host(url)
+}
+
+/// Why an address and the route it would be asked on do not go together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum I2pAddressFault {
+    /// An I2P host over https.
+    HttpsOnI2p,
+    /// An I2P host, on a route that does not end at an I2P proxy.
+    HostOffI2p,
+    /// Any other host, on a route that does.
+    OtherHostOnI2p,
+}
+
+impl FetchFailureKind {
+    /// The kinds that say the address and the route do not go together.
+    pub fn address_fault(self) -> Option<I2pAddressFault> {
+        match self {
+            Self::I2pHostOffI2p => Some(I2pAddressFault::HostOffI2p),
+            Self::OtherHostOnI2p => Some(I2pAddressFault::OtherHostOnI2p),
+            Self::HttpsOnI2p => Some(I2pAddressFault::HttpsOnI2p),
+            Self::NoRoute
+            | Self::RoutesChanging
+            | Self::Resolve
+            | Self::AddressRefused
+            | Self::Tls
+            | Self::TimedOut
+            | Self::Refused
+            | Self::Connection
+            | Self::Url
+            | Self::Redirect => None,
+        }
+    }
+}
+
+/// Why `url` cannot be asked on a route that ends at an I2P proxy, or, when
+/// not `on_i2p`, on one that does not. A fetch refuses the same ones itself.
+pub fn i2p_address_fault(url: &reqwest::Url, on_i2p: bool) -> Option<I2pAddressFault> {
+    if https_on_i2p(url) {
+        return Some(I2pAddressFault::HttpsOnI2p);
+    }
+    match (names_i2p_host(url), on_i2p) {
+        (true, false) => Some(I2pAddressFault::HostOffI2p),
+        (false, true) => Some(I2pAddressFault::OtherHostOnI2p),
+        (true, true) | (false, false) => None,
+    }
 }
 
 // Resolves the URL's host the way `path` will reach it, refuses a private

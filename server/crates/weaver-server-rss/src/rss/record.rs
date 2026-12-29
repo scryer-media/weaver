@@ -87,6 +87,77 @@ impl RssSeenDecision {
     }
 }
 
+/// Why no answer came to a feed's last poll, as its row keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedFetchFault {
+    /// The feed's route is closed or down.
+    NoRoute,
+    /// The routes were being changed.
+    RoutesChanging,
+    /// Its name does not resolve.
+    Resolve,
+    /// Its address is not one Weaver may ask.
+    AddressRefused,
+    Tls,
+    TimedOut,
+    Connection,
+    /// Its URL, or one it redirects to, cannot be asked.
+    Url,
+    /// It, or an address it redirects to, is an I2P host, and the route does
+    /// not end at an I2P proxy.
+    I2pHostOffI2p,
+    /// The route ends at an I2P proxy, and it, or an address it redirects to,
+    /// is no I2P host.
+    OtherHostOnI2p,
+    /// It, or an address it redirects to, is an I2P host asked over https.
+    HttpsOnI2p,
+    /// A code this build does not know.
+    Unknown,
+}
+
+impl FeedFetchFault {
+    pub const ALL: [Self; 12] = [
+        Self::NoRoute,
+        Self::RoutesChanging,
+        Self::Resolve,
+        Self::AddressRefused,
+        Self::Tls,
+        Self::TimedOut,
+        Self::Connection,
+        Self::Url,
+        Self::I2pHostOffI2p,
+        Self::OtherHostOnI2p,
+        Self::HttpsOnI2p,
+        Self::Unknown,
+    ];
+
+    /// Its stored form.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NoRoute => "no_route",
+            Self::RoutesChanging => "routes_changing",
+            Self::Resolve => "resolve",
+            Self::AddressRefused => "address_refused",
+            Self::Tls => "tls",
+            Self::TimedOut => "timed_out",
+            Self::Connection => "connection",
+            Self::Url => "url",
+            Self::I2pHostOffI2p => "i2p_host_off_i2p",
+            Self::OtherHostOnI2p => "other_host_on_i2p",
+            Self::HttpsOnI2p => "https_on_i2p",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// The fault stored as `code`.
+    pub fn of_code(code: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|fault| fault.code() == code)
+            .unwrap_or(Self::Unknown)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RssFeedRow {
     // Ids of the feed instances attached to this feed, in the order they run.
@@ -105,6 +176,9 @@ pub struct RssFeedRow {
     pub last_polled_at: Option<i64>,
     pub last_success_at: Option<i64>,
     pub last_error: Option<String>,
+    /// Why the last poll got no answer, when it was for the route, the
+    /// address or the connection; `last_error` words any failure.
+    pub last_fault: Option<FeedFetchFault>,
     pub consecutive_failures: u32,
 }
 
@@ -135,4 +209,20 @@ pub struct RssSeenItemRow {
     pub job_id: Option<u64>,
     pub item_url: Option<String>,
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_stored_feed_fault_reads_back_as_itself() {
+        for fault in FeedFetchFault::ALL {
+            assert_eq!(FeedFetchFault::of_code(fault.code()), fault);
+        }
+        assert_eq!(
+            FeedFetchFault::of_code("a_later_builds"),
+            FeedFetchFault::Unknown
+        );
+    }
 }

@@ -18,7 +18,10 @@ use crate::history::attributes::AttributeLimit;
 use crate::ingest::{Kind, SubmissionOptions, classify, submit_nzb_bytes_with_options};
 use crate::jobs::class::{AddRefusal, ClassIntake, RefusalReason, Route, Submission};
 use crate::jobs::{CallerScopedIdempotency, SubmissionOrigin};
-use crate::proxies::{BodyError, Consumer, FetchFailure, FetchOptions, read_body, routed_fetch};
+use crate::proxies::{
+    BodyError, Consumer, FetchFailure, FetchFailureKind, FetchOptions, read_body, routed_fetch,
+};
+use crate::rss::FeedFetchFault;
 use crate::rss::feed_secrets::RssFeedSecretsQueries;
 use crate::rss::matching::Unmatched;
 use crate::rss::model::{
@@ -128,6 +131,51 @@ pub enum FeedUnfetched {
     Transport(FetchFailure),
     #[error("{0}")]
     Body(#[from] BodyError),
+}
+
+impl RssServiceError {
+    /// Why no answer came to a feed, when it was for its route, its address or
+    /// the connection.
+    pub fn fetch_fault(&self) -> Option<FeedFetchFault> {
+        match self {
+            Self::RoutesChanging => Some(FeedFetchFault::RoutesChanging),
+            Self::Http(unfetched) => unfetched.fetch_fault(),
+            Self::FeedNotFound(_) | Self::Parse(_) => None,
+        }
+    }
+}
+
+impl FeedUnfetched {
+    fn fetch_fault(&self) -> Option<FeedFetchFault> {
+        match self {
+            Self::Transport(failure) => Some(fault_of(failure.kind)),
+            Self::NoRoute => Some(FeedFetchFault::NoRoute),
+            Self::Url(_) => Some(FeedFetchFault::Url),
+            Self::Task(_)
+            | Self::Store(_)
+            | Self::PreviewStatus(_)
+            | Self::Status { .. }
+            | Self::Secret(_)
+            | Self::Body(_) => None,
+        }
+    }
+}
+
+// The one way from a fetch's failure to what a feed keeps of it.
+fn fault_of(kind: FetchFailureKind) -> FeedFetchFault {
+    match kind {
+        FetchFailureKind::NoRoute => FeedFetchFault::NoRoute,
+        FetchFailureKind::RoutesChanging => FeedFetchFault::RoutesChanging,
+        FetchFailureKind::Resolve => FeedFetchFault::Resolve,
+        FetchFailureKind::AddressRefused => FeedFetchFault::AddressRefused,
+        FetchFailureKind::Tls => FeedFetchFault::Tls,
+        FetchFailureKind::TimedOut => FeedFetchFault::TimedOut,
+        FetchFailureKind::Refused | FetchFailureKind::Connection => FeedFetchFault::Connection,
+        FetchFailureKind::Url | FetchFailureKind::Redirect => FeedFetchFault::Url,
+        FetchFailureKind::I2pHostOffI2p => FeedFetchFault::I2pHostOffI2p,
+        FetchFailureKind::OtherHostOnI2p => FeedFetchFault::OtherHostOnI2p,
+        FetchFailureKind::HttpsOnI2p => FeedFetchFault::HttpsOnI2p,
+    }
 }
 
 /// Why a text is no URL.

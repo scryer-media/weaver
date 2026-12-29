@@ -5,7 +5,7 @@
 
 use super::super::{
     Configuration, DnsProfileKind, EgressBinding, I2pMode, NetworkRefusal, NetworkRuntime,
-    builtin_dns, router, test_via,
+    ProxyKind, ProxyProfile, RoutingPolicy, builtin_dns, router, test_via,
 };
 use weaver_i2p_router::{Family, RouteKey};
 
@@ -143,20 +143,32 @@ impl NetworkRuntime {
         mode: impl Fn(I2pMode) -> bool,
     ) -> bool {
         let config = self.configuration.read().expect("network configuration");
-        let Some(policy) = config
+        config
             .policies
             .get(&super::super::Consumer::Torrent(scope).key())
-        else {
-            return false;
-        };
+            .is_some_and(|policy| {
+                Self::ends_in_i2p_in(&config, policy, |p| p.enabled && mode(p.i2p_mode))
+            })
+    }
+    /// Whether a path of `policy` ends in an I2P profile, turned on or not:
+    /// what such a route is for, whether or not it can carry anything now.
+    pub fn policy_ends_in_i2p(&self, policy: &RoutingPolicy) -> bool {
+        let config = self.configuration.read().expect("network configuration");
+        Self::ends_in_i2p_in(&config, policy, |_| true)
+    }
+    // Whether a path of `policy` ends in an I2P profile that `takes` passes,
+    // resolved as the route itself resolves its paths.
+    fn ends_in_i2p_in(
+        config: &Configuration,
+        policy: &RoutingPolicy,
+        takes: impl Fn(&ProxyProfile) -> bool,
+    ) -> bool {
         test_via::paths(&policy.route(), &config.pools)
             .into_iter()
             .any(|(_, _, ids)| {
                 ids.last()
                     .and_then(|last| config.profiles.get(last))
-                    .is_some_and(|p| {
-                        p.enabled && p.kind == super::super::ProxyKind::I2p && mode(p.i2p_mode)
-                    })
+                    .is_some_and(|p| p.kind == ProxyKind::I2p && takes(p))
             })
     }
     /// The one path every saved route that ends in an enabled built-in I2P

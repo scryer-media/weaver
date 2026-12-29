@@ -270,6 +270,24 @@ async fn serve(body: Vec<u8>) -> String {
     format!("http://{addr}/get?id=1")
 }
 
+// An address on I2P is refused by its cause when no route to I2P is there for
+// it, and one of any other host is fetched as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_i2p_address_without_a_route_to_i2p_is_refused_by_its_cause() {
+    let rig = rig().await;
+    for (url, reason) in [
+        ("http://site.i2p/a.torrent", "I2P_HOST_OFF_I2P"),
+        ("https://site.i2p/a.torrent", "HTTPS_ON_I2P"),
+    ] {
+        let response = rig.submit_text(url).await;
+        assert_eq!(code(&response).as_deref(), Some("INVALID_INPUT"));
+        let error = serde_json::to_value(&response.errors[0]).unwrap();
+        assert_eq!(error["extensions"]["reason"], reason, "{url}");
+    }
+    let response = rig.submit_text(&serve(nzb("Off I2P")).await).await;
+    assert_no_errors(&response);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_magnet_or_an_infohash_goes_to_the_torrent_client() {
     let rig = rig().await;

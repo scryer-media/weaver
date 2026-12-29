@@ -4,12 +4,13 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use serde_json::json;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
 use weaver_server_core::proxies::ProxyRuntime;
-use weaver_server_core::rss::RssQueries;
+use weaver_server_core::rss::{RssPersistenceQueries, RssQueries};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the frontend dependencies and Playwright runtime"]
@@ -177,6 +178,111 @@ async fn a_route_repeating_a_proxy_is_refused_by_code_in_plain_words() {
     let response = h.execute(&format!(r#"mutation{{updateRssFeed(id:{feed},input:{{name:"Routed",url:"https://feed.invalid/rss",enabled:false,route:{{legs:[{{egressId:0,weight:100,path:{{ladder:{{rungs:[{{proxy:{proxy}}},{{proxy:{proxy}}}],directFallback:false}}}}}}]}}}}){{id}}}}"#)).await;
     assert_eq!(refusal(&response).1, "ROUTE_PROXY_REPEATED");
     assert!(h.db.list_proxy_routes().unwrap().is_empty());
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
+// A feed is saved only with an address its route can ask: an I2P host over
+// http on a route that ends at an I2P proxy, any other host on one that does
+// not. A refusal stores nothing.
+#[tokio::test]
+async fn a_feeds_address_and_its_route_are_saved_only_together() {
+    let h = harness().await;
+    let result = h
+        .execute(
+            r#"mutation{saveProxyProfile(input:{name:"router",kind:I2P,enabled:true,host:"127.0.0.1",port:7656}){id}}"#,
+        )
+        .await;
+    assert_no_errors(&result);
+    let proxy = response_data(&result)["saveProxyProfile"]["id"]
+        .as_u64()
+        .unwrap();
+    let direct = "{direct:true}".to_owned();
+    let i2p = format!("{{ladder:{{rungs:[{{proxy:{proxy}}}],directFallback:false}}}}");
+    let input = |url: &str, path: &str| {
+        format!(
+            r#"input:{{name:"A feed",url:"{url}",enabled:false,route:{{legs:[{{egressId:0,weight:100,path:{path}}}]}}}}"#
+        )
+    };
+    let refused_for = |response: &graphql_turbo::Response| {
+        assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+        let error = serde_json::to_value(&response.errors[0]).unwrap();
+        let said = |name: &str| error["extensions"][name].clone();
+        (said("code"), said("reason"), said("field"))
+    };
+    let refused = [
+        ("http://site.i2p/rss", &direct, "I2P_HOST_OFF_I2P"),
+        ("http://feed.invalid/rss", &i2p, "OTHER_HOST_ON_I2P"),
+        ("https://site.i2p/rss", &i2p, "HTTPS_ON_I2P"),
+    ];
+    for (url, path, reason) in &refused {
+        let response = h
+            .execute(&format!(
+                "mutation{{addRssFeed({}){{id}}}}",
+                input(url, path)
+            ))
+            .await;
+        assert_eq!(
+            refused_for(&response),
+            (json!("INVALID_INPUT"), json!(reason), json!("URL")),
+            "{url}"
+        );
+    }
+    assert!(h.db.list_rss_feeds().unwrap().is_empty());
+
+    let made = h
+        .execute(&format!(
+            "mutation{{addRssFeed({}){{id lastFault}}}}",
+            input("http://site.i2p/rss", &i2p)
+        ))
+        .await;
+    assert_no_errors(&made);
+    let made = response_data(&made)["addRssFeed"].clone();
+    assert_eq!(made["lastFault"], json!(null));
+    let feed = made["id"].as_u64().unwrap();
+    for (url, path, reason) in &refused {
+        let response = h
+            .execute(&format!(
+                "mutation{{updateRssFeed(id:{feed},{}){{id}}}}",
+                input(url, path)
+            ))
+            .await;
+        assert_eq!(refused_for(&response).1, json!(reason), "{url}");
+    }
+    // An edit that gives no route is held to the one the feed has.
+    let kept = |url: &str| {
+        format!(
+            r#"mutation{{updateRssFeed(id:{feed},input:{{name:"A feed",url:"{url}",enabled:false}}){{id}}}}"#
+        )
+    };
+    let response = h.execute(&kept("http://feed.invalid/rss")).await;
+    assert_eq!(refused_for(&response).1, json!("OTHER_HOST_ON_I2P"));
+    assert_no_errors(&h.execute(&kept("http://other.i2p/rss")).await);
+    let stored = || h.db.get_rss_feed(feed as u32).unwrap().unwrap().url;
+    assert_eq!(stored(), "http://other.i2p/rss");
+    // The address and the route move off I2P in one save.
+    assert_no_errors(
+        &h.execute(&format!(
+            "mutation{{updateRssFeed(id:{feed},{}){{id}}}}",
+            input("https://feed.invalid/rss", &direct)
+        ))
+        .await,
+    );
+    assert_eq!(stored(), "https://feed.invalid/rss");
+
+    // The cause a poll stored is given by its code.
+    h.db.record_rss_poll_failure(
+        feed as u32,
+        10,
+        "not fetched",
+        Some(weaver_server_core::rss::FeedFetchFault::I2pHostOffI2p),
+    )
+    .unwrap();
+    let shown = h.execute("{rssFeeds{lastError lastFault}}").await;
+    assert_no_errors(&shown);
+    assert_eq!(
+        response_data(&shown)["rssFeeds"],
+        json!([{"lastError": "not fetched", "lastFault": "I2P_HOST_OFF_I2P"}])
+    );
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
 

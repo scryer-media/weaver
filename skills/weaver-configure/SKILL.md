@@ -391,6 +391,14 @@ that name (`ListSecrets` in `weaver-migrate`), and its password may be a named
 secret. A poll that finds one gone or not opening fails, and the feed's last
 error says so.
 
+A feed is saved only with a URL its route can ask, and is refused otherwise
+with `INVALID_INPUT`, `extensions.field` `URL` and one `extensions.reason`:
+`I2P_HOST_OFF_I2P` (an I2P host, on a route that does not end at an I2P
+proxy), `OTHER_HOST_ON_I2P` (any other host, on one that does) or
+`HTTPS_ON_I2P` (an I2P host over https). A poll that meets one of these, by a
+redirect or a route changed since, gives the same word as the feed's
+`lastFault`.
+
 A rule's action is `ACCEPT` (download the
 item), `REJECT` (leave it) or `MATCH` (cross-seed it: the item is asked for
 only when a complete torrent held here is of about its size, and is added

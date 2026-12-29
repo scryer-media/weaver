@@ -511,6 +511,7 @@ impl RssService {
             Ok(Err(TorrentFetchError::TooLarge(error))) => Err(BodyFailure::TooLarge(error)),
             Ok(Err(
                 error @ (TorrentFetchError::RouteDown(_)
+                | TorrentFetchError::Address(_)
                 | TorrentFetchError::Scheme
                 | TorrentFetchError::Fetch(_)
                 | TorrentFetchError::Status(_)

@@ -207,6 +207,7 @@ async fn export_and_import_stable_state_roundtrip() {
         last_polled_at: Some(1),
         last_success_at: Some(1),
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -508,6 +509,7 @@ async fn a_legacy_bundles_rss_attribute_lists_come_back_as_rows() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     };
     for id in 1..=3 {

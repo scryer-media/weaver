@@ -26,6 +26,9 @@ function fieldOf(
   switch (reason) {
     case "URL_INVALID":
     case "SECRET_MISPLACED":
+    case "I2P_HOST_OFF_I2P":
+    case "OTHER_HOST_ON_I2P":
+    case "HTTPS_ON_I2P":
       return "url";
     case "SECRET_UNKNOWN":
       return name === null ? "password" : "url";

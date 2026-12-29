@@ -82,6 +82,9 @@ A source not saved is refused with `INVALID_INPUT` and one
 | `BODY_WITHOUT_POST` | A body with `GET` |
 | `BODY_TOO_LONG` | The body is over 8 KiB |
 | `CONTENT_TYPE_MISSING` | A body with no `Content-Type` header |
+| `I2P_HOST_OFF_I2P` | The URL names an I2P host, and the **Cross-seed search** route does not end at an I2P proxy: that route is saved first |
+| `OTHER_HOST_ON_I2P` | That route ends at an I2P proxy, and the URL names any other host |
+| `HTTPS_ON_I2P` | The URL is of an I2P host over https; use `http://` |
 
 `TestCrossSeedSearchSource` answers its result as data, with exit 0. A
 refusal names the cause alone, never the request or the secret. `lastFault` of

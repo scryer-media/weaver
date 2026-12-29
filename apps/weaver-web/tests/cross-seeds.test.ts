@@ -301,6 +301,12 @@ test("a source not saved says why by its reason, and else by its code", () => {
     refused({ code: "INVALID_INPUT", reason: "SECRET_UNKNOWN" }),
     "This secret no longer exists.",
   );
+  for (const [reason, text] of [
+    ["I2P_HOST_OFF_I2P", "I2P address on a route without I2P"],
+    ["OTHER_HOST_ON_I2P", "Not an I2P address, on an I2P route"],
+    ["HTTPS_ON_I2P", "I2P address needs http, not https"],
+  ])
+    assert.equal(refused({ code: "INVALID_INPUT", reason }), text);
   assert.equal(
     refused({ code: "INVALID_INPUT", reason: "PLACEHOLDER_UNKNOWN" }),
     "Only {query}, {secret:…} and {key} may stand in braces",
