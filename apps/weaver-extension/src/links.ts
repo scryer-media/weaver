@@ -32,7 +32,8 @@ export function classifyLink(address: string): LinkKind | null {
   return "unknown";
 }
 
-function fileNamed(name: string): FileKind | null {
+/** The kind a file's name says it is. */
+export function fileNamed(name: string): FileKind | null {
   const lower = name.toLowerCase();
   if (lower.endsWith(".torrent")) return "torrent";
   return /\.nzb(?:\.(?:gz|xz|zst|bz2))?$/.test(lower) ? "nzb" : null;

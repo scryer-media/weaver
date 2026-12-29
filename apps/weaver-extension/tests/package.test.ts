@@ -58,6 +58,7 @@ test("the two manifests", () => {
     "notifications",
     "activeTab",
     "scripting",
+    "downloads",
   ];
   const chrome = manifest("chrome", "1.2.3");
   const firefox = manifest("firefox", "1.2.3");

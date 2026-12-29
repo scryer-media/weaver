@@ -29,7 +29,11 @@ test("a Weaver's address", () => {
   for (const typed of ["", "ftp://weaver", "http://a:b@weaver", "http://"]) {
     assert.equal(parseAddress(typed), null, typed);
   }
-  assert.equal(sitePattern("http://weaver.test:9090/a"), "*://weaver.test/*");
+  assert.equal(
+    sitePattern("http://weaver.test:9090/a"),
+    "http://weaver.test/*",
+  );
+  assert.equal(sitePattern("https://weaver.test/a"), "https://weaver.test/*");
   assert.equal(sitePattern("magnet:?xt=a"), null);
 });
 

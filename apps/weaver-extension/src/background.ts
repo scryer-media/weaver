@@ -5,7 +5,12 @@ import { requestSites, sitesOf } from "./access.ts";
 import { api, local, session } from "./api.ts";
 import { freshCategories } from "./ask.ts";
 import { applyBrowsing, type BrowsingState } from "./browsing.ts";
-import { catchingInEffect, type CatchingChanged } from "./catching.ts";
+import {
+  catchingInEffect,
+  decideDownload,
+  type CatchingChanged,
+  type Download,
+} from "./catching.ts";
 import { fetchFile, fetchInTab } from "./fetching.ts";
 import { CHECK_HOST, I2P_ORIGINS, I2P_SITES } from "./hosts.ts";
 import { classifyLink, linkName, pageLinks, parseTyped } from "./links.ts";
@@ -272,6 +277,41 @@ async function caught(found: unknown, tabId: number | null): Promise<void> {
   const allowed =
     origins.length === 0 || (await api.permissions.contains({ origins }));
   await start({ items, tabId }, allowed || null);
+}
+
+// ── Downloads from I2P sites ──
+
+// A link whose address names no file is known for a torrent only once the
+// site answers. The browser's download is then ended and Weaver sent the link.
+async function downloadBegan(id: number, download: Download): Promise<void> {
+  const decision = decideDownload(download, await catching());
+  if (decision.kind === "ignore") return;
+  await api.downloads.cancel(id).catch(() => undefined);
+  await api.downloads.erase({ id }).catch(() => undefined);
+  await caught({ url: decision.url, text: decision.name }, null);
+}
+
+const seen = (item: {
+  id: number;
+  url: string;
+  finalUrl?: string;
+  mime?: string;
+  filename?: string;
+}): void =>
+  void downloadBegan(item.id, {
+    url: item.finalUrl || item.url,
+    mime: item.mime || null,
+    filename: item.filename || null,
+  });
+
+if (api.downloads.onDeterminingFilename !== undefined) {
+  // Chrome: the name and kind are known here, before it asks where to save.
+  api.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    suggest();
+    seen(item);
+  });
+} else {
+  api.downloads.onCreated.addListener(seen);
 }
 
 const site: SiteHandlers = {

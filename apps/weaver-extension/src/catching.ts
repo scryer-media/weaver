@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { classifyLink } from "./links.ts";
+import { classifyLink, fileNamed, type FileKind } from "./links.ts";
 
 /** Which clicks on an I2P site go to Weaver. */
 
@@ -49,6 +49,56 @@ export function decideClick(click: Click, inEffect: boolean): ClickDecision {
     case null:
       return ignore("notNamedByAddress");
   }
+}
+
+/** A download the browser began, as far as it tells of it. */
+export interface Download {
+  /** Where it came from in the end, after any redirect. */
+  url: string;
+  mime: string | null;
+  /** The name it would be saved under, with or without folders. */
+  filename: string | null;
+}
+
+export type DownloadIgnored = "notInEffect" | "notI2p" | "notADownloadKind";
+
+export type DownloadDecision =
+  | { kind: "act"; url: string; name: string }
+  | { kind: "ignore"; reason: DownloadIgnored };
+
+const MIMES: Record<string, FileKind> = {
+  "application/x-bittorrent": "torrent",
+  "application/x-nzb": "nzb",
+};
+
+function i2pHost(address: string | null): boolean {
+  if (address === null || !URL.canParse(address)) return false;
+  const { protocol, hostname } = new URL(address);
+  return (
+    (protocol === "http:" || protocol === "https:") &&
+    hostname.toLowerCase().endsWith(".i2p")
+  );
+}
+
+/**
+ * Whether a download that began on an I2P site goes to Weaver instead. What
+ * the site said it is decides, where the link's address named nothing.
+ */
+export function decideDownload(
+  download: Download,
+  inEffect: boolean,
+): DownloadDecision {
+  const ignore = (reason: DownloadIgnored): DownloadDecision => ({
+    kind: "ignore",
+    reason,
+  });
+  if (!inEffect) return ignore("notInEffect");
+  if (!i2pHost(download.url)) return ignore("notI2p");
+  const name = (download.filename ?? "").split(/[\\/]/).pop() ?? "";
+  const [mime = ""] = (download.mime ?? "").split(";");
+  const kind = MIMES[mime.trim().toLowerCase()] ?? fileNamed(name);
+  if (kind === null) return ignore("notADownloadKind");
+  return { kind: "act", url: download.url, name };
 }
 
 /** On when it was never switched. */
