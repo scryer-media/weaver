@@ -2394,6 +2394,9 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Уклони из омиљених",
   "next.i2p.browsing.favoritesFull":
     "Највише 256 сајтова може бити међу омиљенима.",
+  "next.i2p.browsing.scripts": "Скрипте сајта",
+  "next.i2p.browsing.scriptsOffFull":
+    "Скрипте могу бити искључене за највише 1024 сајта.",
   "next.i2p.route.noPath":
     "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",
   "next.i2p.route.pathsDiffer":

@@ -2344,6 +2344,9 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.addFavorite": "Tilføj favorit",
   "next.i2p.browsing.removeFavorite": "Fjern favorit",
   "next.i2p.browsing.favoritesFull": "Højst 256 websteder kan være favoritter.",
+  "next.i2p.browsing.scripts": "Webstedets scripts",
+  "next.i2p.browsing.scriptsOffFull":
+    "Scripts kan højst være slået fra for 1024 websteder.",
   "next.i2p.route.noPath":
     "Ingen gemt rute ender i en aktiveret proxy med indbygget I2P.",
   "next.i2p.route.pathsDiffer":

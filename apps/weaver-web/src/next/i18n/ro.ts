@@ -2466,6 +2466,9 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Elimină din favorite",
   "next.i2p.browsing.favoritesFull":
     "Cel mult 256 de site-uri pot fi favorite.",
+  "next.i2p.browsing.scripts": "Scripturile site-ului",
+  "next.i2p.browsing.scriptsOffFull":
+    "Scripturile pot fi dezactivate pentru cel mult 1024 de site-uri.",
   "next.i2p.route.noPath":
     "Nicio rută salvată nu se termină într-un proxy activat cu I2P integrat.",
   "next.i2p.route.pathsDiffer":

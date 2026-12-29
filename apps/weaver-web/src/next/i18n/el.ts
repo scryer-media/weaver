@@ -2454,6 +2454,9 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.removeFavorite": "Αφαίρεση από τα αγαπημένα",
   "next.i2p.browsing.favoritesFull":
     "Έως 256 ιστότοποι μπορούν να είναι αγαπημένοι.",
+  "next.i2p.browsing.scripts": "Σενάρια ιστότοπου",
+  "next.i2p.browsing.scriptsOffFull":
+    "Τα σενάρια μπορούν να είναι ανενεργά σε έως 1024 ιστότοπους.",
   "next.i2p.route.noPath":
     "Καμία αποθηκευμένη διαδρομή δεν καταλήγει σε ενεργό διακομιστή μεσολάβησης με ενσωματωμένο I2P.",
   "next.i2p.route.pathsDiffer":

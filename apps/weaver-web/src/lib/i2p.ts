@@ -413,12 +413,15 @@ export function i2pBrowsingReaches(
 
 /** Why a change to browsing I2P sites is refused with `INVALID_INPUT`. */
 export type I2pBrowsingRefusal =
-  "I2P_BROWSING_BIND_NOT_OFFERED" | "I2P_FAVORITES_FULL";
+  | "I2P_BROWSING_BIND_NOT_OFFERED"
+  | "I2P_FAVORITES_FULL"
+  | "I2P_SCRIPTS_OFF_FULL";
 
 /** The dictionary key that words each of those refusals. */
 export const i2pBrowsingRefusalKey: Record<I2pBrowsingRefusal, string> = {
   I2P_BROWSING_BIND_NOT_OFFERED: "next.i2p.browsing.reachNotOffered",
   I2P_FAVORITES_FULL: "next.i2p.browsing.favoritesFull",
+  I2P_SCRIPTS_OFF_FULL: "next.i2p.browsing.scriptsOffFull",
 };
 
 /** What the browser proxy's port is doing. */

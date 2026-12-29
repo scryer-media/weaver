@@ -23,6 +23,8 @@ pub const BOOK_B32_LEN: usize = 52;
 pub const MAX_BOOK_PAGE: usize = 200;
 /// The most sites the operator can mark as favourites.
 pub const MAX_SITE_FAVORITES: usize = 256;
+/// The most sites the operator can turn the scripts of off.
+pub const MAX_SITES_SCRIPTS_OFF: usize = 1024;
 
 /// The interfaces the browser proxy listens on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +123,23 @@ pub enum SetFavorite {
     /// The book has no such name.
     NotInBook,
     /// `MAX_SITE_FAVORITES` are held.
+    Full,
+}
+
+/// Whether a site shown in a frame of the web runs its scripts there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteScripts {
+    /// As every site does until the operator says.
+    On,
+    Off,
+}
+
+/// How turning a site's scripts on or off ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetSiteScripts {
+    /// It is as asked, whether or not it was before.
+    Saved,
+    /// `MAX_SITES_SCRIPTS_OFF` are held.
     Full,
 }
 
@@ -384,6 +403,90 @@ impl BrowsingStore {
                     "INSERT INTO i2p_site_favorites (name, added_at)
                      SELECT name, {} FROM i2p_address_book
                       WHERE name = {} AND (SELECT COUNT(*) FROM i2p_site_favorites) < {}
+                     ON CONFLICT (name) DO NOTHING",
+                    args.as_ref(),
+                )
+                .await
+            })
+        })
+        .await
+        .map_err(fault_of)
+    }
+
+    /// Whether the site at `host`, as its address has it, runs its scripts.
+    pub async fn site_scripts(&self, host: &str) -> I2pResult<SiteScripts> {
+        let row = Sql::fetch_optional(
+            self.db.read_exec(),
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM i2p_site_scripts_off WHERE name = {})
+                         THEN 1 ELSE 0 END AS scripts_off",
+            &[Arg::Text(host.to_owned())],
+        )
+        .await
+        .map_err(storage)?
+        .ok_or_else(refused)?;
+        Ok(if flag(&row, "scripts_off")? {
+            SiteScripts::Off
+        } else {
+            SiteScripts::On
+        })
+    }
+
+    /// Turn the scripts of the site at `host` on or off. It need not be in
+    /// the address book.
+    pub async fn set_site_scripts(
+        &self,
+        host: &str,
+        scripts: SiteScripts,
+        now: UnixSeconds,
+    ) -> I2pResult<SetSiteScripts> {
+        match scripts {
+            SiteScripts::On => {
+                Sql::execute(
+                    self.db.write_exec(),
+                    "DELETE FROM i2p_site_scripts_off WHERE name = {}",
+                    &[Arg::Text(host.to_owned())],
+                )
+                .await
+                .map_err(storage)?;
+                Ok(SetSiteScripts::Saved)
+            }
+            SiteScripts::Off => {
+                if self.add_scripts_off(host, now).await? > 0 {
+                    return Ok(SetSiteScripts::Saved);
+                }
+                // Nothing to write: it is so already, or cannot be.
+                Ok(match self.site_scripts(host).await? {
+                    SiteScripts::Off => SetSiteScripts::Saved,
+                    SiteScripts::On => SetSiteScripts::Full,
+                })
+            }
+        }
+    }
+
+    // The rows written: none where the site's scripts are off already, or as
+    // many are held as may be.
+    async fn add_scripts_off(&self, host: &str, now: UnixSeconds) -> I2pResult<u64> {
+        let args = Arc::new([
+            Arg::Text(host.to_owned()),
+            Arg::I64(i64::try_from(now.0).map_err(|_| refused())?),
+            Arg::I64(i64::try_from(MAX_SITES_SCRIPTS_OFF).map_err(|_| refused())?),
+        ]);
+        Sql::run_in_transaction(&self.db, WriteLabel::I2pBrowsingSetScripts, move |tx| {
+            let args = Arc::clone(&args);
+            Box::pin(async move {
+                // Two at once would each count without the other. SQLite has
+                // one writer.
+                if matches!(tx, SqlTx::Postgres(_)) {
+                    tx.execute(
+                        "LOCK TABLE i2p_site_scripts_off IN SHARE ROW EXCLUSIVE MODE",
+                        &[],
+                    )
+                    .await?;
+                }
+                tx.execute(
+                    "INSERT INTO i2p_site_scripts_off (name, added_at)
+                     SELECT {}, {}
+                      WHERE (SELECT COUNT(*) FROM i2p_site_scripts_off) < {}
                      ON CONFLICT (name) DO NOTHING",
                     args.as_ref(),
                 )

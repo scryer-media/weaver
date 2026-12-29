@@ -75,6 +75,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     // address book is fetched again.
     table!("i2p_browsing_settings", Export, Replace),
     table!("i2p_site_favorites", Export, Replace),
+    table!("i2p_site_scripts_off", Export, Replace),
     table!("i2p_address_book", Rebuild, Replace),
     table!("i2p_address_book_release", Rebuild, Replace),
     // A logical restore may run alongside its source. Never clone the

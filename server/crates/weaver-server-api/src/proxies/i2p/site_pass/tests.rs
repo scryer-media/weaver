@@ -25,7 +25,7 @@ async fn a_pass_is_one_sessions_to_one_site_until_it_ends() {
     let other_session = passes.give("a.i2p", session(2)).unwrap();
     assert!(pass != other_site && pass != other_session && other_site != other_session);
 
-    let holder = passes.holder(&pass, "a.i2p").unwrap();
+    let (holder, _) = passes.holder(&pass, "a.i2p").unwrap();
     assert!(holder.identity == CallerIdentity::Jwt([1; 32]));
     assert!(passes.holder(&pass, "b.i2p").is_none());
     assert!(passes.holder("", "a.i2p").is_none());
@@ -44,6 +44,28 @@ async fn a_pass_is_one_sessions_to_one_site_until_it_ends() {
 
     passes.end_all();
     assert!(passes.holder(&other_site, "b.i2p").is_none());
+}
+
+#[test]
+fn a_sites_scripts_are_set_for_every_pass_to_it_alone() {
+    use SiteScripts::{Off, On};
+    let passes = I2pSitePasses::default();
+    let mine = passes.give("a.i2p", session(1)).unwrap();
+    let theirs = passes.give("a.i2p", session(2)).unwrap();
+    let other = passes.give("b.i2p", session(1)).unwrap();
+    let of = |pass: &str, host: &str| passes.holder(pass, host).unwrap().1;
+    // Off until they are set.
+    assert_eq!(of(&mine, "a.i2p"), Off);
+    passes.set_scripts("a.i2p", On);
+    passes.set_scripts("b.i2p", On);
+    passes.set_scripts("a.i2p", Off);
+    assert_eq!((of(&mine, "a.i2p"), of(&theirs, "a.i2p")), (Off, Off));
+    assert_eq!(of(&other, "b.i2p"), On);
+    passes.set_scripts("a.i2p", On);
+    assert_eq!((of(&mine, "a.i2p"), of(&theirs, "a.i2p")), (On, On));
+    // One asked for again keeps them.
+    assert_eq!(passes.give("a.i2p", session(1)).unwrap(), mine);
+    assert_eq!(of(&mine, "a.i2p"), On);
 }
 
 #[tokio::test(start_paused = true)]
