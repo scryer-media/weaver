@@ -312,15 +312,41 @@ const began = (item: {
     filename: item.filename || null,
   });
 
-// Its kind is known as it begins. A site that names only the file is known
-// once the browser has its name.
-api.downloads.onCreated.addListener((item) => void began(item));
-api.downloads.onChanged.addListener(({ id, filename }) => {
+// Looked at once each, whichever of the browser's events comes first. It
+// holds the downloads under way, so it stays as small as they are few.
+const looked = new Map<number, Promise<boolean>>();
+
+function look(item: Parameters<typeof began>[0]): Promise<boolean> {
+  const first = looked.get(item.id) ?? began(item);
+  looked.set(item.id, first);
+  return first;
+}
+
+// Chrome asks where to save only once this is answered, and it is not
+// answered for one that is taken: that one is ended first, so nothing is
+// asked. Not every download comes this way, so the next two look as well.
+api.downloads.onDeterminingFilename?.addListener((item, suggest) => {
+  void look(item).then(
+    (taken) => taken || suggest(),
+    () => suggest(),
+  );
+  return true;
+});
+api.downloads.onCreated.addListener((item) => void look(item));
+api.downloads.onChanged.addListener(({ id, filename, state }) => {
+  if (state?.current !== undefined && state.current !== "in_progress") {
+    looked.delete(id);
+    return;
+  }
+  // A site that names only the file is known once the browser has its name.
   if (filename?.current === undefined) return;
   void api.downloads.search({ id }).then(([item]) => {
-    if (item !== undefined && item.state === "in_progress") void began(item);
+    if (item === undefined || item.state !== "in_progress") return;
+    looked.delete(id);
+    void look(item);
   });
 });
+api.downloads.onErased.addListener((id) => void looked.delete(id));
 
 const site: SiteHandlers = {
   catching,
