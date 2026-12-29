@@ -12,6 +12,9 @@ import {
 
 export const DEFAULT_PORT = 4444;
 
+/** A Weaver on this machine: what the switch starts on when nothing is typed. */
+export const LOCAL_PROXY = { host: "127.0.0.1", port: DEFAULT_PORT } as const;
+
 export interface ProxyFields {
   host: string;
   port: string;
