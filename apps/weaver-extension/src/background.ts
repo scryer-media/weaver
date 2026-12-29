@@ -270,8 +270,12 @@ api.storage.local.onChanged.addListener(({ link, catchClicks }) => {
 
 async function caught(found: unknown, tabId: number | null): Promise<void> {
   const [link] = pageLinks([found]);
-  if (link === undefined) return;
-  const items: SendItem[] = [{ url: link.url, name: link.name }];
+  if (link !== undefined)
+    await sendOne({ url: link.url, name: link.name }, tabId);
+}
+
+async function sendOne(item: SendItem, tabId: number | null): Promise<void> {
+  const items = [item];
   const origins = sitesOf(items);
   // The browser would not ask from here: the view that asks can.
   const allowed =
@@ -283,36 +287,40 @@ async function caught(found: unknown, tabId: number | null): Promise<void> {
 
 // A link whose address names no file is known for a torrent only once the
 // site answers. The browser's download is then ended and Weaver sent the link.
-async function downloadBegan(id: number, download: Download): Promise<void> {
+// True when it was taken: the browser's own is ended, and Weaver is sent it.
+async function downloadBegan(id: number, download: Download): Promise<boolean> {
   const decision = decideDownload(download, await catching());
-  if (decision.kind === "ignore") return;
+  if (decision.kind === "ignore") return false;
   await api.downloads.cancel(id).catch(() => undefined);
   await api.downloads.erase({ id }).catch(() => undefined);
-  await caught({ url: decision.url, text: decision.name }, null);
+  // The site said what it is, so its address need not.
+  const name = decision.name || linkName(decision.url);
+  void sendOne({ url: decision.url, name }, null);
+  return true;
 }
 
-const seen = (item: {
+const began = (item: {
   id: number;
   url: string;
   finalUrl?: string;
   mime?: string;
   filename?: string;
-}): void =>
-  void downloadBegan(item.id, {
+}): Promise<boolean> =>
+  downloadBegan(item.id, {
     url: item.finalUrl || item.url,
     mime: item.mime || null,
     filename: item.filename || null,
   });
 
-if (api.downloads.onDeterminingFilename !== undefined) {
-  // Chrome: the name and kind are known here, before it asks where to save.
-  api.downloads.onDeterminingFilename.addListener((item, suggest) => {
-    suggest();
-    seen(item);
+// Its kind is known as it begins. A site that names only the file is known
+// once the browser has its name.
+api.downloads.onCreated.addListener((item) => void began(item));
+api.downloads.onChanged.addListener(({ id, filename }) => {
+  if (filename?.current === undefined) return;
+  void api.downloads.search({ id }).then(([item]) => {
+    if (item !== undefined && item.state === "in_progress") void began(item);
   });
-} else {
-  api.downloads.onCreated.addListener(seen);
-}
+});
 
 const site: SiteHandlers = {
   catching,
