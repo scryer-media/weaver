@@ -532,8 +532,10 @@ only, and refuses everything else, `https` included, with 403.
    the answer to a private file, and tell the operator where it is. Lost, it
    is replaced with `NewI2pBrowsingPassword`, after a yes.
 4. The operator sets the browser up with the automatic proxy address
-   `<Weaver's address>/i2p/proxy.pac`, which sends `.i2p` names to the proxy
-   and everything else direct. It is not found while browsing is off.
+   `<Weaver's address>/i2p/proxy.pac`, which sends `.i2p` names and `checkHost`
+   to the proxy and everything else direct. It is not found while browsing is
+   off. **This browser** on the I2P Browsing page says whether the browser it is
+   open in uses the proxy.
 5. `I2pAddressBook` lists the sites known by name. It is fetched each time
    browsing is turned on, with the I2P starter list's own automatic update
    where that is on, and by `UpdateI2pAddressBook`, after a yes. Names set by

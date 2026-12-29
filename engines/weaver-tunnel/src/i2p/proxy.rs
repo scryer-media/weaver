@@ -3,7 +3,8 @@
 
 //! The proxy a browser reaches sites on I2P through: HTTP/1.1, requests that
 //! name their whole URL, `http` to an I2P host and nothing else. A `CONNECT`
-//! and every other host are refused before anything is dialled or looked up.
+//! and every other host are refused before anything is dialled or looked up,
+//! but for [`CHECK_HOST`], which the proxy answers itself.
 //! It neither binds nor dials: its host gives it a listener, says who may
 //! use it, and opens each site's stream. Connections are accepted and ended
 //! as the SOCKS5 front's are, and a site is asked as every HTTP host on I2P
@@ -60,6 +61,9 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// The user agent every site is told, the one i2pd's proxy sends for all of
 /// its users.
 pub const USER_AGENT: &str = "MYOB/6.66 (AN/ON)";
+/// The host that tells a page whether its browser uses the proxy: the proxy
+/// answers it, and a name in `.invalid` is found nowhere else.
+pub const CHECK_HOST: &str = "weaver-i2p-check.invalid";
 /// What the proxy asks a browser to sign in to.
 const CHALLENGE: &str = "Basic realm=\"Weaver I2P\"";
 
@@ -380,7 +384,10 @@ impl Proxy {
             }
         }
         let (mut head, body) = request.into_parts();
-        let site = Site::of(&head.method, &head.uri)?;
+        let site = match Asked::of(&head.method, &head.uri)? {
+            Asked::Site(site) => site,
+            Asked::Check(check) => return Ok(checked(check)),
+        };
         clean_request(&mut head.headers, &site)?;
         let stream = self
             .sites
@@ -444,6 +451,30 @@ fn refused(refusal: Refusal, json: Option<Bytes>) -> Response<Body> {
     answer
 }
 
+// The answer of `CHECK_HOST`, which a page of any address may read. It says
+// nothing but that the request came this way.
+fn checked(check: Check) -> Response<Body> {
+    let mut answer = Response::new(Body::Text(None));
+    *answer.status_mut() = StatusCode::NO_CONTENT;
+    let headers = answer.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(ALLOW_PRIVATE_NETWORK, HeaderValue::from_static("true"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    match check {
+        Check::Asked => {}
+        Check::Preflight => {
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, HEAD"),
+            );
+        }
+    }
+    answer
+}
+
 // Why a stream that was opened gave no answer.
 fn unanswered(error: &hyper::Error) -> Refusal {
     let mut cause = std::error::Error::source(error);
@@ -458,6 +489,19 @@ fn unanswered(error: &hyper::Error) -> Refusal {
     HttpFault::Answer(Answer::of(error)).into()
 }
 
+// What a request is for.
+enum Asked {
+    Site(Site),
+    // `CHECK_HOST`, which is no site.
+    Check(Check),
+}
+
+enum Check {
+    Asked,
+    // What a browser may ask before it does.
+    Preflight,
+}
+
 // The site a request is for, and what it is asked.
 struct Site {
     host: String,
@@ -466,7 +510,7 @@ struct Site {
     path: Uri,
 }
 
-impl Site {
+impl Asked {
     fn of(method: &Method, uri: &Uri) -> Result<Self, Refusal> {
         if method == Method::CONNECT {
             return Err(Refusal::Connect);
@@ -475,8 +519,17 @@ impl Site {
             return Err(Refusal::NotProxied);
         };
         let (host, port) = place(authority);
+        let scheme = Scheme::of(scheme);
+        if scheme == Scheme::Http && host == CHECK_HOST {
+            match *method {
+                Method::GET | Method::HEAD => return Ok(Self::Check(Check::Asked)),
+                Method::OPTIONS => return Ok(Self::Check(Check::Preflight)),
+                // Refused below, as any host off I2P is.
+                _ => {}
+            }
+        }
         http::peer_of(&Target {
-            scheme: Scheme::of(scheme),
+            scheme,
             host: Some(&host),
             port,
             path: uri.path(),
@@ -486,9 +539,11 @@ impl Site {
             Some(path) => Uri::from(path.clone()),
             None => Uri::from_static("/"),
         };
-        Ok(Self { host, port, path })
+        Ok(Self::Site(Site { host, port, path }))
     }
+}
 
+impl Site {
     fn target(&self) -> Target<'_> {
         Target {
             scheme: Scheme::Http,
@@ -510,6 +565,8 @@ fn place(authority: &Authority) -> (String, Option<u16>) {
     )
 }
 
+const ALLOW_PRIVATE_NETWORK: HeaderName =
+    HeaderName::from_static("access-control-allow-private-network");
 const FORWARDED: HeaderName = HeaderName::from_static("forwarded");
 const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
 const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");

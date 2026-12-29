@@ -2392,6 +2392,12 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Proxyconfiguratiebestand",
   "next.i2p.browsing.addressBook": "Adresboek",
   "next.i2p.browsing.update": "Bijwerken",
+  "next.i2p.browsing.usingProxy": "Gebruikt de proxy",
+  "next.i2p.browsing.notUsingProxy": "Gebruikt de proxy niet",
+  "next.i2p.browsing.notChecked": "Niet gecontroleerd",
+  "next.i2p.browsing.copyConfig": "Adres van proxyconfiguratie kopiëren",
+  "next.i2p.browsing.openSettings": "Proxy-instellingen openen",
+  "next.i2p.browsing.setUp": "Instellen",
   "next.i2p.browsing.empty": "Geen namen in het adresboek.",
   "next.i2p.route.noPath":
     "Geen opgeslagen route eindigt in een ingeschakelde proxy met ingebouwde I2P.",

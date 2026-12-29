@@ -29,6 +29,15 @@ import { testIds } from "@/next/testids";
  */
 const PHONE_BUTTON =
   "wv-touch:h-11 wv-touch:rounded-wv-control wv-touch:text-[14px]";
+/** The look of a secondary action, button or link. */
+const SECONDARY =
+  "flex cursor-pointer items-center justify-center whitespace-nowrap border border-wv-control bg-wv-button font-medium wv-touch:bg-transparent";
+const SECONDARY_SIZE = {
+  default: "h-[34px] px-[14px] text-[13px]",
+  compact: "h-8 px-3 text-[12.5px]",
+};
+const SECONDARY_ON =
+  "text-wv-fg hover:border-wv-control-hover hover:bg-wv-button-hover";
 /** A field at phone width: as tall as a button, rounded, and 16px text so a phone browser does not zoom in on focus. */
 const PHONE_FIELD =
   "wv-touch:h-11 wv-touch:rounded-wv-control wv-touch:text-[16px]";
@@ -127,14 +136,10 @@ export function SecondaryButton({
       onClick={onClick}
       disabled={disabled}
       className={cn(
-        "flex cursor-pointer items-center justify-center whitespace-nowrap border border-wv-control bg-wv-button font-medium wv-touch:bg-transparent",
-        size === "compact"
-          ? "h-8 px-3 text-[12.5px]"
-          : "h-[34px] px-[14px] text-[13px]",
+        SECONDARY,
+        SECONDARY_SIZE[size],
         PHONE_BUTTON,
-        disabled
-          ? "cursor-default text-wv-disabled"
-          : "text-wv-fg hover:border-wv-control-hover hover:bg-wv-button-hover",
+        disabled ? "cursor-default text-wv-disabled" : SECONDARY_ON,
         className,
       )}
     >
@@ -147,6 +152,32 @@ export function SecondaryButton({
       )}
       {children}
     </button>
+  );
+}
+
+/** A link drawn as a {@link SecondaryButton}, for an address another program opens. */
+export function SecondaryLink({
+  children,
+  href,
+  testId,
+}: {
+  children: ReactNode;
+  href: string;
+  testId?: string;
+}) {
+  return (
+    <a
+      href={href}
+      data-testid={testId}
+      className={cn(
+        SECONDARY,
+        SECONDARY_SIZE.default,
+        PHONE_BUTTON,
+        SECONDARY_ON,
+      )}
+    >
+      {children}
+    </a>
   );
 }
 

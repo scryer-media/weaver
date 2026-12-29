@@ -135,6 +135,15 @@ export const I2P_BROWSING_ENABLED_QUERY = gql`
   }
 `;
 
+/** The host that tells whether this browser uses the browser proxy. */
+export const I2P_BROWSING_CHECK_QUERY = gql`
+  query I2pBrowsingCheck {
+    i2pBrowsing {
+      checkHost
+    }
+  }
+`;
+
 export const I2P_BROWSING_QUERY = gql`
   query I2pBrowsing {
     i2pBrowsing {
@@ -145,6 +154,7 @@ export const I2P_BROWSING_QUERY = gql`
       listener
       bindFault
       unrouted
+      checkHost
     }
     i2pAddressBook {
       release

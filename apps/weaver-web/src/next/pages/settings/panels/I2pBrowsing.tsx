@@ -11,7 +11,6 @@ import {
   I2P_BROWSING_SAVE_MUTATION,
   I2P_BROWSING_SETTINGS_QUERY,
 } from "@/graphql/i2p";
-import { copyText } from "@/lib/clipboard";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   I2P_BROWSING_BINDS,
@@ -32,13 +31,15 @@ import {
 } from "@/lib/i2p";
 import { normalizeGraphqlTimestamp } from "@/lib/job-types";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
+import { CopyButton } from "@/next/components/CopyButton";
+import { I2pBrowserMark } from "@/next/components/I2pBrowserMark";
 import { SecondaryButton } from "@/next/components/controls";
 import { RevealField } from "@/next/components/RevealField";
-import { onTv } from "@/next/components/tv-frame";
 import { EM_DASH, formatDate } from "@/next/data/format";
 import { useNextDataSelector } from "@/next/data/next-data";
 import { useVisibleInterval } from "@/next/data/timers";
 import {
+  useI2pBrowserCheck,
   useI2pBrowsingInBuild,
   useI2pBrowsingPresence,
 } from "@/next/data/use-i2p-browsing";
@@ -90,6 +91,10 @@ export function useI2pBrowsingSection(): {
   });
   const refresh = () => reread({ requestPolicy: "network-only" });
   useVisibleInterval(refresh, inBuild ? REFRESH_MS : null);
+
+  const check = useI2pBrowserCheck(
+    read.data?.i2pBrowsing.enabled ? read.data.i2pBrowsing.checkHost : null,
+  );
 
   // The daemon gives a password once: it is held here until the page is left.
   const [login, setLogin] = useState<I2pBrowsingLogin | null>(null);
@@ -344,6 +349,14 @@ export function useI2pBrowsingSection(): {
         ),
       },
     });
+    fields.push({
+      id: "i2p-browsing-this-browser",
+      label: t("next.security.thisBrowser"),
+      control: {
+        kind: "custom",
+        control: <I2pBrowserMark check={check} />,
+      },
+    });
   }
   fields.push({
     id: "i2p-address-book",
@@ -445,29 +458,16 @@ function Failure({ id, text }: { id: string; text: string | null }) {
 /** A value to give to a browser, with its copy button. */
 function CopyValue({ id, value }: { id: string; value: string }) {
   const t = useTranslate();
-  const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-3">
       <span data-testid={testIds.field(id)} className={VALUE}>
         {value}
       </span>
-      {onTv() ? null : (
-        <SecondaryButton
-          icon={copied === "copied" ? "copied" : "copy"}
-          testId={testIds.tableAction(`${id}-copy`)}
-          onClick={() => {
-            void copyText(value).then((taken) =>
-              setCopied(taken ? "copied" : "failed"),
-            );
-          }}
-        >
-          {copied === "copied"
-            ? t("next.security.copied")
-            : copied === "failed"
-              ? t("next.security.copyFailed")
-              : t("next.support.copy")}
-        </SecondaryButton>
-      )}
+      <CopyButton
+        value={value}
+        label={t("next.support.copy")}
+        testId={testIds.tableAction(`${id}-copy`)}
+      />
     </div>
   );
 }

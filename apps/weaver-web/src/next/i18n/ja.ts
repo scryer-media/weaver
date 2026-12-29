@@ -2361,6 +2361,12 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.configFile": "プロキシ設定ファイル",
   "next.i2p.browsing.addressBook": "アドレス帳",
   "next.i2p.browsing.update": "更新",
+  "next.i2p.browsing.usingProxy": "プロキシを使用中",
+  "next.i2p.browsing.notUsingProxy": "プロキシを使用していません",
+  "next.i2p.browsing.notChecked": "未確認",
+  "next.i2p.browsing.copyConfig": "プロキシ設定のアドレスをコピー",
+  "next.i2p.browsing.openSettings": "プロキシ設定を開く",
+  "next.i2p.browsing.setUp": "設定する",
   "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
   "next.i2p.route.noPath":
     "保存済みのルートで、有効な内蔵 I2P プロキシで終わるものがありません。",

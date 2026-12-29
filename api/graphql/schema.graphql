@@ -3189,6 +3189,11 @@ type I2pBrowsing {
 	Why there is no route to browse on. Null while there is one.
 	"""
 	unrouted: I2pBrowsingUnrouted
+	"""
+	The host a page asks over `http` to find whether its browser uses the
+	proxy, which answers it with 204. It is found nowhere else.
+	"""
+	checkHost: String!
 }
 
 """

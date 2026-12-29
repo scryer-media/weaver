@@ -2376,6 +2376,12 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Датотека подешавања проксија",
   "next.i2p.browsing.addressBook": "Адресар",
   "next.i2p.browsing.update": "Ажурирај",
+  "next.i2p.browsing.usingProxy": "Користи прокси",
+  "next.i2p.browsing.notUsingProxy": "Не користи прокси",
+  "next.i2p.browsing.notChecked": "Није проверено",
+  "next.i2p.browsing.copyConfig": "Копирај адресу подешавања проксија",
+  "next.i2p.browsing.openSettings": "Отвори подешавања проксија",
+  "next.i2p.browsing.setUp": "Подеси",
   "next.i2p.browsing.empty": "Нема имена у адресару.",
   "next.i2p.route.noPath":
     "Nijedna sačuvana ruta se ne završava uključenim proksijem sa ugrađenim I2P-om.",

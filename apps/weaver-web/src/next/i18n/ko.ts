@@ -2303,6 +2303,12 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.configFile": "프록시 구성 파일",
   "next.i2p.browsing.addressBook": "주소록",
   "next.i2p.browsing.update": "업데이트",
+  "next.i2p.browsing.usingProxy": "프록시 사용 중",
+  "next.i2p.browsing.notUsingProxy": "프록시를 사용하지 않음",
+  "next.i2p.browsing.notChecked": "확인하지 않음",
+  "next.i2p.browsing.copyConfig": "프록시 구성 주소 복사",
+  "next.i2p.browsing.openSettings": "프록시 설정 열기",
+  "next.i2p.browsing.setUp": "설정하기",
   "next.i2p.browsing.empty": "주소록에 이름이 없습니다.",
   "next.i2p.route.noPath":
     "저장된 경로 중 활성화된 내장 I2P 프록시로 끝나는 경로가 없습니다.",

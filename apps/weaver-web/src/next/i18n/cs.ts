@@ -2367,6 +2367,12 @@ export const nextCs: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Konfigurační soubor proxy",
   "next.i2p.browsing.addressBook": "Adresář",
   "next.i2p.browsing.update": "Aktualizovat",
+  "next.i2p.browsing.usingProxy": "Používá proxy",
+  "next.i2p.browsing.notUsingProxy": "Nepoužívá proxy",
+  "next.i2p.browsing.notChecked": "Nezkontrolováno",
+  "next.i2p.browsing.copyConfig": "Kopírovat adresu konfigurace proxy",
+  "next.i2p.browsing.openSettings": "Otevřít nastavení proxy",
+  "next.i2p.browsing.setUp": "Nastavit",
   "next.i2p.browsing.empty": "V adresáři nejsou žádné názvy.",
   "next.i2p.route.noPath":
     "Žádná uložená trasa nekončí v povolené proxy s vestavěným I2P.",

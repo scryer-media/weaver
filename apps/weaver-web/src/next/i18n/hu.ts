@@ -2367,6 +2367,12 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Proxybeállítási fájl",
   "next.i2p.browsing.addressBook": "Címjegyzék",
   "next.i2p.browsing.update": "Frissítés",
+  "next.i2p.browsing.usingProxy": "Használja a proxyt",
+  "next.i2p.browsing.notUsingProxy": "Nem használja a proxyt",
+  "next.i2p.browsing.notChecked": "Nincs ellenőrizve",
+  "next.i2p.browsing.copyConfig": "Proxybeállítás címének másolása",
+  "next.i2p.browsing.openSettings": "Proxybeállítások megnyitása",
+  "next.i2p.browsing.setUp": "Beállítás",
   "next.i2p.browsing.empty": "Nincsenek nevek a címjegyzékben.",
   "next.i2p.route.noPath":
     "Egyetlen mentett útvonal sem végződik engedélyezett, beépített I2P-t használó proxyban.",

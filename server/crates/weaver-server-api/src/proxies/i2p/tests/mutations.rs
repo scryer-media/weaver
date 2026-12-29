@@ -508,7 +508,8 @@ async fn a_reset_is_pending_while_it_runs_and_reports_a_failed_clear() {
     runtime.stop_all().await;
 }
 
-const BROWSING: &str = "{i2pBrowsing {enabled port bind username listener bindFault unrouted}}";
+const BROWSING: &str =
+    "{i2pBrowsing {enabled port bind username listener bindFault unrouted checkHost}}";
 
 async fn data(
     schema: &Schema<ProxiesQuery, ProxiesMutation, EmptySubscription>,
@@ -533,6 +534,7 @@ async fn browsing_is_turned_on_with_a_login_that_is_shown_once() {
         serde_json::json!({
             "enabled": false, "port": 4444, "bind": "LOOPBACK", "username": null,
             "listener": "OFF", "bindFault": null, "unrouted": "NO_PATH",
+            "checkHost": "weaver-i2p-check.invalid",
         })
     );
     let save = |input: &str| {

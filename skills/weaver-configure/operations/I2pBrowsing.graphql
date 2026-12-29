@@ -3,6 +3,7 @@
 # LISTENING or FAILED (bindFault: PORT_IN_USE, NOT_PERMITTED or OTHER; tried
 # again every 30 seconds). bind: LOOPBACK or ALL_INTERFACES. username: what a
 # browser on another host signs in as; the password is never returned here.
+# checkHost: a browser that uses the proxy gets 204 from http://<checkHost>/.
 # i2pBrowsingInBuild: false when this build cannot browse at all. Scope: ADMIN.
 # Variables: none.
 query I2pBrowsing {
@@ -14,6 +15,7 @@ query I2pBrowsing {
     listener
     bindFault
     unrouted
+    checkHost
   }
   settings {
     torrent {

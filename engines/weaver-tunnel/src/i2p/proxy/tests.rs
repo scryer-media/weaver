@@ -131,6 +131,10 @@ async fn whatever_is_no_plain_request_for_an_i2p_site_is_refused_with_nothing_op
         ("GET http://[::1]/", Refusal::OffI2p),
         ("GET http://localhost/", Refusal::OffI2p),
         ("GET http://site.i2p.example.com/", Refusal::OffI2p),
+        ("CONNECT weaver-i2p-check.invalid:80", Refusal::Connect),
+        ("GET https://weaver-i2p-check.invalid/", Refusal::Scheme),
+        ("POST http://weaver-i2p-check.invalid/", Refusal::OffI2p),
+        ("GET http://a.weaver-i2p-check.invalid/", Refusal::OffI2p),
     ] {
         // The host a header names has no say.
         let answer = bench
@@ -155,6 +159,7 @@ async fn a_request_without_access_is_answered_before_it_is_looked_at() {
         let bench = bench(says.clone());
         for request in [
             GET,
+            "GET http://weaver-i2p-check.invalid/ HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
             "CONNECT a:1 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
         ] {
             let answer = bench.asks(request).await;
@@ -168,6 +173,82 @@ async fn a_request_without_access_is_answered_before_it_is_looked_at() {
         }
         assert!(bench.sites.asked.lock().is_empty());
     }
+}
+
+#[tokio::test]
+async fn the_check_host_is_answered_by_the_proxy_with_nothing_opened() {
+    let bench = bench(Admission::Granted);
+    for (request, preflight) in [
+        ("GET http://weaver-i2p-check.invalid/", false),
+        ("GET http://Weaver-I2P-Check.invalid/any?path", false),
+        ("HEAD http://weaver-i2p-check.invalid/", false),
+        ("OPTIONS http://weaver-i2p-check.invalid/", true),
+    ] {
+        let answer = bench
+            .asks(&format!(
+                "{request} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+        assert_eq!(status(&answer), "204", "{request}: {answer}");
+        for header in [
+            "access-control-allow-origin: *\r\n",
+            "access-control-allow-private-network: true\r\n",
+            "cache-control: no-store\r\n",
+        ] {
+            assert!(answer.contains(header), "{request}: {answer}");
+        }
+        assert_eq!(
+            answer.contains("access-control-allow-methods: GET, HEAD\r\n"),
+            preflight,
+            "{request}: {answer}"
+        );
+        assert!(answer.ends_with("\r\n\r\n"), "{request}: {answer}");
+    }
+    assert!(bench.sites.asked.lock().is_empty());
+}
+
+// Grants this host, and any other that gives a login.
+struct ByPeer;
+
+impl Gate for ByPeer {
+    fn admit(&self, peer: SocketAddr, credentials: Option<&HeaderValue>) -> Admission {
+        if peer.ip().is_loopback() || credentials.is_some() {
+            Admission::Granted
+        } else {
+            Admission::LoginNeeded
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_check_host_is_answered_to_whom_the_gate_grants_alone() {
+    let sites = Arc::new(Given::default());
+    let proxy = Proxy::new(Arc::new(ByPeer), sites.clone());
+    for (peer, login, code) in [
+        (BROWSER, "", "204"),
+        ("192.0.2.7:50000", "", "407"),
+        (
+            "192.0.2.7:50000",
+            "Proxy-Authorization: Basic eDp5\r\n",
+            "204",
+        ),
+    ] {
+        let (near, mut browser) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(proxy.clone().carry_on(near, peer.parse().unwrap()));
+        let request = format!(
+            "GET http://weaver-i2p-check.invalid/ HTTP/1.1\r\nHost: a\r\n{login}\
+             Connection: close\r\n\r\n"
+        );
+        browser.write_all(request.as_bytes()).await.unwrap();
+        let answer = all(&mut browser).await;
+        assert_eq!(status(&answer), code, "{peer} {login}: {answer}");
+        assert_eq!(
+            answer.contains("access-control-allow-origin"),
+            code == "204",
+            "{answer}"
+        );
+    }
+    assert!(sites.asked.lock().is_empty());
 }
 
 #[tokio::test]

@@ -2337,6 +2337,12 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Proksi yapılandırma dosyası",
   "next.i2p.browsing.addressBook": "Adres defteri",
   "next.i2p.browsing.update": "Güncelle",
+  "next.i2p.browsing.usingProxy": "Proksiyi kullanıyor",
+  "next.i2p.browsing.notUsingProxy": "Proksiyi kullanmıyor",
+  "next.i2p.browsing.notChecked": "Denetlenmedi",
+  "next.i2p.browsing.copyConfig": "Proksi yapılandırma adresini kopyala",
+  "next.i2p.browsing.openSettings": "Proksi ayarlarını aç",
+  "next.i2p.browsing.setUp": "Yapılandır",
   "next.i2p.browsing.empty": "Adres defterinde ad yok.",
   "next.i2p.route.noPath":
     "Kayıtlı hiçbir rota, yerleşik I2P kullanan etkin bir proxy ile bitmiyor.",

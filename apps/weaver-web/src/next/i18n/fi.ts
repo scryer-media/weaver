@@ -2365,6 +2365,12 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Välityspalvelimen asetustiedosto",
   "next.i2p.browsing.addressBook": "Osoitekirja",
   "next.i2p.browsing.update": "Päivitä",
+  "next.i2p.browsing.usingProxy": "Käyttää välityspalvelinta",
+  "next.i2p.browsing.notUsingProxy": "Ei käytä välityspalvelinta",
+  "next.i2p.browsing.notChecked": "Ei tarkistettu",
+  "next.i2p.browsing.copyConfig": "Kopioi välityspalvelimen asetusten osoite",
+  "next.i2p.browsing.openSettings": "Avaa välityspalvelimen asetukset",
+  "next.i2p.browsing.setUp": "Määritä",
   "next.i2p.browsing.empty": "Osoitekirjassa ei ole nimiä.",
   "next.i2p.route.noPath":
     "Mikään tallennettu reitti ei pääty käytössä olevaan sisäänrakennetun I2P:n välityspalvelimeen.",

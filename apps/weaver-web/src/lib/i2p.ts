@@ -404,6 +404,7 @@ export interface I2pBrowsing extends I2pBrowsingSettings {
   listener: I2pBrowsingListener;
   bindFault: I2pBrowsingBindFault | null;
   unrouted: I2pBrowsingUnrouted | null;
+  checkHost: string;
 }
 
 /** What a browser signs in with; the daemon gives the password this once. */
@@ -464,6 +465,72 @@ export function i2pB32Short(b32: string): string {
 /** The browser proxy's configuration file, beneath the address Weaver is served at. */
 export function i2pProxyConfigUrl(baseUri: string): string {
   return new URL("i2p/proxy.pac", baseUri).href;
+}
+
+/** Whether this browser sends what it asks of I2P to the browser proxy. */
+export type I2pBrowserCheck = "USING_PROXY" | "NOT_USING_PROXY" | "UNKNOWN";
+
+/** The dictionary key that words each outcome of the check. */
+export const i2pBrowserCheckKey: Record<I2pBrowserCheck, string> = {
+  USING_PROXY: "next.i2p.browsing.usingProxy",
+  NOT_USING_PROXY: "next.i2p.browsing.notUsingProxy",
+  UNKNOWN: "next.i2p.browsing.notChecked",
+};
+
+/**
+ * Asks for the host that only the browser proxy answers. A page not served
+ * over plain `http` may not ask it, so nothing is asked and nothing is known.
+ */
+export async function i2pBrowserCheck(
+  checkHost: string,
+  protocol: string,
+  ask: (
+    url: string,
+    init: RequestInit,
+  ) => Promise<Pick<Response, "status">> = fetch,
+): Promise<I2pBrowserCheck> {
+  if (protocol !== "http:") return "UNKNOWN";
+  try {
+    const { status } = await ask(`http://${checkHost}/`, {
+      mode: "cors",
+      cache: "no-store",
+    });
+    return status === 204 ? "USING_PROXY" : "NOT_USING_PROXY";
+  } catch {
+    return "NOT_USING_PROXY";
+  }
+}
+
+/** The systems whose proxy settings a link can open, and every other. */
+export type BrowserPlatform = "WINDOWS" | "MACOS" | "OTHER";
+
+/** The address that opens each system's proxy settings; null where none does. */
+export const proxySettingsHref: Record<BrowserPlatform, string | null> = {
+  WINDOWS: "ms-settings:network-proxy",
+  MACOS: "x-apple.systempreferences:com.apple.Network-Settings.extension",
+  OTHER: null,
+};
+
+/** What a browser says of the system it runs on. */
+export interface PlatformHints {
+  userAgentData?: { platform?: string };
+  platform: string;
+  maxTouchPoints: number;
+}
+
+/** The system a browser runs on, by the names browsers give each. */
+export function browserPlatform(hints: PlatformHints): BrowserPlatform {
+  switch (hints.userAgentData?.platform ?? hints.platform) {
+    case "Windows":
+    case "Win32":
+      return "WINDOWS";
+    case "macOS":
+    case "MacIntel":
+      // An iPad says it is a Mac, but has a touch screen, as no Mac does.
+      return hints.maxTouchPoints > 1 ? "OTHER" : "MACOS";
+    default:
+      return "OTHER";
+  }
 }
 
 /** Why the operator's own list file is refused with `INVALID_INPUT`. */

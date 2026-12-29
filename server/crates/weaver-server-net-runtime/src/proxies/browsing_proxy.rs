@@ -17,7 +17,7 @@ use weaver_server_db::persistence::i2p::{
     BrowsingBind, BrowsingLogin, BrowsingSettings, I2pResult,
 };
 use weaver_tunnel::TunnelStream;
-pub use weaver_tunnel::i2p::proxy::{Admission, Gate, HeaderValue};
+pub use weaver_tunnel::i2p::proxy::{Admission, CHECK_HOST, Gate, HeaderValue};
 use weaver_tunnel::i2p::proxy::{CONNECTIONS, Proxy, Sites, Unopened};
 use weaver_tunnel::pipe::{Purpose, Target};
 

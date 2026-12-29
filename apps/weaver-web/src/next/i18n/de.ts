@@ -2412,6 +2412,12 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Proxy-Konfigurationsdatei",
   "next.i2p.browsing.addressBook": "Adressbuch",
   "next.i2p.browsing.update": "Aktualisieren",
+  "next.i2p.browsing.usingProxy": "Verwendet den Proxy",
+  "next.i2p.browsing.notUsingProxy": "Verwendet den Proxy nicht",
+  "next.i2p.browsing.notChecked": "Nicht geprüft",
+  "next.i2p.browsing.copyConfig": "Adresse der Proxy-Konfiguration kopieren",
+  "next.i2p.browsing.openSettings": "Proxy-Einstellungen öffnen",
+  "next.i2p.browsing.setUp": "Einrichten",
   "next.i2p.browsing.empty": "Keine Namen im Adressbuch.",
   "next.i2p.route.noPath":
     "Keine gespeicherte Route endet an einem aktivierten Proxy mit integriertem I2P.",

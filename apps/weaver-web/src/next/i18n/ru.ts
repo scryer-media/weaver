@@ -2420,6 +2420,12 @@ export const nextRu: LocaleDictionary = {
   "next.i2p.browsing.configFile": "Файл настройки прокси",
   "next.i2p.browsing.addressBook": "Адресная книга",
   "next.i2p.browsing.update": "Обновить",
+  "next.i2p.browsing.usingProxy": "Использует прокси",
+  "next.i2p.browsing.notUsingProxy": "Не использует прокси",
+  "next.i2p.browsing.notChecked": "Не проверено",
+  "next.i2p.browsing.copyConfig": "Копировать адрес настройки прокси",
+  "next.i2p.browsing.openSettings": "Открыть настройки прокси",
+  "next.i2p.browsing.setUp": "Настроить",
   "next.i2p.browsing.empty": "В адресной книге нет имён.",
   "next.i2p.route.noPath":
     "Ни один сохранённый маршрут не заканчивается включённым прокси со встроенным I2P.",
