@@ -329,6 +329,8 @@ export const firstRunIds = {
   dnsSection: (section: "dnsLists" | "dnsNameProfiles" | "dnsProfiles") => `first-run-${section}`,
   dnsAdd: (section: "dnsLists" | "dnsNameProfiles" | "dnsProfiles") => `first-run-${section}-add`,
   dnsRow: (section: "dnsLists" | "dnsNameProfiles" | "dnsProfiles", id: string) => `first-run-${section}-${id}`,
+  dnsIntro: "first-run-dns-intro",
+  dnsConfigure: "first-run-dns-configure",
   dnsBack: "first-run-dns-back",
   dnsContinue: "first-run-dns-continue",
   dnsRetry: "first-run-dns-retry",

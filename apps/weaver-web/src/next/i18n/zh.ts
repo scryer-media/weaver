@@ -1742,6 +1742,9 @@ export const nextZh: LocaleDictionary = {
   "next.firstRun.stepDone": "完成",
   "next.firstRun.skipSetup": "跳过设置",
   "next.firstRun.readMore": "了解更多",
+  "next.firstRun.dns.intro":
+    "Weaver 默认使用系统 DNS，同时也支持高级 DNS 配置。你可以现在设置高级 DNS，也可以跳过，稍后在设置中完成。",
+  "next.firstRun.dns.configure": "配置高级 DNS",
   "next.firstRun.linkAccountSection": "关联 VPN 提供商账户（可选）",
   "next.firstRun.proxiesSection": "配置代理",
   "next.firstRun.skip": "跳过",

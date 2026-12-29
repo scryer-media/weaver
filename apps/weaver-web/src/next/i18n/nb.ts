@@ -1834,6 +1834,9 @@ export const nextNb: LocaleDictionary = {
   "next.firstRun.stepDone": "Ferdig",
   "next.firstRun.skipSetup": "Hopp over oppsett",
   "next.firstRun.readMore": "Les mer",
+  "next.firstRun.dns.intro":
+    "Weaver bruker systemets DNS som standard og støtter også avanserte DNS-oppsett. Du kan sette opp avansert DNS nå, eller hoppe over og gjøre det senere i Innstillinger.",
+  "next.firstRun.dns.configure": "Konfigurer avansert DNS",
   "next.firstRun.linkAccountSection":
     "Koble til en konto hos en VPN-leverandør (valgfritt)",
   "next.firstRun.proxiesSection": "Konfigurer proxyer",

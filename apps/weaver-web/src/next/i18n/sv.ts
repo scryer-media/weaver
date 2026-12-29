@@ -1826,6 +1826,9 @@ export const nextSv: LocaleDictionary = {
   "next.firstRun.stepDone": "Klart",
   "next.firstRun.skipSetup": "Hoppa över konfigurationen",
   "next.firstRun.readMore": "Läs mer",
+  "next.firstRun.dns.intro":
+    "Weaver använder systemets DNS som standard och har även stöd för avancerade DNS-konfigurationer. Du kan ställa in avancerad DNS nu, eller hoppa över det och göra det senare i Inställningar.",
+  "next.firstRun.dns.configure": "Konfigurera avancerad DNS",
   "next.firstRun.linkAccountSection":
     "Länka ett konto hos en VPN-leverantör (valfritt)",
   "next.firstRun.proxiesSection": "Konfigurera proxyservrar",

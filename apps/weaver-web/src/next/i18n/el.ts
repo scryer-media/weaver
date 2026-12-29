@@ -1891,6 +1891,9 @@ export const nextEl: LocaleDictionary = {
   "next.firstRun.stepDone": "Τέλος",
   "next.firstRun.skipSetup": "Παράλειψη ρύθμισης",
   "next.firstRun.readMore": "Διαβάστε περισσότερα",
+  "next.firstRun.dns.intro":
+    "Το Weaver χρησιμοποιεί από προεπιλογή το DNS του συστήματός σας και υποστηρίζει επίσης προηγμένες ρυθμίσεις DNS. Μπορείτε να ρυθμίσετε το προηγμένο DNS τώρα ή να το παραλείψετε και να το κάνετε αργότερα στις Ρυθμίσεις.",
+  "next.firstRun.dns.configure": "Ρύθμιση προηγμένου DNS",
   "next.firstRun.linkAccountSection":
     "Σύνδεση λογαριασμού παρόχου VPN (προαιρετικό)",
   "next.firstRun.proxiesSection": "Ρύθμιση διακομιστών μεσολάβησης",

@@ -1862,6 +1862,9 @@ export const nextSr: LocaleDictionary = {
   "next.firstRun.stepDone": "Готово",
   "next.firstRun.skipSetup": "Прескочи подешавање",
   "next.firstRun.readMore": "Прочитајте више",
+  "next.firstRun.dns.intro":
+    "Weaver подразумевано користи системски DNS, а подржава и напредна DNS подешавања. Напредни DNS можете подесити сада или прескочити и то урадити касније у Подешавањима.",
+  "next.firstRun.dns.configure": "Подеси напредни DNS",
   "next.firstRun.linkAccountSection":
     "Повежите налог VPN провајдера (необавезно)",
   "next.firstRun.proxiesSection": "Подесите проксије",

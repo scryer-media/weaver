@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import { firstRunIds } from "@/next/testids";
@@ -55,6 +56,28 @@ function DnsSections({
   view: DnsView;
 }) {
   const t = useTranslate();
+  // Whatever is saved beyond the built-in profiles is shown at once.
+  const held =
+    sections?.some(({ rows }) => rows.some((row) => row.open)) ?? false;
+  const [asked, setAsked] = useState(false);
+  if (sections !== null && sections !== undefined && !held && !asked) {
+    return (
+      <div
+        className="flex flex-col items-start gap-4"
+        data-testid={firstRunIds.dnsIntro}
+      >
+        <p className="text-[14px] leading-[22px] text-wv-secondary">
+          {t("next.firstRun.dns.intro")}
+        </p>
+        <SecondaryButton
+          onClick={() => setAsked(true)}
+          testId={firstRunIds.dnsConfigure}
+        >
+          {t("next.firstRun.dns.configure")}
+        </SecondaryButton>
+      </div>
+    );
+  }
   return (
     <>
       {sections?.map(({ id, title, add, rows }) => (

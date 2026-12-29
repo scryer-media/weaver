@@ -1862,6 +1862,9 @@ export const nextCs: LocaleDictionary = {
   "next.firstRun.stepDone": "Hotovo",
   "next.firstRun.skipSetup": "Přeskočit nastavení",
   "next.firstRun.readMore": "Více informací",
+  "next.firstRun.dns.intro":
+    "Weaver ve výchozím nastavení používá systémové DNS a podporuje i pokročilá nastavení DNS. Pokročilé DNS můžete nastavit hned, nebo tento krok přeskočit a udělat to později v Nastavení.",
+  "next.firstRun.dns.configure": "Nastavit pokročilé DNS",
   "next.firstRun.linkAccountSection":
     "Propojit účet poskytovatele VPN (volitelné)",
   "next.firstRun.proxiesSection": "Nastavit proxy",

@@ -1853,6 +1853,9 @@ export const nextHu: LocaleDictionary = {
   "next.firstRun.stepDone": "Kész",
   "next.firstRun.skipSetup": "Beállítás kihagyása",
   "next.firstRun.readMore": "További információ",
+  "next.firstRun.dns.intro":
+    "A Weaver alapértelmezés szerint a rendszer DNS-ét használja, és támogatja a speciális DNS-beállításokat is. A speciális DNS-t beállíthatja most, vagy kihagyhatja, és később elvégezheti a Beállításokban.",
+  "next.firstRun.dns.configure": "Speciális DNS beállítása",
   "next.firstRun.linkAccountSection":
     "VPN-szolgáltatói fiók összekapcsolása (nem kötelező)",
   "next.firstRun.proxiesSection": "Proxyk beállítása",

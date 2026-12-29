@@ -1866,6 +1866,9 @@ export const nextNl: LocaleDictionary = {
   "next.firstRun.stepDone": "Klaar",
   "next.firstRun.skipSetup": "Installatie overslaan",
   "next.firstRun.readMore": "Meer lezen",
+  "next.firstRun.dns.intro":
+    "Weaver gebruikt standaard de DNS van je systeem en ondersteunt ook geavanceerde DNS-configuraties. Je kunt geavanceerde DNS nu instellen, of dit overslaan en het later in Instellingen doen.",
+  "next.firstRun.dns.configure": "Geavanceerde DNS configureren",
   "next.firstRun.linkAccountSection":
     "Account van VPN-aanbieder koppelen (optioneel)",
   "next.firstRun.proxiesSection": "Proxy's configureren",
