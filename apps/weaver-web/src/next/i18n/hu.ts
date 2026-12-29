@@ -1203,6 +1203,7 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.issue.limit": "Az archívum túllépi a méret- vagy rekordkorlátot",
   "next.i2p.issue.empty": "Nincs használható routerrekord",
   "next.i2p.issue.duplicate": "Nincs új routerrekord",
+  "next.i2p.needsFamily": "Kapcsolja be az IPv4-et vagy az IPv6-ot.",
   "next.i2p.dnsHelp":
     "A proxynak és az útválasztónak ugyanazt a DNS-profilt kell használnia.",
   "next.i2p.nameAdd": "Hozzáadva",

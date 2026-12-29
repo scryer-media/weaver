@@ -34,6 +34,10 @@ import {
   tunnelRanges,
   readI2pList,
   settingsPatch,
+  i2pUnsavable,
+  I2pSettingsSaver,
+  type I2pChangeOutcome,
+  type I2pSaveCalls,
   type I2pSettings,
   type I2pState,
 } from "../src/lib/i2p.ts";
@@ -557,4 +561,182 @@ test("turning a saved built-in proxy on changes nothing else of it", () => {
     [sent.name, sent.dnsProfileId, sent.timeoutSeconds, sent.i2p],
     ["Router", 5, 45, i2p],
   );
+});
+
+type SaveInput = Parameters<I2pSaveCalls["write"]>[0];
+type SaveAnswer = Awaited<ReturnType<I2pSaveCalls["write"]>>;
+
+/** A saver whose daemon answers only when the test says so. */
+function saverUnderTest(initial: I2pSettings = saved) {
+  const sent: SaveInput[] = [];
+  const answers: ((answer: SaveAnswer) => void)[] = [];
+  const reads: ((settings: I2pSettings | null) => void)[] = [];
+  const applied: ((outcome: I2pChangeOutcome) => void)[] = [];
+  const saver = new I2pSettingsSaver(initial, {
+    write: (input) => {
+      sent.push(input);
+      return new Promise((settle) => answers.push(settle));
+    },
+    read: () => new Promise((settle) => reads.push(settle)),
+    applied: () => new Promise((settle) => applied.push(settle)),
+  });
+  /** Resolves once it fits, looked at after each step the saver takes. */
+  const until = (fits: () => boolean) =>
+    new Promise<void>((resolve) => {
+      if (fits()) return resolve();
+      const stop = saver.subscribe(() =>
+        // The saver makes its next call right after it tells of a step.
+        queueMicrotask(() => {
+          if (!fits()) return;
+          stop();
+          resolve();
+        }),
+      );
+    });
+  const idle = () => until(() => !saver.state().saving);
+  return { saver, sent, answers, reads, applied, until, idle };
+}
+
+test("a committed edit is sent alone, and is saved once the router applied it", async () => {
+  const { saver, sent, answers, reads, applied, until, idle } =
+    saverUnderTest();
+  saver.commit({ ipv6: true });
+  assert.deepEqual(sent, [{ ipv6: true }]);
+  assert.equal(saver.state().saving, true);
+  answers[0]({ ok: true });
+  await until(() => saver.state().written !== null && reads.length === 1);
+  const canonical = { ...saved, ipv6: true };
+  reads[0](canonical);
+  await until(() => saver.state().saved === canonical);
+  assert.equal(saver.state().saving, true, "the router has not applied it");
+  applied[0]("done");
+  await idle();
+  assert.equal(saver.state().done, true);
+  assert.equal(saver.state().draft, canonical);
+});
+
+test("a commit that changes nothing sends nothing", () => {
+  const { saver, sent } = saverUnderTest();
+  saver.commit({});
+  saver.commit({ ipv4: true });
+  assert.deepEqual(sent, []);
+  assert.equal(saver.state().saving, false);
+});
+
+test("edits committed during a save go together once it has finished", async () => {
+  const { saver, sent, answers, reads, applied, until, idle } =
+    saverUnderTest();
+  saver.commit({ ipv6: true });
+  saver.commit({ listenPort: 8000 });
+  saver.commit({ listenPort: 9000 });
+  saver.commit({ reachability: "FIREWALLED" });
+  answers[0]({ ok: true });
+  await until(() => saver.state().written !== null && reads.length === 1);
+  const first = { ...saved, ipv6: true };
+  reads[0](first);
+  await until(() => saver.state().saved === first);
+  assert.equal(sent.length, 1, "the router still applies the first");
+  applied[0]("done");
+  await until(() => sent.length === 2 || !saver.state().saving);
+  assert.deepEqual(sent, [
+    { ipv6: true },
+    { listenPort: 9000, reachability: "FIREWALLED" },
+  ]);
+  answers[1]({ ok: true });
+  await until(() => saver.state().written !== null && reads.length === 2);
+  reads[1]({ ...first, listenPort: 9000, reachability: "FIREWALLED" });
+  applied[1]("done");
+  await idle();
+  assert.equal(sent.length, 2);
+  assert.equal(saver.state().draft.listenPort, 9000);
+});
+
+test("a refused save keeps the edit, and the next commit sends all of it", async () => {
+  const { saver, sent, answers, idle } = saverUnderTest();
+  saver.commit({ ipv6: true });
+  answers[0]({ ok: false, error: undefined });
+  await idle();
+  assert.deepEqual(saver.state().failure, {
+    kind: "refused",
+    error: undefined,
+  });
+  assert.equal(saver.state().draft.ipv6, true);
+  saver.commit({ listenPort: 9000 });
+  assert.deepEqual(sent[1], { ipv6: true, listenPort: 9000 });
+  answers[1]({ ok: false, error: undefined });
+  await idle();
+  saver.revert();
+  assert.equal(saver.state().draft, saved);
+  assert.equal(saver.state().failure, null);
+});
+
+test("a failed read never sends the endpoint's rebind again", async () => {
+  const { saver, sent, answers, reads, applied, until, idle } =
+    saverUnderTest();
+  saver.commit({}, true);
+  assert.deepEqual(sent, [{ publicEndpoint: saved.publicEndpoint }]);
+  answers[0]({ ok: true });
+  await until(() => saver.state().written !== null && reads.length === 1);
+  reads[0](null);
+  await idle();
+  assert.deepEqual(saver.state().failure, { kind: "unread" });
+  assert.equal(saver.state().rebind, false);
+
+  saver.commit({ ipv6: true });
+  assert.equal(sent.length, 1, "it is read before anything is sent");
+  reads[1]({ ...saved });
+  applied[1]("done");
+  await until(() => sent.length === 2 || !saver.state().saving);
+  assert.deepEqual(sent[1], { ipv6: true });
+});
+
+test("settings that cannot be saved are not sent until they can", async () => {
+  const { saver, sent, idle } = saverUnderTest();
+  saver.commit({ ipv4: false });
+  await idle();
+  assert.deepEqual(sent, []);
+  assert.equal(saver.state().draft.ipv4, false);
+  saver.commit({ ipv6: true });
+  assert.deepEqual(sent, [{ ipv4: false, ipv6: true }]);
+
+  const proxies = saverUnderTest();
+  proxies.saver.judgeDns((id) => id === saved.dnsProfileId);
+  proxies.saver.commit({ dnsProfileId: 9 });
+  await proxies.idle();
+  assert.deepEqual(proxies.sent, []);
+  assert.equal(proxies.saver.state().draft.dnsProfileId, 9);
+});
+
+test("each reason settings are not sent is told apart", () => {
+  const fits = () => true;
+  const why = (edit: Partial<I2pSettings>, dns: () => boolean = fits) =>
+    i2pUnsavable(saved, { ...saved, ...edit }, dns);
+  assert.equal(why({ ipv6: true }), null);
+  assert.deepEqual(why({ ipv4: false }), { kind: "noFamily" });
+  assert.deepEqual(
+    why({}, () => false),
+    { kind: "dnsMismatch" },
+  );
+  assert.deepEqual(why({ memoryMib: 8192 }), {
+    kind: "range",
+    field: "memoryMib",
+    min: 64,
+    max: saved.maxMemoryMib,
+  });
+  const relay = {
+    family: "IPV4" as const,
+    sharePercent: 95,
+    maxTunnels: 1000,
+    stopAfterMs: 600_000,
+  };
+  assert.deepEqual(why({ relay }), {
+    kind: "range",
+    field: "sharePercent",
+    min: 10,
+    max: 90,
+  });
+  assert.equal(why({ listenPort: null, memoryMib: 64 }), null);
+  // A saved number past the range does not hold up another edit.
+  const wide = { ...saved, memoryMib: 8192 };
+  assert.equal(i2pUnsavable(wide, { ...wide, ipv6: true }, fits), null);
 });

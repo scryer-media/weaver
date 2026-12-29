@@ -1225,6 +1225,7 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.issue.limit": "Το αρχείο υπερβαίνει το όριο μεγέθους ή εγγραφών",
   "next.i2p.issue.empty": "Καμία χρήσιμη εγγραφή δρομολογητή",
   "next.i2p.issue.duplicate": "Καμία νέα εγγραφή δρομολογητή",
+  "next.i2p.needsFamily": "Ενεργοποιήστε το IPv4 ή το IPv6.",
   "next.i2p.dnsHelp":
     "Ο μεσολαβητής και ο δρομολογητής πρέπει να χρησιμοποιούν το ίδιο προφίλ DNS.",
   "next.i2p.nameAdd": "Προστέθηκε",

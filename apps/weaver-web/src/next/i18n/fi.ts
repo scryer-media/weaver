@@ -1203,6 +1203,7 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.issue.limit": "Arkisto ylittää koko- tai tietueraja",
   "next.i2p.issue.empty": "Ei käyttökelpoisia reititintietueita",
   "next.i2p.issue.duplicate": "Ei uusia reititintietueita",
+  "next.i2p.needsFamily": "Ota käyttöön IPv4 tai IPv6.",
   "next.i2p.dnsHelp":
     "Välityspalvelimen ja reitittimen on käytettävä samaa DNS-profiilia.",
   "next.i2p.nameAdd": "Lisätty",

@@ -1282,6 +1282,7 @@ export const nextUk: LocaleDictionary = {
     "Архів перевищує обмеження розміру або кількості записів",
   "next.i2p.issue.empty": "Немає придатних записів маршрутизаторів",
   "next.i2p.issue.duplicate": "Немає нових записів маршрутизаторів",
+  "next.i2p.needsFamily": "Увімкніть IPv4 або IPv6.",
   "next.i2p.dnsHelp":
     "Проксі й маршрутизатор мають використовувати той самий профіль DNS.",
   "next.i2p.nameAdd": "Додано",

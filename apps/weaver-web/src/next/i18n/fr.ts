@@ -1209,6 +1209,7 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.issue.limit": "L’archive dépasse la limite de taille ou d’entrées",
   "next.i2p.issue.empty": "Aucune entrée de routeur utilisable",
   "next.i2p.issue.duplicate": "Aucune nouvelle entrée de routeur",
+  "next.i2p.needsFamily": "Activez IPv4 ou IPv6.",
   "next.i2p.dnsHelp":
     "Le proxy et le routeur doivent utiliser le même profil DNS.",
   "next.i2p.nameAdd": "Ajouté",

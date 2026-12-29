@@ -1190,6 +1190,7 @@ export const nextJa: LocaleDictionary = {
     "アーカイブがサイズまたはレコード数の上限を超えています",
   "next.i2p.issue.empty": "使用できるルーターレコードがありません",
   "next.i2p.issue.duplicate": "新しいルーターレコードがありません",
+  "next.i2p.needsFamily": "IPv4 か IPv6 をオンにしてください。",
   "next.i2p.dnsHelp":
     "プロキシとルーターは同じ DNS プロファイルを使用する必要があります。",
   "next.i2p.nameAdd": "追加",

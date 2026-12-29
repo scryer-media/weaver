@@ -1152,6 +1152,8 @@ export interface PanelFlags {
    * edited.
    */
   edited?: boolean;
+  /** Revert has edits to drop on a panel that has no Save. */
+  reverts?: boolean;
   /** What a move to another query of its panel does to a draft; it is kept unless this says not. */
   fate?: DraftFateAt;
   busy: boolean;
@@ -1416,16 +1418,18 @@ export function usePanelState({
  * The list-shaped panels write the moment a dialog is confirmed, so Save and
  * Revert have nothing to act on — but a sync report or a failed delete still
  * belongs in the status bar. One with a Save of its own beside its fields names
- * those as `edits`: leaving them loses what was typed.
+ * those as `edits`: leaving them loses what was typed. `inHeader` gives them
+ * the top bar's Revert.
  */
 export function usePanelStatus(
   status: ReactNode,
   failed = false,
-  edits?: { edited: boolean; revert: () => void },
+  edits?: { edited: boolean; revert: () => void; inHeader?: boolean },
 ): void {
   const { actionsRef, setFlags } = useShell();
   const active = useSettingsPanelActive();
   const edited = edits?.edited ?? false;
+  const reverts = edited && edits?.inHeader === true;
 
   useEffect(() => {
     if (active && edits) {
@@ -1439,12 +1443,13 @@ export function usePanelStatus(
         saves: false,
         dirty: false,
         edited,
+        reverts,
         busy: false,
         status,
         failed,
       });
     }
-  }, [active, edited, failed, setFlags, status]);
+  }, [active, edited, failed, reverts, setFlags, status]);
 
   useEffect(() => {
     if (!active) {

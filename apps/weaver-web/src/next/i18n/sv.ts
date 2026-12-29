@@ -1185,6 +1185,7 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.issue.limit": "Arkivet överskrider storleks- eller postgränsen",
   "next.i2p.issue.empty": "Inga användbara routerposter",
   "next.i2p.issue.duplicate": "Inga nya routerposter",
+  "next.i2p.needsFamily": "Aktivera IPv4 eller IPv6.",
   "next.i2p.dnsHelp": "Proxyn och routern måste använda samma DNS-profil.",
   "next.i2p.nameAdd": "Tillagd",
   "next.i2p.invalid": "Välj en giltig JSON-lista i UTF-8 på högst 1 MiB.",

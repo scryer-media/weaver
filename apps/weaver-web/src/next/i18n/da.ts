@@ -1186,6 +1186,7 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.issue.limit": "Arkivet overstiger størrelses- eller postgrænsen",
   "next.i2p.issue.empty": "Ingen brugbare routerposter",
   "next.i2p.issue.duplicate": "Ingen nye routerposter",
+  "next.i2p.needsFamily": "Slå IPv4 eller IPv6 til.",
   "next.i2p.dnsHelp": "Proxyen og routeren skal bruge samme DNS-profil.",
   "next.i2p.nameAdd": "Tilføjet",
   "next.i2p.invalid": "Vælg en gyldig UTF-8 JSON-liste på højst 1 MiB.",

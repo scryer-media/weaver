@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useClient, useQuery } from "urql";
 import { PROXY_PROFILES_QUERY } from "@/graphql/proxies";
 import {
@@ -12,35 +18,35 @@ import {
   I2P_SETTINGS_QUERY,
   I2P_STATUS_QUERY,
 } from "@/graphql/i2p";
-import { useTranslate } from "@/lib/context/translate-context";
+import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { dnsProfileName } from "@/lib/dns";
 import {
   compatibleDns,
   i2pBlockedKey,
-  draftAfterSave,
   i2pChangeFailure,
   i2pChangeOutcome,
   i2pEnableOffered,
   i2pEnableStep,
   i2pIssueKey,
+  i2pRanges,
   i2pResourceMode,
   i2pStateKey,
-  settingsPatch,
+  i2pUnsavable,
+  i2pUnsent,
+  I2pSettingsSaver,
   type I2pChangeOutcome,
   type I2pEnableStep,
   type I2pFirstEnable,
+  type I2pNumber,
   type I2pResource,
   type I2pSettings,
   type I2pStatus,
+  type I2pUnsavable,
 } from "@/lib/i2p";
 import { proxyLabels, type ProxyProfile } from "@/lib/proxies";
 import { formFor, newBuiltInI2pForm } from "@/lib/proxy-form";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
-import {
-  DangerButton,
-  PrimaryButton,
-  SecondaryButton,
-} from "@/next/components/controls";
+import { DangerButton, SecondaryButton } from "@/next/components/controls";
 import { formatSize } from "@/next/data/format";
 import { useVisibleInterval } from "@/next/data/timers";
 import { useProxyNameProfiles } from "@/next/features/networking/dns-choices";
@@ -135,6 +141,21 @@ export function useChangeFollower(
     for (const { settle } of due) settle(outcome);
   };
   useVisibleInterval(() => void check(), following ? CHANGE_POLL_MS : null);
+  // An edit may wait on the change being followed, so leaving the page does
+  // not end the following of one under way.
+  const last = useRef(check);
+  useEffect(() => {
+    last.current = check;
+  });
+  useEffect(
+    () => () => {
+      const timer = setInterval(() => {
+        if (waiters.current.length === 0) clearInterval(timer);
+        else if (!document.hidden) void last.current();
+      }, CHANGE_POLL_MS);
+    },
+    [],
+  );
   return () =>
     new Promise<I2pChangeOutcome>((settle) => {
       waiters.current.push({ after: issued.current, settle });
@@ -360,6 +381,39 @@ export function I2pPanel() {
   );
 }
 
+/** The label of each number. */
+const numberKey: Record<I2pNumber, string> = {
+  inboundKib: "next.bandwidth.downloadLimit",
+  outboundKib: "next.bandwidth.uploadLimit",
+  memoryMib: "next.system.memory",
+  tcpMaxLinks: "next.i2p.tcpLinks",
+  udpMaxLinks: "next.i2p.udpLinks",
+  maxAddresses: "next.i2p.addresses",
+  listenPort: "next.i2p.transportPort",
+  sharePercent: "next.i2p.relayShare",
+  maxTunnels: "next.i2p.relayTunnels",
+  stopAfterMs: "next.i2p.drain",
+};
+
+/** What the status line says of settings that are not sent as they stand. */
+function unsavableText(t: Translate, reason: I2pUnsavable): string {
+  switch (reason.kind) {
+    case "noFamily":
+      return t("next.i2p.needsFamily");
+    case "dnsMismatch":
+      return t("next.i2p.dnsHelp");
+    case "range": {
+      // The drain time is shown in seconds.
+      const unit = reason.field === "stopAfterMs" ? 1000 : 1;
+      const range = t("next.posting.range", {
+        min: reason.min / unit,
+        max: reason.max / unit,
+      });
+      return `${t(numberKey[reason.field])}: ${t("next.posting.invalidRange", { range })}`;
+    }
+  }
+}
+
 function RouterForm({
   profiles,
   initial,
@@ -373,87 +427,79 @@ function RouterForm({
 }) {
   const t = useTranslate();
   const dns = useProxyNameProfiles();
-  const [saved, setSaved] = useState(initial);
-  const [draft, setDraft] = useState(initial);
-  // Settings read again after the router was enabled keep the edits in the form.
-  const [shown, setShown] = useState(initial);
-  if (shown !== initial) {
-    setShown(initial);
-    setSaved(initial);
-    setDraft(draftAfterSave(saved, draft, initial));
-  }
-  const [rebind, setRebind] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
   const client = useClient();
-  const [fetching, setFetching] = useState(false);
-  const [pendingRead, setPendingRead] = useState<I2pSettings | null>(null);
-  const edit = (value: Partial<I2pSettings>) => {
-    setDraft((current) => ({ ...current, ...value }));
-    setSuccess(false);
-    if (!pendingRead) setError(null);
-  };
-  const input = settingsPatch(saved, draft, rebind);
-  const dirty = Object.keys(input).length > 0;
+  const [saver] = useState(
+    () =>
+      new I2pSettingsSaver(initial, {
+        write: async (input) => {
+          const { data, error } = await client
+            .mutation(I2P_SAVE_MUTATION, { input })
+            .toPromise();
+          return error || !data?.saveI2pRouterSettings
+            ? { ok: false, error }
+            : { ok: true };
+        },
+        read: async () => {
+          const { data, error } = await client
+            .query<{ i2pRouterSettings: I2pSettings }>(
+              I2P_SETTINGS_QUERY,
+              {},
+              { requestPolicy: "network-only" },
+            )
+            .toPromise();
+          return error ? null : (data?.i2pRouterSettings ?? null);
+        },
+        applied: track,
+      }),
+  );
+  const state = useSyncExternalStore(saver.subscribe, saver.state);
+  const { saved, draft, rebind, saving, failure } = state;
+  // Settings read again after the router was enabled keep the edits in the form.
+  useEffect(() => saver.adopt(initial), [initial, saver]);
+  // The endpoint as it is typed, until the field is left.
+  const [typed, setTyped] = useState<string | null>(null);
+  const endpoint = typed ?? draft.publicEndpoint ?? "";
+  // Every edit here is a commit: it is written at once.
+  const edit = (value: Partial<I2pSettings>) => saver.commit(value);
   const choices = dns ?? [];
   const selected = draft.dnsProfileId;
-  const unknown =
-    selected !== null && !choices.some(({ id }) => id === selected);
-  const mismatch =
-    !compatibleDns(profiles, selected) || (dns !== undefined && unknown);
-  const save = async () => {
-    if (fetching) return;
-    setFetching(true);
-    try {
-      // A failed read must never replay a successful endpoint rebind.
-      if (!pendingRead) {
-        const result = await client
-          .mutation(I2P_SAVE_MUTATION, { input })
-          .toPromise();
-        if (result.error || !result.data?.saveI2pRouterSettings) {
-          setError(
-            i2pChangeFailure(t, result.error, t("next.settings.saveFailed")),
-          );
-          return;
-        }
-        setRebind(false);
-      }
-      const settled = track();
-      const result = await client
-        .query<{ i2pRouterSettings: I2pSettings }>(
-          I2P_SETTINGS_QUERY,
-          {},
-          { requestPolicy: "network-only" },
-        )
-        .toPromise();
-      const next = result.data?.i2pRouterSettings;
-      if (result.error || !next) {
-        setPendingRead(pendingRead ?? draft);
-        setError(t("next.networking.loadFailed"));
-        return;
-      }
-      setPendingRead(null);
-      setSaved(next);
-      setDraft((current) =>
-        draftAfterSave(pendingRead ?? draft, current, next),
-      );
-      setError(null);
-      // Saved once the router has applied it; a blocked reason shows in
-      // the router status instead.
-      setSuccess((await settled) === "done");
-    } finally {
-      setFetching(false);
-    }
-  };
-  usePanelStatus(null, false, {
-    edited: dirty,
-    revert: () => {
-      setDraft(saved);
-      setRebind(false);
-      setError(null);
+  const isUnknown = (id: number | null) =>
+    id !== null && !choices.some((choice) => choice.id === id);
+  const unknown = isUnknown(selected);
+  const dnsFits = (id: number | null) =>
+    compatibleDns(profiles, id) && (dns === undefined || !isUnknown(id));
+  useEffect(() => saver.judgeDns(dnsFits));
+  const unsavable = i2pUnsavable(saved, draft, dnsFits);
+  const edited =
+    (typed !== null && typed !== (draft.publicEndpoint ?? "")) ||
+    (!saving && Object.keys(i2pUnsent(state)).length > 0);
+  const failed =
+    failure === null
+      ? unsavable && unsavableText(t, unsavable)
+      : failure.kind === "unread"
+        ? t("next.networking.loadFailed")
+        : i2pChangeFailure(t, failure.error, t("next.settings.saveFailed"));
+  usePanelStatus(
+    failed ??
+      (saving
+        ? t("settings.saving")
+        : edited
+          ? t("next.settings.unsaved")
+          : state.done
+            ? t("next.settings.saved")
+            : null),
+    failed !== null,
+    {
+      edited,
+      revert: () => {
+        setTyped(null);
+        saver.revert();
+      },
+      inHeader: true,
     },
-  });
+  );
 
+  const ranges = i2pRanges(draft);
   const toggle = (
     id: string,
     label: string,
@@ -464,8 +510,7 @@ function RouterForm({
     id: string,
     label: string,
     value: number,
-    min: number,
-    max: number,
+    { min, max }: { min: number; max: number },
     onChange: (value: number) => void,
     suffix?: string,
   ): FieldSpec => ({
@@ -513,8 +558,7 @@ function RouterForm({
       key,
       label,
       value!,
-      5,
-      10000000,
+      ranges[key],
       (n) => edit({ [key]: n }),
       "KiB/s",
     );
@@ -537,8 +581,6 @@ function RouterForm({
   const resource = (
     key: I2pResource,
     label: string,
-    min: number,
-    max: number,
     suffix?: string,
   ): FieldSpec[] => {
     const mode = i2pResourceMode[key];
@@ -553,8 +595,7 @@ function RouterForm({
           kind: "number",
           value: auto ? null : draft[key],
           ghost: String(value),
-          min,
-          max,
+          ...ranges[key],
           suffix,
           onChange: (n) => edit({ [mode]: false, [key]: n }),
           onClear: () => edit({ [mode]: true, [key]: value }),
@@ -566,16 +607,10 @@ function RouterForm({
   const resources: FieldSpec[] = [
     ...rate("inboundKib", "inheritInbound", t("next.bandwidth.downloadLimit")),
     ...rate("outboundKib", "inheritOutbound", t("next.bandwidth.uploadLimit")),
-    ...resource(
-      "memoryMib",
-      t("next.system.memory"),
-      64,
-      draft.maxMemoryMib,
-      "MiB",
-    ),
-    ...resource("tcpMaxLinks", t("next.i2p.tcpLinks"), 8, 2000),
-    ...resource("udpMaxLinks", t("next.i2p.udpLinks"), 8, 4000),
-    ...resource("maxAddresses", t("next.i2p.addresses"), 1, 64),
+    ...resource("memoryMib", t("next.system.memory"), "MiB"),
+    ...resource("tcpMaxLinks", t("next.i2p.tcpLinks")),
+    ...resource("udpMaxLinks", t("next.i2p.udpLinks")),
+    ...resource("maxAddresses", t("next.i2p.addresses")),
     {
       id: "socketCeiling",
       label: t("next.i2p.sockets"),
@@ -603,8 +638,7 @@ function RouterForm({
         kind: "number",
         value: draft.listenPort,
         ghost: t("next.posting.pieceSizeAuto"),
-        min: 1024,
-        max: 65535,
+        ...ranges.listenPort,
         onChange: (listenPort) => edit({ listenPort }),
         onClear: () => edit({ listenPort: null }),
       },
@@ -629,20 +663,23 @@ function RouterForm({
       label: t("next.i2p.endpoint"),
       control: {
         kind: "text",
-        value: draft.publicEndpoint ?? "",
+        value: endpoint,
         placeholder: "IP:port",
-        onChange: (publicEndpoint) => {
-          setRebind(false);
-          edit({ publicEndpoint });
+        onChange: setTyped,
+        onCommit: (publicEndpoint) => {
+          setTyped(null);
+          // Another endpoint is bound to the current route by being sent.
+          if (publicEndpoint === (draft.publicEndpoint ?? "")) edit({});
+          else saver.commit({ publicEndpoint }, false);
         },
       },
     },
-    ...(saved.publicEndpoint && saved.publicEndpoint === draft.publicEndpoint
+    ...(saved.publicEndpoint && saved.publicEndpoint === endpoint
       ? [
-          toggle("rebind", t("next.i2p.rebind"), rebind, (next) => {
-            setRebind(next);
-            setSuccess(false);
-          }),
+          // Turning it on commits the endpoint as it is saved, which binds it.
+          toggle("rebind", t("next.i2p.rebind"), rebind, (next) =>
+            saver.commit({}, next),
+          ),
         ]
       : []),
   ];
@@ -682,8 +719,7 @@ function RouterForm({
         "sharePercent",
         t("next.i2p.relayShare"),
         r.sharePercent,
-        10,
-        90,
+        ranges.sharePercent,
         (sharePercent) => edit({ relay: { ...r, sharePercent } }),
         "%",
       ),
@@ -691,16 +727,17 @@ function RouterForm({
         "maxTunnels",
         t("next.i2p.relayTunnels"),
         r.maxTunnels,
-        0,
-        25000,
+        ranges.maxTunnels,
         (maxTunnels) => edit({ relay: { ...r, maxTunnels } }),
       ),
       number(
         "stopAfterMs",
         t("next.i2p.drain"),
         Math.round(r.stopAfterMs / 1000),
-        0,
-        600,
+        {
+          min: ranges.stopAfterMs.min / 1000,
+          max: ranges.stopAfterMs.max / 1000,
+        },
         (seconds) => edit({ relay: { ...r, stopAfterMs: seconds * 1000 } }),
         t("next.general.seconds"),
       ),
@@ -717,80 +754,50 @@ function RouterForm({
   return (
     <>
       <SettingsBlocks blocks={[statusBlock]} />
-      <fieldset disabled={fetching} className="min-w-0 flex-none">
-        <SettingsBlocks
-          blocks={blocks([
+      <SettingsBlocks
+        blocks={blocks([
+          [
+            "i2p-settings",
+            t("next.i2p.shared"),
             [
-              "i2p-settings",
-              t("next.i2p.shared"),
-              [
-                {
-                  id: "routerDns",
-                  label: t("next.dns.routeProfile"),
-                  control: {
-                    kind: "select",
-                    value: String(draft.dnsProfileId ?? ""),
-                    options: [
-                      { value: "", label: "—" },
-                      ...choices.map((choice) => ({
-                        value: String(choice.id),
-                        label: dnsProfileName(t, choice, "PROXY_NAME"),
-                      })),
-                      ...(unknown
-                        ? [
-                            {
-                              value: String(selected),
-                              label: t("next.proxies.dnsProfileNumber", {
-                                id: selected,
-                              }),
-                            },
-                          ]
-                        : []),
-                    ],
-                    onChange: (value) =>
-                      edit({ dnsProfileId: value ? Number(value) : null }),
-                  },
+              {
+                id: "routerDns",
+                label: t("next.dns.routeProfile"),
+                control: {
+                  kind: "select",
+                  value: String(draft.dnsProfileId ?? ""),
+                  options: [
+                    { value: "", label: "—" },
+                    ...choices.map((choice) => ({
+                      value: String(choice.id),
+                      label: dnsProfileName(t, choice, "PROXY_NAME"),
+                    })),
+                    ...(unknown
+                      ? [
+                          {
+                            value: String(selected),
+                            label: t("next.proxies.dnsProfileNumber", {
+                              id: selected,
+                            }),
+                          },
+                        ]
+                      : []),
+                  ],
+                  onChange: (value) =>
+                    edit({ dnsProfileId: value ? Number(value) : null }),
                 },
-              ],
+              },
             ],
-          ])}
-        />
-        <SettingsBlocks
-          blocks={blocks([
-            ["i2p-resources", t("next.i2p.resources"), resources],
-            ["i2p-addresses", t("next.i2p.network"), addresses],
-            ["i2p-relay", t("next.i2p.relay"), relay],
-          ])}
-        />
-        <div className="flex flex-wrap items-center justify-end gap-3 px-4 py-3 text-[13px] sm:px-6">
-          {error && (
-            <p role="alert" className="text-wv-error-text">
-              {error}
-            </p>
-          )}
-          {mismatch && (
-            <p role="alert" className="text-wv-error-text">
-              {t("next.i2p.dnsHelp")}
-            </p>
-          )}
-          {success && !dirty && <p role="status">{t("next.settings.saved")}</p>}
-          <PrimaryButton
-            testId={testIds.tableAction("i2p-save")}
-            disabled={
-              fetching ||
-              (!pendingRead &&
-                (mismatch || !dirty || (!draft.ipv4 && !draft.ipv6)))
-            }
-            onClick={() => void save()}
-          >
-            {fetching
-              ? t("settings.saving")
-              : pendingRead
-                ? t("next.networking.retry")
-                : t("next.settings.saveChanges")}
-          </PrimaryButton>
-        </div>
-      </fieldset>
+          ],
+        ])}
+      />
+      <SettingsBlocks
+        blocks={blocks([
+          ["i2p-resources", t("next.i2p.resources"), resources],
+          ["i2p-addresses", t("next.i2p.network"), addresses],
+          ["i2p-relay", t("next.i2p.relay"), relay],
+        ])}
+      />
       <SettingsBlocks
         blocks={[
           {

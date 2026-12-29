@@ -1211,6 +1211,7 @@ export const nextEs: LocaleDictionary = {
     "El archivo supera el límite de tamaño o de registros",
   "next.i2p.issue.empty": "No hay registros de routers utilizables",
   "next.i2p.issue.duplicate": "No hay registros de routers nuevos",
+  "next.i2p.needsFamily": "Activa IPv4 o IPv6.",
   "next.i2p.dnsHelp": "El proxy y el enrutador deben usar el mismo perfil DNS.",
   "next.i2p.nameAdd": "Añadido",
   "next.i2p.invalid": "Elige una lista JSON UTF-8 válida de hasta 1 MiB.",

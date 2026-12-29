@@ -1256,6 +1256,7 @@ export const nextRo: LocaleDictionary = {
     "Arhiva depășește limita de dimensiune sau de înregistrări",
   "next.i2p.issue.empty": "Nicio înregistrare de router utilizabilă",
   "next.i2p.issue.duplicate": "Nicio înregistrare de router nouă",
+  "next.i2p.needsFamily": "Activați IPv4 sau IPv6.",
   "next.i2p.dnsHelp":
     "Proxy-ul și routerul trebuie să folosească același profil DNS.",
   "next.i2p.nameAdd": "Adăugat",

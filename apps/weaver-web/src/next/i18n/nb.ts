@@ -1193,6 +1193,7 @@ export const nextNb: LocaleDictionary = {
     "Arkivet overstiger grensen for størrelse eller oppføringer",
   "next.i2p.issue.empty": "Ingen brukbare ruteroppføringer",
   "next.i2p.issue.duplicate": "Ingen nye ruteroppføringer",
+  "next.i2p.needsFamily": "Slå på IPv4 eller IPv6.",
   "next.i2p.dnsHelp": "Proxyen og ruteren må bruke samme DNS-profil.",
   "next.i2p.nameAdd": "Lagt til",
   "next.i2p.invalid": "Velg en gyldig UTF-8 JSON-liste på høyst 1 MiB.",
