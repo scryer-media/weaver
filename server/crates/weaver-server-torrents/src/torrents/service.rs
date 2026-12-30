@@ -1411,7 +1411,7 @@ impl TorrentService {
 
     /// Run the completions that are due to their end, stop the tick and the
     /// job tasks, close every session, and wait for the work on the
-    /// torrents' files that has begun.
+    /// torrents' files that has begun. No handle to read them stays open.
     pub async fn stop(&self) {
         self.inner.stopping.store(true, Ordering::Release);
         self.complete_due().await;
@@ -1475,6 +1475,28 @@ impl TorrentService {
         // landed when stop returns.
         if let Err(error) = self.inner.db.flush_write_queue().await {
             tracing::warn!(error = %error, "could not wait for the torrents' saves");
+        }
+        self.release_files().await;
+    }
+
+    // Every torrent's files are let go, now that nothing reads them: a
+    // handle left open keeps their folder from being moved on Windows, by a
+    // service started after this one too. Off the runtime, as letting go
+    // waits for the files' lock.
+    async fn release_files(&self) {
+        let files: Vec<_> = {
+            let live = self.inner.live.lock().await;
+            live.values()
+                .filter_map(|torrent| Some(torrent.store.as_ref()?.shared_files()))
+                .collect()
+        };
+        let released = tokio::task::spawn_blocking(move || {
+            for files in files {
+                files.release();
+            }
+        });
+        if let Err(error) = released.await {
+            tracing::warn!(error = %error, "could not let go of the torrents' files");
         }
     }
 

@@ -633,9 +633,12 @@ async fn names_a_share_does_not_keep_are_cleaned_as_a_torrent_is_added() {
         ("complete/tv/show/sub/b.dat", &b),
     ]);
     assert_eq!(place.files(), there);
+    // A Windows host cleans the names as it reads the metainfo, by its own
+    // rules, so no file has another name there.
+    let original = |name: &str| (!cfg!(windows)).then(|| name.to_owned());
     let names = vec![
-        ("a_b_.mkv".to_owned(), Some("a:b?.mkv".to_owned())),
-        ("sub/b.dat".to_owned(), Some("sub./b.dat".to_owned())),
+        ("a_b_.mkv".to_owned(), original("a:b?.mkv")),
+        ("sub/b.dat".to_owned(), original("sub./b.dat")),
     ];
     assert_eq!(names_shown(&rig.service, job_id).await, names);
     let code = |renamed: Result<(), ActionError>| match renamed {
@@ -673,12 +676,15 @@ async fn names_a_share_does_not_keep_are_cleaned_as_a_torrent_is_added() {
         .record_torrent_rename(job_id, &[(0, None), (1, None)], &[])
         .unwrap();
     let older = service_in(&place, &rig.db, rig.dir.path(), &rig.routes, job_env()).await;
+    // The names as the host reads them, which on Windows are clean already.
+    let read = if cfg!(windows) {
+        ["a_b_.mkv", "sub/b.dat"]
+    } else {
+        ["a:b?.mkv", "sub./b.dat"]
+    };
     assert_eq!(
         names_shown(&older, job_id).await,
-        [
-            ("a:b?.mkv".to_owned(), None),
-            ("sub./b.dat".to_owned(), None)
-        ]
+        read.map(|name| (name.to_owned(), None))
     );
     older.stop().await;
 }

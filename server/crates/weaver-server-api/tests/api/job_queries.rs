@@ -3078,7 +3078,8 @@ async fn completed_files_leave_out_what_the_job_left_not_whole() {
         first["files"][1]["path"].as_str(),
         Some(
             dir.path()
-                .join("Sub/Show.S01E03.srt")
+                .join("Sub")
+                .join("Show.S01E03.srt")
                 .to_string_lossy()
                 .as_ref()
         )

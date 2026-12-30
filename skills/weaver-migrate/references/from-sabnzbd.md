@@ -28,6 +28,10 @@ container's path, and the same folder as Weaver sees it. The complete,
 incomplete, watched and scripts folders and the category folders are then
 looked for, and saved, where the mapping puts them.
 
+A config's paths are read as its own system writes them, whatever Weaver runs
+on: `D:\Downloads` and `films` are `D:\Downloads\films`. A config from Windows
+needs a mapping on Linux or macOS, and one with `/` paths needs one on Windows.
+
 A schedule arrives on or off as it was in SABnzbd. A speed limit in percent is
 worked out from the config's own line speed. A server schedule is saved only
 when that server is in Weaver. Not imported: watched-folder scans, RSS fetches,

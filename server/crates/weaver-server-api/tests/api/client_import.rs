@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 
 use base64::Engine as _;
 use graphql_turbo::{Response, Variables};
@@ -482,6 +482,12 @@ async fn client_import_applies_a_config_once() {
         "SERVERS",
     ];
 
+    let under = |name: &str| {
+        Path::new(&complete)
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    };
     let first = applied(&harness, &config, &sections).await;
     let folders_refused = json!([
         { "name": missing, "code": "FOLDER_MISSING" },
@@ -502,7 +508,7 @@ async fn client_import_applies_a_config_once() {
                 0,
                 json!([
                     { "name": "/srv/tv", "code": "FOLDER_MISSING" },
-                    { "name": format!("{complete}/software"), "code": "FOLDER_MISSING" },
+                    { "name": under("software"), "code": "FOLDER_MISSING" },
                 ]),
             ),
             section("LIMITS", 1, 0, json!([])),
@@ -528,7 +534,7 @@ async fn client_import_applies_a_config_once() {
         assert_eq!(
             folders,
             [
-                ("movies", Some(format!("{complete}/movies"))),
+                ("movies", Some(under("movies"))),
                 ("tv", None),
                 ("software", None),
             ]
@@ -1020,7 +1026,9 @@ async fn client_import_keeps_the_torrent_folder_that_is_set() {
     let root = tempfile::TempDir::new().unwrap();
     let kept = folder(&root, "one");
     let other = folder(&root, "two");
-    let config = |temp: &str| QBITTORRENT.replace("/downloads/incomplete", temp);
+    // qBittorrent writes a `\` of a value as two.
+    let config =
+        |temp: &str| QBITTORRENT.replace("/downloads/incomplete", &temp.replace('\\', "\\\\"));
 
     let first = applied(&harness, &config(&kept), &["TORRENT_SETTINGS"]).await;
     assert_eq!(first[0]["refused"], json!([]));
@@ -1554,6 +1562,57 @@ script_dir = ~
     );
 }
 
+// The category `films` of `config`, written on Windows, is shown and saved in
+// the folder the path map puts it in: its path there is `there`.
+async fn windows_category_is_mapped(config: &str, from: &str, there: &str) {
+    let harness = TestHarness::new().await;
+    let root = tempfile::TempDir::new().unwrap();
+    let base = folder(&root, "base");
+    let films = folder(&root, "base/dl/films");
+    let map = [(from, base.as_str())];
+
+    let answer = previewed_mapped(&harness, config, &map).await;
+    assert_eq!(
+        answer["categories"],
+        json!([{ "folder": there, "mappedFolder": films, "folderState": "USABLE" }])
+    );
+
+    let input = json!({ "configBase64": encode(config), "pathMap": path_map(&map) });
+    let variables = json!({ "input": input, "sections": ["CATEGORIES"] });
+    let response = execute(&harness, None, APPLY, variables).await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["applyClientConfig"]["sections"],
+        json!([section("CATEGORIES", 1, 0, json!([]))])
+    );
+    let saved = harness.config.read().await;
+    assert_eq!(
+        saved.categories[0].dest_dir.as_deref(),
+        Some(films.as_str())
+    );
+}
+
+#[tokio::test]
+async fn client_import_maps_a_category_of_a_windows_sabnzbd_config() {
+    let config = r"[misc]
+complete_dir = C:\Usenet\dl
+[categories]
+[[films]]
+dir = films
+";
+    windows_category_is_mapped(config, r"C:\Usenet", r"C:\Usenet\dl\films").await;
+}
+
+#[tokio::test]
+async fn client_import_maps_a_category_of_a_windows_nzbget_config() {
+    let config = r"MainDir=C:\NZBGet
+DestDir=dl
+Category1.Name=films
+Category1.DestDir=films
+";
+    windows_category_is_mapped(config, r"C:\NZBGet", r"C:\NZBGet\dl\films").await;
+}
+
 // A config as a client in a container writes it.
 const CONTAINER_NZBGET: &str = "MainDir=/data
 DestDir=${MainDir}/complete
@@ -1752,7 +1811,9 @@ async fn client_import_refuses_a_path_map_that_is_not_valid() {
     let harness = TestHarness::new().await;
     let root = tempfile::TempDir::new().unwrap();
     let here = folder(&root, "here");
-    let climbs = format!("{here}/../elsewhere");
+    // The folder may be spelled in the form of Windows that parts a path at
+    // its own separator alone.
+    let climbs = format!("{here}{MAIN_SEPARATOR}..{MAIN_SEPARATOR}elsewhere");
     let long = format!("/{}", "a".repeat(5000));
     let many = vec![("/data", here.as_str()); 65];
     for (map, reason) in [

@@ -502,7 +502,9 @@ async fn the_layout_is_the_adds_then_its_categorys_then_the_global_one() {
         Some(
             rig.dir
                 .path()
-                .join("complete/tv/unset")
+                .join("complete")
+                .join("tv")
+                .join("unset")
                 .to_string_lossy()
                 .as_ref()
         )
@@ -570,7 +572,8 @@ async fn an_add_with_no_incomplete_folder_is_placed_as_before() {
         Some(
             rig.dir
                 .path()
-                .join("complete/tv")
+                .join("complete")
+                .join("tv")
                 .join(name)
                 .to_string_lossy()
                 .into_owned(),
@@ -651,7 +654,10 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
         record.save_path,
         text(&own_folder.join(category.0.to_string()))
     );
-    assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
+    assert_eq!(
+        record.move_to,
+        text(&rig.dir.path().join("complete").join("tv"))
+    );
 
     let own = add(
         "own",
@@ -664,7 +670,10 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
     .await;
     let record = stored(own);
     assert_eq!(record.save_path, text(&adds));
-    assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
+    assert_eq!(
+        record.move_to,
+        text(&rig.dir.path().join("complete").join("tv"))
+    );
     assert_eq!(record.content_layout, None);
 
     // A category that turned the folder off downloads in none, whatever the
@@ -688,7 +697,10 @@ async fn the_incomplete_folder_is_the_adds_then_its_categorys_then_the_global_on
     let inherits = add("inherits", Some("tv"), Placement::default()).await;
     let record = stored(inherits);
     assert_eq!(record.save_path, text(&global.join(inherits.0.to_string())));
-    assert_eq!(record.move_to, text(&rig.dir.path().join("complete/tv")));
+    assert_eq!(
+        record.move_to,
+        text(&rig.dir.path().join("complete").join("tv"))
+    );
 
     let seeding = add(
         "seeding",
@@ -748,7 +760,7 @@ async fn a_categorys_incomplete_folder_resolves_as_qbittorrents_download_path() 
         (IncompleteFolder::Named, Some(global.join("tv")), None),
         (
             IncompleteFolder::Folder("shows/hd".into()),
-            Some(global.join("shows/hd")),
+            Some(global.join("shows").join("hd")),
             None,
         ),
         (
@@ -772,7 +784,7 @@ async fn a_categorys_incomplete_folder_resolves_as_qbittorrents_download_path() 
                     );
                     assert_eq!(
                         record.move_to,
-                        text(&rig.dir.path().join("complete/tv")),
+                        text(&rig.dir.path().join("complete").join("tv")),
                         "{label}"
                     );
                 }
@@ -809,7 +821,7 @@ async fn a_torrent_completes_out_of_the_incomplete_folder() {
         .await
         .unwrap();
     let folder = incomplete.join(job_id.0.to_string());
-    let final_dir = rig.dir.path().join("complete/tv/show");
+    let final_dir = rig.dir.path().join("complete").join("tv").join("show");
     let final_text = final_dir.to_string_lossy().into_owned();
     let mut published = rig.service.inner.published.subscribe();
     fetch_pieces(&rig.service, job_id, &data, None, |_| {}).await;
@@ -954,7 +966,7 @@ async fn a_single_file_already_in_its_category_folder_is_found_whole() {
         .categories
         .edit(|list| list[0].content_layout = Some(ContentLayout::Original));
     rig.service.set_settings(settings).await;
-    let folder = rig.dir.path().join("complete/tv");
+    let folder = rig.dir.path().join("complete").join("tv");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("film.mkv"), &data).unwrap();
 
@@ -1011,7 +1023,7 @@ async fn placed_files_move_to_a_new_location_and_the_record_follows() {
     )
     .await;
 
-    let moved = rig.dir.path().join("moved/here");
+    let moved = rig.dir.path().join("moved").join("here");
     let moved_text = moved.to_string_lossy().into_owned();
     rig.service
         .set_location(job_id, moved_text.clone())

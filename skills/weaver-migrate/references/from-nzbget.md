@@ -27,6 +27,10 @@ container's path, and the same folder as Weaver sees it. The complete,
 incomplete, watched and scripts folders and the category folders are then
 looked for, and saved, where the mapping puts them.
 
+A config's paths are read as its own system writes them, whatever Weaver runs
+on: `D:\nzbget\dst` and `films` are `D:\nzbget\dst\films`. A config from Windows
+needs a mapping on Linux or macOS, and one with `/` paths needs one on Windows.
+
 A task becomes a schedule that is on. A server task is saved only when that
 server is in Weaver. A script task becomes a **disabled** job with the task's
 days and times, when the script is in Weaver's scripts directory. Not imported:

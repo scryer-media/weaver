@@ -157,7 +157,9 @@ fn listing(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
-        let meta = entry.metadata().unwrap();
+        // Asked of the entry itself: a listing on Windows holds times that may
+        // be behind.
+        let meta = std::fs::symlink_metadata(entry.path()).unwrap();
         let length = if meta.is_dir() {
             found.extend(listing(&entry.path()));
             0
@@ -395,7 +397,7 @@ async fn an_unfinished_torrent_moves_to_its_final_folder_with_its_last_piece() {
     write(&foreign, b"another torrent's");
     // Its second piece is still to come.
     write(&import.dir.join(MARKED[1]), &[0; 16_384]);
-    let last = dir.path().join("done/tv");
+    let last = dir.path().join("done").join("tv");
     let last_text = last.to_string_lossy().into_owned();
     let mut add = import.add(marked());
     add.trackers = Vec::new();
@@ -448,7 +450,7 @@ async fn a_finished_torrent_found_whole_moves_to_its_final_folder() {
     db.enable_queue_scripts_for_test(dir.path());
     let foreign = import.dir.join("another.bin");
     write(&foreign, b"another torrent's");
-    let last = dir.path().join("done/tv");
+    let last = dir.path().join("done").join("tv");
     let last_text = last.to_string_lossy().into_owned();
     let mut add = import.add(marked());
     add.trackers = Vec::new();
