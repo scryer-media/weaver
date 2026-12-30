@@ -954,7 +954,8 @@ fn reporting_script(header: &str, folder: &str) -> String {
 
 // A job delivered to `complete`: each of its scripts, of either client's
 // style, starts and is told `kind` and the folder as it is written. It runs
-// in the folder when that is on this machine, else in Weaver's data folder.
+// in the folder when that is on this machine, else in Weaver's data folder,
+// or where confined and not let write there, in a folder of its own.
 async fn scripts_are_told_where_the_output_is(complete: &Location, kind: &str) {
     use weaver_server_composition::post_processing::events::run_event;
     use weaver_server_composition::post_processing::model::ScriptStatus;
@@ -1017,13 +1018,22 @@ async fn scripts_are_told_where_the_output_is(complete: &Location, kind: &str) {
     }
 
     let folder = complete.join("lantern");
+    use weaver_server_composition::post_processing::confinement::worked_in;
+    let data_dir = data.canonicalize().unwrap();
     let runs_in = folder.local_path().unwrap_or(&data).canonicalize().unwrap();
-    let told = format!("{kind}\n{folder}\n{folder}\n{}\n", runs_in.display());
+    let told = format!("{kind}\n{folder}\n{folder}");
+    // What a script was told, less the folder it worked in, which is
+    // checked here.
     let reported = |name: &str| {
         let report = scripts.join(format!("{name}.told"));
         let text = std::fs::read_to_string(&report).unwrap();
         std::fs::remove_file(report).unwrap();
-        text
+        let (text, cwd) = text.trim_end().rsplit_once('\n').unwrap();
+        assert!(
+            worked_in(std::path::Path::new(cwd), &runs_in, &data_dir),
+            "{name}: {cwd}"
+        );
+        text.to_owned()
     };
     for name in names {
         assert_eq!(reported(name), told, "{name}");

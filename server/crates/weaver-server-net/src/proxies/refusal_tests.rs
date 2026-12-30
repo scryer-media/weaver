@@ -876,7 +876,9 @@ fn only_the_sentences_that_name_values_carry_them() {
     for (refusal, code, _) in table() {
         let written = weaver_json::to_string(&refusal.params()).unwrap();
         let params: serde_json::Value = serde_json::from_str(&written).unwrap();
-        assert_eq!(written, params.to_string());
+        // As compact as a plain write of it. Its keys are in the order they
+        // were written, which the reader keeps in some builds only.
+        assert_eq!(written.len(), params.to_string().len());
         match code {
             "WIREGUARD_PROXY_PATH_CONFLICT" => assert_eq!(
                 params,

@@ -403,15 +403,17 @@ mod tests {
     fn an_incomplete_folder_resolves_as_qbittorrents_category_download_path() {
         use std::path::{Path, PathBuf};
         let global = Some(Path::new("/srv/incomplete"));
+        // A folder of its own is a whole path as the host writes one.
+        let own = if cfg!(windows) {
+            r"D:\fast\tv"
+        } else {
+            "/mnt/fast/tv"
+        };
         let cases = [
             (IncompleteFolder::Inherit, Some("/srv/incomplete"), None),
             (IncompleteFolder::Off, None, None),
             (IncompleteFolder::Named, Some("/srv/incomplete/TV HD"), None),
-            (
-                IncompleteFolder::Folder("/mnt/fast/tv".into()),
-                Some("/mnt/fast/tv"),
-                Some("/mnt/fast/tv"),
-            ),
+            (IncompleteFolder::Folder(own.into()), Some(own), Some(own)),
             (
                 IncompleteFolder::Folder("shows/./hd".into()),
                 Some("/srv/incomplete/shows/hd"),

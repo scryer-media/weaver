@@ -453,6 +453,14 @@ pub fn validate_operator_paths(
 // Whether a run is worth preparing for confinement at all.
 pub const SUPPORTED: bool = cfg!(target_os = "linux");
 
+// Whether a script that works in `folder` was found working in `cwd`: there,
+// or, confined and not let write there, in a folder of its own under
+// `data_dir`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn worked_in(cwd: &Path, folder: &Path, data_dir: &Path) -> bool {
+    cwd == folder || (SUPPORTED && cwd.parent() == Some(&*data_dir.join(SCRIPT_TEMP_DIR)))
+}
+
 // The temporary directories of runs that ended with the server that started
 // them. Only for a server that has started no script yet.
 pub fn left_over_temp_dirs(data_dir: &Path) -> Vec<PathBuf> {

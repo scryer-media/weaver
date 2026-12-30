@@ -777,10 +777,10 @@ async fn a_landing_waits_for_the_placing_of_unpacked_files() {
         .await;
     rig.service.stop().await;
     let there = rig.dir.path().join("complete/tv/set");
-    assert_eq!(
-        files_under(&there),
-        [there.join("set.rar"), there.join("small.txt")]
-    );
+    // A folder lists its files in no order.
+    let mut landed = files_under(&there);
+    landed.sort();
+    assert_eq!(landed, [there.join("set.rar"), there.join("small.txt")]);
     let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
     assert_eq!(stored.storage_dir.as_deref(), there.to_str());
     assert_eq!(stored.move_to, None);

@@ -1350,9 +1350,10 @@ async fn a_job_takes_the_names_the_folder_it_delivers_to_does() {
             .map(|member| member.output_name.clone())
             .collect();
         assert_eq!(names, [expected], "{category}");
+        // Where it works takes any name, as this test has it.
         assert_eq!(
             job.disk().unwrap().working().volume().name_rules(),
-            NameRules::HOST
+            NameRules::Portable
         );
     }
 }

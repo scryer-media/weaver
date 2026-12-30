@@ -48,6 +48,11 @@ fn hash(path: &str) -> Vec<u8> {
     path_hash(&Location::local(path)).to_vec()
 }
 
+// The digest of the file `name` in the folder `dir`, joined as the host does.
+fn hash_in(dir: &str, name: &str) -> Vec<u8> {
+    path_hash(&Location::local(dir).join(name)).to_vec()
+}
+
 // The metainfo of torrent `job_id`, a magnet until now, arrives.
 fn arrives(db: &Database, job_id: u64, dir: &str, metainfo: &Bytes) {
     let took = db.set_torrent_metainfo(
@@ -103,8 +108,8 @@ async fn a_magnets_paths_are_indexed_as_its_metainfo_arrives() {
         assert_eq!(
             rows(db),
             [
-                (5, 0, hash("/data/t5/a.bin")),
-                (5, 2, hash("/data/t5/empty"))
+                (5, 0, hash_in("/data/t5", "a.bin")),
+                (5, 2, hash_in("/data/t5", "empty"))
             ]
         );
         assert!(db.path_rows_hold(JobId(5)).unwrap());

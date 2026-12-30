@@ -13,7 +13,7 @@ mod merge;
 pub use book::{BookForm, MAX_BOOK_BYTES, MAX_BOOK_FILE_BYTES, read_book};
 pub use format::{List, ListFault, MAX_ENTRIES, name_entry};
 pub use merge::{ListOrigin, Listed};
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub use weaver_server_i2p_list::BUILT_IN_BUNDLE;
 pub use weaver_server_i2p_list::{BUILT_IN, BUILT_IN_RELEASE, Failure, Release};
 

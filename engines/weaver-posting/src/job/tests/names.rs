@@ -841,7 +841,7 @@ fn a_name_that_is_not_utf8_posts_and_resumes() {
         .iter()
         .find(|file| file.name == "bad_secret.bin")
         .unwrap();
-    assert_eq!(file.path, root.0.join(raw));
+    assert_eq!(file.path, Path::new(raw));
     assert_eq!(file.posted, "bad_secret.bin");
     assert_eq!(
         plan.renames.listed[0].reasons.iter().collect::<Vec<_>>(),

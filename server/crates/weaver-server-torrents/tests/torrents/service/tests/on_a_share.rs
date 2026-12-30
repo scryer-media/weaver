@@ -958,7 +958,8 @@ fn a_place_named_on_a_share_has_one_spelling() {
 // The scripts of a torrent in `place`, of either client's style, start and
 // are told `kind` and the torrent's folder as it is written. They run in the
 // folder that holds it when that is on this machine, else in Weaver's data
-// folder.
+// folder, or where confined and not let write there, in a folder of their
+// own.
 #[cfg(unix)]
 async fn a_torrents_scripts_are_told_where_it_is(place: Place, kind: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -988,11 +989,14 @@ async fn a_torrents_scripts_are_told_where_it_is(place: Place, kind: &str) {
 
     let folder = place.at("complete").join("tv");
     let content = folder.join("show");
-    let runs_in = folder.local_path().unwrap_or(data.path());
-    let told = format!(
-        "{kind}\n{folder}\n{content}\n{}\n",
-        runs_in.canonicalize().unwrap().display()
-    );
+    use crate::post_processing::confinement::worked_in;
+    let data_dir = data.path().canonicalize().unwrap();
+    let runs_in = folder
+        .local_path()
+        .unwrap_or(data.path())
+        .canonicalize()
+        .unwrap();
+    let told = format!("{kind}\n{folder}\n{content}");
     let script = rig
         .db
         .post_processing_script_directory()
@@ -1030,7 +1034,12 @@ async fn a_torrents_scripts_are_told_where_it_is(place: Place, kind: &str) {
         );
         let reported =
             std::fs::read_to_string(&report).unwrap_or_else(|error| panic!("{error}: {results:?}"));
+        let (reported, cwd) = reported.trim_end().rsplit_once('\n').unwrap();
         assert_eq!(reported, told, "{header}");
+        assert!(
+            worked_in(Path::new(cwd), &runs_in, &data_dir),
+            "{header}: {cwd}"
+        );
         std::fs::remove_file(&report).unwrap();
     }
     rig.service.stop().await;

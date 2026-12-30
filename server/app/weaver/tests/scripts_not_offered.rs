@@ -39,6 +39,8 @@ struct Fixture {
     db: Database,
     config: SharedConfig,
     data: tempfile::TempDir,
+    // What the script leaves behind, where a confined one may write.
+    mark: PathBuf,
 }
 
 fn fixture(offer: ScriptOffer) -> Fixture {
@@ -50,9 +52,10 @@ fn fixture(offer: ScriptOffer) -> Fixture {
     // The script leaves a file behind, so a start is seen whatever became of
     // its record.
     let script = scripts.join("mark.sh");
+    let mark = scripts.join("started");
     fs::write(
         &script,
-        format!("#!/bin/sh\n: > '{}'\nexit 0\n", mark(&data).display()),
+        format!("#!/bin/sh\n: > '{}'\nexit 0\n", mark.display()),
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -68,11 +71,8 @@ fn fixture(offer: ScriptOffer) -> Fixture {
         db,
         config: Arc::new(RwLock::new(config)),
         data,
+        mark,
     }
-}
-
-fn mark(data: &tempfile::TempDir) -> PathBuf {
-    data.path().join("started")
 }
 
 fn supervisor() -> PathBuf {
@@ -93,7 +93,7 @@ impl Fixture {
     }
 
     fn started(&self) -> bool {
-        mark(&self.data).exists()
+        self.mark.exists()
     }
 
     fn assert_nothing_started(&self) {

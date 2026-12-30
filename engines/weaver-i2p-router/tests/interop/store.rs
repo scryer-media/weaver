@@ -24,9 +24,35 @@ use weaver_server_db::persistence::{
 };
 use weaver_tunnel::i2p::contract::linked_router::{self as linked, RouterStore as _};
 
-const SCHEMA: &str = include_str!(
-    "../../../../server/crates/weaver-server-migrations/src/db/migrations/0167_i2p_router/sqlite.sql"
-);
+// The router's tables as the migrations leave them, and the table 0203 takes
+// a row out of.
+const SCHEMA: [&str; 9] = [
+    "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0167_i2p_router/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0201_i2p_source_kinds/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0203_i2p_starter_list/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0208_i2p_browsing/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0209_i2p_site_favorites/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0210_i2p_site_scripts_off/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0211_i2p_site_scripts/sqlite.sql"
+    ),
+    include_str!(
+        "../../../../server/crates/weaver-server-migrations/src/db/migrations/0212_i2p_site_icons/sqlite.sql"
+    ),
+];
 
 #[derive(Clone)]
 pub(crate) struct Fixture {
@@ -71,7 +97,11 @@ impl Fixture {
             pool,
             writer_gate: new_writer_gate(None),
         };
-        for sql in SCHEMA.split(';').filter(|sql| !sql.trim().is_empty()) {
+        for sql in SCHEMA
+            .iter()
+            .flat_map(|step| step.split(';'))
+            .filter(|sql| !sql.trim().is_empty())
+        {
             SqlRuntime::execute(db.write_exec(), sql, &[])
                 .await
                 .unwrap();
@@ -94,12 +124,12 @@ impl Fixture {
             }],
         };
         store
-            .accept_with_upload(&list, vec![], Some(file))
+            .replace_own_list(&list, vec![], Some(file))
             .await
             .unwrap();
         // The driver only sees what can be loaded again after acceptance.
         let store = Arc::new(SqlRouterStore::new(db, &key).unwrap());
-        let accepted = store.bootstrap().await.unwrap();
+        let accepted = store.own_list().await.unwrap();
         assert_eq!(accepted.sources.len(), 1);
         assert_eq!(accepted.signers.len(), 1);
         Self { store, accepted }

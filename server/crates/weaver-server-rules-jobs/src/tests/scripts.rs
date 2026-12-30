@@ -3,9 +3,10 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use weaver_server_composition::post_processing::confinement::worked_in;
 use weaver_server_composition::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use weaver_server_composition::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft,
@@ -246,9 +247,10 @@ async fn an_uploads_script_is_told_of_the_upload() {
     };
     assert_eq!(run(post).await, Applied);
     let said = told(&ready).await;
-    let folder = folder.to_str().unwrap();
     let (cwd, env) = said.split_once('\n').unwrap();
-    assert_eq!(cwd, folder);
+    let data_dir = bench.data.path().canonicalize().unwrap();
+    assert!(worked_in(Path::new(cwd), &folder, &data_dir), "{cwd}");
+    let folder = folder.to_str().unwrap();
     let read = |name: &str| {
         env.lines()
             .filter_map(|line| line.split_once('='))
