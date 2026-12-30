@@ -83,7 +83,7 @@ http = { version = "1", default-features = false }
 # `sonic-rs` on 64-bit x86 and ARM, and `serde_json` elsewhere. Without
 # `tempfile`, uploaded files are held in memory.
 graphql-turbo = { version = "2.0.1", default-features = false, features = ["chrono", "multipart", "resolvers", "tokio"] }
-crc-turbo = { version = "1.13.1", default-features = false, features = ["std"] }
+crc-turbo = { version = "2.0.0", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 # Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
 # `blake3` stays for keyed hashes, derived keys and short inputs.
@@ -292,7 +292,7 @@ par3-rs = { version = "0.9.4", default-features = false }
 # 0.16.9 verifies RAR5 BLAKE2sp with wider vector rotates on AVX-512VL and
 # SVE2. 0.16.11 shares reedsolomon-rs 0.6 with par2-rs and par3-rs, so the
 # graph holds one copy, and needs Rust 1.97.1, below the pinned toolchain.
-unrar-rs = { version = "0.16.14", default-features = false, features = ["crypto-aws-lc"] }
+unrar-rs = { version = "0.17.2", default-features = false, features = ["crypto-aws-lc"] }
 
 # Dev and test builds keep no symbol table: it is most of each test binary's
 # size. Panic backtraces show addresses instead of function names.
