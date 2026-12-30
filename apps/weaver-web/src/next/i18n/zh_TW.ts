@@ -2212,7 +2212,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.i2p.browsing.extension": "瀏覽器擴充功能",
   "next.i2p.browsing.extensionLinked": "已連結",
   "next.i2p.browsing.extensionNotFound": "找不到",
-  "next.i2p.browsing.getExtension": "取得擴充功能",
+  "next.i2p.browsing.getExtension": "安裝用於 I2P 瀏覽的 Weaver 擴充功能",
   "next.i2p.browsing.empty": "位址簿中沒有名稱。",
   "next.i2p.browsing.openNewTab": "在新分頁開啟",
   "next.i2p.browsing.forward": "往前",

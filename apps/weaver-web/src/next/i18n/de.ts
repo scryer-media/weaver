@@ -2423,7 +2423,8 @@ export const nextDe: LocaleDictionary = {
   "next.i2p.browsing.extension": "Browsererweiterung",
   "next.i2p.browsing.extensionLinked": "Verknüpft",
   "next.i2p.browsing.extensionNotFound": "Nicht gefunden",
-  "next.i2p.browsing.getExtension": "Erweiterung holen",
+  "next.i2p.browsing.getExtension":
+    "Weaver-Erweiterung für das I2P-Surfen installieren",
   "next.i2p.browsing.empty": "Keine Namen im Adressbuch.",
   "next.i2p.browsing.openNewTab": "In neuem Tab öffnen",
   "next.i2p.browsing.forward": "Vorwärts",

@@ -2400,7 +2400,8 @@ export const nextEs: LocaleDictionary = {
   "next.i2p.browsing.extension": "Extensión del navegador",
   "next.i2p.browsing.extensionLinked": "Vinculada",
   "next.i2p.browsing.extensionNotFound": "No encontrada",
-  "next.i2p.browsing.getExtension": "Obtener la extensión",
+  "next.i2p.browsing.getExtension":
+    "Instalar la extensión de Weaver para la navegación I2P",
   "next.i2p.browsing.empty": "No hay nombres en la libreta de direcciones.",
   "next.i2p.browsing.openNewTab": "Abrir en una pestaña nueva",
   "next.i2p.browsing.forward": "Adelante",

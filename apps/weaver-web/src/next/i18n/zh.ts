@@ -2195,7 +2195,7 @@ export const nextZh: LocaleDictionary = {
   "next.i2p.browsing.extension": "浏览器扩展",
   "next.i2p.browsing.extensionLinked": "已关联",
   "next.i2p.browsing.extensionNotFound": "未找到",
-  "next.i2p.browsing.getExtension": "获取扩展",
+  "next.i2p.browsing.getExtension": "安装用于 I2P 浏览的 Weaver 扩展",
   "next.i2p.browsing.empty": "地址簿中没有名称。",
   "next.i2p.browsing.openNewTab": "在新标签页中打开",
   "next.i2p.browsing.forward": "前进",

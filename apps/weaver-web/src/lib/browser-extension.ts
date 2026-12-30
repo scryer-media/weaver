@@ -47,16 +47,6 @@ export const EXTENSION_FILES: Record<StoreFamily, string | null> = {
       : null,
 };
 
-/** Whether any browser can get it: until one can, Weaver says nothing of it. */
-export function extensionOffered(
-  stores: Record<StoreFamily, string | null> = EXTENSION_STORES,
-  files: Record<StoreFamily, string | null> = EXTENSION_FILES,
-): boolean {
-  return [...Object.values(stores), ...Object.values(files)].some(
-    (source) => source !== null,
-  );
-}
-
 /** Which store's extensions a browser takes, by the name it gives itself. */
 export function browserFamily(userAgent: string): BrowserFamily {
   // The extension is for desktop browsers.
@@ -87,4 +77,15 @@ export function extensionSource(
       return path === null ? null : { kind: "FILE", path };
     }
   }
+}
+
+/**
+ * Whether Weaver says anything of the extension here: it is linked, or this
+ * browser can get it. A browser with neither is shown nothing.
+ */
+export function extensionShown(
+  extension: BrowserExtension,
+  source: ExtensionSource | null,
+): boolean {
+  return extension.kind === "LINKED" || source !== null;
 }

@@ -2378,7 +2378,8 @@ export const nextHu: LocaleDictionary = {
   "next.i2p.browsing.extension": "Böngészőbővítmény",
   "next.i2p.browsing.extensionLinked": "Összekapcsolva",
   "next.i2p.browsing.extensionNotFound": "Nem található",
-  "next.i2p.browsing.getExtension": "Bővítmény beszerzése",
+  "next.i2p.browsing.getExtension":
+    "A Weaver-bővítmény telepítése az I2P-böngészéshez",
   "next.i2p.browsing.empty": "Nincsenek nevek a címjegyzékben.",
   "next.i2p.browsing.openNewTab": "Megnyitás új lapon",
   "next.i2p.browsing.forward": "Előre",

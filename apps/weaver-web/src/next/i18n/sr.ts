@@ -2387,7 +2387,8 @@ export const nextSr: LocaleDictionary = {
   "next.i2p.browsing.extension": "Додатак за прегледач",
   "next.i2p.browsing.extensionLinked": "Повезано",
   "next.i2p.browsing.extensionNotFound": "Није пронађено",
-  "next.i2p.browsing.getExtension": "Преузми додатак",
+  "next.i2p.browsing.getExtension":
+    "Инсталирај Weaver додатак за I2P прегледање",
   "next.i2p.browsing.empty": "Нема имена у адресару.",
   "next.i2p.browsing.openNewTab": "Отвори у новој картици",
   "next.i2p.browsing.forward": "Напред",

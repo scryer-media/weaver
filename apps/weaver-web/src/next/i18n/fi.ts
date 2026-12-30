@@ -2376,7 +2376,8 @@ export const nextFi: LocaleDictionary = {
   "next.i2p.browsing.extension": "Selainlaajennus",
   "next.i2p.browsing.extensionLinked": "Yhdistetty",
   "next.i2p.browsing.extensionNotFound": "Ei löytynyt",
-  "next.i2p.browsing.getExtension": "Hanki laajennus",
+  "next.i2p.browsing.getExtension":
+    "Asenna Weaver-laajennus I2P-selausta varten",
   "next.i2p.browsing.empty": "Osoitekirjassa ei ole nimiä.",
   "next.i2p.browsing.openNewTab": "Avaa uudessa välilehdessä",
   "next.i2p.browsing.forward": "Eteenpäin",

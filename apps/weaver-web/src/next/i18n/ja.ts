@@ -2372,7 +2372,8 @@ export const nextJa: LocaleDictionary = {
   "next.i2p.browsing.extension": "ブラウザ拡張機能",
   "next.i2p.browsing.extensionLinked": "連携済み",
   "next.i2p.browsing.extensionNotFound": "見つかりません",
-  "next.i2p.browsing.getExtension": "拡張機能を入手",
+  "next.i2p.browsing.getExtension":
+    "I2P ブラウジング用の Weaver 拡張機能をインストール",
   "next.i2p.browsing.empty": "アドレス帳に名前がありません。",
   "next.i2p.browsing.openNewTab": "新しいタブで開く",
   "next.i2p.browsing.forward": "進む",

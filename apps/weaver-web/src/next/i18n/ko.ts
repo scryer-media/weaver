@@ -2314,7 +2314,7 @@ export const nextKo: LocaleDictionary = {
   "next.i2p.browsing.extension": "브라우저 확장 프로그램",
   "next.i2p.browsing.extensionLinked": "연결됨",
   "next.i2p.browsing.extensionNotFound": "찾을 수 없음",
-  "next.i2p.browsing.getExtension": "확장 프로그램 받기",
+  "next.i2p.browsing.getExtension": "I2P 탐색용 Weaver 확장 프로그램 설치",
   "next.i2p.browsing.empty": "주소록에 이름이 없습니다.",
   "next.i2p.browsing.openNewTab": "새 탭에서 열기",
   "next.i2p.browsing.forward": "앞으로",

@@ -2354,7 +2354,8 @@ export const nextNb: LocaleDictionary = {
   "next.i2p.browsing.extension": "Nettleserutvidelse",
   "next.i2p.browsing.extensionLinked": "Koblet til",
   "next.i2p.browsing.extensionNotFound": "Ikke funnet",
-  "next.i2p.browsing.getExtension": "Hent utvidelsen",
+  "next.i2p.browsing.getExtension":
+    "Installer Weaver-utvidelsen for I2P-surfing",
   "next.i2p.browsing.empty": "Ingen navn i adresseboken.",
   "next.i2p.browsing.openNewTab": "Åpne i ny fane",
   "next.i2p.browsing.forward": "Fremover",

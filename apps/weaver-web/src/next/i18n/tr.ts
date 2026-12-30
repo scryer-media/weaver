@@ -2347,7 +2347,8 @@ export const nextTr: LocaleDictionary = {
   "next.i2p.browsing.extension": "Tarayıcı uzantısı",
   "next.i2p.browsing.extensionLinked": "Bağlandı",
   "next.i2p.browsing.extensionNotFound": "Bulunamadı",
-  "next.i2p.browsing.getExtension": "Uzantıyı edinin",
+  "next.i2p.browsing.getExtension":
+    "I2P’de gezinmek için Weaver uzantısını yükle",
   "next.i2p.browsing.empty": "Adres defterinde ad yok.",
   "next.i2p.browsing.openNewTab": "Yeni sekmede aç",
   "next.i2p.browsing.forward": "İleri",

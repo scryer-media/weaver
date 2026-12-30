@@ -9,7 +9,7 @@ import {
   EXTENSION_FILE,
   EXTENSION_FILES,
   EXTENSION_STORES,
-  extensionOffered,
+  extensionShown,
   extensionSource,
   readBrowserExtension,
 } from "../src/lib/browser-extension.ts";
@@ -91,20 +91,23 @@ test("Firefox installs the file this Weaver serves, a store first", () => {
   });
 });
 
-test("the extension is offered once a browser can get it", () => {
+test("the extension is shown where it is linked or can be had", () => {
   const none = { CHROME: null, FIREFOX: null };
-  assert.equal(extensionOffered(none, none), false);
+  const file = { CHROME: null, FIREFOX: EXTENSION_FILE };
+  const missing = { kind: "NOT_FOUND" } as const;
+  const shown = (family: "CHROME" | "FIREFOX" | "OTHER") =>
+    extensionShown(missing, extensionSource(missing, family, none, file));
+  // Only Firefox installs the file this Weaver serves.
+  assert.equal(shown("FIREFOX"), true);
+  assert.equal(shown("CHROME"), false);
+  assert.equal(shown("OTHER"), false);
+  // One that has it is told so, wherever it came from.
   assert.equal(
-    extensionOffered(
-      { CHROME: "https://store.test/weaver", FIREFOX: null },
-      none,
-    ),
+    extensionShown({ kind: "LINKED", version: "0.1.0" }, null),
     true,
   );
   assert.equal(
-    extensionOffered(none, { CHROME: null, FIREFOX: EXTENSION_FILE }),
-    true,
+    nextEn["next.i2p.browsing.getExtension"],
+    "Install the Weaver extension for I2P browsing",
   );
-  // Nowhere has it yet, so the settings say nothing of it.
-  assert.equal(extensionOffered(), false);
 });

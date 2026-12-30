@@ -2459,7 +2459,8 @@ export const nextRo: LocaleDictionary = {
   "next.i2p.browsing.extension": "Extensie de browser",
   "next.i2p.browsing.extensionLinked": "Asociată",
   "next.i2p.browsing.extensionNotFound": "Negăsită",
-  "next.i2p.browsing.getExtension": "Obține extensia",
+  "next.i2p.browsing.getExtension":
+    "Instalează extensia Weaver pentru navigarea I2P",
   "next.i2p.browsing.empty": "Niciun nume în agenda de adrese.",
   "next.i2p.browsing.openNewTab": "Deschide într-o filă nouă",
   "next.i2p.browsing.forward": "Înainte",

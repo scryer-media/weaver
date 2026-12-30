@@ -2417,7 +2417,8 @@ export const nextFr: LocaleDictionary = {
   "next.i2p.browsing.extension": "Extension de navigateur",
   "next.i2p.browsing.extensionLinked": "Associée",
   "next.i2p.browsing.extensionNotFound": "Introuvable",
-  "next.i2p.browsing.getExtension": "Obtenir l'extension",
+  "next.i2p.browsing.getExtension":
+    "Installer l'extension Weaver pour la navigation I2P",
   "next.i2p.browsing.empty": "Aucun nom dans le carnet d’adresses.",
   "next.i2p.browsing.openNewTab": "Ouvrir dans un nouvel onglet",
   "next.i2p.browsing.forward": "Suivant",

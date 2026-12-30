@@ -2446,7 +2446,8 @@ export const nextEl: LocaleDictionary = {
   "next.i2p.browsing.extension": "Επέκταση προγράμματος περιήγησης",
   "next.i2p.browsing.extensionLinked": "Συνδέθηκε",
   "next.i2p.browsing.extensionNotFound": "Δεν βρέθηκε",
-  "next.i2p.browsing.getExtension": "Λήψη της επέκτασης",
+  "next.i2p.browsing.getExtension":
+    "Εγκατάσταση της επέκτασης Weaver για περιήγηση I2P",
   "next.i2p.browsing.empty": "Δεν υπάρχουν ονόματα στο βιβλίο διευθύνσεων.",
   "next.i2p.browsing.openNewTab": "Άνοιγμα σε νέα καρτέλα",
   "next.i2p.browsing.forward": "Εμπρός",

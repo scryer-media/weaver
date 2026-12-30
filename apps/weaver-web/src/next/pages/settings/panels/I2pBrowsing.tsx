@@ -14,7 +14,7 @@ import {
 import { androidApp } from "@/lib/android-bridge";
 import {
   browserFamily,
-  extensionOffered,
+  extensionShown,
   type ExtensionSource,
   extensionSource,
 } from "@/lib/browser-extension";
@@ -377,7 +377,7 @@ export function useI2pBrowsingSection(): {
       },
     });
     // The Android app's own window takes no extension.
-    if (androidApp() === null && extensionOffered()) {
+    if (androidApp() === null && extensionShown(extension, extensionFrom)) {
       fields.push({
         id: "i2p-browsing-extension",
         label: t("next.i2p.browsing.extension"),

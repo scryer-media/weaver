@@ -2349,7 +2349,8 @@ export const nextSv: LocaleDictionary = {
   "next.i2p.browsing.extension": "Webbläsartillägg",
   "next.i2p.browsing.extensionLinked": "Länkat",
   "next.i2p.browsing.extensionNotFound": "Hittades inte",
-  "next.i2p.browsing.getExtension": "Hämta tillägget",
+  "next.i2p.browsing.getExtension":
+    "Installera Weaver-tillägget för I2P-surfning",
   "next.i2p.browsing.empty": "Inga namn i adressboken.",
   "next.i2p.browsing.openNewTab": "Öppna i ny flik",
   "next.i2p.browsing.forward": "Framåt",

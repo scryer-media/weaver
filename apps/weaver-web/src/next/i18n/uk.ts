@@ -2471,7 +2471,8 @@ export const nextUk: LocaleDictionary = {
   "next.i2p.browsing.extension": "Розширення браузера",
   "next.i2p.browsing.extensionLinked": "Під'єднано",
   "next.i2p.browsing.extensionNotFound": "Не знайдено",
-  "next.i2p.browsing.getExtension": "Отримати розширення",
+  "next.i2p.browsing.getExtension":
+    "Встановити розширення Weaver для перегляду I2P",
   "next.i2p.browsing.empty": "В адресній книзі немає імен.",
   "next.i2p.browsing.openNewTab": "Відкрити в новій вкладці",
   "next.i2p.browsing.forward": "Вперед",

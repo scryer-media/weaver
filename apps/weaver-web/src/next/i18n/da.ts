@@ -2338,7 +2338,8 @@ export const nextDa: LocaleDictionary = {
   "next.i2p.browsing.extension": "Browserudvidelse",
   "next.i2p.browsing.extensionLinked": "Tilknyttet",
   "next.i2p.browsing.extensionNotFound": "Ikke fundet",
-  "next.i2p.browsing.getExtension": "Hent udvidelsen",
+  "next.i2p.browsing.getExtension":
+    "Installer Weaver-udvidelsen til I2P-browsing",
   "next.i2p.browsing.empty": "Ingen navne i adressebogen.",
   "next.i2p.browsing.openNewTab": "Åbn i ny fane",
   "next.i2p.browsing.forward": "Frem",

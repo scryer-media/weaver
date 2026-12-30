@@ -2403,7 +2403,8 @@ export const nextNl: LocaleDictionary = {
   "next.i2p.browsing.extension": "Browserextensie",
   "next.i2p.browsing.extensionLinked": "Gekoppeld",
   "next.i2p.browsing.extensionNotFound": "Niet gevonden",
-  "next.i2p.browsing.getExtension": "Extensie downloaden",
+  "next.i2p.browsing.getExtension":
+    "De Weaver-extensie voor browsen via I2P installeren",
   "next.i2p.browsing.empty": "Geen namen in het adresboek.",
   "next.i2p.browsing.openNewTab": "Openen in nieuw tabblad",
   "next.i2p.browsing.forward": "Vooruit",
