@@ -236,9 +236,11 @@ async fn a_jobs_files_are_never_seeded_in_place() {
 async fn a_job_whose_files_are_not_as_it_left_them_is_no_source() {
     let [(iso, content), _] = delivered();
     type Change = fn(&Path, &[u8]);
-    let changes: [Change; 3] = [
+    let changes: Vec<Change> = vec![
         |file, _| std::fs::remove_file(file).unwrap(),
         |file, content| std::fs::write(file, &content[1..]).unwrap(),
+        // Making a link needs a right a Windows account may lack.
+        #[cfg(unix)]
         |file, content| {
             let outside = file.parent().unwrap().parent().unwrap().join("outside");
             std::fs::write(&outside, content).unwrap();

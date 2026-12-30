@@ -137,6 +137,9 @@ pub enum HintAnswer {
 pub struct Listed(pub(crate) ListedEntry);
 
 // What the listing itself holds of an entry, the rest read only when asked.
+// A local entry is large on Windows, and is held as it is: a box would cost an
+// allocation for each entry of every local listing.
+#[cfg_attr(windows, allow(clippy::large_enum_variant))]
 pub(crate) enum ListedEntry {
     Local(std::fs::DirEntry),
     // The listing said all there is to say of it.

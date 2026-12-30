@@ -117,7 +117,7 @@ thread_local! {
 }
 
 /// The read marks set on kernel sockets by this thread so far.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn marks_set() -> u64 {
     MARKS_SET.with(std::cell::Cell::get)
 }

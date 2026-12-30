@@ -200,7 +200,7 @@ mod tests {
     // ERROR_NO_SUCH_LOGON_SESSION.
     fn credential_store_unavailable(store: &WindowsCredentialManager) -> bool {
         match store.get_key() {
-            Err(error) if error.contains("NO_SUCH_LOGON_SESSION") => {
+            Err(error) if error.to_string().contains("NO_SUCH_LOGON_SESSION") => {
                 eprintln!("skipping: {error}");
                 true
             }
@@ -264,7 +264,7 @@ mod tests {
         let replacement = EncryptionKey::generate().to_base64();
         let error = store.create_key_if_absent(&replacement).unwrap_err();
 
-        assert!(error.contains("is empty"));
+        assert!(matches!(error, KeyStoreFault::CredentialManagerEmpty));
         assert_eq!(store.entry().unwrap().get_password().unwrap(), "   ");
     }
 

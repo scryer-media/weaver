@@ -135,7 +135,8 @@ pub enum EncryptionBootstrapFault {
     Inspect(StateError),
     #[error("{error}; data directory: {}; key store: {key_store}", .data_dir.display())]
     Key {
-        error: MasterKeyFault,
+        // Boxed for the same reason as the cause below.
+        error: Box<MasterKeyFault>,
         data_dir: PathBuf,
         key_store: String,
     },
@@ -174,7 +175,7 @@ pub fn bootstrap_encryption(
             encrypted_credentials_exist,
         )
         .map_err(|error| EncryptionBootstrapFault::Key {
-            error,
+            error: Box::new(error),
             data_dir: data_dir.to_path_buf(),
             key_store: key_store.clone(),
         })?;
