@@ -229,7 +229,7 @@ impl HandlePool {
             .retain(|handle| !keys.contains(&handle.key));
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_open(&self, key: u64) -> bool {
         self.handles().open.iter().any(|handle| handle.key == key)
     }
@@ -632,6 +632,13 @@ impl Files {
         self.pool.forget(&at.keys());
         let dir = std::mem::replace(&mut at.dir, Location::local(""));
         *at = At::new(dir, Arc::clone(&at.names), at.shut);
+    }
+
+    // Whether any handle to read them is open.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn any_open(&self) -> bool {
+        let keys = self.at().keys();
+        keys.into_iter().any(|key| self.pool.is_open(key))
     }
 
     // Move the files, under the lock no write or read gets past, with

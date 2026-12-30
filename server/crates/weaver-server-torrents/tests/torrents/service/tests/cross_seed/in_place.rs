@@ -527,7 +527,7 @@ async fn a_cross_seed_in_place_waits_for_one_that_is_to_move() {
     let mut settings = service.settings();
     settings.complete_dir = usual.clone();
     service.set_settings(settings).await;
-    let placed = usual.join("tv/cross-seed");
+    let placed = usual.join("tv").join("cross-seed");
 
     let [a, b] = content();
     let refused = held.refused(renamed(&a, &b, false, None), NO_LINKS).await;
@@ -543,7 +543,7 @@ async fn a_cross_seed_in_place_waits_for_one_that_is_to_move() {
         .await
         .unwrap();
     let landed = held.stored(held.source);
-    let left = std::mem::replace(&mut held.dir, kept.join("tv/held"));
+    let left = std::mem::replace(&mut held.dir, kept.join("tv").join("held"));
     assert_eq!(landed.move_to, None);
     assert_eq!(landed.storage_dir, Some(text(&held.dir)));
     assert!(!left.exists());

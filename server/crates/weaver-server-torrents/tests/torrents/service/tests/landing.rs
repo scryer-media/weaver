@@ -76,7 +76,7 @@ async fn downloading(service: &TorrentService, root: &Path) -> Places {
     Places {
         job_id,
         folder: incomplete.join(job_id.0.to_string()),
-        save: root.join("complete/tv"),
+        save: root.join("complete").join("tv"),
     }
 }
 
@@ -148,6 +148,37 @@ async fn a_stop_waits_for_a_complete_torrent_to_land() {
 
     places.assert_landed(&rig.db);
     assert_eq!(ends(&rig.db), 1);
+}
+
+// A stop lets go of the files read for uploads, so a service started after it
+// in the same process can move their folder on any host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_lets_go_of_the_files_it_read() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let whole = data();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "show",
+            &[("a.bin", &whole)],
+            16_384,
+            false,
+        ))))
+        .await
+        .unwrap();
+    fetch_every_piece(&rig.service, job_id, &whole).await;
+    let read = upload_read(&rig.service, job_id).await.unwrap();
+    assert_eq!(read, whole[..read.len()]);
+    let store = {
+        let live = rig.service.inner.live.lock().await;
+        live[&job_id].store.clone().unwrap()
+    };
+    assert!(store.files().any_open(), "the read left its handle open");
+
+    rig.service.stop().await;
+
+    assert!(!store.files().any_open());
 }
 
 // Its session finished it and no settle completed it: a stop completes it,
@@ -607,7 +638,7 @@ async fn owed_short_of_a_file(rig: &Rig) -> (Places, Vec<u8>) {
     let places = Places {
         job_id,
         folder: incomplete.join(job_id.0.to_string()),
-        save: rig.dir.path().join("complete/tv"),
+        save: rig.dir.path().join("complete").join("tv"),
     };
     rig.service
         .set_file_priorities(job_id, &[(1, FilePriority::Ignored)])
@@ -776,7 +807,7 @@ async fn a_landing_waits_for_the_placing_of_unpacked_files() {
         .queued_script_events_once(QueueEvent::TorrentDownloaded, 1)
         .await;
     rig.service.stop().await;
-    let there = rig.dir.path().join("complete/tv/set");
+    let there = rig.dir.path().join("complete").join("tv").join("set");
     // A folder lists its files in no order.
     let mut landed = files_under(&there);
     landed.sort();
