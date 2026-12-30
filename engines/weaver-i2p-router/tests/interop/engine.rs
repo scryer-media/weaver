@@ -51,7 +51,7 @@ const LARGE: Payload = Payload {
 /// The bytes at `offset`, as `peer.py` derives them: SHA-256 of a label and
 /// the big-endian index of each 32-byte chunk.
 fn content(offset: usize, size: usize) -> Vec<u8> {
-    assert!(offset % 32 == 0 && size % 32 == 0);
+    assert!(offset.is_multiple_of(32) && size.is_multiple_of(32));
     let mut bytes = Vec::with_capacity(size);
     for chunk in offset / 32..(offset + size) / 32 {
         let mut label = b"weaver-lab".to_vec();
@@ -716,7 +716,7 @@ async fn private_stream_bulk() {
         assert!(origin.line().await.starts_with("READY "));
         for &weaver in order {
             if weaver {
-                for op in [b'W', b'R'] {
+                for op in *b"WR" {
                     if !dial_ops.split(',').any(|o| o.as_bytes() == [op]) {
                         continue;
                     }
