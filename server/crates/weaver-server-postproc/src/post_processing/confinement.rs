@@ -664,7 +664,7 @@ mod tests {
             temp_dir: Some("/config/.weaver-script-tmp/a1".into()),
             scratch_dir: Some("/config/script-scan-a1".into()),
             operator_paths: vec!["/mnt/library".into()],
-            home: Some("/home/user".into()),
+            home: Some("/account/user".into()),
         }
     }
 
@@ -760,7 +760,7 @@ mod tests {
             "/config/.weaver-script-tmp/b2",
             "/config/script-scan-b2",
             "/state/weaver",
-            "/home/user",
+            "/account/user",
             "/tmp",
             "/dev/sda",
             "/",
@@ -840,7 +840,7 @@ mod tests {
     fn a_job_folder_is_granted_unless_it_is_a_link_or_among_the_state() {
         let resolve = |path: &Path| match path.to_str() {
             Some("/downloads/complete/swapped" | "/torrents/swapped") => "/config/keys".into(),
-            Some("/torrents/to-home") => "/home/user/.ssh".into(),
+            Some("/torrents/to-home") => "/account/user/.ssh".into(),
             Some("/linked") => "/media".into(),
             Some("/linked/show") => "/media/show".into(),
             _ => path.to_path_buf(),
@@ -930,9 +930,9 @@ mod tests {
     #[test]
     fn a_program_folder_that_holds_home_is_not_granted() {
         for (app_dir, granted) in [
-            ("/home/user", false),
-            ("/home", false),
-            ("/home/user/weaver", true),
+            ("/account/user", false),
+            ("/account", false),
+            ("/account/user/weaver", true),
         ] {
             let rules = path_rules(
                 &ConfinementInputs {
@@ -942,7 +942,7 @@ mod tests {
                 &as_given,
             );
             assert_eq!(rules.read_exec.contains(&app_dir.into()), granted);
-            assert!(!grants(&rules, "/home/user/.ssh/id"));
+            assert!(!grants(&rules, "/account/user/.ssh/id"));
         }
     }
 
@@ -972,7 +972,7 @@ mod tests {
     fn a_virtual_environment_is_read_though_its_interpreter_is_the_systems() {
         let resolve = |path: &Path| match path.to_str() {
             Some("/srv/venv/bin/python3") => PathBuf::from("/usr/bin/python3.12"),
-            Some("/home/user/bin/python3") => PathBuf::from("/usr/bin/python3.12"),
+            Some("/account/user/bin/python3") => PathBuf::from("/usr/bin/python3.12"),
             _ => path.to_path_buf(),
         };
         let rules = |program: &str| {
@@ -989,22 +989,22 @@ mod tests {
         assert!(venv.read_exec.contains(&"/srv/venv".into()));
         assert!(!grants(&venv, "/srv/other"));
         assert!(!venv.writes(Path::new("/srv/venv")));
-        let in_home = rules("/home/user/bin/python3");
-        assert!(in_home.read_exec.contains(&"/home/user/bin".into()));
-        assert!(!grants(&in_home, "/home/user/.ssh/id"));
+        let in_home = rules("/account/user/bin/python3");
+        assert!(in_home.read_exec.contains(&"/account/user/bin".into()));
+        assert!(!grants(&in_home, "/account/user/.ssh/id"));
     }
 
     #[test]
     fn an_interpreter_in_home_does_not_bring_home() {
         let rules = path_rules(
             &ConfinementInputs {
-                program: "/home/user/bin/python3".into(),
+                program: "/account/user/bin/python3".into(),
                 ..inputs()
             },
             &as_given,
         );
-        assert!(rules.read_exec.contains(&"/home/user/bin".into()));
-        assert!(!grants(&rules, "/home/user/.ssh/id"));
+        assert!(rules.read_exec.contains(&"/account/user/bin".into()));
+        assert!(!grants(&rules, "/account/user/.ssh/id"));
     }
 
     #[test]

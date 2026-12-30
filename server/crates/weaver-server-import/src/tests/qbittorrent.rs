@@ -208,7 +208,7 @@ fn secrets_stay_out_of_debug_and_the_clients_own_out_of_the_plan() {
 #[test]
 fn values_lose_their_escapes_and_quotes() {
     for (value, path) in [
-        (r"C:\\Users\\user", r"C:\Users\user"),
+        (r"C:\\Torrents\\user", r"C:\Torrents\user"),
         (r#""a, b; c""#, "a, b; c"),
         ("/a ; a comment", "/a"),
         ("  /a b  ", "/a b"),
