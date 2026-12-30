@@ -12,12 +12,7 @@ import {
   I2P_BROWSING_SETTINGS_QUERY,
 } from "@/graphql/i2p";
 import { androidApp } from "@/lib/android-bridge";
-import {
-  browserFamily,
-  extensionShown,
-  type ExtensionSource,
-  extensionSource,
-} from "@/lib/browser-extension";
+import { extensionShown } from "@/lib/browser-extension";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   I2P_BROWSING_DEFAULT_PORT,
@@ -44,6 +39,8 @@ import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { CopyButton } from "@/next/components/CopyButton";
 import {
   BrowserExtensionMark,
+  ExtensionInstallLink,
+  useExtensionSource,
   I2pBrowserMark,
 } from "@/next/components/I2pBrowserMark";
 import { SecondaryButton, SecondaryLink } from "@/next/components/controls";
@@ -51,7 +48,6 @@ import { RevealField } from "@/next/components/RevealField";
 import { EM_DASH, formatDate } from "@/next/data/format";
 import { useNextDataSelector } from "@/next/data/next-data";
 import { useVisibleInterval } from "@/next/data/timers";
-import { useBrowserExtension } from "@/next/data/use-browser-extension";
 import {
   useI2pBrowserCheck,
   useI2pBrowsingInBuild,
@@ -110,11 +106,7 @@ export function useI2pBrowsingSection(): {
     androidApp() === null
       ? proxySettingsHref[browserPlatform(navigator)]
       : null;
-  const extension = useBrowserExtension();
-  const extensionFrom = extensionSource(
-    extension,
-    browserFamily(navigator.userAgent),
-  );
+  const { extension, source: extensionFrom } = useExtensionSource();
   const check = useI2pBrowserCheck(
     read.data?.i2pBrowsing.enabled ? read.data.i2pBrowsing.checkHost : null,
   );
@@ -376,8 +368,7 @@ export function useI2pBrowsingSection(): {
         ),
       },
     });
-    // The Android app's own window takes no extension.
-    if (androidApp() === null && extensionShown(extension, extensionFrom)) {
+    if (extensionShown(extension, extensionFrom)) {
       fields.push({
         id: "i2p-browsing-extension",
         label: t("next.i2p.browsing.extension"),
@@ -386,14 +377,10 @@ export function useI2pBrowsingSection(): {
           control: (
             <div className="flex flex-wrap items-center justify-end gap-3">
               <BrowserExtensionMark extension={extension} />
-              {extensionFrom === null ? null : (
-                <SecondaryLink
-                  {...extensionLink(extensionFrom)}
-                  testId={testIds.tableAction("i2p-browsing-get-extension")}
-                >
-                  {t("next.i2p.browsing.getExtension")}
-                </SecondaryLink>
-              )}
+              <ExtensionInstallLink
+                source={extensionFrom}
+                testId={testIds.tableAction("i2p-browsing-get-extension")}
+              />
             </div>
           ),
         },
@@ -534,20 +521,4 @@ function CopyValue({ id, value }: { id: string; value: string }) {
       />
     </div>
   );
-}
-
-// A store opens beside Weaver; the file is installed from this page.
-function extensionLink(from: ExtensionSource): {
-  href: string;
-  newTab: boolean;
-} {
-  switch (from.kind) {
-    case "STORE":
-      return { href: from.href, newTab: true };
-    case "FILE":
-      return {
-        href: new URL(from.path, document.baseURI).href,
-        newTab: false,
-      };
-  }
 }

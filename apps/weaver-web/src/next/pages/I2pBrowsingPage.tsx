@@ -26,6 +26,10 @@ import { usePageVisible } from "@/lib/page-visible";
 import { EmptyState, Eyebrow } from "../components/chrome";
 import { SecondaryButton, TextField } from "../components/controls";
 import { CursorPager } from "../components/CursorPager";
+import {
+  ExtensionInstallLink,
+  useExtensionSource,
+} from "../components/I2pBrowserMark";
 import { Icon } from "../components/icons";
 import { GridHeader, GridRow, RowIconButton } from "../components/rows";
 import { onTv } from "../components/tv-frame";
@@ -69,6 +73,7 @@ type Tile = Pick<I2pAddressBookName, "name" | "icon">;
 function AddressBook() {
   const t = useTranslate();
   const visible = usePageVisible();
+  const { source: extensionFrom } = useExtensionSource();
   const [query, setQuery] = useState("");
   const filter = useDebouncedValue(query.trim(), SEARCH_SETTLE_MS);
   const [favorites, setFavorites] = useState(false);
@@ -229,6 +234,10 @@ function AddressBook() {
           >
             {t("action.refresh")}
           </SecondaryButton>
+          <ExtensionInstallLink
+            source={extensionFrom}
+            testId={testIds.tableAction(`${TABLE}-get-extension`)}
+          />
         </div>
         {failure === null ? null : (
           <div
