@@ -1695,7 +1695,35 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
     command.args(["xwin", "clippy", "--target", WINDOWS_CLIPPY_TARGET]);
     command.args(CI_CLIPPY_ARGS);
     command.args(["--", "-D", "warnings"]);
+    if std::env::var_os(WINDOWS_SPECTRE_LIB_DIR_VAR).is_none()
+        && let Some(dir) = xwin_crt_lib_dir()
+    {
+        command.env(WINDOWS_SPECTRE_LIB_DIR_VAR, dir);
+    }
     run_checked(&mut command)
+}
+
+// A dependency's Windows build refuses to go on without the MSVC Spectre
+// libraries, which the xwin SDK does not carry. Clippy checks and never links,
+// so it is given the SDK's own libraries; a set variable is left as it is.
+const WINDOWS_SPECTRE_LIB_DIR_VAR: &str = "MSVC_SPECTRE_LIB_DIR_x86_64_pc_windows_msvc";
+
+// Where cargo-xwin keeps the SDK's C runtime libraries for the clippy target.
+fn xwin_crt_lib_dir() -> Option<PathBuf> {
+    let cache = match std::env::var_os("XWIN_CACHE_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            if cfg!(target_os = "macos") {
+                home.join("Library/Caches/cargo-xwin")
+            } else {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .map_or_else(|| home.join(".cache"), PathBuf::from)
+                    .join("cargo-xwin")
+            }
+        }
+    };
+    Some(cache.join("xwin/crt/lib/x86_64"))
 }
 
 const HOST_NAME_LOOKUP_LINT: &str = "lints/host_name_lookup";
