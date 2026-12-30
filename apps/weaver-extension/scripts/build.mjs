@@ -84,6 +84,7 @@ for (const target of ["chrome", "firefox"]) {
   });
   await cp(join(root, "static"), out, { recursive: true });
   await cp(join(root, "icons"), join(out, "icons"), { recursive: true });
+  await cp(join(root, "fonts"), join(out, "fonts"), { recursive: true });
   await cp(join(root, "_locales"), join(out, "_locales"), { recursive: true });
   await writeFile(
     join(out, "manifest.json"),
