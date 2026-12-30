@@ -21,6 +21,17 @@ use weaver_server_disk::store::Location;
 // that hovers at the line holds and wakes it over and over.
 const DISK_ROOM_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+// How a check of every piece of a torrent ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckEnd {
+    // The run holds what it found.
+    Passed,
+    // An error ended it, and the run stands stopped by it.
+    Failed,
+    // Its session stopped under it.
+    SessionStopping,
+}
+
 // How a torrent waits for room on the disk its folder lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiskHeld {
@@ -528,7 +539,8 @@ impl TorrentService {
     // (`seeding_run`): a pass made meanwhile holds only its download, as
     // the judgement does, and never pauses it as a start. A torrent found
     // whole that owes the move to its save folder makes it now, as `owed`
-    // says.
+    // says. A check an error ended leaves nothing to judge: the torrent is
+    // shown stopped by it at once.
     pub fn rejudge_after_check(
         &self,
         torrent: &mut Live,
@@ -542,9 +554,12 @@ impl TorrentService {
         let stopping = session.cancellation_token().clone().cancelled_owned();
         let handle = Arc::clone(handle);
         self.keep(tokio::spawn(async move {
-            let checked = tokio::select! {
-                checked = handle.wait_until_initialized() => checked.is_ok(),
-                () = stopping => false,
+            let end = tokio::select! {
+                checked = handle.wait_until_initialized() => match checked {
+                    Ok(()) => CheckEnd::Passed,
+                    Err(_) => CheckEnd::Failed,
+                },
+                () = stopping => CheckEnd::SessionStopping,
             };
             let mut live = service.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
@@ -557,9 +572,6 @@ impl TorrentService {
             {
                 torrent.rechecked = None;
             }
-            if !checked {
-                return;
-            }
             let same = torrent
                 .attached
                 .as_ref()
@@ -567,32 +579,38 @@ impl TorrentService {
             if !same {
                 return;
             }
-            let was = torrent.disk_held;
-            if torrent.reopens(&torrent.levels) {
-                service
-                    .reopen_checked(torrent, service.inner.clock.unix_ms())
-                    .await;
-            }
-            service.rejudge_start(torrent);
-            service.inner.raise_ready(job_id);
-            let moved = torrent.disk_held != was;
-            let lands = match owed {
-                OwedLanding::Lands => torrent.landing_to().is_some() && !torrent.removing,
-                OwedLanding::Waits => false,
-            };
-            drop(live);
-            // It completed before this check, so no end of a download is
-            // raised with it.
-            if lands {
-                service.start_landing(job_id, HeldLanding::default());
-            }
-            // A hold the judgement began or ended is a wait moved, heard as
-            // one the start rule's wait began is.
-            if moved {
-                service
-                    .inner
-                    .disk_waits_moved
-                    .send_modify(|moved| *moved += 1);
+            match end {
+                CheckEnd::SessionStopping => return,
+                CheckEnd::Failed => drop(live),
+                CheckEnd::Passed => {
+                    let was = torrent.disk_held;
+                    if torrent.reopens(&torrent.levels) {
+                        service
+                            .reopen_checked(torrent, service.inner.clock.unix_ms())
+                            .await;
+                    }
+                    service.rejudge_start(torrent);
+                    service.inner.raise_ready(job_id);
+                    let moved = torrent.disk_held != was;
+                    let lands = match owed {
+                        OwedLanding::Lands => torrent.landing_to().is_some() && !torrent.removing,
+                        OwedLanding::Waits => false,
+                    };
+                    drop(live);
+                    // It completed before this check, so no end of a
+                    // download is raised with it.
+                    if lands {
+                        service.start_landing(job_id, HeldLanding::default());
+                    }
+                    // A hold the judgement began or ended is a wait moved,
+                    // heard as one the start rule's wait began is.
+                    if moved {
+                        service
+                            .inner
+                            .disk_waits_moved
+                            .send_modify(|moved| *moved += 1);
+                    }
+                }
             }
             service.publish_job(job_id).await;
             #[cfg(any(test, feature = "test-support"))]

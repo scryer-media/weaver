@@ -6,6 +6,7 @@
 
 use std::sync::atomic::Ordering;
 
+use weaver_server_disk::operations::disk::reader::SOLID_READERS;
 use weaver_server_torrent_store::torrents::listed::ListersUnknown;
 
 use super::super::super::intake::Placement;
@@ -142,6 +143,42 @@ async fn a_torrent_stops_before_it_writes_what_another_seeds() {
     again.stop().await;
     held.assert_held_whole();
     assert_eq!(tree(&held.dir), before);
+}
+
+// A check asked for that ends in the stop is shown as it ends: the row that
+// showed it checking shows it stopped, and for what, with no tick between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recheck_that_stops_a_torrent_shows_it_as_it_ends() {
+    let held = bound(|_| {}).await;
+    let service = &held.rig.service;
+    let job_id = held.placed(rival(), false).await;
+    stopped_for(service, job_id, held.source).await;
+
+    // Every read of its files waits, so the check cannot end.
+    let turns = Arc::clone(store_of(service, job_id).await.read_turns().semaphore());
+    let reads = turns
+        .acquire_many_owned(SOLID_READERS as u32)
+        .await
+        .unwrap();
+    let mut judged = service.inner.checks_judged.subscribe();
+    let before = *judged.borrow_and_update();
+    service.recheck(job_id).await.unwrap();
+    let row = service.snapshot().row(job_id).unwrap();
+    assert_eq!(row.view.state, TorrentState::CheckingFiles);
+    assert_eq!(row.view.stated, None);
+
+    drop(reads);
+    judged.wait_for(|judged| *judged > before).await.unwrap();
+    let row = service.snapshot().row(job_id).unwrap();
+    assert_eq!(row.view.state, TorrentState::Stopped);
+    assert_eq!(
+        row.view.stated,
+        Some(Stated::Linked(LinkedFault::ListedByAnother {
+            other: held.source
+        }))
+    );
+    service.stop().await;
+    held.assert_held_whole();
 }
 
 // A file still to be made is another's too: the one that comes to its path
