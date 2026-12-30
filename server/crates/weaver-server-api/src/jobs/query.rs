@@ -693,7 +693,8 @@ fn sent_completed_files(
 
 // One completed file, at `rel` under `root`.
 fn completed_file(root: &Location, rel: String, size_bytes: u64) -> CompletedFile {
-    let path = root.join(&rel);
+    // Joined a part at a time, so the path is written as the host writes one.
+    let path = rel.split('/').fold(root.clone(), |at, part| at.join(part));
     CompletedFile {
         name: path
             .file_name()

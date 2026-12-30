@@ -145,9 +145,15 @@ pub(crate) fn unpack(
             return Err(refused(ArchiveFault::LinkEscapes));
         }
         let path = dest.join(path);
+        let at = Location::local(&path);
+        // What an entry left there is in the way, whatever making a link
+        // over it is told.
+        if Disk::local().stat_entry_blocking(&at).is_ok() {
+            return Err(refused(ArchiveFault::DuplicatePath));
+        }
         make_parent(&path)?;
         Disk::local()
-            .symlink_blocking(target, &Location::local(path), LinkTo::File)
+            .symlink_blocking(target, &at, LinkTo::File)
             .map_err(written)?;
     }
     Ok(())
