@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, ReentrantMutex, ReentrantMutexGuard};
 use tokio::io::DuplexStream;
 use tokio::time::{Instant, advance};
 
@@ -48,10 +48,23 @@ impl Sites for Given {
     }
 }
 
+// What the proxy counts is counted for the whole process, so one test at a
+// time has a proxy: a count read by a test is of its own requests, however
+// the tests are run.
+static ALONE: ReentrantMutex<()> = ReentrantMutex::new(());
+
+// Held by a test for as long as it has a proxy.
+struct Alone(#[expect(dead_code)] ReentrantMutexGuard<'static, ()>);
+
+fn alone() -> Alone {
+    Alone(ALONE.lock())
+}
+
 struct Bench {
     proxy: Arc<Proxy>,
     gate: Arc<Admits>,
     sites: Arc<Given>,
+    _alone: Alone,
 }
 
 fn reach(sites: Arc<dyn Sites>) -> Reach {
@@ -65,6 +78,7 @@ fn bench(says: Admission) -> Bench {
     });
     let sites = Arc::new(Given::default());
     Bench {
+        _alone: alone(),
         proxy: Proxy::new(gate.clone(), reach(sites.clone())),
         gate,
         sites,
@@ -261,6 +275,7 @@ impl Gate for ByPeer {
 #[tokio::test]
 async fn the_check_host_is_answered_to_whom_the_gate_grants_alone() {
     let sites = Arc::new(Given::default());
+    let _alone = alone();
     let proxy = Proxy::new(Arc::new(ByPeer), reach(sites.clone()));
     for (peer, login, code) in [
         (BROWSER, "", "204"),
@@ -506,6 +521,7 @@ async fn a_tunnel_ends_with_either_side_which_has_every_byte_first() {
 #[tokio::test]
 async fn a_connect_is_granted_to_whom_the_gate_grants_alone() {
     let sites = Arc::new(Given::default());
+    let _alone = alone();
     let proxy = Proxy::new(Arc::new(ByPeer), reach(sites.clone()));
     let login = "Proxy-Authorization: Basic eDp5\r\n";
     for (peer, login, granted_to) in [
@@ -988,6 +1004,8 @@ async fn all_that_browse_share_the_streams_that_wait_until_the_last_is_gone() {
 
 #[tokio::test(start_paused = true)]
 async fn streams_opened_and_used_again_are_counted() {
+    // First, so the counts are of this test's requests alone.
+    let bench = bench(Admission::Granted);
     let counts = || {
         let now = metrics::browsing_snapshot();
         let of = |stream| now.streams.iter().find(|(of, _)| *of == stream).unwrap().1;
@@ -1009,7 +1027,6 @@ async fn streams_opened_and_used_again_are_counted() {
             now.3 - start.3,
         )
     };
-    let bench = bench(Admission::Granted);
     let mut site = bench.site();
     tokio::join!(bench.asks(GET), serves(&mut site, PAGE));
     assert_eq!(since(), (1, 0, 0, 1));
@@ -1072,6 +1089,7 @@ async fn a_page_is_fetched_from_a_site_through_the_router() {
     route.prepare().await.unwrap();
 
     let gate = bench(Admission::Granted).gate;
+    let _alone = alone();
     let proxy = Proxy::new(gate, reach(Arc::new(OverSam(route))));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut browser = crate::test_support::loopback::connect(listener.local_addr().unwrap())
