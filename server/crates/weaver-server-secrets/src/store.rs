@@ -348,14 +348,14 @@ impl PostProcessingSecretsQueries for SqlDatabase {
         let mut keys: Vec<_> = names.iter().map(|name| secret_name_key(name)).collect();
         keys.sort_unstable();
         keys.dedup();
-        Ok(rows_among(
+        rows_among(
             self,
             "SELECT id, name_key FROM secrets WHERE name_key IN",
             keys,
         )?
         .iter()
         .map(|row| Ok((row.text("name_key")?, SecretId::new(row.text("id")?))))
-        .collect::<Result<_, StateError>>()?)
+        .collect()
     }
 
     fn secret_names(&self, ids: &[SecretId]) -> Result<BTreeMap<SecretId, String>, StateError> {

@@ -630,9 +630,7 @@ mod tests {
                 .zip(&directories)
                 .take_while(|(a, b)| a == b)
                 .count();
-            for _ in kept..open.len() {
-                raw.push(b'e');
-            }
+            raw.extend(std::iter::repeat_n(b'e', open.len() - kept));
             open.truncate(kept);
             for name in &directories[kept..] {
                 raw.extend_from_slice(format!("{}:{name}d", name.len()).as_bytes());

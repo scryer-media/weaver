@@ -466,7 +466,10 @@ async fn a_source_links_no_secret_that_is_gone() {
             .unwrap()
             .secrets
     };
-    assert_eq!(linked().into_iter().collect::<Vec<_>>(), [id.clone()]);
+    assert_eq!(
+        linked().into_iter().collect::<Vec<_>>(),
+        std::slice::from_ref(&id)
+    );
     let edited = h.db.edit_cross_seed_search_source(1, edit(vec![]));
     assert_eq!(edited.unwrap(), EditedSource::Edited);
     assert!(linked().is_empty());

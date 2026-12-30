@@ -1052,9 +1052,9 @@ fn shown(
 }
 
 enum Rewriter {
-    Page(Page),
+    Page(Box<Page>),
     // What brings its colours to a scheme reads what the first has written.
-    Style(Address, Style, Option<Recolor>),
+    Style(Box<(Address, Style, Option<Recolor>)>),
 }
 
 // The rest of an answer cannot be rewritten, so it breaks off.
@@ -1085,13 +1085,13 @@ impl Rewriter {
             Kind::Page => {
                 let given = text(&answer.headers, header::CONTENT_TYPE).unwrap_or_default();
                 let page = Page::new(address, charset(given), scripts, colors, icon.clone());
-                Some(Self::Page(page.ok_or(Refusal::BadAnswer)?))
+                Some(Self::Page(Box::new(page.ok_or(Refusal::BadAnswer)?)))
             }
-            Kind::Style => Some(Self::Style(
+            Kind::Style => Some(Self::Style(Box::new((
                 address.clone(),
                 Style::new(),
                 colors.rewritten_to().map(Recolor::new),
-            )),
+            )))),
             Kind::Torrent | Kind::Other => None,
         };
         Ok((rewriter, icon))
@@ -1100,7 +1100,8 @@ impl Rewriter {
     fn push(&mut self, chunk: &[u8]) -> Result<Vec<u8>, Unreadable> {
         match self {
             Self::Page(page) => page.push(chunk).map_err(|_| Unreadable),
-            Self::Style(address, style, recolor) => {
+            Self::Style(parts) => {
+                let (address, style, recolor) = &mut **parts;
                 sheet(address, style, recolor.as_mut(), chunk, false)
             }
         }
@@ -1109,7 +1110,8 @@ impl Rewriter {
     fn end(self) -> Result<Vec<u8>, Unreadable> {
         match self {
             Self::Page(page) => page.end().map_err(|_| Unreadable),
-            Self::Style(address, mut style, mut recolor) => {
+            Self::Style(parts) => {
+                let (address, mut style, mut recolor) = *parts;
                 let mut out = sheet(&address, &mut style, recolor.as_mut(), &[], true)?;
                 if let Some(recolor) = recolor {
                     recolor.end(&mut out);

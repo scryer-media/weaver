@@ -753,9 +753,7 @@ async fn a_file_a_browser_has_is_asked_about_and_not_sent_again() {
     assert_eq!(shown.headers[header::ETAG], "\"a\"");
 
     let answer = "HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\nCache-Control: max-age=9\r\n\r\n";
-    let mut answers = bench.site.answers.lock().unwrap();
-    answers.push_back(answer.into());
-    drop(answers);
+    bench.site.answers.lock().unwrap().push_back(answer.into());
     let since = "Mon, 01 Jan 2024 00:00:00 GMT";
     let request = Request::get(format!("{SITES}{}/{HOST}/a.png", bench.pass))
         .header(header::IF_NONE_MATCH, "\"a\"")
@@ -2087,7 +2085,8 @@ fn vast_torrent(site: &Site) {
 #[tokio::test]
 async fn a_page_that_fails_tells_the_web_why() {
     let mut bench = bench().await;
-    let causes: [(fn(&Site), &str, StatusCode, &str); 4] = [
+    type Cause = (fn(&Site), &'static str, StatusCode, &'static str);
+    let causes: [Cause; 4] = [
         (no_route, "/a", Refusal::RouteDown.status(), "route_down"),
         (garbled, "/b", Refusal::BadAnswer.status(), "bad_answer"),
         (

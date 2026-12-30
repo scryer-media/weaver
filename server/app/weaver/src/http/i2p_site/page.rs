@@ -25,9 +25,10 @@ use super::style::Style;
 const MAX_HELD: usize = 4 * 1024 * 1024;
 
 type Written = Arc<Mutex<Vec<u8>>>;
+type Sink = Box<dyn FnMut(&[u8]) + Send>;
 
 pub(super) struct Page {
-    rewriter: HtmlRewriter<'static, Box<dyn FnMut(&[u8]) + Send>>,
+    rewriter: HtmlRewriter<'static, Sink>,
     written: Written,
 }
 

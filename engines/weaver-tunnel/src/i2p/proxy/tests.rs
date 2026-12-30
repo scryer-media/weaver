@@ -565,7 +565,7 @@ async fn a_tunnel_has_its_slot_until_it_ends_and_ends_with_the_proxy() {
     let mut tunnels = Vec::new();
     for _ in 0..2 {
         let mut site = bench.site();
-        let mut browser = TcpStream::connect(at).await.unwrap();
+        let mut browser = crate::test_support::loopback::connect(at).await.unwrap();
         browser.write_all(CONNECT.as_bytes()).await.unwrap();
         granted(&mut browser).await;
         passes(&mut browser, &mut site, b"hello").await;
@@ -600,9 +600,9 @@ async fn past_the_most_connections_a_browser_is_told_so() {
     let serving = tokio::spawn(bench.proxy.clone().serve(listener, shutdown.clone()));
     let mut held = Vec::new();
     for _ in 0..CONNECTIONS {
-        held.push(TcpStream::connect(at).await.unwrap());
+        held.push(crate::test_support::loopback::connect(at).await.unwrap());
     }
-    let mut late = TcpStream::connect(at).await.unwrap();
+    let mut late = crate::test_support::loopback::connect(at).await.unwrap();
     late.write_all(GET.as_bytes()).await.unwrap();
     let answer = all(&mut late).await;
     assert_eq!(status(&answer), "503");
@@ -1074,7 +1074,7 @@ async fn a_page_is_fetched_from_a_site_through_the_router() {
     let gate = bench(Admission::Granted).gate;
     let proxy = Proxy::new(gate, reach(Arc::new(OverSam(route))));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut browser = TcpStream::connect(listener.local_addr().unwrap())
+    let mut browser = crate::test_support::loopback::connect(listener.local_addr().unwrap())
         .await
         .unwrap();
     let shutdown = Arc::new(Notify::new());

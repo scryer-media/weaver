@@ -147,7 +147,7 @@ impl Configuration {
             .iter()
             .filter(|(consumer, _)| **consumer != key)
             .collect();
-        policies.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        policies.sort_unstable_by_key(|(a, _)| *a);
         let mut path = None;
         let mut found: Option<(u32, u32, Vec<u32>, u32)> = None;
         for (_, policy) in policies {

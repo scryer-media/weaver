@@ -362,7 +362,7 @@ fn a_sheet_is_brought_the_same_wherever_it_is_cut() {
     for scheme in [None, Some(Dark), Some(Light)] {
         let of = |parts: [&[u8]; 2]| {
             let recolor = scheme.map(Recolor::new);
-            let mut rewriter = Rewriter::Style(address.clone(), Style::new(), recolor);
+            let mut rewriter = Rewriter::Style(Box::new((address.clone(), Style::new(), recolor)));
             let mut out = Vec::new();
             for part in parts {
                 out.extend(rewriter.push(part).unwrap());
