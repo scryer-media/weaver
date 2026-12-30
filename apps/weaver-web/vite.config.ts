@@ -11,7 +11,7 @@ import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { constants as zlibConstants } from "node:zlib";
 import { compression, defineAlgorithm } from "vite-plugin-compression2";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "path";
 import { ACCENTS, MODES, PALETTES } from "./src/lib/appearance.ts";
 import {
@@ -395,6 +395,10 @@ export default defineConfig(({ mode }) => ({
   define: {
     __WEAVER_DEV_BACKEND_ORIGIN__:
       mode === "development" ? JSON.stringify(BACKEND_ORIGIN) : "undefined",
+    // The signed Firefox extension, when the build has been given it.
+    __WEAVER_FIREFOX_EXTENSION__: JSON.stringify(
+      existsSync(path.resolve(__dirname, "public/weaver-extension.xpi")),
+    ),
   },
   plugins: [
     react(),

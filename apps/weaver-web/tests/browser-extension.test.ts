@@ -6,9 +6,11 @@ import test from "node:test";
 import {
   browserExtensionKey,
   browserFamily,
+  EXTENSION_FILE,
+  EXTENSION_FILES,
   EXTENSION_STORES,
   extensionOffered,
-  extensionStoreHref,
+  extensionSource,
   readBrowserExtension,
 } from "../src/lib/browser-extension.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
@@ -54,28 +56,55 @@ test("a browser's family is the store it installs from", () => {
   }
 });
 
-test("the link is there only with an address, and while nothing is found", () => {
+test("the link is there only with a source, and while nothing is found", () => {
   const missing = readBrowserExtension(null);
   const stores = { CHROME: "https://store.test/weaver", FIREFOX: null };
-  assert.equal(extensionStoreHref(missing, "CHROME", stores), stores.CHROME);
-  assert.equal(extensionStoreHref(missing, "FIREFOX", stores), null);
-  assert.equal(extensionStoreHref(missing, "OTHER", stores), null);
+  const none = { CHROME: null, FIREFOX: null };
+  const store = { kind: "STORE", href: stores.CHROME };
+  assert.deepEqual(extensionSource(missing, "CHROME", stores, none), store);
+  assert.equal(extensionSource(missing, "FIREFOX", stores, none), null);
+  assert.equal(extensionSource(missing, "OTHER", stores, none), null);
   assert.equal(
-    extensionStoreHref(readBrowserExtension("0.1.0"), "CHROME", stores),
+    extensionSource(readBrowserExtension("0.1.0"), "CHROME", stores, none),
     null,
   );
-  // No listing exists yet.
-  assert.deepEqual(EXTENSION_STORES, { CHROME: null, FIREFOX: null });
-  assert.equal(extensionStoreHref(missing, "CHROME"), null);
-  assert.equal(extensionStoreHref(missing, "FIREFOX"), null);
+  // No listing exists yet, and a test is no build with the file.
+  assert.deepEqual(EXTENSION_STORES, none);
+  assert.deepEqual(EXTENSION_FILES, none);
+  assert.equal(extensionSource(missing, "CHROME"), null);
+  assert.equal(extensionSource(missing, "FIREFOX"), null);
 });
 
-test("the extension is offered once a store has it", () => {
-  assert.equal(extensionOffered({ CHROME: null, FIREFOX: null }), false);
+test("Firefox installs the file this Weaver serves, a store first", () => {
+  const missing = readBrowserExtension(null);
+  const none = { CHROME: null, FIREFOX: null };
+  const files = { CHROME: null, FIREFOX: EXTENSION_FILE };
+  assert.deepEqual(extensionSource(missing, "FIREFOX", none, files), {
+    kind: "FILE",
+    path: "weaver-extension.xpi",
+  });
+  assert.equal(extensionSource(missing, "CHROME", none, files), null);
+  const listed = { CHROME: null, FIREFOX: "https://store.test/firefox" };
+  assert.deepEqual(extensionSource(missing, "FIREFOX", listed, files), {
+    kind: "STORE",
+    href: listed.FIREFOX,
+  });
+});
+
+test("the extension is offered once a browser can get it", () => {
+  const none = { CHROME: null, FIREFOX: null };
+  assert.equal(extensionOffered(none, none), false);
   assert.equal(
-    extensionOffered({ CHROME: "https://store.test/weaver", FIREFOX: null }),
+    extensionOffered(
+      { CHROME: "https://store.test/weaver", FIREFOX: null },
+      none,
+    ),
     true,
   );
-  // None has it yet, so the settings say nothing of it.
+  assert.equal(
+    extensionOffered(none, { CHROME: null, FIREFOX: EXTENSION_FILE }),
+    true,
+  );
+  // Nowhere has it yet, so the settings say nothing of it.
   assert.equal(extensionOffered(), false);
 });
