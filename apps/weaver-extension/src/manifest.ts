@@ -77,6 +77,9 @@ export function manifest(target: Target, version: string) {
           gecko: {
             id: "weaver-extension@scryer.media",
             strict_min_version: "128.0",
+            // It talks to the linked Weaver and through its proxy, and to
+            // nothing else.
+            data_collection_permissions: { required: ["none"] },
           },
         },
         permissions: [...PERMISSIONS, "webRequestBlocking"],
