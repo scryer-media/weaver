@@ -154,32 +154,44 @@ pub(super) fn of(path: &Path) -> Result<Space, DiskProbeError> {
         // Relative paths are resolved against the current directory before the
         // query so a very long or UNC path can be handed to the API verbatim.
         let absolute = std::path::absolute(path).map_err(DiskProbeError::Io)?;
-        let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-        if wide.contains(&0) {
-            return Err(DiskProbeError::InvalidPath);
-        }
-        wide = windows_probe_path(&wide);
-        wide.push(0);
-        let mut free_bytes_available = 0u64;
-        let mut total_bytes = 0u64;
-        let mut total_free_bytes = 0u64;
-        // SAFETY: `wide` is a NUL-terminated UTF-16 path and the out-pointers
-        // are valid u64 slots for the duration of the call.
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free_bytes_available,
-                &mut total_bytes,
-                &mut total_free_bytes,
-            )
+        let space_of = |folder: &Path| -> Result<Space, DiskProbeError> {
+            let mut wide: Vec<u16> = folder.as_os_str().encode_wide().collect();
+            if wide.contains(&0) {
+                return Err(DiskProbeError::InvalidPath);
+            }
+            wide = windows_probe_path(&wide);
+            wide.push(0);
+            let mut free_bytes_available = 0u64;
+            let mut total_bytes = 0u64;
+            let mut total_free_bytes = 0u64;
+            // SAFETY: `wide` is a NUL-terminated UTF-16 path and the
+            // out-pointers are valid u64 slots for the duration of the call.
+            let ok = unsafe {
+                windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                    wide.as_ptr(),
+                    &mut free_bytes_available,
+                    &mut total_bytes,
+                    &mut total_free_bytes,
+                )
+            };
+            if ok == 0 {
+                return Err(DiskProbeError::Io(io::Error::last_os_error()));
+            }
+            Ok(Space {
+                free: free_bytes_available,
+                total: total_bytes,
+            })
         };
-        if ok == 0 {
-            return Err(DiskProbeError::Io(io::Error::last_os_error()));
+        // The call answers for a folder alone: a file is on the storage of
+        // the folder it is in.
+        match (space_of(&absolute), absolute.parent()) {
+            (Err(DiskProbeError::Io(error)), Some(folder))
+                if error.kind() == io::ErrorKind::NotADirectory =>
+            {
+                space_of(folder)
+            }
+            (answer, _) => answer,
         }
-        Ok(Space {
-            free: free_bytes_available,
-            total: total_bytes,
-        })
     }
 
     #[cfg(not(any(unix, windows)))]

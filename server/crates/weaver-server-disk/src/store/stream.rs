@@ -250,7 +250,13 @@ mod tests {
         cursor.at = 0;
         let (mut head, mut rest) = ([0; 4], [0; 6]);
         let mut bufs = [IoSliceMut::new(&mut head), IoSliceMut::new(&mut rest)];
-        assert_eq!(cursor.read_vectored(&mut bufs).unwrap(), 10);
+        // One call fills both where the system scatters a read, and the
+        // first alone where it does not.
+        match cursor.read_vectored(&mut bufs).unwrap() {
+            10 => {}
+            4 => cursor.read_exact(&mut rest).unwrap(),
+            other => panic!("read {other}"),
+        }
         assert_eq!((&head, &rest), (b"head", b"onetwo"));
     }
 }

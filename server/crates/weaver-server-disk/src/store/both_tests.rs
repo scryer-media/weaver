@@ -340,6 +340,8 @@ pub(super) fn an_open_folder_goes_with_its_contents(disk: &Disk, folder: &Locati
     shelf.create_dir("inner").unwrap();
     let inner = shelf.folder("inner").unwrap();
     inner.create_new("deep").unwrap();
+    // Windows removes no folder that is held open.
+    drop(inner);
     shelf.remove_dir_all("inner").unwrap();
     assert_eq!(shelf.kind_of("inner").unwrap_err().cause(), Cause::NotFound);
     assert_eq!(shelf.kind_of("note").unwrap(), EntryKind::File);

@@ -81,8 +81,10 @@ fn places_are_in_path_order_and_then_in_the_order_of_their_text() {
 #[test]
 fn a_place_under_a_refused_name_steps_up_as_its_parents_do() {
     let folder = Location::parse("/smb/nas/Media/films").unwrap();
-    let mut at = folder.join("a:b/c/d");
-    assert_eq!(at.depth(), folder.depth() + 3);
+    let under = Path::new("a:b/c/d");
+    let mut at = folder.join(under);
+    // As many parts as the host reads in the name.
+    assert_eq!(at.depth(), folder.depth() + under.components().count());
     while let Some(parent) = at.parent() {
         assert!(at.pop());
         assert_eq!(at, parent);

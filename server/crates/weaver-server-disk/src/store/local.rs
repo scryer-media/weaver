@@ -504,12 +504,19 @@ impl Backend for LocalBackend {
     }
 
     fn sync(&self, at: &Location) -> Result<Synced> {
+        let at = path(at)?;
         let mut options = OpenOptions::new();
         options.read(true);
-        // Windows refuses to flush a file through a read-only handle.
+        // Windows refuses to flush a file through a read-only handle, and
+        // opens no folder this way: a folder's entries have no sync there.
         #[cfg(windows)]
-        options.write(true);
-        sync_file(&options.open(path(at)?)?, File::sync_all)
+        {
+            if fs::metadata(at)?.is_dir() {
+                return Ok(Synced::Unconfirmed);
+            }
+            options.write(true);
+        }
+        sync_file(&options.open(at)?, File::sync_all)
     }
 
     fn open(&self, at: &Location, mode: OpenMode) -> Result<Box<dyn Handle>> {
