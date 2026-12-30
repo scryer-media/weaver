@@ -303,8 +303,10 @@ async fn a_release_that_cannot_be_taken_now_is_refused_with_a_code() {
 
     // One that runs no torrents.
     let db = Database::open_in_memory().unwrap();
+    let config = test_config();
+    config.write().await.torrent.cross_seeding = CrossSeedingState::On;
     let none = Served {
-        app: app(&db, &test_scheduler_handle(), test_config()),
+        app: app(&db, &test_scheduler_handle(), config),
         db,
         ..served
     };

@@ -53,7 +53,7 @@ fn names_are_local_and_cannot_override_hashes_or_complete_destinations() {
     ] {
         assert_eq!(names.resolve(invalid), Err(names::Error::Invalid));
     }
-    for n in 0..1000 {
+    for n in 0..names::MAX_TABLE {
         names.set(&format!("a{n}.i2p"), hash).unwrap();
     }
     assert_eq!(names.set("extra.i2p", hash), Err(names::Error::Full));
