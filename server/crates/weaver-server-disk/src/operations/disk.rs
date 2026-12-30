@@ -4548,16 +4548,23 @@ mod tests {
         // More than a folder not made yet: the climb over missing folders
         // ends at the file, and does not answer for the path. Either way
         // the folder above answers for the look.
-        let error = probe_nearest_disk_space(&Location::local(&through))
-            .expect_err("no folder to climb to");
-        assert!(!error.is_not_found(), "{error}");
+        let direct = probe_disk_space(&Location::local(dir.path())).expect("direct reading");
+        let climbed = probe_nearest_disk_space(&Location::local(&through));
+        if cfg!(windows) {
+            // Windows says such a path is not there, so the climb goes on to
+            // the file, which answers with its folder's disk.
+            let climbed = climbed.expect("the file's folder's disk");
+            assert_eq!(climbed.total_bytes, direct.total_bytes);
+        } else {
+            let error = climbed.expect_err("no folder to climb to");
+            assert!(!error.is_not_found(), "{error}");
+        }
         let storage = StorageCapacity::with_probe(roots(), NEVER, Arc::new(probe_disk_space));
         let OnDemandSpace::Read(space) =
             StorageCapacity::path_space(Some(&storage), Location::local(through.clone())).await
         else {
             panic!("the nearest existing folder's disk");
         };
-        let direct = probe_disk_space(&Location::local(dir.path())).expect("direct reading");
         assert_eq!(space.total_bytes, direct.total_bytes);
         assert!(matches!(
             StorageCapacity::spaces(Some(&storage), &[(Location::local(through), Reach::Exact)])

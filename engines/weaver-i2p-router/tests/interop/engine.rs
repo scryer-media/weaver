@@ -236,12 +236,14 @@ impl Drop for OnFailure {
 }
 
 /// The router a kill reports on: the newest one handed to `report_on_term`.
+#[cfg(unix)]
 static WATCHED: std::sync::Mutex<Option<tokio::sync::watch::Receiver<driver::Diagnostics>>> =
     std::sync::Mutex::new(None);
 
 /// Prints the report when the lab batch ends this process at a cell's
 /// budget, then exits as `timeout` would. A killed run otherwise leaves no
 /// counters or stream limits. A later router replaces an earlier one.
+#[cfg(unix)]
 fn report_on_term(diagnostics: tokio::sync::watch::Receiver<driver::Diagnostics>) {
     use tokio::signal::unix::{SignalKind, signal};
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -263,6 +265,10 @@ fn report_on_term(diagnostics: tokio::sync::watch::Receiver<driver::Diagnostics>
         });
     });
 }
+
+/// The lab batch ends a process by a signal this host does not have.
+#[cfg(not(unix))]
+fn report_on_term(_diagnostics: tokio::sync::watch::Receiver<driver::Diagnostics>) {}
 
 async fn listen(peer: &mut Peer, mode: &str) {
     peer.command(mode).await;

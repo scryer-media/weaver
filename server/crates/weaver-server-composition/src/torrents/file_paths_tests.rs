@@ -6,6 +6,7 @@ use weaver_server_disk::store::Location;
 use bytes::Bytes;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_torrent_store::torrents::cross_place::Owners;
+use weaver_server_torrent_store::torrents::service::resolved;
 
 use super::TorrentInsert;
 use super::cross_seed::StoredTorrents;
@@ -48,9 +49,10 @@ fn hash(path: &str) -> Vec<u8> {
     path_hash(&Location::local(path)).to_vec()
 }
 
-// The digest of the file `name` in the folder `dir`, joined as the host does.
+// The digest of the file `name` in the folder `dir`, the folder resolved and
+// the two joined as the host does.
 fn hash_in(dir: &str, name: &str) -> Vec<u8> {
-    path_hash(&Location::local(dir).join(name)).to_vec()
+    path_hash(&resolved(&Location::local(dir)).join(name)).to_vec()
 }
 
 // The metainfo of torrent `job_id`, a magnet until now, arrives.
