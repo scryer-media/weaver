@@ -2871,13 +2871,15 @@ async fn status_and_restore_wait_for_the_database_off_the_runtime() {
     assert!(status.is_ok());
 
     populate_source_db(&db);
+    // A whole path as the host writes one, so the options are taken.
+    let data = tempfile::tempdir().unwrap();
     blocking_call_probe::arm();
     let refused = service
         .restore_backup(
             Path::new("no-such-archive"),
             None,
             RestoreOptions {
-                data_dir: sample_config().data_dir,
+                data_dir: data.path().to_string_lossy().into_owned(),
                 intermediate_dir: None,
                 complete_dir: None,
                 category_remaps: Vec::new(),
