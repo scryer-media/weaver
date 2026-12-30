@@ -72,8 +72,8 @@ async fn seeding_and_an_unanswered_stop_keep_the_address_until_idle_then_reopen(
         failure: Default::default(),
     });
     let dir = tempfile::tempdir().unwrap();
-    let content = [vec![b'A'; 16384], vec![b'B'; 16384]].concat();
-    tokio::fs::write(dir.path().join("lab.data"), content)
+    let whole = super::content(0, SMALL.length);
+    tokio::fs::write(dir.path().join("lab.data"), whole)
         .await
         .unwrap();
     let mut previous = None;

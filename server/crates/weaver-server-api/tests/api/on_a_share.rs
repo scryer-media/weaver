@@ -339,8 +339,9 @@ async fn a_rerun_tells_its_scripts_where_the_output_is() {
     let executor = PostProcessingExecutor::new(h.db.clone(), scripts.clone())
         .with_supervisor_executable(supervisor);
 
-    // The script writes to a pipe, so reading it waits for the script.
-    let told = data.join("told");
+    // The script writes to a pipe, so reading it waits for the script. It is
+    // in the folder a confined script may write.
+    let told = data.join("supervised").join("told");
     let made = std::process::Command::new("mkfifo")
         .arg(&told)
         .status()
