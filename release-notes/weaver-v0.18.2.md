@@ -49,7 +49,7 @@ Everything below is new since 0.18.1.
     file and a check of whether this browser uses it.
 - **Browser extension.** An extension for Chrome and Firefox sends
   magnet, torrent and NZB links to Weaver and opens I2P sites through
-  Weaver's proxy. The Browsing settings say whether it is linked.
+  Weaver's proxy.
 - **Feeds and searches.** RSS feeds, search sources and torrent
   addresses can be on I2P. An I2P name is dialled only over I2P.
 
