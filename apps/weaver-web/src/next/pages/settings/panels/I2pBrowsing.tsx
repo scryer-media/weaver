@@ -12,7 +12,11 @@ import {
   I2P_BROWSING_SETTINGS_QUERY,
 } from "@/graphql/i2p";
 import { androidApp } from "@/lib/android-bridge";
-import { browserFamily, extensionStoreHref } from "@/lib/browser-extension";
+import {
+  browserFamily,
+  extensionOffered,
+  extensionStoreHref,
+} from "@/lib/browser-extension";
 import { useTranslate } from "@/lib/context/translate-context";
 import {
   I2P_BROWSING_DEFAULT_PORT,
@@ -372,7 +376,7 @@ export function useI2pBrowsingSection(): {
       },
     });
     // The Android app's own window takes no extension.
-    if (androidApp() === null) {
+    if (androidApp() === null && extensionOffered()) {
       fields.push({
         id: "i2p-browsing-extension",
         label: t("next.i2p.browsing.extension"),

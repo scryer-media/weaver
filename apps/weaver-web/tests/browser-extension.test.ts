@@ -7,6 +7,7 @@ import {
   browserExtensionKey,
   browserFamily,
   EXTENSION_STORES,
+  extensionOffered,
   extensionStoreHref,
   readBrowserExtension,
 } from "../src/lib/browser-extension.ts";
@@ -67,4 +68,14 @@ test("the link is there only with an address, and while nothing is found", () =>
   assert.deepEqual(EXTENSION_STORES, { CHROME: null, FIREFOX: null });
   assert.equal(extensionStoreHref(missing, "CHROME"), null);
   assert.equal(extensionStoreHref(missing, "FIREFOX"), null);
+});
+
+test("the extension is offered once a store has it", () => {
+  assert.equal(extensionOffered({ CHROME: null, FIREFOX: null }), false);
+  assert.equal(
+    extensionOffered({ CHROME: "https://store.test/weaver", FIREFOX: null }),
+    true,
+  );
+  // None has it yet, so the settings say nothing of it.
+  assert.equal(extensionOffered(), false);
 });

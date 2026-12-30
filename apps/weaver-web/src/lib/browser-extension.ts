@@ -31,6 +31,13 @@ export const EXTENSION_STORES: Record<StoreFamily, string | null> = {
   FIREFOX: null,
 };
 
+/** Whether any store has it: until one does, Weaver says nothing of it. */
+export function extensionOffered(
+  stores: Record<StoreFamily, string | null> = EXTENSION_STORES,
+): boolean {
+  return Object.values(stores).some((address) => address !== null);
+}
+
 /** Which store's extensions a browser takes, by the name it gives itself. */
 export function browserFamily(userAgent: string): BrowserFamily {
   // The extension is for desktop browsers.
