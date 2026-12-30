@@ -42,10 +42,10 @@ async fn a_torrent_whose_download_completes_gives_memory_back_once() {
         .unwrap()
         .counters
         .downloaded_bytes += 1;
-    rig.service.completed(job_id).await;
+    rig.service.completed_as_told(job_id).await;
     assert_eq!(releases(&rig).0, 1);
     // Complete already: a second word of it asks for nothing.
-    rig.service.completed(job_id).await;
+    rig.service.completed_as_told(job_id).await;
     assert_eq!(releases(&rig).0, 1);
 }
 
@@ -54,7 +54,7 @@ async fn a_torrent_complete_without_downloading_asks_for_no_release() {
     let rig = rig(set_clock());
     rig.service.open().await.unwrap();
     let job_id = downloading(&rig, "set", 1).await;
-    rig.service.completed(job_id).await;
+    rig.service.completed_as_told(job_id).await;
     assert_eq!(releases(&rig).0, 0);
 }
 

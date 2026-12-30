@@ -1077,7 +1077,7 @@ async fn a_slot_freed_without_a_pass_goes_out_at_the_next_settle() {
         [(false, Some(1)), (true, Some(2))]
     );
 
-    service.completed(c).await;
+    service.completed_as_told(c).await;
     service.settle().await;
     assert_eq!(one.turns(&[c, d]).await, [(false, None), (false, Some(1))]);
 }
@@ -1165,7 +1165,10 @@ async fn a_pause_racing_completion_keeps_the_completion() {
         .add_opened(request(AddSource::Metainfo(plain("set", 1))))
         .await
         .unwrap();
-    let (paused, ()) = tokio::join!(rig.service.pause(job_id), rig.service.completed(job_id));
+    let (paused, ()) = tokio::join!(
+        rig.service.pause(job_id),
+        rig.service.completed_as_told(job_id)
+    );
     paused.unwrap();
     let stored = rig.db.get_torrent(job_id).unwrap().unwrap();
     assert_eq!(stored.intent(), TorrentIntent::Paused);

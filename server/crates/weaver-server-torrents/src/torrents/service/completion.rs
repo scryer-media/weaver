@@ -33,6 +33,16 @@ use weaver_server_base::runtime::panic_trap::JobScope;
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::Location;
 
+// Whose word a completion goes by.
+#[derive(Clone, Copy)]
+enum Asked {
+    // The torrent's, as it stands when the completion is written.
+    Due,
+    // A test's.
+    #[cfg(any(test, feature = "test-support"))]
+    Told,
+}
+
 impl TorrentService {
     // Torrents a wind-down to the downloads alone stopped resume, now that
     // torrents are on: their intents written together, off the runtime,
@@ -619,13 +629,24 @@ impl TorrentService {
     // that does not begin, and the next start with torrents on completes the
     // torrent.
     pub async fn completed(&self, job_id: JobId) {
+        self.completed_when(job_id, Asked::Due).await;
+    }
+
+    /// `completed` of a torrent a test says is done, whatever its store
+    /// and session hold.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn completed_as_told(&self, job_id: JobId) {
+        self.completed_when(job_id, Asked::Told).await;
+    }
+
+    async fn completed_when(&self, job_id: JobId, asked: Asked) {
         let Ok(work) = self.inner.file_work.begin() else {
             return;
         };
         let service = self.clone();
         let landing = work.clone();
         if let Err(error) = work
-            .run(async move { service.completed_now(job_id, &landing).await })
+            .run(async move { service.completed_now(job_id, &landing, asked).await })
             .await
         {
             tracing::warn!(job_id = job_id.0, error = %error, "a torrent's completion did not finish");
@@ -635,14 +656,22 @@ impl TorrentService {
     // `completed`, as `work`: the completion is written on its own, so an
     // intent written beside it keeps it, and the ledger and peers as they
     // stand.
-    async fn completed_now(&self, job_id: JobId, work: &Working) {
+    async fn completed_now(&self, job_id: JobId, work: &Working, asked: Asked) {
         let now = self.inner.clock.unix_ms();
         let (landing, downloaded, finished) = {
             let mut live = self.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
                 return;
             };
-            if torrent.complete() {
+            // Asked under this hold of the list: the caller judged it due
+            // under an earlier one, and a file may have been wanted again
+            // since. One complete already is not due either.
+            let due = match asked {
+                Asked::Due => torrent.completion_due(),
+                #[cfg(any(test, feature = "test-support"))]
+                Asked::Told => !torrent.complete(),
+            };
+            if !due {
                 return;
             }
             torrent.settle(now);

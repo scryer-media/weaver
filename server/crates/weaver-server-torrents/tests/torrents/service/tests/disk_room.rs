@@ -208,6 +208,21 @@ async fn held(disk: &OnDisk) -> Arc<ManagedTorrent> {
 // disk wakes it at the next reading, with no click: it is judged and
 // promised what it has left, and fetches again. No piece came while it was
 // held: what it is promised is all 65,536 bytes.
+// A completion judged due before the torrent wanted its file again, and run
+// after, completes nothing: the torrent wants a file it does not have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_completion_run_after_a_file_is_wanted_again_completes_nothing() {
+    let room = Arc::new(AtomicU64::new(1));
+    let disk = on_disk(&room).await;
+    let service = &disk.rig.service;
+    held(&disk).await;
+    service.completed(disk.job_id).await;
+    let view = service.torrent(disk.job_id).await.unwrap();
+    assert_eq!(view.state, TorrentState::Stalled);
+    assert_eq!(view.stated, Some(Stated::DiskSpace));
+    assert_eq!(view.completed_at_ms, None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_disk_holds_the_torrent_seeding_until_a_reading_shows_room() {
     let room = Arc::new(AtomicU64::new(1));

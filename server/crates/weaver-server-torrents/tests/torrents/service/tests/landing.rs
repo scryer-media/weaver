@@ -759,7 +759,7 @@ async fn a_landing_waits_for_the_placing_of_unpacked_files() {
     placing.await.unwrap();
     // The settle that placed them completes it once they are; one that
     // comes while they are placed is this.
-    rig.service.completed(job_id).await;
+    rig.service.completed_as_told(job_id).await;
     assert_eq!(
         *rig.service
             .inner
