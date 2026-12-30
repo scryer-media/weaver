@@ -119,6 +119,29 @@ pub fn root_of(path: &str) -> Option<(Root, &str)> {
     }
 }
 
+/// The relative folder `rest` under `base`, a full path, written as the system
+/// `base` is of writes one: a part that is empty or `.` is dropped, and one
+/// that climbs is kept. None when `base` is no full path.
+pub fn joined(base: &str, rest: &str) -> Option<String> {
+    let (root, below) = root_of(base)?;
+    let head = &base[..base.len() - below.len()];
+    // Where `/` is the separator, `\` is a character of a name.
+    let (mut path, separator, separators): (String, &str, &[char]) = match root {
+        Root::Slash => (head.to_owned(), "/", &['/']),
+        Root::Drive(_) => (format!("{head}\\"), "\\", &['/', '\\']),
+        // Both leading `/` stay, where a path of Unix would have one.
+        Root::Share if head.starts_with('/') => (head.to_owned(), "/", &['/']),
+        Root::Share => (head.to_owned(), "\\", &['/', '\\']),
+    };
+    let parts: Vec<&str> = below
+        .split(separators)
+        .chain(rest.split(separators))
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    path.push_str(&parts.join(separator));
+    Some(path)
+}
+
 /// Where the folders of the other system are here.
 pub struct PathMap(Vec<(SourcePath, PathBuf)>);
 
@@ -220,6 +243,53 @@ mod tests {
         assert_eq!(mapped(&[("D:/torrents", to)], "d:\\Torrents\\Show"), want);
         assert_eq!(mapped(&[("//nas/media", to)], "\\\\NAS\\media\\Show"), want);
         assert_eq!(mapped(&[("/torrents", to)], "D:/torrents/Show"), None);
+    }
+
+    #[test]
+    fn a_relative_folder_is_joined_as_the_system_of_its_base_writes_it() {
+        for (base, rest, want) in [
+            ("/srv/Media", "TV/Shows", "/srv/Media/TV/Shows"),
+            ("/srv/media", r"a\b", r"/srv/media/a\b"),
+            ("/srv/media//", "./tv//hd/.", "/srv/media/tv/hd"),
+            ("/srv/media/", "", "/srv/media"),
+            ("/", "tv", "/tv"),
+            ("/", "", "/"),
+            (r"C:\Dl", "Films", r"C:\Dl\Films"),
+            (r"C:\Dl", r"Films\HD", r"C:\Dl\Films\HD"),
+            ("c:/dl/", r"films/.\\hd", r"c:\dl\films\hd"),
+            (r"D:\", "tv", r"D:\tv"),
+            (r"D:\", ".", r"D:\"),
+            ("D:", "tv", r"D:\tv"),
+            (r"\\NAS\Media\", r"tv/hd\sub", r"\\NAS\Media\tv\hd\sub"),
+            // A part that climbs is kept.
+            ("/complete", "../tv", "/complete/../tv"),
+            ("/srv", "tv/..", "/srv/tv/.."),
+            ("/srv", r"..\x", r"/srv/..\x"),
+            ("/srv/../data", "tv", "/srv/../data/tv"),
+            (r"C:\dl", r"tv\..\..\x", r"C:\dl\tv\..\..\x"),
+            (r"\\nas\media", "../x", r"\\nas\media\..\x"),
+            // The base is rebuilt from its root.
+            ("/data//complete/./", "films", "/data/complete/films"),
+            ("/data//complete/./", "", "/data/complete"),
+            (r"C:\\Dl\.\Done/", "films", r"C:\Dl\Done\films"),
+            (r"\\NAS\\Media\.", "tv", r"\\NAS\Media\tv"),
+            // A share keeps the separator it is written with.
+            ("//server/share", "tv/hd", "//server/share/tv/hd"),
+            ("//server//share/./", r"a\b", r"//server/share/a\b"),
+        ] {
+            assert_eq!(
+                joined(base, rest).as_deref(),
+                Some(want),
+                "{rest} under {base}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_is_joined_to_a_base_that_is_no_full_path() {
+        for base in ["srv", "", "C:dl", "../srv"] {
+            assert_eq!(joined(base, "tv"), None, "{base}");
+        }
     }
 
     #[test]

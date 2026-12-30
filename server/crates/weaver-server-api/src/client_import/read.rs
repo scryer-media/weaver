@@ -3,13 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::path::Path;
 
 use base64::Engine as _;
 use graphql_turbo::Result;
 use weaver_server_core::settings::TorrentLimit;
 use weaver_server_disk::store::{Disk, Location};
-use weaver_server_import::path_map::{PathMap, PathPair, SourcePath};
+use weaver_server_import::path_map::{PathMap, PathPair, SourcePath, root_of};
 use weaver_server_import::{
     CategoryPriority, CategoryScripts, CertificateCheck, EncryptionMode, ImportInput, ImportPlan,
     ImportedCategory, ImportedFolders, ImportedLimits, ImportedSchedule, ImportedScheduleAction,
@@ -410,7 +409,7 @@ fn categories(
         .iter()
         .find(|folder| folder.kind == ImportFolderKind::Complete)
         .map(|folder| folder.at.path.as_str())
-        .filter(|complete| Path::new(complete).is_absolute());
+        .filter(|complete| root_of(complete).is_some());
     categories
         .iter()
         .filter_map(|category| {
