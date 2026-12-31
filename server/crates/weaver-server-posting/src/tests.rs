@@ -17,15 +17,16 @@ use weaver_nntp::pool_fixtures::{
 use weaver_nntp::route_dialer::RouteDialer;
 #[cfg(not(windows))]
 use weaver_posting::RenameReason;
+use weaver_posting::{PostFailureReason, PostHoldCode};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::sql_runtime::SqlArg;
 use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRoot};
 use weaver_server_disk::operations::start_rule::StartRule;
 use weaver_server_posting_store::{
-    NewUploadJob, PackagingSetting, PasswordUnreadable, PostingCode, PostingSettings, PostingStore,
-    RecoverySetting, Settle, TorrentJobFormat, TorrentOptions, UploadCounters, UploadJobRow,
-    UploadKind, UploadStatus,
+    JobFailureReason, NewUploadJob, PackagingSetting, PasswordUnreadable, PostStage, PostingCode,
+    PostingSettings, PostingStore, RecoverySetting, Settle, TorrentJobFormat, TorrentOptions,
+    UploadCounters, UploadErrorCode, UploadJobRow, UploadKind, UploadStatus,
 };
 use weaver_server_settings::tags::TagsQueries;
 
@@ -66,6 +67,9 @@ struct Received {
     holds: usize,
     // While set, the reply every POST gets before its article.
     refuse_post: Option<&'static str>,
+    // The ordinal of the POST command whose refusal waits until the gate
+    // opens.
+    hold_refusal_at: Option<usize>,
     // How many POST commands came in, refused ones included.
     post_commands: usize,
 }
@@ -110,7 +114,10 @@ impl Server {
 
     fn open(&self) {
         let (lock, cond) = &*self.received;
-        lock.lock().unwrap().hold_at = None;
+        let mut received = lock.lock().unwrap();
+        received.hold_at = None;
+        received.hold_refusal_at = None;
+        drop(received);
         cond.notify_all();
     }
 
@@ -155,6 +162,11 @@ impl Server {
     // takes articles again.
     fn refuse_post(&self, reply: Option<&'static str>) {
         self.received.0.lock().unwrap().refuse_post = reply;
+    }
+
+    // Hold the refusal of the `ordinal`th POST command until `open`.
+    fn hold_refusal_at(&self, ordinal: usize) {
+        self.received.0.lock().unwrap().hold_refusal_at = Some(ordinal);
     }
 
     fn post_commands(&self) -> usize {
@@ -221,7 +233,18 @@ fn serve(stream: TcpStream, shared: &(Mutex<Received>, Condvar), tag: usize) {
                 let mut received = shared.0.lock().unwrap();
                 received.post_commands += 1;
                 shared.1.notify_all();
-                received.refuse_post
+                let refused = received.refuse_post;
+                let ordinal = received.post_commands;
+                if refused.is_some() && received.hold_refusal_at == Some(ordinal) {
+                    received.holding = true;
+                    received.holds += 1;
+                    shared.1.notify_all();
+                    while received.hold_refusal_at == Some(ordinal) {
+                        received = shared.1.wait(received).unwrap();
+                    }
+                    received.holding = false;
+                }
+                refused
             };
             if let Some(reply) = refused {
                 if !say(&format!("{reply}\r\n")) {
@@ -3987,19 +4010,19 @@ impl ManualTime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    // The deadlines past now that parked threads wait on, once there is one.
-    fn deadlines(&self) -> Vec<Duration> {
+    // The earliest deadline at or after `at` that a parked thread waits on,
+    // once there is one.
+    fn deadline_from(&self, at: Duration) -> Duration {
         let mut state = self.lock();
         loop {
-            let now = state.now;
-            let ahead: Vec<Duration> = state
+            let first = state
                 .parked
                 .iter()
                 .filter_map(|&(_, deadline)| deadline)
-                .filter(|&deadline| deadline > now)
-                .collect();
-            if !ahead.is_empty() {
-                return ahead;
+                .filter(|&deadline| deadline >= at)
+                .min();
+            if let Some(first) = first {
+                return first;
             }
             state = self
                 .moved
@@ -4056,16 +4079,17 @@ impl TimeSource for ManualTime {
 }
 
 // The job's one server refuses POST, and the redial made with no lane of the
-// job left on it: it is set aside for the quiet time, the job waiting in
+// job left on it, that refusal answered with the clock at `refused_at`: the
+// server is set aside for the quiet time from then, the job waiting in
 // place, not held. Once the quiet time has passed it is
 // tried once more, and its second refusal holds the job as not permitted,
 // with that refusal as its last try.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
+async fn a_second_refusal_holds_the_job(refused_at: Duration) {
     let root = temp();
     let files = inputs(root.path());
     let server = Arc::new(Server::start());
     server.refuse_post(Some("440 posting not permitted"));
+    server.hold_refusal_at(2);
     let instance = Instance::new(memory_db(), Some(server.client()));
     let time = Arc::new(ManualTime::default());
     let mut env = instance.env();
@@ -4078,46 +4102,56 @@ async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
     let service = PostingService::start(instance.db.clone(), env, true).await;
     let job = service.create(request(root.path(), &files)).await.unwrap();
 
-    let refused = Arc::clone(&server);
-    blocking(move || refused.wait_post_commands(2)).await;
+    wait_holding(&server).await;
+    time.advance_to(refused_at);
+    server.open();
+
+    // The clock stays there until the run waits out the quiet time: moved
+    // before the run has read the refusal, it would start the quiet time
+    // later.
     let quiet = weaver_nntp::plan_timing::timing().login_refusal_cooldown;
-    // Time moves to each deadline the run waits on, up to the quiet time's
-    // end; until then the job waits, not held, and the server is asked
-    // nothing more.
-    loop {
-        let waiting = Arc::clone(&time);
-        let deadlines = blocking(move || waiting.deadlines()).await;
-        let next = deadlines.iter().copied().min().unwrap();
-        assert!(next <= quiet, "{deadlines:?}");
-        let waiting = row(&service, job.id).await.unwrap();
-        assert!(!waiting.status.settled());
-        assert_ne!(waiting.status, UploadStatus::Held);
-        assert_eq!(server.post_commands(), 2);
-        let at = if deadlines.contains(&quiet) {
-            quiet
-        } else {
-            next
-        };
-        time.advance_to(at);
-        if at == quiet {
-            break;
-        }
-    }
+    let waiting = Arc::clone(&time);
+    let quiet_ends = blocking(move || waiting.deadline_from(quiet)).await;
+    assert_eq!(quiet_ends, refused_at + quiet);
+    let waiting = row(&service, job.id).await.unwrap();
+    assert!(!waiting.status.settled());
+    assert_ne!(waiting.status, UploadStatus::Held);
+    let live = service.live(job.id).expect("the run is under way");
+    assert_eq!(
+        live.hold.map(|hold| hold.code),
+        Some(PostHoldCode::PostingNotPermitted)
+    );
+    assert_eq!(server.post_commands(), 2);
+    time.advance_to(quiet_ends);
 
     let held = wait_status(&service, job.id, UploadStatus::Held).await;
     assert_eq!(server.post_commands(), 3);
     assert!(server.posted().is_empty());
     assert_eq!(
-        held.error_code.as_ref().map(|code| code.as_str()),
-        Some(PostingCode::NotPermitted.as_str())
+        held.error_code,
+        Some(UploadErrorCode::Posting(PostingCode::NotPermitted))
     );
     let failure = held.failure.expect("a held job keeps its last refusal");
-    assert_eq!(failure.reason.code(), "NOT_PERMITTED");
+    assert_eq!(
+        failure.reason,
+        JobFailureReason::Post(PostFailureReason::NotPermitted)
+    );
     let last = failure.last_try.expect("the refusal's try");
-    assert_eq!(last.stage.code(), "AT_POST");
+    assert_eq!(last.stage, PostStage::AtPost);
     assert_eq!(last.reply_code, Some(440));
     assert!(last.message_id.is_some(), "a refused POST is of an article");
     service.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_refusal_after_the_quiet_time_holds_the_job() {
+    a_second_refusal_holds_the_job(Duration::ZERO).await;
+}
+
+// A refusal read late starts the quiet time when it is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_quiet_time_runs_from_when_the_refusal_is_read() {
+    a_second_refusal_holds_the_job(Duration::from_secs(30)).await;
 }
 
 // Of two servers a job may post to, one refuses POST: it gets that POST and
