@@ -431,6 +431,9 @@ async fn job(
     jobs: usize,
 ) -> DestHash {
     let harness = Harness::new(handle);
+    // What the router counted of its streams, drops and discards, printed
+    // if this job fails: a reference peer's error line says nothing of it.
+    let _report = OnFailure(health.clone());
     // A resumed seed may immediately redial an old swarm peer. A tracker
     // needs its own destination so that dial cannot consume its HTTP accept.
     let ((mut peer, remote), (mut swarm, seeder)) =
