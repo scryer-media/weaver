@@ -82,7 +82,7 @@ http = { version = "1", default-features = false }
 # Its JSON engine follows `weaver-json`: each crate that depends on it turns on
 # `sonic-rs` on 64-bit x86 and ARM, and `serde_json` elsewhere. Without
 # `tempfile`, uploaded files are held in memory.
-graphql-turbo = { version = "2.0.1", default-features = false, features = ["chrono", "multipart", "resolvers", "tokio"] }
+graphql-turbo = { version = "2.1.0", default-features = false, features = ["chrono", "multipart", "resolvers", "tokio"] }
 crc-turbo = { version = "2.0.0", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 # Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
@@ -169,7 +169,7 @@ tower-http = { version = "0.7", default-features = false, features = ["cors", "l
 tower = { version = "0.5", default-features = false }
 rust-embed = { version = "8", default-features = false }
 mime_guess = { version = "2", default-features = false }
-graphql-turbo-axum = { version = "2.0.1", default-features = false }
+graphql-turbo-axum = { version = "2.1.0", default-features = false }
 # The MCP endpoint: server side of the streamable HTTP transport only. No
 # client, no auth or child-process transports.
 rmcp = { version = "3.15", default-features = false, features = ["server", "transport-streamable-http-server"] }
