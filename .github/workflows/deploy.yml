@@ -1254,6 +1254,19 @@ jobs:
         run: |
           cargo run -p xtask --locked -- cross-lto-env --target "x86_64-unknown-linux-musl" --profile release > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "x86_64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
+      # The full-LTO link holds the whole program in memory as one module:
+      # about 13 GB for this build, on a runner with 16 GB. Without swap the
+      # runner is shut down mid-link.
+      - name: Add swap for the release link
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /release-link-swapfile
+          sudo chmod 600 /release-link-swapfile
+          sudo mkswap /release-link-swapfile
+          sudo swapon /release-link-swapfile
+          free -h
+          swapon --show
       - name: Build release binary
         run: |
           # jemalloc fixes its page size when it is compiled, and a binary
@@ -1652,6 +1665,20 @@ jobs:
         run: |
           cargo run -p xtask --locked -- cross-lto-env --target "aarch64-unknown-linux-musl" --profile "${WEAVER_CARGO_PROFILE}" > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "aarch64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
+      # The full-LTO link holds the whole program in memory as one module:
+      # about 13 GB for this build, on a runner with 16 GB. Without swap the
+      # runner is shut down mid-link.
+      - name: Add swap for the release link
+        if: ${{ env.WEAVER_CARGO_PROFILE == 'release' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /release-link-swapfile
+          sudo chmod 600 /release-link-swapfile
+          sudo mkswap /release-link-swapfile
+          sudo swapon /release-link-swapfile
+          free -h
+          swapon --show
       - name: Build release binary
         run: |
           if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
