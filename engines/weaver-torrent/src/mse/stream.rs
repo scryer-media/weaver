@@ -146,6 +146,17 @@ impl Outbound {
     /// Writes `buf` whole, encrypting it in place first when the connection
     /// is under RC4. `buf` holds the bytes as they went out afterwards.
     pub async fn write_all(&mut self, buf: &mut [u8]) -> std::io::Result<()> {
+        self.write_counted(buf, &mut 0).await
+    }
+
+    /// [`Self::write_all`], adding to `written` the bytes the inner writer
+    /// took as it takes them: how many of `buf` went out, however the call
+    /// ends, dropped midway included.
+    pub async fn write_counted(
+        &mut self,
+        buf: &mut [u8],
+        written: &mut usize,
+    ) -> std::io::Result<()> {
         use tokio::io::AsyncWriteExt;
         // The cipher has run over exactly the bytes handed to the inner
         // writer, in order: each byte once, here, before its first write. A
@@ -154,7 +165,16 @@ impl Outbound {
         if let Some(cipher) = &mut self.cipher {
             cipher.apply(buf);
         }
-        self.inner.write_all(buf).await
+        let mut left = &*buf;
+        while !left.is_empty() {
+            let took = self.inner.write(left).await?;
+            if took == 0 {
+                return Err(std::io::ErrorKind::WriteZero.into());
+            }
+            *written += took;
+            left = left.get(took..).unwrap_or_default();
+        }
+        Ok(())
     }
 
     /// The writer under a connection that writes plain, none under RC4.

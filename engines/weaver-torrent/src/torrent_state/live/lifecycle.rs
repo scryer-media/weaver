@@ -29,7 +29,8 @@ use crate::{file_ops::Verdict, piece_tracker::PieceTracker, type_aliases::PeerHa
 use super::{peer::rate_estimator, peers::PeerStates, stats::atomic::AtomicStats};
 
 use crate::torrent_state::{
-    EndingRun, RunCounters, TorrentTotals, paused::TorrentStatePaused, utils::TimedExistence,
+    EndingRun, RunCounters, RunEnded, TorrentTotals, paused::TorrentStatePaused,
+    utils::TimedExistence,
 };
 
 use super::{OPTIMISTIC_DISK_RETRY, RunGauges, TorrentStateLive, TorrentStateLocked};
@@ -100,7 +101,8 @@ impl TorrentStateLive {
                 have_bytes: AtomicU64::new(have_bytes),
                 ..Default::default()
             },
-            run_counted: AtomicBool::new(false),
+            run_gate: RwLock::new(()),
+            run_end: std::sync::OnceLock::new(),
             presence: paused.shared.presence.load(Ordering::Relaxed),
             lengths,
             peer_semaphore: Arc::new(Semaphore::new(peer_limit)),
@@ -549,11 +551,11 @@ impl TorrentStateLive {
         // (`peer_connection::disconnect`), before `stop_announcing` builds
         // `stopped`. The end drops the run's peer stream, which may stop its
         // announcing before what it lacks is counted below.
-        let (left, left_bytes) = watch::channel(None);
+        let (end, counted) = watch::channel(None);
         self.tasks.close();
         *self.shared.ending_run.lock() = Some(EndingRun {
             tasks: self.tasks.clone(),
-            left_bytes,
+            counted,
         });
         self.cancellation_token.cancel();
         if let Some(session) = self.shared.session.upgrade() {
@@ -594,14 +596,21 @@ impl TorrentStateLive {
 
         let left_bytes = chunk_tracker.bytes_left();
         *self.shared.last_run.lock() = Some(RunCounters { left_bytes });
-        left.send_replace(Some(left_bytes));
-        // Under the lock a closing connection counts under, so what it
-        // drops counts in this run or after it, once.
+        // With no count of the run under way, so what a closing connection
+        // drops counts in this run or after it, once (`count_moved`). No
+        // later run has begun, so the announces still count from where this
+        // one's do.
+        let gate = self.run_gate.write();
         let mut moved = self.shared.moved.lock();
-        self.run_counted.store(true, Ordering::Relaxed);
-        let run = TorrentTotals::from(&self.stats_snapshot());
-        *moved = *moved + run;
+        *moved = *moved + TorrentTotals::from(&self.stats_snapshot());
+        end.send_replace(Some(RunEnded {
+            left_bytes,
+            moved: moved.since(&self.shared.announced_from.lock()),
+        }));
+        // A run ends once, so nothing is there yet.
+        let _ = self.run_end.set(end);
         drop(moved);
+        drop(gate);
 
         Ok(TorrentStatePaused {
             shared: self.shared.clone(),

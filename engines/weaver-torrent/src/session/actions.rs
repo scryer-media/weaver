@@ -31,6 +31,15 @@ impl Session {
                 .map(|(id, _)| id)
                 .context("no such torrent in db")?,
         };
+        // Every torrent is added with its metadata, and nothing takes it
+        // away. Read before the torrent leaves the session, so an error
+        // here would leave it in it whole.
+        let metadata = self
+            .get(TorrentIdOrHash::Id(id))
+            .with_context(|| format!("torrent with id {id} did not exist"))?
+            .metadata
+            .load_full()
+            .ok_or(crate::Error::BugNoMetadata)?;
         let removed = self
             .db
             .write()
@@ -42,8 +51,6 @@ impl Session {
         }
         // A tracker task held for its first run stops with it.
         drop(removed.shared.held_trackers.lock().take());
-
-        let metadata = removed.metadata.load_full().expect("TODO");
 
         let storage = removed
             .with_state_mut(|s| match s.take() {

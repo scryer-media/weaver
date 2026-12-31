@@ -1166,18 +1166,19 @@ impl TorrentService {
             let written = match outcome {
                 Commit::Confirmed(written) => written,
                 Commit::Unknown(attempted, error) => {
-                    let mut held = false;
+                    let mut held = Vec::new();
                     for edit in &edits {
                         if edit.i2p
                             && attempted.contains(&edit.job_id)
                             && let Some(torrent) = live.get_mut(&edit.job_id)
                         {
                             service.hold_unknown_trackers(torrent).await;
-                            held = true;
+                            held.push(edit.job_id);
                         }
                     }
                     drop(live);
-                    if held {
+                    if !held.is_empty() {
+                        service.keep_last_readings(&held).await;
                         service.publish().await;
                         return Err(StateFault::TrackersUnknown);
                     }
@@ -1197,6 +1198,7 @@ impl TorrentService {
                 }
             }
             drop(live);
+            service.keep_last_readings(&moved).await;
             for id in moved {
                 service.spawn_attach(id).await;
             }

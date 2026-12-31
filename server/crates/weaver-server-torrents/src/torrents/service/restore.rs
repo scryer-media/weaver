@@ -6,7 +6,7 @@ use super::disk_room::{OwedLanding, PlaceBatch, StartHold};
 use super::fault::Shared;
 use super::file_work::Working;
 use super::intake::{AddError, Parsed, Resolving, parse};
-use super::live::Live;
+use super::live::{LeftRun, Live};
 use super::retire::{held_key, held_of, held_tops};
 use super::settings::TorrentSettings;
 use super::tick::Leveling;
@@ -110,6 +110,13 @@ pub struct Attached {
 }
 
 impl Attached {
+    pub(super) fn run(&self) -> LeftRun {
+        LeftRun {
+            session: Arc::clone(&self.session),
+            handle: Arc::clone(&self.handle),
+        }
+    }
+
     // Leaves its session: to go on in another from where it stood at
     // `moving`, unless it was stopped since, or for good when there is none.
     pub(super) async fn leave(&self, moving: Option<Leave>) {
@@ -210,6 +217,8 @@ pub(super) struct Join {
     seed_mode: bool,
     pub(super) saved: ResumePeers,
     listed: Arc<[TrackerEntry]>,
+    // What the session was told the torrent had moved before it.
+    totals: TorrentTotals,
 }
 
 impl TorrentService {
@@ -1725,6 +1734,7 @@ impl TorrentService {
             seed_mode,
             saved,
             listed,
+            totals,
         };
         (bytes, options, join)
     }
@@ -1751,6 +1761,7 @@ impl TorrentService {
             seed_mode,
             saved,
             listed,
+            totals,
         } = join;
         let handle = match added.map(AddTorrentResponse::into_handle) {
             Ok(Some(handle)) => handle,
@@ -1880,6 +1891,8 @@ impl TorrentService {
                 if torrent.record.kept == KeptIntent::AwaitingCheck {
                     self.start_after_check(job_id, &session, &handle);
                 }
+                // What the session it left counted while this one took it.
+                handle.count_from_last_session(torrent.seen.since(&totals));
                 torrent.attached = Some(Attached {
                     session,
                     handle,
@@ -2153,10 +2166,16 @@ impl TorrentService {
         let _ = self.landed(landing).await;
     }
 
+    // Its last reading is owed from here: the caller asks for it once the
+    // live lock is let go (`keep_last_readings`), as it waits for the run's
+    // connections.
     // These sessions keep no engine persistence. Removing the handle with
     // its files retained does not wait on the database or the next route.
     async fn leave_session(&self, torrent: &mut Live, moving: bool) {
         if let Some(attached) = torrent.attached.take() {
+            torrent.leaves(&attached);
+            #[cfg(any(test, feature = "test-support"))]
+            self.inner.holds.let_go.wait().await;
             let moving = moving.then(|| torrent.identity.leaving());
             attached.leave(moving).await;
             self.look_once_left(torrent);

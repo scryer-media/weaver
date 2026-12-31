@@ -98,6 +98,10 @@ pub enum Error {
     #[error("disconnected to simulate failure in tests")]
     TestDisconnect,
 
+    /// A torrent of the session has no metadata: none is added without.
+    #[error("bug: torrent has no metadata")]
+    BugNoMetadata,
+
     #[error("torrent is not live")]
     TorrentIsNotLive,
 
@@ -236,6 +240,7 @@ impl Error {
             | Error::Disconnect
             | Error::DisconnectWithSource(_)
             | Error::BugReadBufMakeContiguous { .. }
+            | Error::BugNoMetadata
             | Error::TorrentIsNotLive
             | Error::PeerTaskDead
             | Error::ChunkTrackerEmpty

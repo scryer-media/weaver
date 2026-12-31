@@ -279,10 +279,16 @@ pub struct TorrentStateLive {
     slots: Arc<crate::piece_tracker::PieceSlots>,
 
     stats: AtomicStats,
-    // The run ended and its counts went into what the torrent moved: what a
-    // connection still closing counts goes there too. Set under the lock of
-    // what the torrent moved.
-    run_counted: AtomicBool,
+    // Held shared by each count of the run, so counts never wait for one
+    // another, and exclusive by the run's end as it takes them. Taken in one
+    // order everywhere: this gate, then `ManagedTorrentShared::moved`, then
+    // `ManagedTorrentShared::announced_from`.
+    run_gate: RwLock<()>,
+    // Set as the run ends and its counts go into what the torrent moved,
+    // under `run_gate` held exclusive: what a connection still closing
+    // counts goes there too, and in what is told here to the run's
+    // `stopped`.
+    run_end: std::sync::OnceLock<watch::Sender<Option<super::RunEnded>>>,
     // The presence at the trackers the run announces in.
     presence: u64,
     lengths: Lengths,

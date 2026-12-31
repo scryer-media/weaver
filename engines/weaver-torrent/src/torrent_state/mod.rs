@@ -494,24 +494,38 @@ pub(crate) struct EndingRun {
     /// The run's tasks: once they have ended, what its closing connections
     /// dropped is in the counters.
     pub tasks: tokio_util::task::TaskTracker,
+    /// What the run's `stopped` reports; None until the pause has counted
+    /// it, and for good when the pause failed.
+    pub counted: tokio::sync::watch::Receiver<Option<RunEnded>>,
+}
+
+/// What the `stopped` announce of a run that ended reports of it. No run
+/// begun after it changes it, as libtorrent's `torrent::stop_announcing`
+/// builds the request as the torrent is paused, from the stats
+/// `start_announcing` clears only as the next run begins
+/// (src/torrent.cpp:10815-10828 and :10797-10801, v2.1.2).
+#[derive(Clone, Copy, Debug)]
+pub struct RunEnded {
     /// What the whole torrent lacked as the run was paused
-    /// (`ChunkTracker::bytes_left`); None until the pause has counted it,
-    /// and for good when the pause failed.
-    pub left_bytes: tokio::sync::watch::Receiver<Option<u64>>,
+    /// (`ChunkTracker::bytes_left`).
+    pub left_bytes: u64,
+    /// What the torrent moved since the run began announcing, and what the
+    /// run's closing connections have counted since it was paused.
+    pub moved: TorrentTotals,
 }
 
 impl EndingRun {
     /// Once the run's tasks have ended, so every byte its connections moved
-    /// is counted: what it lacked as it was paused, None when that pause
-    /// failed before it counted that. It takes nothing while it waits: one
-    /// dropped before its end leaves the run as it was.
-    pub(crate) async fn closed(&mut self) -> Option<u64> {
+    /// is counted: what its `stopped` reports, None when its pause failed
+    /// before it counted that. It takes nothing while it waits: one dropped
+    /// before its end leaves the run as it was.
+    pub(crate) async fn closed(&mut self) -> Option<RunEnded> {
         self.tasks.wait().await;
-        self.left_bytes
+        self.counted
             .wait_for(Option::is_some)
             .await
             .ok()
-            .and_then(|left| *left)
+            .and_then(|counted| *counted)
     }
 }
 
@@ -560,10 +574,21 @@ impl ManagedTorrentShared {
         drop(self.held_trackers.lock().take());
     }
 
+    /// `late` was moved in the announces of `presence`, which ended, and is
+    /// counted only now, in `moved`. A later presence counts from past it,
+    /// and tells no tracker of it again.
+    pub(crate) fn count_late(&self, moved: &mut TorrentTotals, late: TorrentTotals, presence: u64) {
+        *moved = *moved + late;
+        if self.presence.load(Ordering::Relaxed) != presence {
+            let mut from = self.announced_from.lock();
+            *from = *from + late;
+        }
+    }
+
     /// What the torrent moved before its running run, the blocks its kept
     /// connections received while it checked and that no run took yet
     /// among them.
-    fn moved_before_run(&self) -> TorrentTotals {
+    pub(crate) fn moved_before_run(&self) -> TorrentTotals {
         let moved = self.moved.lock();
         with_unasked(*moved, self.fetch_connections.unasked_bytes())
     }
@@ -2031,6 +2056,15 @@ impl ManagedTorrent {
         }
     }
 
+    /// `late` was moved in the session the torrent was in before this one,
+    /// and counted there after the torrent was added here. It joins what the
+    /// torrent moved, and the announces of a first run that goes on with
+    /// those a route move handed over; no other run announces it.
+    pub fn count_from_last_session(&self, late: TorrentTotals) {
+        let mut moved = self.shared.moved.lock();
+        self.shared.count_late(&mut moved, late, 0);
+    }
+
     /// What the torrent has moved since it was added: its runs that ended
     /// and the one running.
     pub fn totals(&self) -> TorrentTotals {
@@ -2040,6 +2074,27 @@ impl ManagedTorrent {
             ManagedTorrentState::Live(live) => moved + TorrentTotals::from(&live.stats_snapshot()),
             _ => moved,
         }
+    }
+
+    /// What the torrent has moved since its running run, or its last, began
+    /// announcing. What it moved before the run and where the run counts
+    /// from are read in one hold: a late count of the run before, which adds
+    /// to both, is in both or in neither.
+    pub(crate) fn announced_totals(&self) -> TorrentTotals {
+        let g = self.locked.read();
+        let (moved, from) = {
+            let moved = self.shared.moved.lock();
+            let unasked = self.shared.fetch_connections.unasked_bytes();
+            (
+                with_unasked(*moved, unasked),
+                *self.shared.announced_from.lock(),
+            )
+        };
+        let totals = match &g.state {
+            ManagedTorrentState::Live(live) => moved + TorrentTotals::from(&live.stats_snapshot()),
+            _ => moved,
+        };
+        totals.since(&from)
     }
 
     /// The bytes held of each file of `files` alone, as [`Self::stats`]

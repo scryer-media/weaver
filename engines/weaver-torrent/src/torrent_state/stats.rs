@@ -131,7 +131,7 @@ impl TorrentTotals {
 
 impl TorrentTotals {
     /// What was moved since the torrent had moved `from`.
-    pub(crate) fn since(&self, from: &Self) -> Self {
+    pub fn since(&self, from: &Self) -> Self {
         Self {
             uploaded_bytes: self.uploaded_bytes.saturating_sub(from.uploaded_bytes),
             downloaded_bytes: self.downloaded_bytes.saturating_sub(from.downloaded_bytes),

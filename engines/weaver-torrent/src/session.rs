@@ -1326,19 +1326,21 @@ impl Session {
 
     /// Once the connections of the last run of `torrent` to end have closed
     /// and counted what they moved, so [`ManagedTorrent::totals`] has it
-    /// all: the wait its `stopped` announce makes, under the same bound. At
-    /// once when no run of it is ending. A run that outlasts the bound
+    /// all: the wait its `stopped` announce makes, under the same bound,
+    /// which runs from `since`: torrents that left together are waited for
+    /// one after the other within one bound. At once when no run of it is
+    /// ending. A run that outlasts the bound
     /// counts the rest later. The wait changes nothing, so it may be dropped
     /// at any point.
     ///
     /// [`ManagedTorrent::totals`]: crate::torrent_state::ManagedTorrent::totals
-    pub async fn run_closed(&self, torrent: &ManagedTorrentHandle) {
+    pub async fn run_closed(&self, torrent: &ManagedTorrentHandle, since: tokio::time::Instant) {
         let ending = torrent.shared().ending_run.lock().clone();
         let Some(mut run) = ending else {
             return;
         };
-        let within = self.stopped_announces.run_end();
-        if tokio::time::timeout(within, run.closed()).await.is_err() {
+        let until = since + self.stopped_announces.run_end();
+        if tokio::time::timeout_at(until, run.closed()).await.is_err() {
             debug!(id = torrent.id(), "a run's connections outlast its end");
         }
     }

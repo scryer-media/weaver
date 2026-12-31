@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::tests::e2e_tracker_announces::param;
 
 /// A memory storage that leaves the write of each checked piece it is handed
 /// with the test, which says how it ended.
@@ -369,11 +370,16 @@ impl Announcing {
 
     /// The tracker hears `event` with `left` next, and its answer is taken.
     async fn hears(&self, event: &str, left: u32) {
-        use crate::tests::e2e_tracker_announces::{param, read_announce_query, respond};
-        let (conn, query) = read_announce_query(&self.tracker).await.unwrap();
+        let query = self.hears_next().await;
         assert_eq!(param(&query, "event"), Some(event));
         let left = left.to_string();
         assert_eq!(param(&query, "left"), Some(left.as_str()), "{event}");
+    }
+
+    /// The query of the announce the tracker hears next, its answer taken.
+    async fn hears_next(&self) -> String {
+        use crate::tests::e2e_tracker_announces::{read_announce_query, respond};
+        let (conn, query) = read_announce_query(&self.tracker).await.unwrap();
         respond(conn, ANSWER).await.unwrap();
         self.handle
             .tracker_status()
@@ -382,6 +388,7 @@ impl Announcing {
             .wait_for(|rows| !rows[0].in_flight && rows[0].last.is_some())
             .await
             .unwrap();
+        query
     }
 
     /// Paused, its announcing stopped by the drop of its peer stream before
@@ -405,7 +412,7 @@ impl Announcing {
             tokio::task::yield_now().await;
         }
         let ending = live.shared.ending_run.lock().clone().unwrap();
-        assert_eq!(*ending.left_bytes.borrow(), None);
+        assert_eq!(ending.counted.borrow().map(|ended| ended.left_bytes), None);
         drop(turn);
         paused.await.unwrap().unwrap();
     }
@@ -442,6 +449,69 @@ async fn a_stopped_of_a_later_run_says_what_that_run_lacked() {
     run.hears("completed", 0).await;
     run.paused_behind_its_peer_stream(0).await;
     run.hears("stopped", 0).await;
+}
+
+// A torrent resumed before the run it was paused in has ended: the `stopped`
+// of that run says what that run moved, what its connections counted after
+// the resume among it, and what it lacked, and nothing of the run begun
+// since. That one's `started` says only its own. libtorrent
+// `torrent::do_pause` builds `stopped`, in `stop_announcing`, before
+// `start_announcing` clears the counters for the next run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_sent_after_the_resume_says_what_the_ended_run_moved() {
+    use crate::peer_connection::PeerConnectionHandler;
+    const BLOCK: u64 = CHUNK_SIZE as u64;
+    let mut run = Announcing::started("stopped_after_resume").await;
+    let (old, _old_rx) = run.h.peer("127.0.0.1:6881");
+    run.h.take(&old, 0);
+    run.h.send(&old, (0, 0), false).await.unwrap();
+    (&old).on_payload_written(BLOCK);
+    let lacked = run
+        .handle
+        .with_chunk_tracker(|chunks| chunks.bytes_left())
+        .unwrap();
+
+    // One task of the run ends only once the next run has moved bytes.
+    let ending = run.h.live.tasks.token();
+    run.h._session.pause(&run.handle).await.unwrap();
+    run.h._session.unpause(&run.handle).await.unwrap();
+    run.h.live = run.handle.live().unwrap();
+    let (new, _new_rx) = run.h.peer("127.0.0.1:6882");
+    (&new).on_payload_written(3 * BLOCK);
+    (&old).on_payload_written(BLOCK);
+    for chunk in 1..CHUNKS_PER_PIECE - 1 {
+        run.h.send(&new, (0, chunk), false).await.unwrap();
+    }
+    drop(ending);
+
+    let said = |query: &str| {
+        ["uploaded", "downloaded", "left"]
+            .map(|name| param(query, name).unwrap().parse::<u64>().unwrap())
+    };
+    let stopped = run.hears_next().await;
+    assert_eq!(param(&stopped, "event"), Some("stopped"));
+    assert_eq!(said(&stopped), [2 * BLOCK, BLOCK, lacked]);
+    let started = run.hears_next().await;
+    assert_eq!(param(&started, "event"), Some("started"));
+    let taken = u64::from(CHUNKS_PER_PIECE - 2) * BLOCK;
+    assert_eq!(said(&started)[..2], [3 * BLOCK, taken]);
+}
+
+// The same of a run whose tasks outlast the bound on their end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_outlasts_its_bound_says_nothing_of_the_run_after_it() {
+    use crate::peer_connection::PeerConnectionHandler;
+    let mut gap = Gap::paused("outlasts_resume").await;
+    let stats = crate::session::announce_stats(&gap.h._session, &gap.handle);
+    let _outlasts = gap.ended.token();
+    let ended = crate::tracker::run_ended_by(&stats, tokio::time::Instant::now());
+    gap.resumed().await;
+    let (new, _rx) = gap.h.peer("127.0.0.1:6883");
+    (&new).on_payload_written(u64::from(CHUNK_SIZE));
+    let ended = ended.await;
+    assert_eq!(ended.uploaded_bytes, 0);
+    assert_eq!(ended.downloaded_bytes, u64::from(PIECE_LENGTH));
+    assert_eq!(ended.left_bytes, Some(u64::from(PIECE_LENGTH)));
 }
 
 // A run whose tasks outlast the bound on their end reports the counters as

@@ -36,6 +36,7 @@ use crate::core::hash_id::{Id20, InfoHashes};
 use crate::core::net::{Egress, HttpClients, NamedBy, Resolved, Resolver, is_idna, is_public};
 use crate::peer_handle::PeerHandle;
 use crate::session_stats::tracker::{AnnounceEvent, TrackerKind, TrackerResult, TrackerStats};
+use crate::torrent_state::{RunEnded, TorrentTotals};
 use crate::tracker::shape::AnnounceShape;
 use crate::tracker::tracker_comms_http;
 use crate::tracker::tracker_comms_http::Family;
@@ -157,6 +158,20 @@ pub struct TrackerCommsStats {
 }
 
 impl TrackerCommsStats {
+    /// The torrent moved `moved` since its run began announcing.
+    pub(crate) fn count(&mut self, moved: &TorrentTotals) {
+        self.uploaded_bytes = moved.uploaded_bytes;
+        self.downloaded_bytes = moved.announced_downloaded();
+        self.corrupt_bytes = moved.failed_bytes;
+        self.redundant_bytes = moved.redundant_bytes;
+    }
+
+    /// The figures are those of the run that ended as `ended`.
+    pub(crate) fn of_ended(&mut self, ended: RunEnded) {
+        self.count(&ended.moved);
+        self.left_bytes = Some(ended.left_bytes);
+    }
+
     /// `left` as announced. An unknown size is announced as one block still
     /// to come, so the announce never reads as a seed's.
     pub fn announced_left(&self) -> u64 {
@@ -203,21 +218,21 @@ pub trait TorrentStatsProvider: Send + Sync {
         futures::future::ready(self.get()).boxed()
     }
 
-    /// What the run [`Self::run_ended`] reports on lacked as it was paused,
-    /// None in it until the pause has counted that. Asked with it.
-    fn ending_left(&self) -> Option<tokio::sync::watch::Receiver<Option<u64>>> {
+    /// What the run [`Self::run_ended`] reports on has counted so far, None
+    /// in it until its pause has counted that. Asked with it.
+    fn ending_counts(&self) -> Option<tokio::sync::watch::Receiver<Option<RunEnded>>> {
         None
     }
 }
 
 /// [`TorrentStatsProvider::run_ended`] of the run `stats` is of, asked now
-/// and waited for until `until`. A run that outlasts it reports the counters
-/// as they are then, and what it lacked as it was paused once that is known.
+/// and waited for until `until`. A run that outlasts it reports its own
+/// counters as they are then, and what it lacked as it was paused.
 pub(crate) fn run_ended_by(
     stats: &Arc<dyn TorrentStatsProvider>,
     until: Instant,
 ) -> BoxFuture<'static, TrackerCommsStats> {
-    let left = stats.ending_left();
+    let counts = stats.ending_counts();
     let ended = stats.run_ended();
     let stats = stats.clone();
     async move {
@@ -226,8 +241,9 @@ pub(crate) fn run_ended_by(
         }
         let mut so_far = stats.get();
         // Read after the counters, which wait for a pause under way.
-        let lacked = left.and_then(|left| *left.borrow());
-        so_far.left_bytes = lacked.or(so_far.left_bytes);
+        if let Some(ended) = counts.and_then(|counts| *counts.borrow()) {
+            so_far.of_ended(ended);
+        }
         so_far
     }
     .boxed()

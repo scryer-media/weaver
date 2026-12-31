@@ -10,6 +10,7 @@ use std::{sync::atomic::Ordering, time::Duration};
 use crate::{
     peer_protocol::PartialBlock,
     session_stats::swarm::{self},
+    torrent_state::stats::TorrentTotals,
 };
 
 use super::{
@@ -48,7 +49,10 @@ impl TorrentStateLive {
     /// connection ended before the rest of it arrived (libtorrent
     /// `torrent::add_redundant_bytes`, from `peer_connection::incoming_piece`).
     pub(super) fn add_redundant_bytes(&self, len: u64) {
-        self.stats.redundant_bytes.fetch_add(len, Ordering::Relaxed);
+        self.count_moved(TorrentTotals {
+            redundant_bytes: len,
+            ..Default::default()
+        });
     }
 
     /// `len` bytes of a block a closing connection was receiving are not
@@ -58,14 +62,11 @@ impl TorrentStateLive {
     /// it drops, before the torrent stops (`peer_connection::disconnect`).
     pub(super) fn add_closing_redundant_bytes(&self, len: u64) {
         self.session_stats.swarm.wasted(swarm::Waste::CutShort, len);
-        let mut moved = self.shared.moved.lock();
-        if self.run_counted.load(Ordering::Relaxed) {
-            moved.redundant_bytes += len;
-            moved.cut_short_bytes += len;
-        } else {
-            self.add_redundant_bytes(len);
-            self.stats.cut_short_bytes.fetch_add(len, Ordering::Relaxed);
-        }
+        self.count_moved(TorrentTotals {
+            redundant_bytes: len,
+            cut_short_bytes: len,
+            ..Default::default()
+        });
     }
 
     /// The part of `block` that arrived is not used, when it names a block
@@ -117,39 +118,41 @@ impl TorrentStateLive {
         }
         *self.last_seen_complete.lock()
     }
-    /// `payload` bytes of blocks, and `protocol` bytes of what carries them
-    /// and of other messages, were written to a peer. A connection counts a
-    /// write after it: the run may have ended, and its counts gone into what
-    /// the torrent moved, in between. The bytes count then in what the
-    /// torrent moved. Never in both: the run's end sets `run_counted` and
-    /// takes the run's counts in one hold of this lock, so a count made
-    /// before it is among those taken, and one made after it goes past them.
-    ///
-    /// A later run may have begun announcing by then. The bytes are of the
-    /// presence that ended, whose `stopped` waits for them, so the later one
-    /// counts from past them and tells no tracker of them again.
-    pub(super) fn add_written_bytes(&self, payload: u64, protocol: u64) {
-        let mut moved = self.shared.moved.lock();
-        if self.run_counted.load(Ordering::Relaxed) {
-            moved.uploaded_bytes += payload;
-            moved.uploaded_protocol_bytes += protocol;
-            if self.shared.presence.load(Ordering::Relaxed) != self.presence {
-                let mut from = self.shared.announced_from.lock();
-                from.uploaded_bytes += payload;
-                from.uploaded_protocol_bytes += protocol;
-            }
+
+    /// `more` was moved by one of the run's connections. A connection counts
+    /// what it moved after it: the run may have ended, and its counts gone
+    /// into what the torrent moved, in between. `more` counts then in what
+    /// the torrent moved, and in what the run's `stopped` reports. Never in
+    /// both books: a count looks at `run_end` and adds to the run's counters
+    /// in one shared hold of `run_gate`, and the run's end takes them and
+    /// sets `run_end` in one exclusive hold of it, so a count made before the
+    /// end is among those taken, and one made after it goes past them. Only
+    /// that one takes the lock of what the torrent moved.
+    pub(super) fn count_moved(&self, more: TorrentTotals) {
+        let gate = self.run_gate.read();
+        let Some(end) = self.run_end.get() else {
+            self.stats.add(more);
             return;
-        }
-        if payload > 0 {
-            // Sequentially consistent for the upload watches, and after the
-            // write's stamp (`on_payload_written`).
-            self.stats
-                .uploaded_bytes
-                .fetch_add(payload, Ordering::SeqCst);
-        }
-        self.stats
-            .uploaded_protocol_bytes
-            .fetch_add(protocol, Ordering::Relaxed);
+        };
+        // Set once, for good: the count is late whatever comes next.
+        drop(gate);
+        let mut moved = self.shared.moved.lock();
+        self.shared.count_late(&mut moved, more, self.presence);
+        end.send_modify(|ended| {
+            if let Some(ended) = ended {
+                ended.moved = ended.moved + more;
+            }
+        });
+    }
+
+    /// `payload` bytes of blocks, and `protocol` bytes of what carries them
+    /// and of other messages, were written to a peer.
+    pub(super) fn add_written_bytes(&self, payload: u64, protocol: u64) {
+        self.count_moved(TorrentTotals {
+            uploaded_bytes: payload,
+            uploaded_protocol_bytes: protocol,
+            ..Default::default()
+        });
     }
 
     /// A complete copy of the torrent was seen at `at`; the latest sighting

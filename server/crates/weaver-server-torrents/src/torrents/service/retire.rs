@@ -4,7 +4,7 @@
 use super::cause::InvalidCause;
 use super::fault::Shared;
 use super::intake::Resolving;
-use super::live::Live;
+use super::live::{LeftRun, Live, runs_closed};
 use super::scripts::{Ending, StoppedSeeding};
 use super::{
     ActionError, FailCause, Leaving, MemoryRelease, StateFault, TorrentService, hashes_of, report,
@@ -143,6 +143,11 @@ impl TorrentService {
             self.stop_tee(torrent.record.job_id, &tee).await;
         }
         self.detach_for_good(torrent).await;
+        // Its history and the usage it leaves have what its run moved to
+        // its end.
+        let left: Vec<LeftRun> = torrent.left_runs().collect();
+        runs_closed(&left).await;
+        torrent.count_last(&left, self.inner.clock.unix_ms());
         super::locked(&self.inner.published_at).left(
             torrent.record.job_id,
             Some(LedgerTotals::of(&torrent.counters)),

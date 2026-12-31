@@ -30,7 +30,33 @@ use crate::torrents::{
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use weaver_server_torrent_store::torrents::model::PendingWebSeed;
-use weaver_torrent::{ResumePeers, TorrentTotals, TrackerAnnounce};
+use weaver_torrent::{ManagedTorrent, ResumePeers, Session, TorrentTotals, TrackerAnnounce};
+
+// Where a torrent ran in a session it left.
+#[derive(Clone)]
+pub(super) struct LeftRun {
+    pub(super) session: Arc<Session>,
+    pub(super) handle: Arc<ManagedTorrent>,
+}
+
+// Until the last run of each in `left` has closed its connections and
+// counted what they moved. They share one bound, however many they are: it
+// runs from now for all of them, so a wait past it is over at once.
+pub(super) async fn runs_closed(left: &[LeftRun]) {
+    let now = tokio::time::Instant::now();
+    for run in left {
+        run.session.run_closed(&run.handle, now).await;
+    }
+}
+
+// A session a torrent left, until its last reading is kept.
+pub(super) struct Left {
+    run: LeftRun,
+    // The egress its leg ran on, whose traffic its bytes count in.
+    egress: Option<(Arc<crate::proxies::NetworkRuntime>, u32)>,
+    // What the ledger had of the session as the torrent left it.
+    seen: TorrentTotals,
+}
 
 /// The tracker rules in force, in their order, with each one's place by
 /// its id and each pattern by the hosts it names: a torrent's settings read
@@ -147,6 +173,9 @@ pub struct Live {
     pub store: Option<Arc<TorrentStore>>,
     pub intake: Option<Arc<Intake>>,
     pub attached: Option<Attached>,
+    // The sessions it left whose last reading is not kept yet
+    // (`last_readings`).
+    pub(super) uncounted: Vec<Left>,
     // A magnet's metadata fetch, while it runs: its announce table, whose
     // trackers are announced to before the torrent is in a session, and
     // where it asks for peers.
@@ -441,6 +470,7 @@ impl Live {
             store: None,
             intake: None,
             attached: None,
+            uncounted: Vec::new(),
             fetching: None,
             resolving: None,
             adding_done: None,
@@ -997,17 +1027,51 @@ impl Live {
         (counters, moved)
     }
 
-    // The torrent left the session it had in `left`: what that session
-    // moved after the last kept reading joins the ledger.
-    pub(super) fn count_last(&mut self, left: &Attached, now: i64) {
-        let seen = left.handle.totals();
-        let (counters, (received, sent)) = self.counted(&seen, now);
-        if let Some(leg) = &left.leg {
-            leg.network
-                .record_torrent_bytes(leg.egress_id, received, sent);
+    // The torrent leaves the session it had in `attached`, its last kept
+    // reading taken: `last_readings` counts what the session moves after it.
+    pub(super) fn leaves(&mut self, attached: &Attached) {
+        self.uncounted.push(Left {
+            run: attached.run(),
+            egress: attached
+                .leg
+                .as_ref()
+                .map(|leg| (Arc::clone(&leg.network), leg.egress_id)),
+            seen: self.seen,
+        });
+    }
+
+    // Where the torrent ran in the sessions it left whose last reading is
+    // not kept yet.
+    pub(super) fn left_runs(&self) -> impl Iterator<Item = LeftRun> + '_ {
+        self.uncounted.iter().map(|left| left.run.clone())
+    }
+
+    // What each session left in `closed` moved after the last reading kept
+    // in it joins the ledger, whether or not the torrent is in another
+    // since: that one goes on from it too. Whether any was counted.
+    pub(super) fn count_last(&mut self, closed: &[LeftRun], now: i64) -> bool {
+        let (last, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.uncounted)
+            .into_iter()
+            .partition(|left| {
+                closed
+                    .iter()
+                    .any(|run| Arc::ptr_eq(&run.handle, &left.run.handle))
+            });
+        self.uncounted = waiting;
+        for left in &last {
+            let late = left.run.handle.totals().since(&left.seen);
+            let seen = self.seen + late;
+            let (counters, (received, sent)) = self.counted(&seen, now);
+            if let Some((network, egress_id)) = &left.egress {
+                network.record_torrent_bytes(*egress_id, received, sent);
+            }
+            self.counters = counters;
+            self.seen = seen;
+            if let Some(attached) = &self.attached {
+                attached.handle.count_from_last_session(late);
+            }
         }
-        self.counters = counters;
-        self.seen = seen;
+        !last.is_empty()
     }
 
     // Keep what is asked of the torrent. One asked to stop starts anew when

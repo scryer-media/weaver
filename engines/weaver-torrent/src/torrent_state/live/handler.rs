@@ -30,6 +30,7 @@ use crate::{
     peer_connection::{AnswerBacklog, PeerConnectionHandler},
     session_stats::swarm::{self, Direction, MessageKind},
     stream_connect::ConnectionKind,
+    torrent_state::stats::TorrentTotals,
 };
 
 use super::peer::{LivePeerState, MAX_ALLOWED_IN_REQUEST_QUEUE};
@@ -331,10 +332,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     fn on_protocol_bytes(&self, channel: Channel, bytes: u64) {
         let (peer, session) = match channel {
             Channel::Download => {
-                self.state
-                    .stats
-                    .fetched_protocol_bytes
-                    .fetch_add(bytes, Ordering::Relaxed);
+                self.state.count_moved(TorrentTotals {
+                    fetched_protocol_bytes: bytes,
+                    ..Default::default()
+                });
                 (
                     &self.counters.fetched_protocol_bytes,
                     &self.state.session_stats.counters.fetched_protocol_bytes,

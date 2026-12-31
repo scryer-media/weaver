@@ -1441,7 +1441,18 @@ impl TorrentService {
         // `torrent::write_resume_data` reads the peers off the torrent).
         let now = self.inner.clock.unix_ms();
         self.read(now, true).await;
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.let_go.wait().await;
         self.inner.sessions.stop_all().await;
+        // And what each moved after that reading, until its session ended.
+        let mut left = Vec::new();
+        for (&job_id, torrent) in self.inner.live.lock().await.iter_mut() {
+            if let Some(attached) = torrent.attached.take() {
+                torrent.leaves(&attached);
+                left.push(job_id);
+            }
+        }
+        self.keep_last_readings(&left).await;
         // A move, a rename, a removal, a placing, a copy or a landing ends
         // as it would have: nothing of it is left for the next start
         // (libtorrent queues its stop behind the disk jobs of the storage,
@@ -2125,8 +2136,8 @@ pub struct Holds {
     pub leaving: Hold,
     // A failure, just after its torrent left the live ones.
     pub fail: Hold,
-    // Torrents a pass over the routes took from their sessions, before any
-    // of them has let its torrent go.
+    // Torrents read for the last time in their sessions, before any of them
+    // has let its torrent go.
     pub let_go: Hold,
     // A move, shown moving, before it holds its destination.
     pub moving: Hold,

@@ -557,6 +557,7 @@ impl TorrentService {
                 outcome.insert(job_id, Ok(()));
             }
         }
+        self.keep_last_readings(&moved).await;
         // Answered without waiting on the new routes, as an add is.
         for job_id in moved {
             self.spawn_attach(job_id).await;

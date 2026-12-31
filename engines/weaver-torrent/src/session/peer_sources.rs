@@ -21,7 +21,7 @@ use crate::tracker::{
 };
 use crate::{
     peer_handle::Network,
-    torrent_state::{ManagedTorrentHandle, TorrentTotals},
+    torrent_state::{ManagedTorrentHandle, RunEnded, TorrentTotals},
     type_aliases::PeerSource,
 };
 use futures::{FutureExt, future::BoxFuture};
@@ -818,8 +818,7 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
                 return Default::default();
             }
         };
-        let from = *mt.shared().announced_from.lock();
-        tracker_stats(&self.session, mt, &from)
+        tracker_stats(&self.session, mt, mt.announced_totals())
     }
 
     fn run_ended(&self) -> BoxFuture<'static, crate::tracker::TrackerCommsStats> {
@@ -831,18 +830,26 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
         let ending = torrent
             .as_ref()
             .and_then(|t| t.shared().ending_run.lock().clone());
+        // One that stops with no run of it, as it checked its files, reports
+        // what it had moved by now: a run may begin before it is told.
+        let unrun = torrent
+            .as_ref()
+            .zip(from)
+            .filter(|(torrent, _)| ending.is_none() && torrent.shared().run.load().is_none())
+            .map(|(torrent, from)| torrent.shared().moved_before_run().since(&from));
         async move {
             let (Some(torrent), Some(from)) = (torrent, from) else {
                 return Default::default();
             };
-            let mut lacked = None;
+            let mut counted = None;
             if let Some(mut run) = ending {
                 // What it lacked as it was paused: a piece whose write
                 // lands while its tasks end is had after it, and its
                 // `stopped` does not say so (libtorrent `torrent::do_pause`
                 // calls `stop_announcing`, which builds the request there
-                // and then, with `bytes_left()`).
-                lacked = run.closed().await;
+                // and then, with `bytes_left()`). And what it moved, with
+                // nothing of a run begun since.
+                counted = run.closed().await;
                 // The run's tasks have all ended: the torrent forgets them,
                 // unless a later run's end has named its own since.
                 let mut ending = torrent.shared().ending_run.lock();
@@ -853,16 +860,20 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
                     *ending = None;
                 }
             }
-            let mut stats = tracker_stats(&session, &torrent, &from);
-            stats.left_bytes = lacked.or(stats.left_bytes);
+            let mut stats = tracker_stats(&session, &torrent, torrent.totals().since(&from));
+            match (counted, unrun) {
+                (Some(ended), _) => stats.of_ended(ended),
+                (None, Some(moved)) => stats.count(&moved),
+                (None, None) => {}
+            }
             stats
         }
         .boxed()
     }
 
-    fn ending_left(&self) -> Option<watch::Receiver<Option<u64>>> {
+    fn ending_counts(&self) -> Option<watch::Receiver<Option<RunEnded>>> {
         let ending = self.torrent()?.shared().ending_run.lock();
-        ending.as_ref().map(|run| run.left_bytes.clone())
+        ending.as_ref().map(|run| run.counted.clone())
     }
 
     fn wait_until_completed(&self) -> BoxFuture<'_, ()> {
@@ -895,12 +906,12 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
     }
 }
 
-/// What `mt`'s announces report, counted from `from`: what it had moved when
-/// its run began announcing.
+/// What `mt`'s announces report, `moved` what it has moved since its run
+/// began announcing, the running run's bytes included.
 fn tracker_stats(
     session: &std::sync::Weak<Session>,
     mt: &ManagedTorrentHandle,
-    from: &TorrentTotals,
+    moved: TorrentTotals,
 ) -> crate::tracker::TrackerCommsStats {
     let live = mt.live();
 
@@ -913,10 +924,7 @@ fn tracker_stats(
         TS::Paused | TS::NeedsCertificate => S::Paused,
         TS::Error => S::None,
     };
-    // What the torrent has moved since its run began announcing, the
-    // running run's bytes included.
     let last_run = *mt.shared().last_run.lock();
-    let totals = mt.totals().since(from);
     // What the whole torrent still lacks, whatever is selected, so a
     // torrent that has its selected files but not every piece never reads
     // as a seed (libtorrent `torrent::bytes_left`). Once the pieces are
@@ -930,12 +938,8 @@ fn tracker_stats(
         .with_chunk_tracker(|c| c.get_hns().needed_bytes == 0)
         .unwrap_or(false);
     let private = mt.with_metadata(|m| m.info.info().private).unwrap_or(false);
-    crate::tracker::TrackerCommsStats {
+    let mut stats = crate::tracker::TrackerCommsStats {
         private,
-        uploaded_bytes: totals.uploaded_bytes,
-        downloaded_bytes: totals.announced_downloaded(),
-        corrupt_bytes: totals.failed_bytes,
-        redundant_bytes: totals.redundant_bytes,
         left_bytes,
         finished,
         torrent_state,
@@ -951,7 +955,10 @@ fn tracker_stats(
                 .peer_opts
                 .encryption_under(session.connector.encryption())
         }),
-    }
+        ..Default::default()
+    };
+    stats.count(&moved);
+    stats
 }
 
 #[cfg(test)]

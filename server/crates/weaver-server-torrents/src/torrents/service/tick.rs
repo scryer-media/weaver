@@ -5,7 +5,7 @@ use super::cause::InvalidCause;
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::file_work::Working;
 use super::intake::Resolving;
-use super::live::Live;
+use super::live::{LeftRun, Live, runs_closed};
 use super::restore::Attached;
 use super::{
     ActionError, FailCause, PeerTerms, StateFault, TICK, TorrentService, ignored_of, load_of,
@@ -583,6 +583,7 @@ impl TorrentService {
         };
         // Answered without waiting on the new route, as an add is.
         if moved {
+            self.keep_last_readings(&[job_id]).await;
             self.spawn_attach(job_id).await;
         }
         self.publish().await;
@@ -882,24 +883,14 @@ impl TorrentService {
         if !leaving.is_empty() {
             self.inner.holds.let_go.wait().await;
         }
-        let mut told = Vec::with_capacity(leaving.len());
-        for left in leaving {
-            left.attached.leave(left.moving).await;
-            // Its run went on until here: what it moved since it was read
-            // is told and kept with the rest, once its connections have
-            // counted what they wrote as it ended.
-            let Attached {
-                session, handle, ..
-            } = &left.attached;
-            session.run_closed(handle).await;
-            let mut live = self.inner.live.lock().await;
-            if let Some(torrent) = live.get_mut(&left.job_id)
-                && torrent.attached.is_none()
-            {
-                torrent.count_last(&left.attached, self.inner.clock.unix_ms());
-                told.push(left.job_id);
-            }
+        let mut left = Vec::with_capacity(leaving.len());
+        for one in leaving {
+            one.attached.leave(one.moving).await;
+            left.push(one.job_id);
         }
+        // Their runs went on until here: what each moved since it was read
+        // is told and kept with the rest.
+        let told = self.last_readings(&left).await;
         self.save_route_pins(pins, i2p).await;
         for save in saves {
             self.checkpoint_landed(save).await;
@@ -970,6 +961,7 @@ impl TorrentService {
             checkpoints.push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
         }
         if let Some(attached) = torrent.attached.take() {
+            torrent.leaves(&attached);
             leaving.push(Leaving {
                 job_id,
                 attached,
@@ -986,6 +978,40 @@ impl TorrentService {
         if torrent.completes() {
             self.inner.signal.look(torrent.record.job_id);
         }
+    }
+
+    // The last reading of each torrent in `left`, which left its session,
+    // taken once the connections of its run there have closed and counted
+    // what they moved: the one way a torrent out of its session is read.
+    // Those that had one to take. The waits share one bound, and hold no
+    // lock.
+    pub(super) async fn last_readings(&self, left: &[JobId]) -> Vec<JobId> {
+        if left.is_empty() {
+            return Vec::new();
+        }
+        let mut runs: Vec<(JobId, Vec<LeftRun>)> = Vec::with_capacity(left.len());
+        {
+            let live = self.inner.live.lock().await;
+            runs.extend(left.iter().filter_map(|job_id| {
+                let left: Vec<LeftRun> = live.get(job_id)?.left_runs().collect();
+                (!left.is_empty()).then_some((*job_id, left))
+            }));
+        }
+        let all: Vec<LeftRun> = runs.iter().flat_map(|(_, runs)| runs.clone()).collect();
+        runs_closed(&all).await;
+        let now = self.inner.clock.unix_ms();
+        let mut live = self.inner.live.lock().await;
+        runs.retain(|(job_id, runs)| {
+            live.get_mut(job_id)
+                .is_some_and(|torrent| torrent.count_last(runs, now))
+        });
+        runs.into_iter().map(|(job_id, _)| job_id).collect()
+    }
+
+    // `last_readings` of `left`, saved.
+    pub(super) async fn keep_last_readings(&self, left: &[JobId]) {
+        let told = self.last_readings(left).await;
+        self.save_last_counts(&told).await;
     }
 
     // Saves the ledgers of `left`, torrents out of their sessions, with what

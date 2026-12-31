@@ -11,6 +11,7 @@ use weaver_server_torrents::torrents::service::cross_seed::CrossSeedStart;
 use super::partial::{lacking, with_one_more};
 use super::reader::Reader;
 use super::*;
+use crate::settings::model::TorrentEncryption;
 use crate::settings::repository::SettingsRepositoryQueries;
 
 const WHOLE: u64 = 100_000;
@@ -632,6 +633,158 @@ async fn bytes_moved_as_a_route_goes_down_are_kept_through_the_outage() {
     let kept = db.get_torrent_counters(job_id).unwrap().unwrap();
     assert_eq!(kept.uploaded_bytes, seed.sent + PIECE as u64);
     seed.stop().await;
+}
+
+// Has a peer take a piece of `seed` after the last reading `act` takes of it
+// in its session and before it leaves that one, then lets `act` end: what
+// the torrent sent in all.
+async fn sending_as_it_leaves<F>(
+    seed: &Announced,
+    act: impl FnOnce(TorrentService, JobId) -> F,
+) -> u64
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let service = seed.service().clone();
+    let [a, b] = content();
+    let hash = hash_of(&renamed(&a, &b, false, None));
+    let addr = session_of(&service, seed.job_id)
+        .await
+        .listen_addr()
+        .unwrap();
+    // One address, one connection: the peer it seeded to leaves first.
+    seed.peer.stop().await;
+    let mut peer = Reader::of(addr, hash).await;
+
+    let (taken, was_taken) = tokio::sync::oneshot::channel();
+    let (let_go, go) = tokio::sync::oneshot::channel();
+    service.inner.holds.let_go.set(taken, go);
+    let acting = tokio::spawn(act(service, seed.job_id));
+    was_taken.await.unwrap();
+    assert_eq!(peer.piece(0, PIECE).await.unwrap().len(), PIECE);
+    let_go.send(()).unwrap();
+    acting.await.unwrap();
+    seed.sent + PIECE as u64
+}
+
+fn kept_uploaded(seed: &Announced) -> u64 {
+    let kept = seed.held.rig.db.get_torrent_counters(seed.job_id);
+    kept.unwrap().unwrap().uploaded_bytes
+}
+
+// The same of a torrent that leaves its session as torrents are turned off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_torrents_are_turned_off_are_kept() {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let sent = sending_as_it_leaves(&seed, |service, _| async move { service.run(false).await });
+    let sent = sent.await;
+    assert_eq!(kept_uploaded(&seed), sent);
+    seed.stop().await;
+}
+
+// The same of one that moves to another route scope with its category, which
+// goes on from them as it is added anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_a_category_moves_a_torrent_are_kept_and_go_on_with_it() {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let before = handle_of(seed.service(), seed.job_id).await;
+    let sent = sending_as_it_leaves(&seed, |service, job_id| async move {
+        service.set_category(job_id, None).await.unwrap();
+    })
+    .await;
+    assert_eq!(kept_uploaded(&seed), sent);
+    seed.service().opened(seed.job_id).await;
+    let handle = handle_of(seed.service(), seed.job_id).await;
+    assert_eq!(handle.totals().uploaded_bytes, sent);
+    assert!(!Arc::ptr_eq(&before, &handle), "it left and was added anew");
+    drop((handle, before));
+    seed.stop().await;
+}
+
+// The same of one whose category changes in a batch of updates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_a_batch_moves_a_torrent_are_kept_and_go_on_with_it() {
+    use crate::jobs::handle::QueueAction;
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let before = handle_of(seed.service(), seed.job_id).await;
+    let sent = sending_as_it_leaves(&seed, |service, job_id| async move {
+        let update = QueueAction::Update(JobUpdate {
+            category: FieldUpdate::Clear,
+            ..JobUpdate::default()
+        });
+        let outcome = service.act_many(vec![(job_id, update)]).await;
+        assert!(outcome[&job_id].is_ok());
+    })
+    .await;
+    assert_eq!(kept_uploaded(&seed), sent);
+    seed.service().opened(seed.job_id).await;
+    let handle = handle_of(seed.service(), seed.job_id).await;
+    assert_eq!(handle.totals().uploaded_bytes, sent);
+    assert!(!Arc::ptr_eq(&before, &handle), "it left and was added anew");
+    drop((handle, before));
+    seed.stop().await;
+}
+
+// The same of one put on I2P by a tracker edit, whose rule sets other terms
+// for its peers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_a_tracker_edit_moves_a_torrent_are_kept() {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let rule = TrackerRule {
+        transports: Default::default(),
+        archive_passwords: Default::default(),
+        bound: None,
+        id: 0,
+        name: "tracker.i2p".into(),
+        host_patterns: vec!["tracker.i2p".into()],
+        seeding: None,
+        never_pause: false,
+        unpack: None,
+        client: None,
+        torrent_route: false,
+        dht: None,
+        webrtc: None,
+        pex: None,
+        lsd: None,
+        encryption: Some(TorrentEncryption::Require),
+        upload_cap: Default::default(),
+        forced: false,
+        ssl: None,
+    };
+    let db = &seed.held.rig.db;
+    db.insert_tracker_rule(&rule, EPOCH_MS).unwrap();
+    seed.service().reload_tracker_rules().await.unwrap();
+    let sent = sending_as_it_leaves(&seed, |service, job_id| async move {
+        let hidden = "http://tracker.i2p/announce".to_owned();
+        let tiers = vec![vec![hidden]];
+        service.add_trackers(job_id, tiers).await.unwrap();
+    })
+    .await;
+    assert_eq!(kept_uploaded(&seed), sent);
+    seed.service().stop().await;
+}
+
+// The same of one the service stops with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_the_service_stops_are_kept() {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let sent = sending_as_it_leaves(&seed, |service, _| async move { service.stop().await }).await;
+    assert_eq!(kept_uploaded(&seed), sent);
+}
+
+// The same of one removed, whose ledger ends in what the usage of each day
+// reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_a_torrent_is_removed_are_in_the_usage_it_leaves() {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let sent = sending_as_it_leaves(&seed, |service, job_id| async move {
+        service.remove(job_id, false).await.unwrap();
+    })
+    .await;
+    let usage = seed.service().take_usage();
+    let left = usage.iter().find(|usage| usage.job_id == seed.job_id);
+    assert_eq!(left.unwrap().now.uploaded_bytes, sent);
+    seed.service().stop().await;
 }
 
 // A cross-seed removed tells its own tracker as a pause does. The tracker of

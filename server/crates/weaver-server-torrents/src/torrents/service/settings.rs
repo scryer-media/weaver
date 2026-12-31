@@ -782,11 +782,18 @@ impl TorrentService {
             }
         } else {
             self.stop_tick();
-            let mut live = self.inner.live.lock().await;
-            for torrent in live.values_mut() {
-                self.detach(torrent).await;
-                torrent.held = self.inner.sessions.off().map(Held::RouteDown);
+            let mut left = Vec::new();
+            {
+                let mut live = self.inner.live.lock().await;
+                for (&job_id, torrent) in live.iter_mut() {
+                    if torrent.attached.is_some() {
+                        left.push(job_id);
+                    }
+                    self.detach(torrent).await;
+                    torrent.held = self.inner.sessions.off().map(Held::RouteDown);
+                }
             }
+            self.keep_last_readings(&left).await;
         }
         self.publish().await;
     }

@@ -1283,19 +1283,90 @@ fn read_len(chunks: &[ChunkInfo]) -> u64 {
     chunks.iter().map(|chunk| u64::from(chunk.size)).sum()
 }
 
-/// Writes `buf` once its bytes are paid for. The timeout runs only while the
-/// socket is written, not while the quota is waited for.
+/// Writes `buf` once its bytes are paid for, `written` counting those the
+/// socket took however it ends. The timeout runs only while the socket is
+/// written, not while the quota is waited for.
 async fn send<H: PeerConnectionHandler>(
     quota: &mut Quota<'_, H>,
     write: &mut crate::mse::Outbound,
     buf: &mut [u8],
+    written: &mut usize,
     what: crate::read_buf::IoWait,
     timeout: crate::read_buf::IoTimeout<'_>,
 ) -> Result<()> {
     quota.reserve(buf.len() as u64).await;
     timeout
-        .bound(what, write.write_all(buf).map_err(Error::Write))
+        .bound(
+            what,
+            write.write_counted(buf, written).map_err(Error::Write),
+        )
         .await
+}
+
+/// The frames of one write, in their order in it. However the connection
+/// ends, its writer stopping, or its task dropped, each frame the socket
+/// took whole is told to the handler, once; one it took part of is not.
+struct Batch<'a, H: PeerConnectionHandler> {
+    handler: &'a H,
+    frames: Vec<Framed>,
+    /// The bytes of the frames the socket took.
+    written: usize,
+    /// The blocks among the frames told, kept for its room.
+    sent: Vec<ChunkInfo>,
+}
+
+impl<'a, H: PeerConnectionHandler> Batch<'a, H> {
+    fn new(handler: &'a H) -> Self {
+        Self {
+            handler,
+            frames: Vec::new(),
+            written: 0,
+            sent: Vec::new(),
+        }
+    }
+
+    /// Tells the handler of the frames written, and is empty again.
+    fn count(&mut self) {
+        let mut left = std::mem::take(&mut self.written);
+        let mut sent_payload = 0u64;
+        for framed in self.frames.drain(..) {
+            let Some(after) = left.checked_sub(framed.len) else {
+                break;
+            };
+            left = after;
+            let payload = framed.chunk.map_or(0, |chunk| chunk.size as usize);
+            self.handler
+                .on_protocol_bytes(Channel::Upload, (framed.len - payload) as u64);
+            if let Some(kind) = framed.kind {
+                self.handler.on_wire_messages(Direction::Out, kind, 1);
+            }
+            if let Some(chunk) = framed.chunk {
+                sent_payload += u64::from(chunk.size);
+                self.handler.on_uploaded_bytes(chunk.size);
+                self.sent.push(chunk);
+            }
+        }
+        if !self.sent.is_empty() {
+            self.handler.on_wire_messages(
+                Direction::Out,
+                MessageKind::Piece,
+                self.sent.len() as u64,
+            );
+            self.handler.uploads_done(&self.sent);
+            self.sent.clear();
+        }
+        if sent_payload > 0 {
+            self.handler.on_payload_written(sent_payload);
+        }
+    }
+}
+
+impl<H: PeerConnectionHandler> Drop for Batch<'_, H> {
+    fn drop(&mut self) {
+        if self.written > 0 {
+            self.count();
+        }
+    }
 }
 
 /// The bytes received and not yet read as a message. However the connection
@@ -1777,6 +1848,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 &mut up,
                 &mut write,
                 &mut write_buf[..esz],
+                &mut 0,
                 crate::read_buf::IoWait::WritingExtendedHandshake,
                 write_timeout,
             )
@@ -1857,6 +1929,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     &mut up,
                     &mut write,
                     &mut write_buf[..len],
+                    &mut 0,
                     crate::read_buf::IoWait::WritingBitfield,
                     write_timeout,
                 )
@@ -1874,8 +1947,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             // that does not fit is the first of the next write.
             let longest_frame = write_buf.len() - PIECE_MESSAGE_DEFAULT_LEN;
             let mut carried: Option<WriterRequest> = None;
-            let mut batch: Vec<Framed> = Vec::new();
-            let mut sent: Vec<ChunkInfo> = Vec::new();
+            let mut batch = Batch::new(&self.handler);
             let mut batch_buf = BatchBuf::new(keep_alive_interval, self.spawner.stats().clone());
             // Asked to hand over: the reader has stopped, and what is queued
             // goes out before the writing half does.
@@ -1955,7 +2027,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         | WriterRequest::TakenBack { .. } => 0,
                         // New turns are taken between two batches: the
                         // blocks framed before them read on the old ones.
-                        WriterRequest::ReadTurns(_) if batch.iter().any(|framed| framed.read) => {
+                        WriterRequest::ReadTurns(_)
+                            if batch.frames.iter().any(|framed| framed.read) =>
+                        {
                             usize::MAX
                         }
                         WriterRequest::ReadTurns(_) => 0,
@@ -2091,7 +2165,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         }
                         filled += framed.len;
                         requests += u64::from(request);
-                        batch.push(framed);
+                        batch.frames.push(framed);
                     }
                     next = outgoing_chan.try_recv().ok();
                 }
@@ -2101,14 +2175,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 // read. A read that fails ends the connection once the
                 // frames before its block are out.
                 let mut failed = None;
-                if batch.iter().any(|framed| framed.read) {
+                if batch.frames.iter().any(|framed| framed.read) {
                     // Each block read: where its frame is in the batch and
                     // the buffer, the block, and where its payload goes.
                     let mut places = Vec::new();
                     let mut chunks = Vec::new();
                     let mut spans = Vec::new();
                     let mut at = 0;
-                    for (i, framed) in batch.iter().enumerate() {
+                    for (i, framed) in batch.frames.iter().enumerate() {
                         if let (true, Some(chunk)) = (framed.read, framed.chunk) {
                             places.push((i, at));
                             chunks.push(chunk);
@@ -2164,11 +2238,12 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     };
                     if let Err((k, e)) = read {
                         let (i, at) = places[k];
-                        batch.truncate(i);
+                        batch.frames.truncate(i);
                         filled = at;
                         // The requests framed behind the block go out no
                         // more than it does.
                         requests = batch
+                            .frames
                             .iter()
                             .filter(|framed| framed.kind == Some(MessageKind::Request))
                             .count() as u64;
@@ -2185,6 +2260,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         &mut up,
                         &mut write,
                         &mut buf[..filled],
+                        &mut batch.written,
                         crate::read_buf::IoWait::Writing,
                         write_timeout,
                     )
@@ -2202,32 +2278,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     batch_buf.keep(lent);
                 }
 
-                let mut sent_payload = 0u64;
-                for framed in batch.drain(..) {
-                    let payload = framed.chunk.map_or(0, |chunk| chunk.size as usize);
-                    self.handler
-                        .on_protocol_bytes(Channel::Upload, (framed.len - payload) as u64);
-                    if let Some(kind) = framed.kind {
-                        self.handler.on_wire_messages(Direction::Out, kind, 1);
-                    }
-                    if let Some(chunk) = framed.chunk {
-                        sent_payload += u64::from(chunk.size);
-                        self.handler.on_uploaded_bytes(chunk.size);
-                        sent.push(chunk);
-                    }
-                }
-                if !sent.is_empty() {
-                    self.handler.on_wire_messages(
-                        Direction::Out,
-                        MessageKind::Piece,
-                        sent.len() as u64,
-                    );
-                    self.handler.uploads_done(&sent);
-                    sent.clear();
-                }
-                if sent_payload > 0 {
-                    self.handler.on_payload_written(sent_payload);
-                }
+                batch.count();
 
                 if let Some(e) = failed.or(ending) {
                     return Err(e);
@@ -3567,6 +3618,127 @@ mod tests {
         // The connection ended only when its torrent let go of it.
         assert!(matches!(result, Err(Error::TorrentIsNotLive)), "{result:?}");
         told
+    }
+
+    /// Counts the payload bytes it is told were sent, block by block and
+    /// write by write.
+    #[derive(Default)]
+    struct Sent {
+        blocks: std::sync::atomic::AtomicU64,
+        writes: std::sync::atomic::AtomicU64,
+    }
+
+    impl PeerConnectionHandler for &Sent {
+        fn should_send_bitfield(&self) -> bool {
+            false
+        }
+        fn serialize_bitfield_message_to_buf(&self, _: &mut [u8]) -> anyhow::Result<usize> {
+            Ok(0)
+        }
+        fn on_handshake(&self, _: Handshake, _: ConnectionKind, _: bool) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn on_extended_handshake(&self, _: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn on_received_message(&self, _: Message<'_>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn on_uploaded_bytes(&self, bytes: u32) {
+            self.blocks
+                .fetch_add(u64::from(bytes), std::sync::atomic::Ordering::Relaxed);
+        }
+        fn on_payload_written(&self, bytes: u64) {
+            self.writes
+                .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn claim_upload(&self, _: &ChunkInfo) -> bool {
+            true
+        }
+        fn read_chunk(&self, _: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()> {
+            buf.fill(0xab);
+            Ok(())
+        }
+    }
+
+    // A write of two blocks that ends part way through the second, as the
+    // peer leaves or as our side lets the connection go: the block the
+    // socket took whole is counted, once, and the other is not.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_cut_in_its_second_block_counts_the_first() {
+        for peer_leaves in [true, false] {
+            let sent = Sent::default();
+            cut_in_the_second_block(&sent, peer_leaves).await;
+            assert_eq!(
+                (
+                    sent.blocks.into_inner(),
+                    sent.writes.into_inner(),
+                    peer_leaves
+                ),
+                (u64::from(BLOCK), u64::from(BLOCK), peer_leaves)
+            );
+        }
+    }
+
+    async fn cut_in_the_second_block(sent: &Sent, peer_leaves: bool) {
+        use tokio::io::AsyncReadExt;
+        let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
+        let connection = PeerConnection::new(
+            connection.peer,
+            connection.info_hashes,
+            connection.peer_id,
+            sent,
+            Some(connection.options),
+            BlockingSpawner::new(1),
+            connection.connector,
+        );
+        // Room for a small part of a block, so the write waits in the second
+        // while the peer has read only the start of it.
+        let (ours, mut theirs) = tokio::io::duplex(1 << 10);
+        let (reader, writer) = halves(ours);
+        let (meter, reader, writer) = Meter::wrap(reader, writer);
+        let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
+            kind: ConnectionKind::Tcp,
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
+            reader,
+            writer: writer.into(),
+            read_buf: ReadBuf::new(),
+            handshake: Handshake::new(Id20::new(HASH), Id20::new([2; 20])),
+            encryption: crate::mse::Encryption::None,
+            meter,
+        };
+        let lengths = crate::core::lengths::Lengths::new(2 * u64::from(BLOCK), BLOCK).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        for piece in [0, 1] {
+            let piece = lengths.validate_piece_index(piece).unwrap();
+            let block = lengths
+                .chunk_info_from_received_data(piece, 0, BLOCK)
+                .unwrap();
+            tx.send(WriterRequest::ReadChunkRequest(block)).unwrap();
+        }
+        let mut served = std::pin::pin!(connection.manage_peer_incoming(rx, incoming));
+        let peer = async {
+            theirs.read_exact(&mut [0; 68]).await.unwrap();
+            loop {
+                let mut body = vec![0; theirs.read_u32().await.unwrap() as usize];
+                theirs.read_exact(&mut body).await.unwrap();
+                if body.first() == Some(&7) {
+                    break;
+                }
+            }
+            theirs.read_exact(&mut [0; 100]).await.unwrap();
+        };
+        tokio::select! {
+            result = &mut served => panic!("ended before the cut: {result:?}"),
+            () = peer => {}
+        }
+        if peer_leaves {
+            drop(theirs);
+            assert!(served.await.is_err());
+        }
     }
 
     /// Records the blocks cut short it is told of; reads under the download
