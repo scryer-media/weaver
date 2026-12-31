@@ -125,6 +125,9 @@ jobs:
           done
           python3 -B "$LAB" up-multi
           (cd "$(dirname "$LAB")" && python3 -B -c 'import compare; compare.require_stock(compare.checked("check"))')
+          # Java refuses every transit build for its first 90 seconds, and the
+          # tunnel cases ask once.
+          python3 -B "$LAB" transit
           "${suite[@]}" --test-threads=1 --nocapture "${cases[@]}"
       - name: Measure CPU per verified message through stock i2pd
         if: github.event_name == 'workflow_dispatch'

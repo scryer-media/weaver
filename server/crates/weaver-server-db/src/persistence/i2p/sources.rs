@@ -481,10 +481,7 @@ impl SqlRouterStore {
             .sql
             .read_transaction(ReadLabel::I2pReadBootstrap, move |tx| {
                 Box::pin(async move {
-                    if matches!(tx, SqlTx::Postgres(_)) {
-                        tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
-                            .await?;
-                    }
+                    tx.one_snapshot().await?;
                     let cap = [Arg::I64((MAX_ENTRIES + 1) as i64)];
                     let sources = tx
                         .fetch_all(

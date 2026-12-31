@@ -20,12 +20,13 @@ use crate::post_processing::settings::PostProcessingSettingsQueries;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 use weaver_server_history::history::event_kind::EventKind;
 use weaver_server_history::history::timeline::HistoryTimelineQueries;
 
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinSet;
 
 use super::instances::ScriptInstance;
 use super::listing::{self, ListingError};
@@ -134,6 +135,33 @@ pub enum PostProcessingExecutorError {
     Shutdown,
 }
 
+// Why a rerun was not taken on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RerunRefused {
+    #[error("weaver is stopping, so post-processing cannot be run again")]
+    Stopping,
+}
+
+// The reruns under way, and the one signal that ends them all.
+struct Reruns {
+    tasks: Mutex<JoinSet<()>>,
+    stop: watch::Sender<bool>,
+}
+
+impl Reruns {
+    // Held over the decision to take a rerun on, so none is taken on once
+    // the stop has gathered them.
+    fn tasks(&self) -> MutexGuard<'_, JoinSet<()>> {
+        self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn rerun_ended(ended: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = ended {
+        tracing::error!(%error, "a post-processing rerun did not finish");
+    }
+}
+
 // What the job's post-processing produced.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct JobPostProcessingReport {
@@ -166,6 +194,7 @@ pub struct PostProcessingExecutor<D: PostprocDatabase> {
     // script, exactly as the RPC has always behaved.
     paused: watch::Sender<bool>,
     cancellations: CancellationRegistry,
+    reruns: Arc<Reruns>,
     // Test hook: integration tests point this at the built `weaver` binary,
     // because a test harness cannot serve as its own process supervisor.
     #[doc(hidden)]
@@ -210,6 +239,10 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
             scripts_directory: Arc::new(RwLock::new(scripts_directory)),
             paused,
             cancellations: Arc::new(Mutex::new(HashMap::new())),
+            reruns: Arc::new(Reruns {
+                tasks: Mutex::default(),
+                stop: watch::channel(false).0,
+            }),
             supervisor_executable: None,
         }
     }
@@ -272,6 +305,54 @@ impl<D: PostprocDatabase> PostProcessingExecutor<D> {
                 true
             }
             None => false,
+        }
+    }
+
+    // Run a finished job's scripts again, owned by this executor, and do not
+    // wait for them. The reruns that have ended are let go of here, so no
+    // more are held than were ever under way at once.
+    pub fn start_rerun(
+        &self,
+        job_id: u64,
+        admission: PostProcessingJobAdmission,
+        context: JobExecutionContext,
+    ) -> Result<(), RerunRefused> {
+        let mut tasks = self.reruns.tasks();
+        while let Some(ended) = tasks.try_join_next() {
+            rerun_ended(ended);
+        }
+        if *self.reruns.stop.borrow() {
+            return Err(RerunRefused::Stopping);
+        }
+        let stop = self.reruns.stop.subscribe();
+        let executor = self.clone();
+        tasks.spawn(async move {
+            if let Err(error) = executor
+                .execute_admitted_job(job_id, admission, context, Some(stop.clone()), None)
+                .await
+            {
+                tracing::error!(job_id, %error, "post-processing rerun failed");
+            }
+            // As cancelling the job does: the ones nothing waits for too.
+            if *stop.borrow() {
+                executor.db.cancel_background_scripts(job_id);
+            }
+        });
+        Ok(())
+    }
+
+    // Cancel every rerun and wait until all have ended; none is taken on
+    // after it. Dropped before then, it aborts the ones left. The passes of
+    // jobs in the queue are the pipeline's: cancelled, one would end its job
+    // as failed, where one cut off is resumed at the next start.
+    pub async fn stop(&self) {
+        let mut tasks = {
+            let mut tasks = self.reruns.tasks();
+            self.reruns.stop.send_replace(true);
+            std::mem::take(&mut *tasks)
+        };
+        while let Some(ended) = tasks.join_next().await {
+            rerun_ended(ended);
         }
     }
 

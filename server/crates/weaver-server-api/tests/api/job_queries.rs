@@ -2421,7 +2421,10 @@ async fn output_files_of_an_archived_entry_page_through_the_record() {
             ),
             (
                 "b.mkv".into(),
-                gone.join("Sub/b.mkv").to_string_lossy().into_owned(),
+                gone.join("Sub")
+                    .join("b.mkv")
+                    .to_string_lossy()
+                    .into_owned(),
                 2
             ),
         ]

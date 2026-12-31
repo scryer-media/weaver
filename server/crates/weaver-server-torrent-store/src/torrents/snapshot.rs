@@ -10,20 +10,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(any(test, feature = "test-support"))]
 use tokio::sync::oneshot;
-use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::sql_runtime::SqlTx;
-
-// Has every read of `tx` see what the first does. The first statement of a
-// read transaction: SQLite's reads are so without it.
-pub(super) async fn one_snapshot_tx(tx: &mut SqlTx<'_>) -> Result<(), StateError> {
-    match tx {
-        SqlTx::Sqlite(_) => Ok(()),
-        SqlTx::Postgres(_) => tx
-            .execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
-            .await
-            .map(|_| ()),
-    }
-}
 
 /// Where a test has something happen between two reads of a lookup, once.
 /// Nothing does by default.

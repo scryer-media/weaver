@@ -1234,12 +1234,12 @@ impl Folder for LocalFolder {
 }
 
 // The walk's refusal to leave the folder is told by the system as another
-// device, and by the walk itself as a permission error known only by its
-// text. That text is read here and nowhere else.
+// device, and by the walk itself as a permission error it makes. The
+// system's own refusal of permission carries its code and no made error.
 fn walk(source: io::Error) -> Walk {
     let left = match source.kind() {
         io::ErrorKind::CrossesDevices => true,
-        io::ErrorKind::PermissionDenied => source.to_string().contains("outside of the filesystem"),
+        io::ErrorKind::PermissionDenied => source.get_ref().is_some(),
         _ => false,
     };
     match left {
@@ -1254,6 +1254,39 @@ mod tests {
 
     use super::*;
     use crate::store::Cause;
+
+    // A name that leads out of the folder is told from a file the system
+    // refuses, whatever either says in words.
+    #[test]
+    fn a_way_out_of_the_folder_is_told_from_a_refused_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = dir.path().join("held");
+        std::fs::create_dir(&held).unwrap();
+        std::fs::write(dir.path().join("beside"), b"x").unwrap();
+        let folder =
+            LocalFolder(Dir::open_ambient_dir(&held, cap_std::ambient_authority()).unwrap());
+        for name in ["../beside", "/beside"] {
+            assert!(matches!(folder.look(name.as_ref()), Err(Walk::Outside)));
+        }
+
+        let made = io::Error::new(io::ErrorKind::PermissionDenied, "reworded");
+        assert!(matches!(walk(made), Walk::Outside));
+        assert!(matches!(
+            walk(io::ErrorKind::CrossesDevices.into()),
+            Walk::Outside
+        ));
+        #[cfg(unix)]
+        let denied = io::Error::from_raw_os_error(libc::EACCES);
+        // ERROR_ACCESS_DENIED.
+        #[cfg(windows)]
+        let denied = io::Error::from_raw_os_error(5);
+        for denied in [denied, io::ErrorKind::PermissionDenied.into()] {
+            let Walk::Failed(failed) = walk(denied) else {
+                panic!("the system's refusal is not a way out");
+            };
+            assert_eq!(failed.cause(), Cause::Permission);
+        }
+    }
 
     // A removal refused for want of permission is made once more with the
     // read-only attribute cleared, and one refused again has it back.

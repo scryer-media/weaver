@@ -14,7 +14,7 @@ use sqlx::{Connection, Row, Sqlite, Transaction};
 use super::logical::{
     append_table_objects, read_table_objects, rewrite_table_objects, visit_table_objects,
 };
-use super::manifest::{BackupManifest, BackupServiceError, RestoreOptions};
+use super::manifest::{BackupManifest, BackupServiceError, CategoryRemapInput, RestoreOptions};
 use crate::Database;
 use crate::settings::Config;
 use crate::settings::folders::{FolderRefused, take_folder_here};
@@ -66,20 +66,19 @@ pub(crate) fn normalize_restore_options(
     mut options: RestoreOptions,
 ) -> Result<RestoreOptions, BackupServiceError> {
     let resolved = resolve_restore_paths(&options)?;
-    let category_remaps = category_remap_map(&options)?;
+    let category_remaps = category_remaps(&options)?;
     options.data_dir = resolved.data.display().to_string();
     options.intermediate_dir = normalized_optional_path(&options.intermediate_dir)
         .map(|_| resolved.intermediate.to_string());
     options.complete_dir =
         normalized_optional_path(&options.complete_dir).map(|_| resolved.complete.to_string());
-    for remap in &mut options.category_remaps {
-        let name = remap.category_name.trim().to_string();
-        remap.new_dest_dir = category_remaps
-            .get(&name)
-            .expect("validated category remap")
-            .to_string();
-        remap.category_name = name;
-    }
+    options.category_remaps = category_remaps
+        .into_iter()
+        .map(|(category_name, destination)| CategoryRemapInput {
+            category_name,
+            new_dest_dir: destination.to_string(),
+        })
+        .collect();
     Ok(options)
 }
 
@@ -133,23 +132,33 @@ fn normalized_optional_path(value: &Option<String>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn category_remap_map(
+// Each remap's category and the folder it goes to, in the order given. A
+// category named twice is refused.
+fn category_remaps(
     options: &RestoreOptions,
-) -> Result<BTreeMap<String, Location>, BackupServiceError> {
-    let mut remaps = BTreeMap::new();
+) -> Result<Vec<(String, Location)>, BackupServiceError> {
+    let mut named = BTreeSet::new();
+    let mut remaps = Vec::with_capacity(options.category_remaps.len());
     for remap in &options.category_remaps {
         let category = remap.category_name.trim();
         if category.is_empty() {
             return Err(BackupServiceError::Validation(BackupFault::RemapNameEmpty));
         }
         let destination = restore_job_folder(RestoreFolder::Category, &remap.new_dest_dir)?;
-        if remaps.insert(category.to_string(), destination).is_some() {
+        if !named.insert(category) {
             return Err(BackupServiceError::Validation(BackupFault::RemappedTwice(
                 category.to_owned(),
             )));
         }
+        remaps.push((category.to_owned(), destination));
     }
     Ok(remaps)
+}
+
+fn category_remap_map(
+    options: &RestoreOptions,
+) -> Result<BTreeMap<String, Location>, BackupServiceError> {
+    Ok(category_remaps(options)?.into_iter().collect())
 }
 
 fn validate_used_category_remaps(
@@ -857,6 +866,49 @@ mod tests {
             absolute_restore_path(RestoreFolder::Data, "/safe/./target").unwrap(),
             PathBuf::from("/safe/target")
         );
+    }
+
+    // The remaps come back in the order given, names trimmed and folders
+    // resolved. A category named twice is refused, whatever its spacing.
+    #[cfg(unix)]
+    #[test]
+    fn normalized_category_remaps_keep_their_order() {
+        use super::{
+            BackupFault, BackupServiceError, CategoryRemapInput, RestoreOptions,
+            normalize_restore_options,
+        };
+
+        let data = tempfile::tempdir().unwrap();
+        let options = |remaps: &[(&str, &str)]| RestoreOptions {
+            data_dir: data.path().to_string_lossy().into_owned(),
+            intermediate_dir: None,
+            complete_dir: None,
+            category_remaps: remaps
+                .iter()
+                .map(|(name, dir)| CategoryRemapInput {
+                    category_name: (*name).into(),
+                    new_dest_dir: (*dir).into(),
+                })
+                .collect(),
+        };
+        let normalized = normalize_restore_options(options(&[
+            (" tv ", " /media/./tv "),
+            ("audio", "/smb/nas/Media/audio"),
+        ]))
+        .unwrap();
+        let remaps: Vec<_> = normalized
+            .category_remaps
+            .iter()
+            .map(|remap| (remap.category_name.as_str(), remap.new_dest_dir.as_str()))
+            .collect();
+        assert_eq!(
+            remaps,
+            [("tv", "/media/tv"), ("audio", "/smb/nas/Media/audio")]
+        );
+        assert!(matches!(
+            normalize_restore_options(options(&[("tv", "/media/a"), (" tv", "/media/b")])),
+            Err(BackupServiceError::Validation(BackupFault::RemappedTwice(name))) if name == "tv"
+        ));
     }
 
     // The job folders may be restored onto a share, and what is stored below

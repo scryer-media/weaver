@@ -31,6 +31,31 @@ pub(super) const LOCAL: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 80, 190, 4)), 19777);
 const I2PD: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 80, 190, 2)), 19777);
 const JAVA: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 80, 190, 3)), 19777);
+
+/// A reference router of the relay lab, as `tests/interop/relay.py` names it.
+#[derive(Clone, Copy)]
+enum Relay {
+    I2pd,
+    Java,
+}
+
+impl Relay {
+    fn at(addr: SocketAddr) -> Option<Self> {
+        match addr {
+            I2PD => Some(Self::I2pd),
+            JAVA => Some(Self::Java),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::I2pd => "i2pd",
+            Self::Java => "java",
+        }
+    }
+}
+
 const GENERATION: Generation = Generation(1);
 const MAX: usize = 1360;
 
@@ -50,15 +75,36 @@ fn command() -> Command {
     cmd
 }
 
-fn spawn(mode: &str, name: &str) -> io::Result<Child> {
-    if !matches!(name, "i2pd" | "java") {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    command().args([mode, name]).spawn()
+/// What `tests/interop/relay.py` is asked to do with a relay.
+#[derive(Clone, Copy)]
+enum Verb {
+    Start,
+    Build,
+    Published,
+    Tcp,
+    Listen,
+    Udp,
 }
 
-async fn ready(mode: &str, name: &str) -> io::Result<Child> {
-    let mut child = spawn(mode, name)?;
+impl Verb {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Build => "build",
+            Self::Published => "published",
+            Self::Tcp => "tcp",
+            Self::Listen => "listen",
+            Self::Udp => "udp",
+        }
+    }
+}
+
+fn spawn(verb: Verb, relay: Relay) -> io::Result<Child> {
+    command().args([verb.name(), relay.name()]).spawn()
+}
+
+async fn ready(verb: Verb, relay: Relay) -> io::Result<Child> {
+    let mut child = spawn(verb, relay)?;
     if child.stdout.as_mut().unwrap().read_u8().await? != b'+' {
         return Err(io::ErrorKind::ConnectionRefused.into());
     }
@@ -71,7 +117,7 @@ pub(super) async fn start(signed: &[u8]) -> io::Result<(Arc<dyn RouterNet>, [Byt
     if signed.len() > ROUTER_INFO_MAX {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut setup = spawn("start", "i2pd")?;
+    let mut setup = spawn(Verb::Start, Relay::I2pd)?;
     let mut input = setup.stdin.take().unwrap();
     input.write_u16(signed.len() as u16).await?;
     input.write_all(signed).await?;
@@ -90,7 +136,7 @@ pub(super) async fn start(signed: &[u8]) -> io::Result<(Arc<dyn RouterNet>, [Byt
     if !setup.wait().await?.success() {
         return Err(io::Error::other("private relay setup failed"));
     }
-    let udp = Port::bind("i2pd", I2PD).await?;
+    let udp = Port::bind(Relay::I2pd, I2PD).await?;
     let route = Route {
         udp: Mutex::new(Some(udp)),
         caps: watch::Sender::new(Capabilities {
@@ -113,7 +159,7 @@ pub(super) struct Session {
 /// Poll alongside the NTCP2 driver. Holding the returned handle keeps
 /// the transient destination and both requested client tunnels alive.
 pub(super) async fn build() -> io::Result<Session> {
-    let mut child = ready("build", "i2pd").await?;
+    let mut child = ready(Verb::Build, Relay::I2pd).await?;
     let mut address = [0; 52];
     child
         .stdout
@@ -121,7 +167,7 @@ pub(super) async fn build() -> io::Result<Session> {
         .unwrap()
         .read_exact(&mut address)
         .await?;
-    let mut publish = command().arg("published").spawn()?;
+    let mut publish = command().arg(Verb::Published.name()).spawn()?;
     publish.stdin.take().unwrap().write_all(&address).await?;
     if !publish.wait().await?.success() {
         return Err(io::Error::other("missing destination publication"));
@@ -163,13 +209,9 @@ impl RouterNet for Route {
 
     fn connect(&self, to: SocketAddr) -> BoxFuture<'_, Result<Routed<Stream>, RouteFault>> {
         Box::pin(async move {
-            let name = match to {
-                I2PD => "i2pd",
-                JAVA => "java",
-                _ => return Err(RouteFault::Refused),
-            };
+            let relay = Relay::at(to).ok_or(RouteFault::Refused)?;
             let pipe = Pipe(
-                ready("tcp", name)
+                ready(Verb::Tcp, relay)
                     .await
                     .map_err(|_| RouteFault::PeerUnreachable)?,
             );
@@ -220,7 +262,7 @@ struct Pending {
 impl Pending {
     async fn bind() -> io::Result<Self> {
         Ok(Self {
-            pipe: Pipe(ready("listen", "i2pd").await?),
+            pipe: Pipe(ready(Verb::Listen, Relay::I2pd).await?),
             source: [0; 6],
             read: 0,
         })
@@ -299,8 +341,8 @@ struct Port {
 }
 
 impl Port {
-    async fn bind(name: &str, peer: SocketAddr) -> io::Result<Self> {
-        let mut child = ready("udp", name).await?;
+    async fn bind(relay: Relay, peer: SocketAddr) -> io::Result<Self> {
+        let mut child = ready(Verb::Udp, relay).await?;
         let mut pipe = child.stdin.take().unwrap();
         let mut output = child.stdout.take().unwrap();
         let (outgoing, mut rx) = mpsc::channel::<Bytes>(32);

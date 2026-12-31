@@ -13,6 +13,31 @@ use weaver_tunnel::{
 mod bridge;
 mod recovery;
 
+/// What `LAB_CASE` has the driver do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Plain,
+    Duplex,
+    Replacement,
+    Blackout,
+    Parallel,
+    Mixed,
+}
+
+impl Case {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "" => Some(Self::Plain),
+            "duplex" => Some(Self::Duplex),
+            "replacement" => Some(Self::Replacement),
+            "blackout" => Some(Self::Blackout),
+            "parallel" => Some(Self::Parallel),
+            "mixed" => Some(Self::Mixed),
+            _ => None,
+        }
+    }
+}
+
 struct Pinned {
     relay: SocketAddr,
     caps: watch::Sender<Capabilities>,
@@ -80,14 +105,12 @@ fn private_native_origin() {
     assert_eq!(&route[1..3], &["00004C0A", "00000000"]);
     assert_eq!(route[7], "0000FCFF");
     assert!(rows.next().is_none());
-    let case = std::env::var("LAB_CASE").unwrap_or_default();
-    let count = match (
-        case.as_str(),
-        std::env::var("LAB_STREAMS").unwrap().as_str(),
-    ) {
-        ("" | "duplex" | "replacement" | "blackout", "1") => 1,
-        ("" | "parallel", "3") => 3,
-        ("mixed", "4") => 4,
+    let case =
+        Case::named(&std::env::var("LAB_CASE").unwrap_or_default()).expect("bad comparison case");
+    let count = match (case, std::env::var("LAB_STREAMS").unwrap().as_str()) {
+        (Case::Plain | Case::Duplex | Case::Replacement | Case::Blackout, "1") => 1,
+        (Case::Plain | Case::Parallel, "3") => 3,
+        (Case::Mixed, "4") => 4,
         _ => panic!("bad comparison shape"),
     };
     let targets = std::fs::read("destination.bin").unwrap();
@@ -98,11 +121,11 @@ fn private_native_origin() {
         hashes[3] = crate::DestHash::new(targets[32..].try_into().unwrap());
         assert!(hashes[3] != hash);
     }
-    let gate = (case == "blackout").then(|| Arc::new(recovery::Gate::default()));
-    let routers = [("west", 79, 6), ("north", 76, 7)]
+    let gate = (case == Case::Blackout).then(|| Arc::new(recovery::Gate::default()));
+    let routers = [LabRouter::West, LabRouter::North]
         .into_iter()
-        .map(|(name, prefix, id)| {
-            let relay = SocketAddr::from(([10, prefix, 190, id], 19777));
+        .map(|router| {
+            let relay = router.endpoint();
             let caps = watch::Sender::new(Capabilities {
                 generation: Generation(1),
                 route: Some(ROUTE),
@@ -117,8 +140,8 @@ fn private_native_origin() {
                 caps,
                 gate: gate.clone(),
             }) as Arc<dyn RouterNet>;
-            let wire = std::fs::read(format!("{name}.dat")).unwrap();
-            (name, relay, (net, wire))
+            let wire = std::fs::read(format!("{router}.dat")).unwrap();
+            (router, relay, (net, wire))
         })
         .collect();
     observe_routes(
@@ -126,7 +149,7 @@ fn private_native_origin() {
         None,
         crate::udp::fixture::Carrier::Sidecar,
         |handle, mut status| async move {
-            let parallel = case == "parallel";
+            let parallel = case == Case::Parallel;
             let shape = Shape {
                 length: if parallel { 1 } else { 2 },
                 quantity: if parallel { 2 } else { 1 },
@@ -177,7 +200,7 @@ fn private_native_origin() {
                     .unwrap();
                 streams.push((client, stream));
             }
-            if matches!(case.as_str(), "replacement" | "blackout") {
+            if matches!(case, Case::Replacement | Case::Blackout) {
                 recovery::exercise(&mut streams[0], &mut status, gate).await;
             } else {
                 use futures::future::try_join_all;
@@ -185,7 +208,7 @@ fn private_native_origin() {
                 assert!((5..=65536).contains(&waves));
                 // Match the external application's four warmup waves.
                 // Duplex adds one start or receipt byte per direction.
-                let wave = 32768 + u64::from(case == "duplex");
+                let wave = 32768 + u64::from(case == Case::Duplex);
                 try_join_all(
                     streams
                         .iter_mut()

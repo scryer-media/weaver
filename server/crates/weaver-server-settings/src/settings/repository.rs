@@ -457,10 +457,7 @@ fn read_rules<T: Send + 'static>(
             let sql = sql.clone();
             let decode = decode.clone();
             Box::pin(async move {
-                if matches!(tx, SqlTx::Postgres(_)) {
-                    tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
-                        .await?;
-                }
+                tx.one_snapshot().await?;
                 let mut after = -1;
                 let mut rules = Vec::new();
                 loop {

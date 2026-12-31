@@ -905,6 +905,60 @@ fn every_weaver_state_maps_to_one_client_state() {
     }
 }
 
+// The status filters a client of qBittorrent's asks with. Any other name
+// filters nothing, as `all` does.
+#[test]
+fn each_status_filter_keeps_its_name() {
+    use StatusFilter as F;
+    for (name, filter) in [
+        ("downloading", F::Downloading),
+        ("seeding", F::Seeding),
+        ("completed", F::Completed),
+        ("stopped", F::Stopped),
+        ("running", F::Running),
+        ("active", F::Active),
+        ("inactive", F::Inactive),
+        ("stalled", F::Stalled),
+        ("stalled_uploading", F::StalledUploading),
+        ("stalled_downloading", F::StalledDownloading),
+        ("checking", F::Checking),
+        ("moving", F::Moving),
+        ("errored", F::Errored),
+    ] {
+        assert_eq!(F::named(name), Some(filter), "{name}");
+    }
+    for name in ["", "all", "paused", "Downloading", "unheard_of"] {
+        assert_eq!(F::named(name), None, "{name}");
+        assert!(wanted(&view(TorrentState::Downloading), F::named(name)));
+    }
+}
+
+// The state strings a client of qBittorrent's reads.
+#[test]
+fn each_client_state_keeps_its_wire_string() {
+    for (state, wire) in [
+        (ClientState::StoppedDownload, "stoppedDL"),
+        (ClientState::StoppedUpload, "stoppedUP"),
+        (ClientState::QueuedDownload, "queuedDL"),
+        (ClientState::QueuedUpload, "queuedUP"),
+        (ClientState::FetchingMetadata, "metaDL"),
+        (ClientState::CheckingResumeData, "checkingResumeData"),
+        (ClientState::CheckingDownload, "checkingDL"),
+        (ClientState::CheckingUpload, "checkingUP"),
+        (ClientState::ForcedDownload, "forcedDL"),
+        (ClientState::Downloading, "downloading"),
+        (ClientState::StalledDownload, "stalledDL"),
+        (ClientState::StalledUpload, "stalledUP"),
+        (ClientState::ForcedUpload, "forcedUP"),
+        (ClientState::Uploading, "uploading"),
+        (ClientState::Moving, "moving"),
+        (ClientState::MissingFiles, "missingFiles"),
+        (ClientState::Error, "error"),
+    ] {
+        assert_eq!(state.wire(), wire, "{state:?}");
+    }
+}
+
 // A torrent held for its files missing reads as missingFiles, complete or
 // not (qBittorrent serialize_torrent.cpp:50), and passes the errored filter
 // and the running one, as it is not stopped (qBittorrent torrentfilter.cpp
@@ -918,8 +972,8 @@ fn a_torrent_missing_its_files_reads_as_missing_files() {
     };
     for view in [&missing, &complete] {
         assert_eq!(state(view), "missingFiles");
-        assert!(wanted(view, "errored"));
-        assert!(wanted(view, "running"));
+        assert!(wanted(view, StatusFilter::named("errored")));
+        assert!(wanted(view, StatusFilter::named("running")));
         for filter in [
             "downloading",
             "seeding",
@@ -929,7 +983,7 @@ fn a_torrent_missing_its_files_reads_as_missing_files() {
             "checking",
             "moving",
         ] {
-            assert!(!wanted(view, filter), "{filter}");
+            assert!(!wanted(view, StatusFilter::named(filter)), "{filter}");
         }
     }
 }
@@ -940,7 +994,7 @@ fn a_torrent_missing_its_files_reads_as_missing_files() {
 #[test]
 fn a_starting_torrent_passes_the_checking_filter() {
     let starting = view(TorrentState::CheckingResumeData);
-    assert!(wanted(&starting, "checking"));
+    assert!(wanted(&starting, StatusFilter::named("checking")));
     for filter in [
         "downloading",
         "seeding",
@@ -950,12 +1004,12 @@ fn a_starting_torrent_passes_the_checking_filter() {
         "moving",
         "errored",
     ] {
-        assert!(!wanted(&starting, filter), "{filter}");
+        assert!(!wanted(&starting, StatusFilter::named(filter)), "{filter}");
     }
-    assert!(wanted(&starting, "running"));
+    assert!(wanted(&starting, StatusFilter::named("running")));
     let queued = view(TorrentState::Queued);
     assert_eq!(state(&queued), "queuedDL");
-    assert!(!wanted(&queued, "checking"));
+    assert!(!wanted(&queued, StatusFilter::named("checking")));
 }
 
 // qBittorrent `TorrentImpl::progress` (torrentimpl.cpp:927-947): while a

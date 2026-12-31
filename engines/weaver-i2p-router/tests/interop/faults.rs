@@ -176,7 +176,7 @@ async fn transfer(
 }
 
 /// A sink whose destination restarts with its own keys on `RESTART`.
-async fn fault_sink(router: &str) -> (Peer, Destination) {
+async fn fault_sink(router: LabRouter) -> (Peer, Destination) {
     let child = tokio::process::Command::new("python3")
         .current_dir(
             env!("CARGO_MANIFEST_DIR")
@@ -184,7 +184,7 @@ async fn fault_sink(router: &str) -> (Peer, Destination) {
                 .unwrap()
                 .0,
         )
-        .args(["-B", "tests/interop/lab.py", "fault", router])
+        .args(["-B", "tests/interop/lab.py", "fault", router.name()])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -196,12 +196,8 @@ async fn fault_sink(router: &str) -> (Peer, Destination) {
     (peer, remote)
 }
 
-fn far_router() -> &'static str {
-    match std::env::var("LAB_CLIENTS").as_deref() {
-        Err(_) | Ok("i2pd") => "i2pd",
-        Ok("java") => "java",
-        Ok(other) => panic!("unknown LAB_CLIENTS {other}"),
-    }
+fn far_router() -> LabRouter {
+    std::env::var("LAB_CLIENTS").map_or(LabRouter::I2pd, |name| lab_client(&name))
 }
 
 /// Scenario c: the far end drops every garlic session it held for Weaver.
@@ -288,7 +284,7 @@ async fn private_fault_far_restart() {
                 .unwrap()
                 .0,
         )
-        .args(["-B", "tests/interop/lab.py", "restart", far])
+        .args(["-B", "tests/interop/lab.py", "restart", far.name()])
         .status()
         .await
         .unwrap();

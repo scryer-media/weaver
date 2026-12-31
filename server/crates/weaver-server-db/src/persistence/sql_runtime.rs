@@ -770,6 +770,18 @@ impl<'db> SqlTx<'db> {
         }
     }
 
+    // Has every read of this transaction see what the first does. The first
+    // statement of a read transaction: SQLite's reads are so without it.
+    pub async fn one_snapshot(&mut self) -> SqlResult<()> {
+        match self {
+            SqlTx::Sqlite(_) => Ok(()),
+            SqlTx::Postgres(_) => self
+                .execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
+                .await
+                .map(|_| ()),
+        }
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "writer gate: runs on a transaction run_in_transaction opened under the gate; Postgres has no writer gate"

@@ -1680,7 +1680,7 @@ fn a_part_never_found_fails_with_the_last_checks_reply() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(why.reason().code(), "CHECK_NEVER_FOUND");
+            assert_eq!(why.reason(), PostFailureReason::CheckNeverFound);
             assert_eq!(at.stage, PostStage::Check);
             assert_eq!(at.reply, Some((430, "no such article".to_string())));
             assert_eq!(
@@ -1707,7 +1707,7 @@ fn a_third_441_fails_the_part_with_its_last_try() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(why.reason().code(), "REJECTED");
+            assert_eq!(why.reason(), PostFailureReason::Rejected);
             at
         }
         other => panic!("the part fails on its refusals: {other:?}"),

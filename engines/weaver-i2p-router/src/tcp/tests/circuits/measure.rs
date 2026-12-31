@@ -78,7 +78,7 @@ fn sampler() -> Command {
 #[tokio::test]
 #[ignore = "manual idle measurement with up-multi on isolated network 77"]
 async fn private_idle_empty() {
-    idle(pipe::peer("i2pd").0).await
+    idle(pipe::peer(LabRouter::I2pd).0).await
 }
 
 pub(super) async fn idle(net: Arc<dyn RouterNet>) {
@@ -312,7 +312,7 @@ impl Path<'_> {
 }
 
 pub(super) async fn run(
-    name: &str,
+    name: LabRouter,
     pool: &mut Pool,
     replay: &mut crate::relay::data::replay::Filter,
     send: &mut Link,
@@ -341,7 +341,7 @@ pub(super) async fn run(
     let exhausted = receipts.exhausted;
     let mut monitor = sampler()
         .arg(MESSAGES.to_string())
-        .arg(name)
+        .arg(name.name())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
