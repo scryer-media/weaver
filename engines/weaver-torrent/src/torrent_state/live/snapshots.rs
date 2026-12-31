@@ -117,6 +117,40 @@ impl TorrentStateLive {
         }
         *self.last_seen_complete.lock()
     }
+    /// `payload` bytes of blocks, and `protocol` bytes of what carries them
+    /// and of other messages, were written to a peer. A connection counts a
+    /// write after it: the run may have ended, and its counts gone into what
+    /// the torrent moved, in between. The bytes count then in what the
+    /// torrent moved. Never in both: the run's end sets `run_counted` and
+    /// takes the run's counts in one hold of this lock, so a count made
+    /// before it is among those taken, and one made after it goes past them.
+    ///
+    /// A later run may have begun announcing by then. The bytes are of the
+    /// presence that ended, whose `stopped` waits for them, so the later one
+    /// counts from past them and tells no tracker of them again.
+    pub(super) fn add_written_bytes(&self, payload: u64, protocol: u64) {
+        let mut moved = self.shared.moved.lock();
+        if self.run_counted.load(Ordering::Relaxed) {
+            moved.uploaded_bytes += payload;
+            moved.uploaded_protocol_bytes += protocol;
+            if self.shared.presence.load(Ordering::Relaxed) != self.presence {
+                let mut from = self.shared.announced_from.lock();
+                from.uploaded_bytes += payload;
+                from.uploaded_protocol_bytes += protocol;
+            }
+            return;
+        }
+        if payload > 0 {
+            // Sequentially consistent for the upload watches, and after the
+            // write's stamp (`on_payload_written`).
+            self.stats
+                .uploaded_bytes
+                .fetch_add(payload, Ordering::SeqCst);
+        }
+        self.stats
+            .uploaded_protocol_bytes
+            .fetch_add(protocol, Ordering::Relaxed);
+    }
 
     /// A complete copy of the torrent was seen at `at`; the latest sighting
     /// stands (libtorrent `torrent::seen_complete`).

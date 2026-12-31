@@ -886,7 +886,12 @@ impl TorrentService {
         for left in leaving {
             left.attached.leave(left.moving).await;
             // Its run went on until here: what it moved since it was read
-            // is told and kept with the rest.
+            // is told and kept with the rest, once its connections have
+            // counted what they wrote as it ended.
+            let Attached {
+                session, handle, ..
+            } = &left.attached;
+            session.run_closed(handle).await;
             let mut live = self.inner.live.lock().await;
             if let Some(torrent) = live.get_mut(&left.job_id)
                 && torrent.attached.is_none()

@@ -837,16 +837,12 @@ impl crate::tracker::TorrentStatsProvider for PeerRxTorrentInfo {
             };
             let mut lacked = None;
             if let Some(mut run) = ending {
-                run.tasks.wait().await;
                 // What it lacked as it was paused: a piece whose write
                 // lands while its tasks end is had after it, and its
                 // `stopped` does not say so (libtorrent `torrent::do_pause`
                 // calls `stop_announcing`, which builds the request there
-                // and then, with `bytes_left()`). An error is a pause that
-                // failed before it counted that.
-                if let Ok(left) = run.left_bytes.wait_for(Option::is_some).await {
-                    lacked = *left;
-                }
+                // and then, with `bytes_left()`).
+                lacked = run.closed().await;
                 // The run's tasks have all ended: the torrent forgets them,
                 // unless a later run's end has named its own since.
                 let mut ending = torrent.shared().ending_run.lock();

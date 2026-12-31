@@ -283,6 +283,8 @@ pub struct TorrentStateLive {
     // connection still closing counts goes there too. Set under the lock of
     // what the torrent moved.
     run_counted: AtomicBool,
+    // The presence at the trackers the run announces in.
+    presence: u64,
     lengths: Lengths,
 
     // Limits how many active (occupying network resources) peers there are at a moment in time.

@@ -433,6 +433,9 @@ pub struct ManagedTorrentShared {
     /// totals it was added with; or, when a route move handed its announces
     /// over, where they counted from in the session it left.
     pub(crate) announced_from: parking_lot::Mutex<TorrentTotals>,
+    /// How many times `announced_from` began again, each a presence of its
+    /// own at the trackers. Set under the lock of `moved`.
+    pub(crate) presence: std::sync::atomic::AtomicU64,
     /// A route move handed the torrent's announces over and no run of it has
     /// begun since: its first run goes on from `announced_from`, as a move is
     /// not a start.
@@ -495,6 +498,21 @@ pub(crate) struct EndingRun {
     /// (`ChunkTracker::bytes_left`); None until the pause has counted it,
     /// and for good when the pause failed.
     pub left_bytes: tokio::sync::watch::Receiver<Option<u64>>,
+}
+
+impl EndingRun {
+    /// Once the run's tasks have ended, so every byte its connections moved
+    /// is counted: what it lacked as it was paused, None when that pause
+    /// failed before it counted that. It takes nothing while it waits: one
+    /// dropped before its end leaves the run as it was.
+    pub(crate) async fn closed(&mut self) -> Option<u64> {
+        self.tasks.wait().await;
+        self.left_bytes
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|left| *left)
+    }
 }
 
 impl ManagedTorrentShared {
@@ -1416,7 +1434,15 @@ impl ManagedTorrent {
                         .handed_over
                         .swap(false, std::sync::atomic::Ordering::Relaxed)
                     {
-                        *t.shared.announced_from.lock() = *t.shared.moved.lock();
+                        // In one hold of what the torrent moved, so a late
+                        // count of the run before lands wholly before this
+                        // presence or knows that it began.
+                        let moved = t.shared.moved.lock();
+                        *t.shared.announced_from.lock() = *moved;
+                        t.shared
+                            .presence
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        drop(moved);
                         t.shared.announcing.forget();
                     }
                     // One that goes on with the presence its fetch began

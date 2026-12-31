@@ -542,6 +542,64 @@ async fn an_upload_watch_is_rung_by_a_written_batch_and_reads_its_stamp() {
     assert_eq!(h.upload_watches.load(Ordering::SeqCst), 0);
 }
 
+// A connection counts a write after it, and the run may have ended in
+// between: the bytes count in what the torrent moved, once, beside those the
+// run counted. A run begun meanwhile announces none of them, as they were
+// sent in the presence before it.
+#[tokio::test]
+async fn a_write_counted_after_its_run_ended_counts_once_in_what_the_torrent_moved() {
+    use crate::peer_connection::PeerConnectionHandler;
+    const BLOCK: u64 = CHUNK_SIZE as u64;
+    let h = Harness::seeding("late_upload").await;
+    let handle = h.handle();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    let write = || {
+        (&peer).on_protocol_bytes(Channel::Upload, 13);
+        (&peer).on_payload_written(BLOCK);
+    };
+    let uploaded = || {
+        let totals = handle.totals();
+        (totals.uploaded_bytes, totals.uploaded_protocol_bytes)
+    };
+
+    write();
+    assert_eq!(uploaded(), (BLOCK, 13));
+    h._session.pause(&handle).await.unwrap();
+    assert_eq!(uploaded(), (BLOCK, 13));
+    write();
+    assert_eq!(uploaded(), (2 * BLOCK, 26));
+
+    let announced = || {
+        let from = *handle.shared().announced_from.lock();
+        handle.totals().since(&from).uploaded_bytes
+    };
+    // The run that ended has them in its own announces.
+    assert_eq!(announced(), 2 * BLOCK);
+    h._session.unpause(&handle).await.unwrap();
+    assert_eq!(announced(), 0);
+    write();
+    assert_eq!(uploaded(), (3 * BLOCK, 39));
+    assert_eq!(announced(), 0);
+}
+
+// The wait for a run's end lasts while a task of the run does, and is over
+// with it. With no run ending there is nothing to wait for.
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_a_runs_end_lasts_as_long_as_its_tasks() {
+    let h = Harness::seeding("run_closed").await;
+    let handle = h.handle();
+    h._session.run_closed(&handle).await;
+
+    let task = h.live.tasks.token();
+    h._session.pause(&handle).await.unwrap();
+    let mut closed = std::pin::pin!(h._session.run_closed(&handle));
+    assert!(futures::poll!(closed.as_mut()).is_pending());
+    drop(task);
+    closed.await;
+    let ending = handle.shared().ending_run.lock().clone().unwrap();
+    assert!(ending.tasks.is_empty());
+}
+
 // The checks of the last two pieces end together. Each is marked and
 // counted in one hold of the lock, so the torrent finishes with the second
 // and rings once, and whoever sees it finished sees both pieces counted,

@@ -101,6 +101,7 @@ impl TorrentStateLive {
                 ..Default::default()
             },
             run_counted: AtomicBool::new(false),
+            presence: paused.shared.presence.load(Ordering::Relaxed),
             lengths,
             peer_semaphore: Arc::new(Semaphore::new(peer_limit)),
             peer_limit,

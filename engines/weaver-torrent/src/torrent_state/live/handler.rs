@@ -329,19 +329,26 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn on_protocol_bytes(&self, channel: Channel, bytes: u64) {
-        let (peer, torrent, session) = match channel {
-            Channel::Download => (
-                &self.counters.fetched_protocol_bytes,
-                &self.state.stats.fetched_protocol_bytes,
-                &self.state.session_stats.counters.fetched_protocol_bytes,
-            ),
-            Channel::Upload => (
-                &self.counters.uploaded_protocol_bytes,
-                &self.state.stats.uploaded_protocol_bytes,
-                &self.state.session_stats.counters.uploaded_protocol_bytes,
-            ),
+        let (peer, session) = match channel {
+            Channel::Download => {
+                self.state
+                    .stats
+                    .fetched_protocol_bytes
+                    .fetch_add(bytes, Ordering::Relaxed);
+                (
+                    &self.counters.fetched_protocol_bytes,
+                    &self.state.session_stats.counters.fetched_protocol_bytes,
+                )
+            }
+            Channel::Upload => {
+                self.state.add_written_bytes(0, bytes);
+                (
+                    &self.counters.uploaded_protocol_bytes,
+                    &self.state.session_stats.counters.uploaded_protocol_bytes,
+                )
+            }
         };
-        for counter in [peer, torrent, session] {
+        for counter in [peer, session] {
             counter.fetch_add(bytes, Ordering::Relaxed);
         }
         let direction = match channel {
@@ -390,10 +397,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // listener that read the total before this add is counted by the
         // load below and rung. The add also publishes the stamp above to
         // whoever reads the total.
-        state
-            .stats
-            .uploaded_bytes
-            .fetch_add(bytes, Ordering::SeqCst);
+        state.add_written_bytes(bytes, 0);
         if state.upload_watches.load(Ordering::SeqCst) > 0 {
             state.uploaded_notify.notify_waiters();
         }

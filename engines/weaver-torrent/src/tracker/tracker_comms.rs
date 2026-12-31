@@ -2917,6 +2917,11 @@ impl StoppedAnnounces {
         self
     }
 
+    /// The bound on the wait for a run's connections to close.
+    pub(crate) fn run_end(&self) -> Duration {
+        self.run_end
+    }
+
     /// The most a `stopped` announce takes from its run's end: the wait for
     /// the run's connections, then the announce; zero once withheld.
     pub fn whole(&self) -> Duration {

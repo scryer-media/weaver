@@ -1078,6 +1078,7 @@ impl Session {
                 ending_run: Default::default(),
                 moved: parking_lot::Mutex::new(opts.totals),
                 announced_from: parking_lot::Mutex::new(handed_from.unwrap_or(opts.totals)),
+                presence: Default::default(),
                 handed_over: handed_from.is_some().into(),
                 web_seeds: Arc::new(WebSeeds::of_torrent(&metadata, &opts.web_seeds)),
                 naming: naming.clone(),
