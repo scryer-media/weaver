@@ -9,9 +9,9 @@
 use std::collections::HashMap;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_cross_seed::lookup::Searchees;
+use weaver_server_cross_seed::lookup::{Metainfos, Searchees};
 use weaver_server_cross_seed::torrent::Torrent;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
 use weaver_server_db::persistence::{StateError, TorrentColumn};
 pub use weaver_server_history::history::cross_seed_sources::SourceFile;
 use weaver_torrent::core::Id32;
@@ -80,9 +80,6 @@ pub trait UsenetSourceQueries {
     fn usenet_source(&self, job_id: JobId) -> Result<Option<UsenetSource>, StateError>;
     /// Whether a job's files come to about `size`.
     fn holds_usenet_job_of_about(&self, size: SaidSize) -> Result<bool, StateError>;
-    /// Whether a job is called `name` or what that is without its ending, and
-    /// is of about `size` when it is known.
-    fn usenet_job_titled(&self, name: &str, size: Option<SaidSize>) -> Result<bool, StateError>;
 }
 
 // The files of each of `jobs`: one statement per chunk of the bind limit. A
@@ -152,25 +149,49 @@ impl<T: TorrentDatabase> UsenetSourceQueries for T {
         self.borrow()
             .run_sql_blocking_read(async move { any(&datastore, USENET_OF_TOTAL_SQL, &args).await })
     }
+}
 
-    fn usenet_job_titled(&self, name: &str, size: Option<SaidSize>) -> Result<bool, StateError> {
-        let Some(args) = keyed_args(name, size, 1) else {
-            return Ok(false);
-        };
-        let sql = usenet_by_title_sql(size.is_some());
-        let datastore = self.borrow().datastore();
-        self.borrow()
-            .run_sql_blocking_read(async move { any(&datastore, &sql, &args).await })
-    }
+/// Whether a job is called `name` or what that is without its ending, and is
+/// of about `size` when it is known, read in `tx`.
+pub async fn usenet_job_titled_tx(
+    tx: &mut SqlTx<'_>,
+    name: &str,
+    size: Option<SaidSize>,
+) -> Result<bool, StateError> {
+    let Some(args) = keyed_args(name, size, 1) else {
+        return Ok(false);
+    };
+    let found = tx
+        .fetch_optional(&usenet_by_title_sql(size.is_some()), &args)
+        .await?;
+    Ok(found.is_some())
 }
 
 /// The finished Usenet jobs a candidate may be matched to.
 pub struct UsenetLookup<'a, T>(pub &'a T);
 
-impl<T: TorrentDatabase> Searchees for UsenetLookup<'_, T> {
+impl<T: TorrentDatabase> Metainfos for UsenetLookup<'_, T> {
     type Id = JobId;
     type Error = StateError;
 
+    // A job's files are rows of a path and a length, read together for all
+    // of `ids`.
+    fn torrents(
+        &self,
+        ids: &[JobId],
+        each: &mut dyn FnMut(JobId, Option<Torrent>),
+    ) -> Result<(), StateError> {
+        let mut files = files_among(self.0, ids)?;
+        for &job_id in ids {
+            let files = files.remove(&job_id).unwrap_or_default();
+            let named = files.into_iter().map(|file| (file.path, file.length));
+            each(job_id, Some(Torrent::of_files(named)));
+        }
+        Ok(())
+    }
+}
+
+impl<T: TorrentDatabase> Searchees for UsenetLookup<'_, T> {
     fn of_length(
         &self,
         length: u64,
@@ -211,21 +232,5 @@ impl<T: TorrentDatabase> Searchees for UsenetLookup<'_, T> {
         _limit: usize,
     ) -> Result<Vec<(JobId, u32)>, StateError> {
         Ok(Vec::new())
-    }
-
-    // A job's files are rows of a path and a length, read together for all
-    // of `ids`.
-    fn torrents(
-        &self,
-        ids: &[JobId],
-        each: &mut dyn FnMut(JobId, Option<Torrent>),
-    ) -> Result<(), StateError> {
-        let mut files = files_among(self.0, ids)?;
-        for &job_id in ids {
-            let files = files.remove(&job_id).unwrap_or_default();
-            let named = files.into_iter().map(|file| (file.path, file.length));
-            each(job_id, Some(Torrent::of_files(named)));
-        }
-        Ok(())
     }
 }

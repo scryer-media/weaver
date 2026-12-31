@@ -24,12 +24,14 @@ use weaver_server_torrent_store::torrents::cross_place::{
     self, InPlace, Links, OnMount, Placement, ToPlace, tracker_dir,
 };
 use weaver_server_torrent_store::torrents::cross_seed::{
-    CrossSeedQueries, Lookup, SourceRefusal, StoredTorrents, ToProve,
+    Alike, CrossSeedQueries, SourceRefusal, StoredTorrents, ToProve, alike as stored_alike,
 };
-use weaver_server_torrent_store::torrents::file_index::{FilesOf, TorrentFileIndexQueries};
+use weaver_server_torrent_store::torrents::file_index::TorrentFileIndexQueries;
 use weaver_server_torrent_store::torrents::files::Files;
 use weaver_server_torrent_store::torrents::layout::{PieceFile, PieceLayout};
 use weaver_server_torrent_store::torrents::metainfo::names_under;
+#[cfg(not(any(test, feature = "test-support")))]
+use weaver_server_torrent_store::torrents::snapshot::BetweenReads;
 use weaver_server_torrent_store::torrents::snatches::{CrossSeedSnatches, SnatchMade};
 use weaver_server_torrent_store::torrents::usenet_sources::{UsenetLookup, UsenetSourceQueries};
 use weaver_torrent::core::hash_id::InfoHashes;
@@ -903,14 +905,15 @@ impl TorrentService {
         // Asked before the lookup: one indexed between the two is found.
         looked.waits_on_index = !self.files_are_indexed().await?;
         let alike = Arc::clone(&candidate);
-        // Those that are whole first, and by a lookup of their own: however
+        #[cfg(any(test, feature = "test-support"))]
+        let between = std::mem::take(&mut *super::locked(&self.inner.holds.seams.lookup_meets));
+        #[cfg(not(any(test, feature = "test-support")))]
+        let between = BetweenReads::default();
+        // Those that are whole first, and by a walk of their own: however
         // many are still fetching, none is in the way of one that is not,
         // and one of them may be waited for.
-        let [ended, unfinished] = self
-            .db(move |db| {
-                let of = |of| find(&Lookup { db, of }, &alike, mode, None);
-                Ok([of(FilesOf::Ended)?, of(FilesOf::Unfinished)?])
-            })
+        let Alike { ended, unfinished } = self
+            .db(move |db| stored_alike(db, &alike, mode, between))
             .await
             .map_err(CrossSeedFailure::store)?;
         let more = ended.more || unfinished.more;

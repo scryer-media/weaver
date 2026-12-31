@@ -1594,6 +1594,7 @@ async fn what_a_job_has_for_a_cross_seed_goes_with_its_history_row() {
     use crate::history::nzbget_state::HistoryNzbgetStateQueries;
     use crate::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
     use crate::jobs::model::JobUpdate;
+    use crate::torrents::test_fixture::LookupReads;
     use crate::torrents::usenet_sources::UsenetSourceQueries;
     use weaver_server_history::history::cross_seed_sources::SourceFile;
     let db = Database::open_in_memory().unwrap();

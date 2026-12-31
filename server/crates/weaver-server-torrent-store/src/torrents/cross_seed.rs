@@ -10,23 +10,26 @@ use std::io;
 use std::sync::Arc;
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_cross_seed::lookup::{Searchees, groups};
+use weaver_server_cross_seed::lookup::{
+    Ask, FileKey, Found, Metainfos, Walk, Walked, examine, groups,
+};
 use weaver_server_cross_seed::matcher::{Mode, Pairing};
 pub use weaver_server_cross_seed::prover::Refusal;
 use weaver_server_cross_seed::prover::{
     Checked, Proof, ReadCause, SearcheeFiles, SearcheeState, prove,
 };
 use weaver_server_cross_seed::torrent::Torrent;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine};
-use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
+use weaver_server_db::persistence::{ReadLabel, StateError, TorrentColumn};
 use weaver_server_disk::operations::disk::beneath::BeneathError;
 use weaver_server_disk::operations::disk::reader::TurnStop;
 use weaver_server_disk::store::Location;
-use weaver_torrent::core::Id32;
 use weaver_torrent::storage::FilesShut;
 
 use super::cross_place::{self, Owners};
-use super::file_index::{FilesOf, IndexedFile, TorrentFileIndexQueries};
+use super::file_index::{
+    FilesOf, IndexedFile, torrent_files_of_length_tx, torrent_files_of_root_tx,
+};
 use super::files::Files;
 use super::model::CrossSeedSourceKind;
 use super::persistence::stored;
@@ -35,6 +38,7 @@ use super::queries::{
 };
 use super::service::LiveHeld;
 use super::shared::{Doubt, shared_paths};
+use super::snapshot::{BetweenReads, one_snapshot_tx};
 use super::writes::TorrentDisk;
 
 // The most one read takes: a run of blocks on a solid-state volume, and a
@@ -284,49 +288,74 @@ impl<T: TorrentDatabase> Owners for StoredTorrents<'_, T> {
     }
 }
 
-fn place(at: Option<(JobId, u32)>) -> Option<IndexedFile> {
-    at.map(|(job_id, file)| IndexedFile { job_id, file })
+// The torrents a candidate may be matched to, each with its decision.
+pub struct Alike {
+    // Those whose download ended.
+    pub ended: Found<JobId>,
+    // Those whose download did not.
+    pub unfinished: Found<JobId>,
 }
 
-fn pairs(files: Vec<IndexedFile>) -> Vec<(JobId, u32)> {
-    files
-        .into_iter()
-        .map(|file| (file.job_id, file.file))
-        .collect()
+// The stored torrents that may hold `candidate`'s files. The index is walked
+// for those that ended and for those that did not in one snapshot, so one
+// that goes from the one to the other meanwhile is found, and once. Their
+// metainfo is read once the snapshot is over. `between` is between the walks.
+pub fn alike<T: TorrentDatabase>(
+    db: &T,
+    candidate: &Torrent,
+    mode: Mode,
+    between: BetweenReads,
+) -> Result<Alike, StateError> {
+    let walk = Walk::of(candidate, None);
+    let datastore = db.borrow().datastore();
+    let [ended, unfinished] = db.borrow().run_sql_blocking_read(async move {
+        SqlRuntime::run_read_transaction(&datastore, ReadLabel::CrossSeedLookup, |tx| {
+            let (walk, between) = (walk.clone(), between.clone());
+            Box::pin(async move {
+                one_snapshot_tx(tx).await?;
+                let ended = walked_tx(tx, FilesOf::Ended, walk.clone()).await?;
+                between.pass().await;
+                Ok([ended, walked_tx(tx, FilesOf::Unfinished, walk).await?])
+            })
+        })
+        .await
+    })?;
+    let stored = StoredTorrents(db);
+    let examined = |walked| examine(&stored, candidate, mode, walked);
+    Ok(Alike {
+        ended: examined(ended)?,
+        unfinished: examined(unfinished)?,
+    })
 }
 
-// The torrents a candidate may be matched to, of those `of` names.
-pub struct Lookup<'a, T> {
-    pub db: &'a T,
-    pub of: FilesOf,
+// `walk` to its end through the files of the torrents of `of`, in `tx`.
+async fn walked_tx(
+    tx: &mut SqlTx<'_>,
+    of: FilesOf,
+    mut walk: Walk<JobId>,
+) -> Result<Walked<JobId>, StateError> {
+    while let Some(Ask { key, after, limit }) = walk.ask() {
+        let after = after.map(|(job_id, file)| IndexedFile { job_id, file });
+        let files = match key {
+            FileKey::Root { root, length } => {
+                torrent_files_of_root_tx(tx, of, root.0, length, after, Some(limit)).await
+            }
+            FileKey::Length(length) => {
+                torrent_files_of_length_tx(tx, of, length, after, Some(limit)).await
+            }
+        }?;
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|file| (file.job_id, file.file))
+            .collect();
+        walk.took(&files);
+    }
+    Ok(walk.over())
 }
 
-impl<T: TorrentDatabase> Searchees for Lookup<'_, T> {
+impl<T: TorrentDatabase> Metainfos for StoredTorrents<'_, T> {
     type Id = JobId;
     type Error = StateError;
-
-    fn of_length(
-        &self,
-        length: u64,
-        after: Option<(JobId, u32)>,
-        limit: usize,
-    ) -> Result<Vec<(JobId, u32)>, StateError> {
-        self.db
-            .torrent_files_of_length(self.of, length, place(after), Some(limit))
-            .map(pairs)
-    }
-
-    fn of_root(
-        &self,
-        root: Id32,
-        length: u64,
-        after: Option<(JobId, u32)>,
-        limit: usize,
-    ) -> Result<Vec<(JobId, u32)>, StateError> {
-        self.db
-            .torrent_files_of_root(self.of, root.0, length, place(after), Some(limit))
-            .map(pairs)
-    }
 
     // One read of what is kept of each comes to, then one for each group of
     // them, which goes before the next is read.
@@ -335,17 +364,16 @@ impl<T: TorrentDatabase> Searchees for Lookup<'_, T> {
         ids: &[JobId],
         each: &mut dyn FnMut(JobId, Option<Torrent>),
     ) -> Result<(), StateError> {
-        let stored = StoredTorrents(self.db);
-        let sizes: HashMap<_, _> = self.db.torrent_sizes_of(ids)?.into_iter().collect();
+        let sizes: HashMap<_, _> = self.0.torrent_sizes_of(ids)?.into_iter().collect();
         // One of no known size, as one a removal is taking, is read alone.
         let size = |job_id| sizes.get(&job_id).copied().unwrap_or(u64::MAX);
         for group in groups(ids, size) {
-            let mut sealed = stored.sealed(group)?;
+            let mut sealed = self.sealed(group)?;
             for &job_id in group {
                 let sealed = sealed.remove(&job_id);
                 each(
                     job_id,
-                    sealed.and_then(|sealed| stored.opened(job_id, sealed)),
+                    sealed.and_then(|sealed| self.opened(job_id, sealed)),
                 );
             }
         }

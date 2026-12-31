@@ -1220,6 +1220,7 @@ mod feeds;
 mod full_check;
 mod in_place;
 mod listed;
+mod looked_up;
 mod partial;
 mod reader;
 mod shared_files;

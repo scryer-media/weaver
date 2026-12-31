@@ -5,10 +5,11 @@ use bytes::Bytes;
 use weaver_server_base::jobs::ids::JobId;
 
 use super::file_index::{SizeLeeway, TorrentFileIndexQueries};
-use super::file_index_tests::{execute, on_each_engine, v1};
+use super::file_index_tests::{execute, on_each_engine, on_each_engine_of_several_connections, v1};
 use super::persistence::TorrentsPersistenceInsertTorrentQueries;
-use super::test_fixture::torrent;
-use super::title_key::TorrentTitleQueries;
+use super::snapshot::BetweenReads;
+use super::test_fixture::{LookupReads, torrent};
+use super::title_key::{TitleHeld, title_held};
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::SqlRuntime;
 
@@ -201,6 +202,54 @@ async fn a_name_is_found_with_and_without_its_one_files_ending() {
             db.torrents_titled("Some.Tool.Live.iso", None, 3).unwrap(),
             [1, 2, 3].map(JobId)
         );
+    })
+    .await;
+}
+
+// What is told of a torrent's name while `change` commits between the read of
+// those that ended and of those that did not.
+fn held_meeting(db: &Database, change: &'static str) -> TitleHeld {
+    let (between, meeting) = BetweenReads::meeting();
+    std::thread::scope(|scope| {
+        let met = scope.spawn(|| meeting.act(|| execute(db, change, vec![])));
+        let held = title_held(db, "Some Tool Live", None, true, between).unwrap();
+        assert!(met.join().unwrap(), "the change was between the reads");
+        held
+    })
+}
+
+fn held_now(db: &Database) -> TitleHeld {
+    title_held(db, "Some Tool Live", None, true, BetweenReads::default()).unwrap()
+}
+
+// One whose download ends as it is looked for is told as it was when the
+// look began, and is not missed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_that_completes_as_its_name_is_looked_up_is_held() {
+    on_each_engine_of_several_connections("title_held_completes", |db| {
+        assert_eq!(held_now(db), TitleHeld::Neither);
+        add_of(db, 1, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
+        let held = held_meeting(db, "UPDATE torrents SET completed_at_ms = 1");
+        assert_eq!(held, TitleHeld::Unfinished);
+        assert_eq!(held_now(db), TitleHeld::Whole);
+    })
+    .await;
+}
+
+// The other way about: one that ended is whole by the first read, and no read
+// is made after it for its download beginning again to be seen by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_that_reopens_as_its_name_is_looked_up_is_held() {
+    on_each_engine_of_several_connections("title_held_reopens", |db| {
+        add_of(db, 1, "Some.Tool.Live.iso", &["Some.Tool.Live.iso"]);
+        complete(db);
+        // Whole is told by the first read alone, so nothing is met.
+        let (between, meeting) = BetweenReads::meeting();
+        let held = title_held(db, "Some Tool Live", None, true, between).unwrap();
+        assert_eq!(held, TitleHeld::Whole);
+        assert!(!meeting.act(|| unreachable!("no second read")));
+        execute(db, "UPDATE torrents SET completed_at_ms = NULL", vec![]);
+        assert_eq!(held_now(db), TitleHeld::Unfinished);
     })
     .await;
 }

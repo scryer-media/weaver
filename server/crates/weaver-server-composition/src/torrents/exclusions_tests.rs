@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use weaver_server_base::jobs::ids::JobId;
 
 use super::exclusions::{CrossSeedExclusions, ExclusionFault, Exclusions, MAX_EXCLUDED};
-use super::file_index::{FilesOf, SizeLeeway, TorrentFileIndexQueries};
+use super::file_index::{FilesOf, SizeLeeway};
 use super::file_index_tests::{execute, on_each_engine, v1};
 use super::model::CrossSeedSourceKind;
 use super::persistence::TorrentsPersistenceInsertTorrentQueries;
@@ -14,8 +14,8 @@ use super::search_sources::{
     AddedSource, CrossSeedSearchSources, DueOn, SearchAgain, SearchMethod, SearchSourceEdit,
     SecretEdit,
 };
-use super::test_fixture::torrent;
-use super::title_key::{TorrentTitleQueries, title_args};
+use super::test_fixture::{LookupReads, torrent};
+use super::title_key::title_args;
 use super::usenet_sources::UsenetSourceQueries;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::SqlArg;

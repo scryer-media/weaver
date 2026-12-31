@@ -12,7 +12,7 @@ use weaver_torrent::create::{HashRun, NoHints, Stop, finish, hash, list_source, 
 use weaver_torrent::storage::ReadTurns;
 use weaver_torrent::{SourceReads, TorrentFormat, TorrentMeta};
 
-use crate::lookup::{Found, GROUP_BYTES, MAX_EXAMINED, Searchees, find, groups};
+use crate::lookup::{Found, GROUP_BYTES, MAX_EXAMINED, Metainfos, Searchees, find, groups};
 use crate::matcher::{Decision, Mode, Pair, Pairing, Refusal as NoMatch, Tie, decide};
 use crate::prover::{
     self, Checked, MOST_TRIES, Proof, ReadCause, Refusal, SPREAD, SearcheeFiles, SearcheeState,
@@ -1243,10 +1243,28 @@ impl Store {
     }
 }
 
-impl Searchees for Store {
+impl Metainfos for Store {
     type Id = u32;
     type Error = std::convert::Infallible;
 
+    fn torrents(
+        &self,
+        ids: &[u32],
+        each: &mut dyn FnMut(u32, Option<Torrent>),
+    ) -> Result<(), Self::Error> {
+        self.sized.set(self.sized.get() + 1);
+        for group in groups(ids, |id| self.sizes.get(&id).copied().unwrap_or(1 << 10)) {
+            self.reads.borrow_mut().push(group.to_vec());
+            for id in group {
+                self.opened.borrow_mut().push(*id);
+                each(*id, self.torrents[id].clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Searchees for Store {
     fn of_length(
         &self,
         length: u64,
@@ -1269,22 +1287,6 @@ impl Searchees for Store {
                     .as_ref()
                     .is_some_and(|torrent| torrent.files()[file as usize].root == Some(root))
         }))
-    }
-
-    fn torrents(
-        &self,
-        ids: &[u32],
-        each: &mut dyn FnMut(u32, Option<Torrent>),
-    ) -> Result<(), Self::Error> {
-        self.sized.set(self.sized.get() + 1);
-        for group in groups(ids, |id| self.sizes.get(&id).copied().unwrap_or(1 << 10)) {
-            self.reads.borrow_mut().push(group.to_vec());
-            for id in group {
-                self.opened.borrow_mut().push(*id);
-                each(*id, self.torrents[id].clone());
-            }
-        }
-        Ok(())
     }
 }
 

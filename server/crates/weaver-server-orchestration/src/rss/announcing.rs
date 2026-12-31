@@ -26,11 +26,11 @@ use crate::rss::model::MATCHED_METAINFO_RETENTION_SECS;
 use crate::rss::persistence::announce_hash;
 use crate::settings::model::CrossSeedingRefusal;
 use crate::torrents::model::CrossSeedOrigin;
+use crate::torrents::snapshot::BetweenReads;
 use crate::torrents::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, Snatch, SnatchDecision, SnatchKey, SnatchState,
 };
-use crate::torrents::title_key::TorrentTitleQueries;
-use crate::torrents::usenet_sources::UsenetSourceQueries;
+use crate::torrents::title_key::{TitleHeld, title_held};
 use crate::{Database, StateError};
 
 // The announces that wait to be fetched.
@@ -217,10 +217,11 @@ impl RssService {
                 name: release.name,
                 size: release.size,
             };
-            let whole = title.whole(db, sources)?;
-            if !whole && !title.unfinished(db, sources)? {
-                return Ok(Ok(Announced::Nothing));
-            }
+            let whole = match title.held(db, sources)? {
+                TitleHeld::Whole => true,
+                TitleHeld::Unfinished => false,
+                TitleHeld::Neither => return Ok(Ok(Announced::Nothing)),
+            };
             let Some(held) = service.inner.held.take(key) else {
                 return Ok(Ok(Announced::Taken));
             };
@@ -335,14 +336,12 @@ impl RssService {
             };
             let sources = self.cross_seed_sources().await;
             let begun = self.ask(move |db| {
-                if let Some(title) = title
-                    && !title.whole(db, sources)?
-                {
-                    return Ok(if title.unfinished(db, sources)? {
-                        Unparked::NotWhole
-                    } else {
-                        Unparked::Over
-                    });
+                if let Some(title) = title {
+                    match title.held(db, sources)? {
+                        TitleHeld::Whole => {}
+                        TitleHeld::Unfinished => return Ok(Unparked::NotWhole),
+                        TitleHeld::Neither => return Ok(Unparked::Over),
+                    }
                 }
                 let begun = match db.begin_snatch(key, now)? {
                     None => true,
@@ -539,18 +538,17 @@ enum Unparked {
 }
 
 impl Title {
-    // Whether a torrent here that is whole may be it, or with
-    // `Sources::usenet` a finished Usenet job.
-    fn whole(&self, db: &Database, sources: Sources) -> Result<bool, StateError> {
+    // What is here that may be it; with `Sources::usenet`, a finished Usenet
+    // job too.
+    fn held(&self, db: &Database, sources: Sources) -> Result<TitleHeld, StateError> {
         let size = self.size.map(|size| sources.leeway.about(size));
-        let titled = db.torrents_titled(&self.name, size, 1)?;
-        Ok(!titled.is_empty() || (sources.usenet && db.usenet_job_titled(&self.name, size)?))
-    }
-
-    // The same of one whose download did not end yet.
-    fn unfinished(&self, db: &Database, sources: Sources) -> Result<bool, StateError> {
-        let size = self.size.map(|size| sources.leeway.about(size));
-        db.unfinished_torrent_titled(&self.name, size)
+        title_held(
+            db,
+            &self.name,
+            size,
+            sources.usenet,
+            BetweenReads::default(),
+        )
     }
 }
 

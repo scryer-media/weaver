@@ -2,7 +2,6 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_cross_seed::lookup::find;
 use weaver_server_cross_seed::matcher::{Decision, Mode, Refusal};
 use weaver_server_cross_seed::torrent::Torrent;
 use weaver_server_torrent_store::torrents::cross_place::Owners;
@@ -12,14 +11,14 @@ use weaver_server_torrent_store::torrents::model::{
 use weaver_server_torrent_store::torrents::relocate::Carried;
 use weaver_torrent::TorrentFormat;
 
-use super::cross_seed::{CrossSeedQueries, Lookup, StoredTorrents};
-use super::file_index::FilesOf;
+use super::cross_seed::{CrossSeedQueries, StoredTorrents, alike};
 use super::file_index_tests::{add, execute, made};
 use super::persistence::{
     BeginsWith, FilesMove, OwedMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
     TorrentsPersistenceInsertTorrentQueries, TorrentsPersistenceMarkTorrentRetiringInternalQueries,
 };
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
+use super::snapshot::BetweenReads;
 use super::snatches::{
     CrossSeedSnatches, FETCH_WAITS_SECS, Jitter, KeptMetainfo, MAX_TORRENT_FILE_BYTES, PRUNE_BATCH,
     Skip, SnatchDecision, SnatchKey, SnatchMade, SnatchPlace, SnatchState, UndecidedFrom,
@@ -54,13 +53,13 @@ fn a_candidate_finds_the_stored_torrents_that_hold_its_files() {
     ))
     .unwrap();
 
-    let of = |of| find(&Lookup { db: &db, of }, &candidate, Mode::Flexible, None).unwrap();
+    let looked = || alike(&db, &candidate, Mode::Flexible, BetweenReads::default()).unwrap();
     // None is whole yet.
-    assert!(of(FilesOf::Ended).examined.is_empty());
-    assert_eq!(of(FilesOf::Unfinished).examined.len(), 3);
+    assert!(looked().ended.examined.is_empty());
+    assert_eq!(looked().unfinished.examined.len(), 3);
     execute(&db, "UPDATE torrents SET completed_at_ms = 1", vec![]);
-    assert!(of(FilesOf::Unfinished).examined.is_empty());
-    let found = of(FilesOf::Ended);
+    assert!(looked().unfinished.examined.is_empty());
+    let found = looked().ended;
     // The one of its root first, then those of its length.
     let ids: Vec<_> = found
         .examined

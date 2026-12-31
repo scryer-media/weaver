@@ -32,6 +32,7 @@ pub mod search_sources;
 pub mod service;
 pub mod shared;
 pub mod side;
+pub mod snapshot;
 pub mod snatches;
 pub mod status;
 pub mod storage;

@@ -14,7 +14,7 @@ use super::file_index::{
     BACKFILL_KEY, DEFAULT_FILE_PAGE, FilesOf, IndexedFile, MAX_FILE_PAGE, TorrentFileIndexQueries,
 };
 use super::persistence::TorrentsPersistenceInsertTorrentQueries;
-use super::test_fixture::torrent;
+use super::test_fixture::{LookupReads, torrent};
 use crate::persistence::Database;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
@@ -154,13 +154,38 @@ pub(super) async fn on_each_engine(name: &str, check: fn(&Database)) {
     tokio::task::spawn_blocking(move || check(&Database::open_in_memory().unwrap()))
         .await
         .unwrap();
+    on_postgres(name, check).await;
+}
+
+// The same where a write commits while a read's snapshot is open: not in
+// memory, whose one connection the read has.
+pub(super) async fn on_each_engine_of_several_connections(name: &str, check: fn(&Database)) {
+    tokio::task::spawn_blocking(move || {
+        let dir = tempfile::tempdir().unwrap();
+        check(&keyed(Database::open(&dir.path().join("weaver.db"))));
+    })
+    .await
+    .unwrap();
+    on_postgres(name, check).await;
+}
+
+// One opened as a run opens it has no key of its own to seal metainfo under.
+fn keyed(opened: Result<Database, crate::StateError>) -> Database {
+    let mut db = opened.unwrap();
+    db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
+    db
+}
+
+async fn on_postgres(name: &str, check: fn(&Database)) {
     let Some((admin, schema, url)) =
         crate::persistence::connection::test_schema::create_postgres_test_schema(name).await
     else {
         return;
     };
     tokio::task::spawn_blocking(move || {
-        check(&Database::open_target(DatabaseTarget::PostgresUrl(url)).unwrap());
+        check(&keyed(Database::open_target(DatabaseTarget::PostgresUrl(
+            url,
+        ))));
     })
     .await
     .unwrap();

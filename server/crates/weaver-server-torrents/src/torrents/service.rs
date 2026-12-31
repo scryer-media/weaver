@@ -2249,6 +2249,9 @@ pub struct Seams {
     pub piece_counted_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     // Run once a publish has read its torrents, before its rows are put.
     pub publish_read_meets: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    // What the next lookup of a cross-seed's sources meets between its walks
+    // of the index.
+    pub lookup_meets: Mutex<weaver_server_torrent_store::torrents::snapshot::BetweenReads>,
 }
 
 #[cfg(any(test, feature = "test-support"))]

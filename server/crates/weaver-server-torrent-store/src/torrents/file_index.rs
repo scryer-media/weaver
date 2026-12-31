@@ -334,28 +334,6 @@ pub struct FileIndexBackfill {
 }
 
 pub trait TorrentFileIndexQueries {
-    /// The files of `length` bytes the torrents of `of` list, past `after`, in
-    /// order of torrent and file: at most `limit` of them, or
-    /// [`DEFAULT_FILE_PAGE`], and never more than [`MAX_FILE_PAGE`].
-    fn torrent_files_of_length(
-        &self,
-        of: FilesOf,
-        length: u64,
-        after: Option<IndexedFile>,
-        limit: Option<usize>,
-    ) -> Result<Vec<IndexedFile>, StateError>;
-
-    /// The files of v2 root `root` and `length` bytes, paged as
-    /// [`Self::torrent_files_of_length`].
-    fn torrent_files_of_root(
-        &self,
-        of: FilesOf,
-        root: [u8; 32],
-        length: u64,
-        after: Option<IndexedFile>,
-        limit: Option<usize>,
-    ) -> Result<Vec<IndexedFile>, StateError>;
-
     /// Whether a torrent whose download ended may be the one a feed says is
     /// of `size`, or lack no more of it than a partial match allows. One read
     /// of an index.
@@ -384,12 +362,42 @@ fn page_args(after: Option<IndexedFile>, limit: Option<usize>) -> Result<[SqlArg
     Ok([job, file, limit as i64].map(SqlArg::I64))
 }
 
-async fn files_page(
-    datastore: &StoreDatastore,
+/// The files of `length` bytes the torrents of `of` list, past `after`, in
+/// order of torrent and file, read in `tx`: at most `limit` of them, or
+/// [`DEFAULT_FILE_PAGE`], and never more than [`MAX_FILE_PAGE`].
+pub async fn torrent_files_of_length_tx(
+    tx: &mut SqlTx<'_>,
+    of: FilesOf,
+    length: u64,
+    after: Option<IndexedFile>,
+    limit: Option<usize>,
+) -> Result<Vec<IndexedFile>, StateError> {
+    let mut args = vec![SqlArg::I64(stored(length)?)];
+    args.extend(page_args(after, limit)?);
+    files_page_tx(tx, of.by_length_sql(), &args).await
+}
+
+/// The files of v2 root `root` and `length` bytes, paged as
+/// [`torrent_files_of_length_tx`].
+pub async fn torrent_files_of_root_tx(
+    tx: &mut SqlTx<'_>,
+    of: FilesOf,
+    root: [u8; 32],
+    length: u64,
+    after: Option<IndexedFile>,
+    limit: Option<usize>,
+) -> Result<Vec<IndexedFile>, StateError> {
+    let mut args = vec![SqlArg::Bytes(root.to_vec()), SqlArg::I64(stored(length)?)];
+    args.extend(page_args(after, limit)?);
+    files_page_tx(tx, of.by_root_sql(), &args).await
+}
+
+async fn files_page_tx(
+    tx: &mut SqlTx<'_>,
     sql: &str,
     args: &[SqlArg],
 ) -> Result<Vec<IndexedFile>, StateError> {
-    SqlRuntime::fetch_all(datastore.read_exec(), sql, args)
+    tx.fetch_all(sql, args)
         .await?
         .iter()
         .map(indexed_file)
@@ -484,37 +492,6 @@ async fn still_stored_tx(
 }
 
 impl<T: TorrentDatabase> TorrentFileIndexQueries for T {
-    fn torrent_files_of_length(
-        &self,
-        of: FilesOf,
-        length: u64,
-        after: Option<IndexedFile>,
-        limit: Option<usize>,
-    ) -> Result<Vec<IndexedFile>, StateError> {
-        let mut args = vec![SqlArg::I64(stored(length)?)];
-        args.extend(page_args(after, limit)?);
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking_read(async move {
-            files_page(&datastore, of.by_length_sql(), &args).await
-        })
-    }
-
-    fn torrent_files_of_root(
-        &self,
-        of: FilesOf,
-        root: [u8; 32],
-        length: u64,
-        after: Option<IndexedFile>,
-        limit: Option<usize>,
-    ) -> Result<Vec<IndexedFile>, StateError> {
-        let mut args = vec![SqlArg::Bytes(root.to_vec()), SqlArg::I64(stored(length)?)];
-        args.extend(page_args(after, limit)?);
-        let datastore = self.borrow().datastore();
-        self.borrow().run_sql_blocking_read(async move {
-            files_page(&datastore, of.by_root_sql(), &args).await
-        })
-    }
-
     fn holds_torrent_of_about(&self, size: SaidSize) -> Result<bool, StateError> {
         let (least, most) = size.totals();
         let datastore = self.borrow().datastore();

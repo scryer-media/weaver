@@ -9,10 +9,12 @@
 // without that. Both are written with the rows of the files (`file_index`),
 // by an add and by the pass over torrents stored before.
 
+use std::sync::Arc;
+
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::title::{stem, whole};
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx};
-use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_db::persistence::{ReadLabel, StateError, TorrentColumn};
 use weaver_server_history::history::cross_seed_sources::key_of;
 pub use weaver_server_history::history::cross_seed_sources::title_args;
 
@@ -20,6 +22,8 @@ use super::exclusions::torrent_not_excluded;
 use super::file_index::SaidSize;
 use super::persistence::update_column_tx;
 use super::queries::{TorrentDatabase, count};
+use super::snapshot::{BetweenReads, one_snapshot_tx};
+use super::usenet_sources::usenet_job_titled_tx;
 
 /// How far the torrents looked for are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,26 +94,6 @@ pub(super) fn searched_name(name: &str, bare: Option<&[u8]>) -> String {
     if of_file { stem } else { whole(name) }.to_owned()
 }
 
-pub trait TorrentTitleQueries {
-    /// At most `limit` complete torrents of the letters and digits of
-    /// `name`, or of those before what it ends in as a file's name does,
-    /// theirs with what their one file ends in or without, and that are of
-    /// about `size` when it is known.
-    fn torrents_titled(
-        &self,
-        name: &str,
-        size: Option<SaidSize>,
-        limit: usize,
-    ) -> Result<Vec<JobId>, StateError>;
-    /// Whether [`Self::torrents_titled`] would have one, were the downloads
-    /// under way ended.
-    fn unfinished_torrent_titled(
-        &self,
-        name: &str,
-        size: Option<SaidSize>,
-    ) -> Result<bool, StateError>;
-}
-
 // What `keyed_sql` binds for what may be called `name` and be of about
 // `size`, whether that is a range of it, and `limit`. None for a name that is
 // like no other.
@@ -126,8 +110,12 @@ pub(super) fn keyed_args(name: &str, size: Option<SaidSize>, limit: usize) -> Op
     Some(args)
 }
 
-fn titled<T: TorrentDatabase + ?Sized>(
-    db: &T,
+/// At most `limit` torrents that are `held` so and of the letters and digits
+/// of `name`, or of those before what it ends in as a file's name does,
+/// theirs with what their one file ends in or without, and that are of about
+/// `size` when it is known. Read in `tx`.
+pub async fn torrents_titled_tx(
+    tx: &mut SqlTx<'_>,
     held: Held,
     name: &str,
     size: Option<SaidSize>,
@@ -136,32 +124,54 @@ fn titled<T: TorrentDatabase + ?Sized>(
     let Some(args) = keyed_args(name, size, limit) else {
         return Ok(Vec::new());
     };
-    let sql = by_title_sql(held, size.is_some());
-    let datastore = db.borrow().datastore();
-    db.borrow().run_sql_blocking_read(async move {
-        SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args)
-            .await?
-            .iter()
-            .map(|row| count(row, TorrentColumn::JobId).map(JobId))
-            .collect()
-    })
+    tx.fetch_all(&by_title_sql(held, size.is_some()), &args)
+        .await?
+        .iter()
+        .map(|row| count(row, TorrentColumn::JobId).map(JobId))
+        .collect()
 }
 
-impl<T: TorrentDatabase> TorrentTitleQueries for T {
-    fn torrents_titled(
-        &self,
-        name: &str,
-        size: Option<SaidSize>,
-        limit: usize,
-    ) -> Result<Vec<JobId>, StateError> {
-        titled(self, Held::Complete, name, size, limit)
-    }
+/// What is held here that may be of a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleHeld {
+    /// A torrent whose download ended, or a finished Usenet job.
+    Whole,
+    /// No more than torrents whose download did not end yet.
+    Unfinished,
+    Neither,
+}
 
-    fn unfinished_torrent_titled(
-        &self,
-        name: &str,
-        size: Option<SaidSize>,
-    ) -> Result<bool, StateError> {
-        titled(self, Held::Unfinished, name, size, 1).map(|titled| !titled.is_empty())
-    }
+/// What of `name`, and of about `size` when it is known, is held here;
+/// `usenet`, with the finished Usenet jobs. All of it is read in one snapshot,
+/// so a torrent whose download ends meanwhile is whole or unfinished, and not
+/// missed. `between` is before those unfinished are looked for.
+pub fn title_held<T: TorrentDatabase + ?Sized>(
+    db: &T,
+    name: &str,
+    size: Option<SaidSize>,
+    usenet: bool,
+    between: BetweenReads,
+) -> Result<TitleHeld, StateError> {
+    let name: Arc<str> = name.into();
+    let datastore = db.borrow().datastore();
+    db.borrow().run_sql_blocking_read(async move {
+        SqlRuntime::run_read_transaction(&datastore, ReadLabel::TorrentTitleHeld, |tx| {
+            let (name, between) = (Arc::clone(&name), between.clone());
+            Box::pin(async move {
+                one_snapshot_tx(tx).await?;
+                let ended = torrents_titled_tx(tx, Held::Complete, &name, size, 1).await?;
+                if !ended.is_empty() || (usenet && usenet_job_titled_tx(tx, &name, size).await?) {
+                    return Ok(TitleHeld::Whole);
+                }
+                between.pass().await;
+                let short = torrents_titled_tx(tx, Held::Unfinished, &name, size, 1).await?;
+                Ok(if short.is_empty() {
+                    TitleHeld::Neither
+                } else {
+                    TitleHeld::Unfinished
+                })
+            })
+        })
+        .await
+    })
 }

@@ -308,10 +308,12 @@ WriteLabel {
 labels! {
 /// A transaction that only reads.
 ReadLabel {
+    CrossSeedLookup => "cross_seed_lookup",
     HasGraphCheckpoint => "has_graph_checkpoint",
     I2pReadBootstrap => "i2p_read_bootstrap",
     JobsWithGraphCheckpoint => "jobs_with_graph_checkpoint",
     LoadGraphCheckpoint => "load_graph_checkpoint",
     ReadTrackerRules => "read_tracker_rules",
+    TorrentTitleHeld => "torrent_title_held",
 }
 }
