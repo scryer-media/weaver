@@ -194,9 +194,11 @@ async fn files_there_before_both_go_with_the_last_of_them() {
     }
 }
 
-// Every piece of one that is taken as had is read and found right.
+// Every piece of one that is taken as had is read and found right. A piece
+// is answered for once the torrent runs or is paused, so that is waited for.
 async fn check_every_piece(service: &TorrentService, job_id: JobId) {
     let handle = handle_of(service, job_id).await;
+    handle.wait_until_initialized().await.unwrap();
     tokio::task::spawn_blocking(move || {
         for piece in 0..7 {
             assert!(handle.check_seeded(piece).unwrap().unwrap());
