@@ -377,11 +377,15 @@ async fn the_piece_is_served_to_a_leecher_that_speaks_encrypted() {
     };
     let report = run_probe_on(&fixture, prefers, Some(u64::from(PIECE_LEN))).await;
 
-    // Neither peer refused a dial.
-    assert_eq!(
-        outcome(&report, P2pStep::Handshake),
-        &P2pOutcome::Passed(P2pFinding::Answered { peers: 2, dials: 2 })
-    );
+    // No dial was refused: each one made was answered, and both peers were
+    // dialled. One dialled again after its connection closed is one more.
+    match outcome(&report, P2pStep::Handshake) {
+        P2pOutcome::Passed(P2pFinding::Answered { peers, dials }) => {
+            assert_eq!(peers, dials, "{report:?}");
+            assert!(*peers >= 2, "{report:?}");
+        }
+        other => panic!("not answered: {other:?} in {report:?}"),
+    }
     match &report.upload {
         Some(PeerUpload::Measured { bytes, .. }) => {
             assert_eq!(*bytes, u64::from(PIECE_LEN));
