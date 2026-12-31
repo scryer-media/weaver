@@ -218,6 +218,49 @@ async fn a_recheck_of_a_torrent_set_aside_shows_until_it_ends() {
     }
 }
 
+// A second recheck asked for once the first one's check ended, before that
+// end was judged: the torrent shows the check until the second is judged,
+// and nothing is judged of the pieces the second let go of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recheck_asked_for_again_before_its_end_is_judged_shows_until_the_last_ends() {
+    let held = bound(|_| {}).await;
+    let service = &held.rig.service;
+    let job_id = held.source;
+    set_aside(service, job_id, TorrentIntent::Paused).await;
+    let before = service.torrent(job_id).await.unwrap();
+    assert_eq!(before.state, TorrentState::Paused);
+    let handle = handle_of(service, job_id).await;
+
+    let mut judged = service.inner.checks_judged.subscribe();
+    let at = *judged.borrow_and_update();
+    let (ended, has_ended) = tokio::sync::oneshot::channel();
+    let (judge, may_judge) = tokio::sync::oneshot::channel();
+    service.inner.holds.judge.set(ended, may_judge);
+    service.recheck(job_id).await.unwrap();
+    has_ended.await.unwrap();
+    // Its pieces are read, and it is not judged yet.
+    assert!(handle.is_checked());
+    let view = service.torrent(job_id).await.unwrap();
+    assert_eq!(view.state, TorrentState::CheckingFiles);
+
+    let reads = reads_held(service, job_id).await;
+    service.recheck(job_id).await.unwrap();
+    assert!(handle.wait_until_checking_pieces().await);
+    judge.send(()).unwrap();
+    judged.wait_for(|judged| *judged > at).await.unwrap();
+    let view = service.torrent(job_id).await.unwrap();
+    assert_eq!(view.state, TorrentState::CheckingFiles);
+    assert_eq!(view.completed_at_ms, before.completed_at_ms);
+
+    drop(reads);
+    judged.wait_for(|judged| *judged > at + 1).await.unwrap();
+    let view = service.torrent(job_id).await.unwrap();
+    assert_eq!(view.state, TorrentState::Paused);
+    assert_eq!(view.have_bytes, before.total_bytes);
+    assert_eq!(view.completed_at_ms, before.completed_at_ms);
+    service.stop().await;
+}
+
 // The row goes from the start of a check to the check itself as the check
 // does, with no publish asked for and no tick between.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

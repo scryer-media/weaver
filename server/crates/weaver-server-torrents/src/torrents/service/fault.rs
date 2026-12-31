@@ -23,6 +23,7 @@ use crate::torrents::tee::Unrestored;
 use tokio::sync::oneshot::error::RecvError;
 use tokio::task::JoinError;
 pub use weaver_server_torrent_store::torrents::fault::Shared;
+use weaver_torrent::{AddEnded, AddFault, RunFault};
 
 // What of Weaver's own failed an action, an add or the load.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -60,10 +61,13 @@ pub enum StateFault {
     MoveUnheld(Box<StateFault>),
     #[error("the torrent was not renamed: what it holds there could not be recorded ({0})")]
     RenameUnheld(Box<StateFault>),
-    #[error("the torrent was not moved: its pieces could not be set to check again ({0:#})")]
-    PiecesKept(Shared<anyhow::Error>),
+    #[error("the torrent was not moved: its pieces could not be set to check again ({0})")]
+    PiecesKept(Shared<RunFault>),
+    #[error("{0}")]
+    Recheck(Shared<RunFault>),
+    // Its store did not forget its pieces, with no session to ask.
     #[error("{0:#}")]
-    Recheck(Shared<anyhow::Error>),
+    StoreRecheck(Shared<anyhow::Error>),
     #[error("the torrent's move failed, and it stays where it was: {0}")]
     MoveFailed(Shared<MoveError>),
     #[error("the torrent was not removed: its removal could not be recorded ({0})")]
@@ -100,36 +104,6 @@ impl From<RecvError> for StateFault {
     }
 }
 
-// Why its session did not add a torrent.
-#[derive(Debug, Clone, thiserror::Error)]
-pub enum SessionAddFault {
-    // The session ended the add, or did not begin it, for another's.
-    #[error("{0}")]
-    Ended(weaver_torrent::AddEnded),
-    // Any other failure, which the engine gives in words.
-    #[error("{0:#}")]
-    Other(Shared<anyhow::Error>),
-}
-
-impl From<anyhow::Error> for SessionAddFault {
-    fn from(error: anyhow::Error) -> Self {
-        match error.downcast::<weaver_torrent::AddEnded>() {
-            Ok(ended) => Self::Ended(ended),
-            Err(error) => Self::Other(error.into()),
-        }
-    }
-}
-
-impl SessionAddFault {
-    fn code(&self) -> JobFailureCode {
-        match self {
-            Self::Ended(weaver_torrent::AddEnded::Taken) => JobFailureCode::TorrentSessionFailed,
-            Self::Ended(weaver_torrent::AddEnded::Duplicate) => JobFailureCode::TorrentConflict,
-            Self::Other(error) => of_session(error.as_ref()),
-        }
-    }
-}
-
 // Why a torrent cannot go on and leaves as a failed job.
 #[derive(Debug, thiserror::Error)]
 pub enum FailCause {
@@ -139,7 +113,7 @@ pub enum FailCause {
     #[error("{0}")]
     Metainfo(GiveError),
     // Another add of it, by its other hash, goes on.
-    #[error("{}", weaver_torrent::AddEnded::Duplicate)]
+    #[error("{}", AddEnded::Duplicate)]
     AddedTwice,
     #[error("{}", NEEDS_DHT)]
     NeedsDht,
@@ -148,7 +122,7 @@ pub enum FailCause {
     #[error("the session did not take the torrent")]
     NotTaken,
     #[error("{0}")]
-    Session(SessionAddFault),
+    Session(AddFault),
     // Its metainfo was refused.
     #[error("{0}")]
     Refused(AddError),
@@ -183,7 +157,7 @@ impl FailCause {
             Self::AddedTwice => JobFailureCode::TorrentConflict,
             Self::NeedsDht | Self::NoMetainfo => JobFailureCode::TorrentMetadataMissing,
             Self::NotTaken => JobFailureCode::TorrentSessionFailed,
-            Self::Session(fault) => fault.code(),
+            Self::Session(fault) => of_session_add(fault),
             Self::Refused(error) => of_add(error),
             Self::Unmade(fault) => of_unmade(fault),
             #[cfg(any(test, feature = "test-support"))]
@@ -200,7 +174,7 @@ impl TorrentDetail {
                 EngineFault::Session(weaver_torrent::TorrentFault::Stopped(error)) => {
                     of_session(error.as_ref())
                 }
-                EngineFault::Run(error) => of_session(error.as_ref()),
+                EngineFault::Run(fault) => of_run(fault.as_ref()),
                 EngineFault::Session(weaver_torrent::TorrentFault::NoState)
                 | EngineFault::Unsaid => JobFailureCode::TorrentSessionFailed,
                 EngineFault::RestoreHeld(held) => of_held(held),
@@ -236,6 +210,61 @@ fn of_chain(error: &anyhow::Error) -> Option<JobFailureCode> {
 // The engine's error is its own; an i/o error in it is the disk's.
 fn of_session(error: &anyhow::Error) -> JobFailureCode {
     of_chain(error).unwrap_or(JobFailureCode::TorrentSessionFailed)
+}
+
+// Why its session did not add a torrent. What the engine knows of its own is
+// the session's failure; an i/o error behind it is the disk's.
+fn of_session_add(fault: &AddFault) -> JobFailureCode {
+    match fault {
+        AddFault::Ended(AddEnded::Duplicate) => JobFailureCode::TorrentConflict,
+        AddFault::Start(fault) => of_run(fault),
+        AddFault::Magnet(error)
+        | AddFault::Download(error)
+        | AddFault::Metainfo(error)
+        | AddFault::Metadata(error)
+        | AddFault::Hook(error)
+        | AddFault::Checkpoint(error)
+        | AddFault::PiecePriorities(error)
+        | AddFault::SslCertificate(error)
+        | AddFault::SslIdentity(error)
+        | AddFault::Persistence(error)
+        | AddFault::Storage(error) => of_session(error),
+        AddFault::Ended(AddEnded::Taken)
+        | AddFault::UnsupportedUrl(_)
+        | AddFault::DownloadStatus { .. }
+        | AddFault::DownloadTooLarge { .. }
+        | AddFault::NameLeavesFolder
+        | AddFault::NoFolderName
+        | AddFault::NoPeerSource
+        | AddFault::PeersEnded
+        | AddFault::FilesNamedTwice
+        | AddFault::FileRegex(_)
+        | AddFault::NoFileMatches
+        | AddFault::FileOutOfRange(_)
+        | AddFault::LevelsAndFiles
+        | AddFault::LevelCount { .. }
+        | AddFault::FolderNamedTwice
+        | AddFault::SessionClosed(_) => JobFailureCode::TorrentSessionFailed,
+    }
+}
+
+// Why its session did not change its run, as `of_session_add` tells it.
+fn of_run(fault: &RunFault) -> JobFailureCode {
+    match fault {
+        RunFault::Storage(error)
+        | RunFault::NotForgotten(error)
+        | RunFault::NotEnded(error)
+        | RunFault::Check(error) => of_session(error),
+        RunFault::AlreadyLive
+        | RunFault::AlreadyPaused
+        | RunFault::InError
+        | RunFault::NoState
+        | RunFault::SessionStopping
+        | RunFault::SessionGone
+        | RunFault::SessionGoneForCheck
+        | RunFault::CheckNotStopped
+        | RunFault::NoMetadata => JobFailureCode::TorrentSessionFailed,
+    }
 }
 
 fn of_give(error: &GiveError) -> JobFailureCode {
@@ -341,7 +370,8 @@ fn of_fault(fault: &StateFault) -> JobFailureCode {
         },
         StateFault::NamesUnread(error) => of_add(error),
         StateFault::MoveUnheld(fault) | StateFault::RenameUnheld(fault) => of_fault(fault),
-        StateFault::PiecesKept(error) | StateFault::Recheck(error) => of_session(error.as_ref()),
+        StateFault::PiecesKept(fault) | StateFault::Recheck(fault) => of_run(fault.as_ref()),
+        StateFault::StoreRecheck(error) => of_session(error.as_ref()),
         StateFault::MoveFailed(_) => JobFailureCode::MoveFailed,
         StateFault::Relevel(error)
         | StateFault::DownloadFolder(error)

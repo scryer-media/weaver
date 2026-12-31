@@ -234,6 +234,8 @@ impl std::fmt::Display for TorrentFault {
     }
 }
 
+impl std::error::Error for TorrentFault {}
+
 // Its words, as they are shown.
 impl std::fmt::Debug for TorrentFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

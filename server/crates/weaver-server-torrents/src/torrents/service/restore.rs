@@ -6,7 +6,7 @@ use super::disk_room::{OwedLanding, PlaceBatch, StartHold};
 use super::fault::Shared;
 use super::file_work::Working;
 use super::intake::{AddError, Parsed, Resolving, parse};
-use super::live::{LeftRun, Live};
+use super::live::Live;
 use super::retire::{held_key, held_of, held_tops};
 use super::settings::TorrentSettings;
 use super::tick::Leveling;
@@ -110,13 +110,6 @@ pub struct Attached {
 }
 
 impl Attached {
-    pub(super) fn run(&self) -> LeftRun {
-        LeftRun {
-            session: Arc::clone(&self.session),
-            handle: Arc::clone(&self.handle),
-        }
-    }
-
     // Leaves its session: to go on in another from where it stood at
     // `moving`, unless it was stopped since, or for good when there is none.
     pub(super) async fn leave(&self, moving: Option<Leave>) {
@@ -1746,7 +1739,7 @@ impl TorrentService {
     pub(super) async fn joined(
         &self,
         job_id: JobId,
-        added: anyhow::Result<AddTorrentResponse>,
+        added: Result<AddTorrentResponse, weaver_torrent::AddFault>,
         join: Join,
     ) {
         let Join {
@@ -1770,7 +1763,7 @@ impl TorrentService {
                 return;
             }
             Err(error) => {
-                self.fail(job_id, FailCause::Session(error.into())).await;
+                self.fail(job_id, FailCause::Session(error)).await;
                 return;
             }
         };
@@ -2173,11 +2166,12 @@ impl TorrentService {
     // its files retained does not wait on the database or the next route.
     async fn leave_session(&self, torrent: &mut Live, moving: bool) {
         if let Some(attached) = torrent.attached.take() {
-            torrent.leaves(&attached);
+            let letting_go = torrent.leaves(&attached);
             #[cfg(any(test, feature = "test-support"))]
             self.inner.holds.let_go.wait().await;
             let moving = moving.then(|| torrent.identity.leaving());
             attached.leave(moving).await;
+            drop(letting_go);
             self.look_once_left(torrent);
         }
         // One out of its session while its route is down is no longer going

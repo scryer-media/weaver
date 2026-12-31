@@ -111,6 +111,9 @@ pub enum CheckCause {
     Joining,
     /// A recheck was asked for.
     Asked,
+    /// The recheck asked for has read them all, and what it found is yet to
+    /// be judged.
+    Unjudged,
 }
 
 /// What the session says of a torrent.
@@ -518,8 +521,14 @@ pub fn project(seen: &Observed) -> Projected {
     // A torrent starting from what was saved shows that before anything
     // else, a move or a stop included (qBittorrent
     // `TorrentImpl::updateState`, torrentimpl.cpp:1291-1293, decides
-    // CheckingResumeData first).
-    if matches!(seen.engine, Engine::Starting) {
+    // CheckingResumeData first), except for a recheck asked for: nothing
+    // saved vouches for it, so its check starts from nothing.
+    let rechecking = match seen.check {
+        CheckCause::Joining => false,
+        CheckCause::Asked => matches!(seen.engine, Engine::Starting | Engine::Checking),
+        CheckCause::Unjudged => true,
+    };
+    if matches!(seen.engine, Engine::Starting) && !rechecking {
         return Projected::new(TorrentState::CheckingResumeData, None);
     }
     // A move shows next: the torrent's files are on their way, whatever
@@ -534,15 +543,12 @@ pub fn project(seen: &Observed) -> Projected {
     if seen.files_missing {
         return Projected::new(TorrentState::FilesMissing, None);
     }
-    // A recheck asked for shows while it runs, also on a paused or stopped
-    // torrent: qBittorrent `TorrentImpl::forceRecheck` starts a stopped one
+    // A recheck asked for shows until it is judged, also on a paused or
+    // stopped torrent: qBittorrent `TorrentImpl::forceRecheck` starts a stopped one
     // with the stop condition FilesChecked (torrentimpl.cpp:1744-1749), so
     // it is stopped again only once its files are checked.
-    if matches!(seen.engine, Engine::Checking) {
-        match seen.check {
-            CheckCause::Asked => return Projected::new(TorrentState::CheckingFiles, None),
-            CheckCause::Joining => {}
-        }
+    if rechecking {
+        return Projected::new(TorrentState::CheckingFiles, None);
     }
     match seen.kept {
         KeptIntent::Intent(TorrentIntent::Paused) | KeptIntent::AwaitingCheck => {
@@ -1208,11 +1214,10 @@ mod tests {
         );
     }
 
-    // A recheck asked for shows while it runs, whatever was asked of the
+    // A recheck asked for shows until it is judged, whatever was asked of the
     // torrent (qBittorrent `TorrentImpl::forceRecheck` starts a stopped one
     // until its files are checked); any other check of one paused or stopped
-    // leaves it so. A start from what was saved, a move and files not there
-    // show before both.
+    // leaves it so. A move and files not there show before both.
     #[test]
     fn a_recheck_asked_for_shows_on_a_paused_or_stopped_torrent() {
         let checked = |kept, check| Observed {
@@ -1254,7 +1259,15 @@ mod tests {
                         engine: Engine::Starting,
                         ..asked.clone()
                     },
-                    TorrentState::CheckingResumeData,
+                    TorrentState::CheckingFiles,
+                ),
+                (
+                    Observed {
+                        check: CheckCause::Unjudged,
+                        engine: Engine::Paused { finished: true },
+                        ..asked.clone()
+                    },
+                    TorrentState::CheckingFiles,
                 ),
                 (
                     Observed {
@@ -1273,7 +1286,7 @@ mod tests {
             ] {
                 assert_eq!(project(&first).0, state, "{kept:?}");
             }
-            // Its end leaves it as it was asked to be.
+            // One stopped before its end leaves it as it was asked to be.
             assert_eq!(
                 project(&Observed {
                     engine: Engine::Paused { finished: false },

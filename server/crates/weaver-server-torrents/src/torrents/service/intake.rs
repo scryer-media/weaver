@@ -1989,7 +1989,7 @@ impl TorrentService {
                     Ok(AddTorrentResponse::Added(..) | AddTorrentResponse::ListOnly(_)) => {
                         FailCause::NoMetainfo
                     }
-                    Err(error) => FailCause::Session(error.into()),
+                    Err(error) => FailCause::Session(error),
                 };
                 self.fail(job_id, cause).await;
             }

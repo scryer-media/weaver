@@ -261,8 +261,8 @@ pub enum EngineFault {
     #[error("the session stopped the torrent")]
     Unsaid,
     // The session refused to pause or resume it.
-    #[error("{0:#}")]
-    Run(Shared<anyhow::Error>),
+    #[error("{0}")]
+    Run(Shared<weaver_torrent::RunFault>),
     #[error("{0}")]
     RestoreHeld(RestoreHeld),
 }

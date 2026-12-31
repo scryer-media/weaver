@@ -794,6 +794,7 @@ impl TorrentService {
                 }
             }
             self.keep_last_readings(&left).await;
+            self.tell_all_owed().await;
         }
         self.publish().await;
     }

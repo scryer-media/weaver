@@ -391,6 +391,37 @@ async fn a_torrent_that_meets_its_goals_raises_seeding_finished_once() {
     assert!(rig.db.get_torrent(views[1].job_id).unwrap().is_none());
 }
 
+// A pass that ends before it tells of the goal it met, as the tick does when
+// the service stops, leaves its SEEDING_FINISHED owed: the stop tells it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_met_as_the_service_stops_is_told_by_the_stop() {
+    let rig = rig(set_clock());
+    rig.db.enable_queue_scripts_for_test(rig.dir.path());
+    rig.service.publish_to(queue());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(AddRequest {
+            policy_override: super::pass::done_then(SeedingAction::Stop),
+            ..request(AddSource::Metainfo(plain("stops", 1)))
+        })
+        .await
+        .unwrap();
+    let _ticks = rig.service.hold_tick().await;
+    complete(&rig, job_id).await;
+    let owing = rig.service.policy_pass(EPOCH_MS).await;
+    assert_eq!(owing, [job_id]);
+    rig.db.admitted_so_far().await;
+    let finished = || rig.db.queued_script_events(QueueEvent::SeedingFinished);
+    assert!(finished().is_empty());
+    rig.service.stop().await;
+    rig.db.admitted_so_far().await;
+    let finished = finished();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].job_id, Some(job_id.0));
+    assert_eq!(finished[0].env[vars::SEEDING_ACTION], "stop");
+}
+
 // Torrents asked to stop seeding end as a met goal ends them: stopped, with
 // one SEEDING_FINISHED each, the paused one too. One still downloading, one
 // being checked, one forced and one already stopped are refused, and one that

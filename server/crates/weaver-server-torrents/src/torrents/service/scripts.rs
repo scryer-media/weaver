@@ -14,16 +14,18 @@ use std::path::PathBuf;
 use weaver_server_disk::store::Location;
 
 use super::retire::whole_files;
+use super::views::{OnExit, on_exit};
 use super::{FailCause, Live, TorrentService, TorrentView};
 use crate::jobs::model::{HistoryStatus, Protocol};
 use crate::post_processing::events::EventContext;
 pub(super) use crate::post_processing::facts::StoppedSeeding;
 use crate::post_processing::facts::{
-    DeliveredFiles, JobFacts, JobFinishedFacts, TorrentFacts, origin,
+    DeletionReason, DeliveredFiles, JobFacts, JobFinishedFacts, TorrentFacts, origin,
 };
 use crate::post_processing::handlers::RaisedEvent;
 use crate::post_processing::model::{DirectoryKind, PipelineOutcome, QueueEvent, vars};
 use crate::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
+use crate::settings::SeedingAction;
 
 /// Where the scripts a torrent's job runs are told weaver keeps its data,
 /// its downloads in progress and its finished ones.
@@ -131,7 +133,29 @@ fn facts_of(view: &TorrentView) -> (JobFacts, TorrentFacts) {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Ending {
     Asked,
-    Goal,
+    Goal(SeedingAction),
+}
+
+// An event the end of a torrent, of its seeding, or its pause, raises.
+pub(super) enum EndEvent<'a> {
+    // SEEDING_STOPPED: it seeded, and its goals were not met.
+    SeedingStopped(StoppedSeeding),
+    // SEEDING_FINISHED: its goals were met, and what they do to it.
+    SeedingFinished(SeedingAction),
+    // TORRENT_DELETED: it was removed short of complete.
+    Deleted,
+    // JOB_FINISHED: it failed short of complete.
+    Failed(&'a FailCause),
+}
+
+// The events a torrent's end raises, decided as it leaves the live ones, or
+// a pause's or a goal's stop's, as it is set so; made once what its run
+// moved to its end is counted (`end_events`). What its session or its fetch
+// says of its trackers is gone with that, so it is kept here from before.
+pub(super) struct EndsTold<'a> {
+    ends: Vec<EndEvent<'a>>,
+    exit: OnExit,
+    announces: Vec<weaver_torrent::TrackerAnnounce>,
 }
 
 // How a torrent's job came out, as JOB_FINISHED tells it: complete once its
@@ -166,13 +190,22 @@ impl TorrentService {
 
     // `torrent` as its scripts are told of it.
     fn script_view(&self, torrent: &Live) -> TorrentView {
+        self.script_view_on(torrent, &on_exit(torrent), &torrent.announces())
+    }
+
+    fn script_view_on(
+        &self,
+        torrent: &Live,
+        exit: &OnExit,
+        announces: &[weaver_torrent::TrackerAnnounce],
+    ) -> TorrentView {
         let mut view = self.view(&self.settings(), torrent, self.inner.clock.unix_ms());
         // Its trackers as its run announces to them, for the one it goes by.
         self.track(
             &mut view,
-            &super::views::on_exit(torrent),
+            exit,
             &torrent.trackers,
-            &torrent.announces(),
+            announces,
             &mut std::collections::HashMap::new(),
         );
         view
@@ -231,30 +264,149 @@ impl TorrentService {
         )
     }
 
-    // JOB_FINISHED for `torrent`, failed for `cause` short of complete; none
-    // for one that was complete, whose end was told as its download ended.
-    pub(super) fn failed_event(&self, torrent: &Live, cause: &FailCause) -> Option<RaisedEvent> {
-        if torrent.complete() {
-            return None;
-        }
-        let view = self.raising_view(torrent)?;
-        Some(self.finished_event(&view, CameOut::Failed(cause), None))
-    }
-
-    // SEEDING_STOPPED for `torrent`, ended for `reason` before its goals
-    // were met; none for a torrent that does not seed now.
-    pub(super) fn seeding_stopped(
+    // What the failure of `torrent` for `cause` raises: SEEDING_STOPPED for
+    // one that seeds now, and JOB_FINISHED short of complete; none for one
+    // that was complete, whose end was told as its download ended.
+    pub(super) fn told_as_it_fails<'a>(
         &self,
         torrent: &Live,
-        reason: StoppedSeeding,
-    ) -> Option<RaisedEvent> {
-        if !(torrent.seeding() && torrent.resumed()) {
+        cause: &'a FailCause,
+    ) -> Option<EndsTold<'a>> {
+        let mut ends = Vec::new();
+        if torrent.seeding() && torrent.resumed() {
+            ends.push(EndEvent::SeedingStopped(StoppedSeeding::Failed));
+        }
+        if !torrent.complete() {
+            ends.push(EndEvent::Failed(cause));
+        }
+        self.told_at_end(torrent, ends)
+    }
+
+    // What the removal of `torrent` for `ending` raises. A removal asked for
+    // stops a seed's seeding and cancels a download, as an NZB job's; one its
+    // goal makes finishes its seeding.
+    pub(super) fn told_as_it_is_removed(
+        &self,
+        torrent: &Live,
+        ending: Ending,
+    ) -> Option<EndsTold<'static>> {
+        let end = match ending {
+            Ending::Goal(action) => EndEvent::SeedingFinished(action),
+            Ending::Asked if torrent.seeding() && torrent.resumed() => {
+                EndEvent::SeedingStopped(StoppedSeeding::Removed)
+            }
+            Ending::Asked if !torrent.complete() => EndEvent::Deleted,
+            Ending::Asked => return None,
+        };
+        self.told_at_end(torrent, vec![end])
+    }
+
+    fn told_at_end<'a>(&self, torrent: &Live, ends: Vec<EndEvent<'a>>) -> Option<EndsTold<'a>> {
+        if ends.is_empty() || !self.inner.db.queue_events_possible() {
             return None;
         }
-        Some(
-            self.script_event(torrent, QueueEvent::SeedingStopped)?
-                .seeding_stopped(reason),
-        )
+        Some(EndsTold {
+            ends,
+            exit: on_exit(torrent),
+            announces: torrent.announces(),
+        })
+    }
+
+    // The events the stops of `torrent` still owe, then those `told` holds,
+    // with its figures as they are now: its last reading counted.
+    pub(super) fn end_events(
+        &self,
+        torrent: &mut Live,
+        told: Option<EndsTold<'_>>,
+    ) -> Vec<RaisedEvent> {
+        let owed: Vec<EndsTold<'_>> = std::mem::take(&mut torrent.ends_owed);
+        owed.into_iter()
+            .chain(told)
+            .flat_map(|told| self.events_told(torrent, told))
+            .collect()
+    }
+
+    fn events_told(&self, torrent: &Live, told: EndsTold<'_>) -> Vec<RaisedEvent> {
+        let view = self.script_view_on(torrent, &told.exit, &told.announces);
+        told.ends
+            .into_iter()
+            .map(|end| match end {
+                EndEvent::SeedingStopped(reason) => self
+                    .event_of(&view, QueueEvent::SeedingStopped)
+                    .seeding_stopped(reason),
+                EndEvent::SeedingFinished(action) => self
+                    .event_of(&view, QueueEvent::SeedingFinished)
+                    .seeding_finished(action),
+                EndEvent::Deleted => self
+                    .event_of(&view, QueueEvent::TorrentDeleted)
+                    .deleted(DeletionReason::Manual),
+                EndEvent::Failed(cause) => self.finished_event(&view, CameOut::Failed(cause), None),
+            })
+            .collect()
+    }
+
+    // What a pause of `torrent`, about to be set paused, raises:
+    // SEEDING_STOPPED for one that seeds now, owed (`owe`). Whether it owes
+    // one.
+    pub(super) fn told_as_it_pauses(&self, torrent: &mut Live) -> bool {
+        if !(torrent.seeding() && torrent.resumed()) {
+            return false;
+        }
+        self.owe(torrent, EndEvent::SeedingStopped(StoppedSeeding::Paused))
+    }
+
+    // What the stop of `torrent` by its met goal raises: SEEDING_FINISHED,
+    // owed (`owe`). Whether it owes one.
+    pub(super) fn told_as_its_goal_stops_it(&self, torrent: &mut Live) -> bool {
+        self.owe(torrent, EndEvent::SeedingFinished(SeedingAction::Stop))
+    }
+
+    // `torrent`, about to stop in its session, owes `end` until its paused
+    // run is read for the last time (`end_events`), by `tell_owed` or by
+    // what takes the torrent out before that. Whether it does: not while
+    // nothing could act on it.
+    fn owe(&self, torrent: &mut Live, end: EndEvent<'static>) -> bool {
+        let Some(told) = self.told_at_end(torrent, vec![end]) else {
+            return false;
+        };
+        torrent.ends_owed.push(told);
+        true
+    }
+
+    // The events the stops of `stopping` owe, each made once what its paused
+    // run moved to its end is counted. One removed or failed meanwhile was
+    // told by that, from its own last reading.
+    pub(super) async fn tell_owed(&self, stopping: &[JobId]) {
+        if stopping.is_empty() {
+            return;
+        }
+        self.keep_last_readings(stopping).await;
+        let mut raised = Vec::new();
+        {
+            let mut live = self.inner.live.lock().await;
+            for job_id in stopping {
+                if let Some(torrent) = live.get_mut(job_id) {
+                    raised.extend(self.end_events(torrent, None));
+                }
+            }
+        }
+        for raised in raised {
+            self.queue_script_event(Some(raised));
+        }
+    }
+
+    // `tell_owed` of every torrent that owes any, their runs ended: what
+    // stopped them ended itself before it told them, as the tick does when
+    // torrents are turned off or the service stops.
+    pub(super) async fn tell_all_owed(&self) {
+        let owing: Vec<JobId> = {
+            let live = self.inner.live.lock().await;
+            live.iter()
+                .filter(|(_, torrent)| !torrent.ends_owed.is_empty())
+                .map(|(&job_id, _)| job_id)
+                .collect()
+        };
+        self.tell_owed(&owing).await;
     }
 
     // TORRENT_DOWNLOADED, its JOB_ twin and JOB_FINISHED for the

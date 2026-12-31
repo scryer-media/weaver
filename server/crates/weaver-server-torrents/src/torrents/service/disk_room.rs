@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::completion::HeldLanding;
-use super::live::Live;
+use super::live::{Live, Rechecked};
 use super::{TorrentService, files_dir, locked};
 use crate::jobs::JobId;
 use crate::torrents::intake::Intake;
@@ -543,6 +543,9 @@ impl TorrentService {
     // says. A check an error ended leaves nothing to judge: the torrent is
     // shown stopped by it at once. The torrent is shown again as the check
     // goes from its saved state to its pieces, not at the next tick.
+    // Another recheck of the run begun before the judgement takes its place,
+    // with the move this one owes: what this one found is forgotten by then,
+    // and nothing is judged of it.
     pub fn rejudge_after_check(
         &self,
         torrent: &mut Live,
@@ -551,7 +554,18 @@ impl TorrentService {
         owed: OwedLanding,
     ) {
         let job_id = torrent.record.job_id;
-        torrent.rechecked = Some(Arc::clone(handle));
+        let owed = match torrent.rechecked.take() {
+            Some(before) if Arc::ptr_eq(&before.run, handle) => match before.owed {
+                OwedLanding::Lands => OwedLanding::Lands,
+                OwedLanding::Waits => owed,
+            },
+            _ => owed,
+        };
+        let recheck = Arc::new(Rechecked {
+            run: Arc::clone(handle),
+            owed,
+        });
+        torrent.rechecked = Some(Arc::clone(&recheck));
         let service = self.clone();
         let stopping = session.cancellation_token().clone().cancelled_owned();
         let handle = Arc::clone(handle);
@@ -571,18 +585,27 @@ impl TorrentService {
                 },
                 () = &mut stopping => CheckEnd::SessionStopping,
             };
+            #[cfg(any(test, feature = "test-support"))]
+            service.inner.holds.judge.wait().await;
             let mut live = service.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
                 return;
             };
-            if torrent
+            if !torrent
                 .rechecked
                 .as_ref()
-                .is_some_and(|rechecked| Arc::ptr_eq(rechecked, &handle))
+                .is_some_and(|latest| Arc::ptr_eq(latest, &recheck))
             {
-                torrent.rechecked = None;
-                torrent.check = CheckCause::Joining;
+                drop(live);
+                #[cfg(any(test, feature = "test-support"))]
+                service
+                    .inner
+                    .checks_judged
+                    .send_modify(|judged| *judged += 1);
+                return;
             }
+            torrent.rechecked = None;
+            torrent.check = CheckCause::Joining;
             let same = torrent
                 .attached
                 .as_ref()
@@ -603,7 +626,7 @@ impl TorrentService {
                     service.rejudge_start(torrent);
                     service.inner.raise_ready(job_id);
                     let moved = torrent.disk_held != was;
-                    let lands = match owed {
+                    let lands = match recheck.owed {
                         OwedLanding::Lands => torrent.landing_to().is_some() && !torrent.removing,
                         OwedLanding::Waits => false,
                     };
@@ -646,7 +669,7 @@ impl TorrentService {
     pub(super) fn seeding_run(&self, torrent: &Live) -> bool {
         let rechecked = torrent.rechecked.as_ref().is_some_and(|rechecked| {
             torrent.attached.as_ref().is_some_and(|attached| {
-                Arc::ptr_eq(&attached.handle, rechecked) && !attached.handle.is_paused()
+                Arc::ptr_eq(&attached.handle, &rechecked.run) && !attached.handle.is_paused()
             })
         });
         rechecked

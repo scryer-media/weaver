@@ -8,7 +8,7 @@
 use std::{collections::HashSet, path::Path, sync::Arc};
 
 use crate::{
-    FileInfos,
+    FileInfos, RunFault,
     api::TorrentIdOrHash,
     limits::LimitsConfig,
     piece_priority::FilePriority,
@@ -119,7 +119,7 @@ impl Session {
         }
     }
 
-    pub async fn pause(&self, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub async fn pause(&self, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.pause()?;
         // Paused by the operator, not removed or stopped: the storage writes
         // out the pieces it holds in memory unfinished, and gives back their
@@ -133,7 +133,7 @@ impl Session {
         Ok(())
     }
 
-    pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.start(false)?;
         self.try_update_persistence_metadata(handle).await;
         Ok(())
@@ -146,7 +146,7 @@ impl Session {
     pub async fn force_recheck(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RunFault> {
         handle.recheck()?;
         self.start_check(handle)
     }
@@ -156,7 +156,7 @@ impl Session {
     /// ([`crate::ManagedTorrent::forget_for_recheck`]). For files about to
     /// change under it: nothing of them is served until
     /// [`Self::restart_check`] has checked them.
-    pub async fn forget_for_recheck(&self, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub async fn forget_for_recheck(&self, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.forget_for_recheck().await
     }
 
@@ -166,7 +166,7 @@ impl Session {
     pub async fn restart_check(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RunFault> {
         handle.forget_for_recheck().await?;
         self.start_check(handle)
     }
@@ -174,7 +174,7 @@ impl Session {
     /// The check a torrent that forgot its pieces
     /// ([`Self::forget_for_recheck`]) is left to make, begun: a running
     /// torrent runs again once checked, a paused one stays paused.
-    pub fn start_check(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub fn start_check(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.start(handle.is_paused())
     }
 

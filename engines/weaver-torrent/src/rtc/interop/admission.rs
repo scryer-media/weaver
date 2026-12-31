@@ -261,7 +261,7 @@ async fn fetching_magnet(
     session: &Arc<Session>,
     hash: Id20,
 ) -> (
-    tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>,
+    tokio::task::JoinHandle<Result<crate::AddTorrentResponse, crate::AddFault>>,
     Arc<crate::torrent_state::live::peers::PeerStates>,
 ) {
     let (fetching, started) = tokio::sync::oneshot::channel();

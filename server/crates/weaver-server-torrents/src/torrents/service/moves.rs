@@ -948,7 +948,7 @@ impl TorrentService {
     // go, a check under way stopped first, and begins no check: the first
     // half of `check_kept`, for a move about to keep a file. One in no
     // session serves nothing, and forgets its pieces after the move.
-    async fn forget_pieces(&self, job_id: JobId) -> anyhow::Result<()> {
+    async fn forget_pieces(&self, job_id: JobId) -> Result<(), weaver_torrent::RunFault> {
         let attached = self
             .inner
             .live
@@ -1030,8 +1030,9 @@ impl TorrentService {
         if self.restore_job(job_id).await {
             self.with_torrent(job_id, |torrent| {
                 if let Some(store) = &torrent.store {
-                    Pieces::checking(&**store)
-                        .map_err(|error| ActionError::State(StateFault::Recheck(error.into())))?;
+                    Pieces::checking(&**store).map_err(|error| {
+                        ActionError::State(StateFault::StoreRecheck(error.into()))
+                    })?;
                     torrent.hold(store.file_have());
                     torrent.check_owed = true;
                     torrent.check = CheckCause::Asked;
@@ -1056,8 +1057,9 @@ impl TorrentService {
                     return Ok(false);
                 }
                 if let Some(store) = &torrent.store {
-                    Pieces::checking(&**store)
-                        .map_err(|error| ActionError::State(StateFault::Recheck(error.into())))?;
+                    Pieces::checking(&**store).map_err(|error| {
+                        ActionError::State(StateFault::StoreRecheck(error.into()))
+                    })?;
                     torrent.hold(store.file_have());
                     torrent.check_owed = true;
                     torrent.check = CheckCause::Asked;
@@ -1349,9 +1351,11 @@ impl TorrentService {
                         self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
                     }
                 }
-                checked
+                checked.map_err(|fault| StateFault::Recheck(fault.into()))
             }
-            None => Pieces::checking(&**store).map(|_| ()),
+            None => Pieces::checking(&**store)
+                .map(|_| ())
+                .map_err(|error| StateFault::StoreRecheck(error.into())),
         };
         if let Err(error) = checked {
             tracing::warn!(job_id = job_id.0, error = %error, "could not check a torrent again after its move kept files there; its files stay unread until a recheck, a restart or a new session forgets its pieces and checks them");

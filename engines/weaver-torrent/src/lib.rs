@@ -129,18 +129,18 @@ pub use network::{SocketFactory, StreamListener};
 pub use peer_connection::PeerConnectionOptions;
 pub use piece_priority::{FilePriority, PiecePriority};
 pub use session::{
-    AddEnded, AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
-    Discovery, FetchPhase, FetchedMetadata, IpFilter, Ipv6RouteChange, ListOnlyResponse,
-    MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits, SessionOptions,
-    SessionPersistenceConfig, SharedLimits, TrackersChanged,
+    AddEnded, AddFault, AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata,
+    DhtSessionConfig, Discovery, FetchPhase, FetchedMetadata, IpFilter, Ipv6RouteChange,
+    ListOnlyResponse, MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits,
+    SessionOptions, SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use ssl::{SslIdentity, SslIdentityFault};
 pub use stream_connect::{
     ByKind, Capabilities, ConnectionKind, ConnectionOptions, DialOrder, DialOrders, Names,
 };
 pub use torrent_state::{
-    ManagedTorrent, ManagedTorrentShared, ManagedTorrentState, TorrentFault, TorrentMetadata,
-    TorrentStats, TorrentStatsState, TorrentTotals,
+    ManagedTorrent, ManagedTorrentShared, ManagedTorrentState, RunFault, TorrentFault,
+    TorrentMetadata, TorrentStats, TorrentStatsState, TorrentTotals,
     initializing::Checkpoint,
     live::RunGauges,
     live::UploadWatch,

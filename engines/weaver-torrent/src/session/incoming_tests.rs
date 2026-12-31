@@ -1239,7 +1239,7 @@ async fn fetching(
     session: &Arc<Session>,
     hashes: crate::core::hash_id::InfoHashes,
     opts: AddTorrentOptions,
-) -> tokio::task::JoinHandle<anyhow::Result<AddTorrentResponse>> {
+) -> tokio::task::JoinHandle<Result<AddTorrentResponse, crate::AddFault>> {
     let magnet = crate::core::magnet::Magnet::of(hashes, None, Vec::new()).to_string();
     let add = tokio::spawn({
         let session = session.clone();

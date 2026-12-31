@@ -229,7 +229,7 @@ pub(crate) enum JoinFault {
     #[error("the torrent was not added")]
     NotAdded,
     #[error("{0:#}")]
-    Add(anyhow::Error),
+    Add(weaver_torrent::AddFault),
 }
 
 impl From<BlocklistFault> for JoinFault {
@@ -297,8 +297,8 @@ pub(super) enum ServeFault {
     #[error("{0}")]
     Join(JoinFault),
     // The held pieces were not taken.
-    #[error("{0:#}")]
-    NotReady(anyhow::Error),
+    #[error("{0}")]
+    NotReady(weaver_torrent::TorrentFault),
     #[error("the test torrent did not run")]
     NotRun,
 }

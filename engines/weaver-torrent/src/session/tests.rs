@@ -1436,7 +1436,11 @@ async fn a_torrent_url_past_the_byte_limit_is_refused() {
         .await
         .err()
         .unwrap();
-    assert!(format!("{error:#}").contains("larger than"), "{error:#}");
+    assert!(
+        matches!(error, super::AddFault::DownloadTooLarge { limit: past, .. } if past == limit),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("larger than"), "{error}");
     // Found as it is read, with no length given.
     let url = serve_once(
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(),
@@ -1447,7 +1451,11 @@ async fn a_torrent_url_past_the_byte_limit_is_refused() {
         .await
         .err()
         .unwrap();
-    assert!(format!("{error:#}").contains("larger than"), "{error:#}");
+    assert!(
+        matches!(error, super::AddFault::DownloadTooLarge { limit: past, .. } if past == limit),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("larger than"), "{error}");
     // A torrent within it loads.
     let torrent = torrent_bytes("x", false);
     let url = serve_once(
@@ -1478,7 +1486,7 @@ async fn a_torrent_url_error_names_only_scheme_host_and_port() {
             format!("{scheme}://{host}/…"),
         )
     };
-    let check = |error: anyhow::Error, shown: &str| {
+    let check = |error: super::AddFault, shown: &str| {
         let text = format!("{error:#} {error:?}");
         assert!(text.contains(shown), "{text}");
         for part in ["u5er", "pa55word", "0123passkey", "s3cret", "a.torrent"] {
@@ -1547,6 +1555,30 @@ async fn a_torrent_url_error_names_only_scheme_host_and_port() {
     }
 }
 
+// What an add's hook refuses it with comes back whole, and typed: its own
+// error, or the end of the add for another's.
+#[test]
+fn a_hooks_refusal_keeps_its_own_error() {
+    use super::{AddEnded, AddFault};
+    let own = AddFault::of_hook(
+        anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            .context("the layout was not made"),
+    );
+    assert!(matches!(own, AddFault::Hook(_)), "{own:?}");
+    assert!(own.to_string().starts_with("the layout was not made: "));
+    let kind = own.cause().and_then(|error| {
+        let io = error.chain().find_map(|cause| cause.downcast_ref())?;
+        Some(std::io::Error::kind(io))
+    });
+    assert_eq!(kind, Some(std::io::ErrorKind::StorageFull));
+
+    let ended = AddFault::of_hook(AddEnded::Duplicate.into());
+    assert!(
+        matches!(ended, AddFault::Ended(AddEnded::Duplicate)),
+        "{ended:?}"
+    );
+}
+
 // A link of a scheme the session does not fetch is refused by scheme, host
 // and port, not by its user, password, path or query.
 #[tokio::test]
@@ -1568,8 +1600,11 @@ async fn an_unsupported_torrent_url_is_refused_without_its_secrets() {
         .await
         .err()
         .unwrap();
-    let text = format!("{error:#}");
-    assert!(text.contains("ftp://files.test:21/…"), "{text}");
+    let super::AddFault::UnsupportedUrl(shown) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(shown, "ftp://files.test:21/…");
+    let text = format!("{error} {error:?}");
     for part in ["u5er", "pa55word", "0123passkey", "s3cret", "a.torrent"] {
         assert!(!text.contains(part), "{part} in {text}");
     }

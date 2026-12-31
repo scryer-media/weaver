@@ -4,7 +4,7 @@
 use super::cause::{EngineFault, RestoreHeld, Sealed};
 use super::checkpoints::{Ledger, OwedRow, Resume};
 use super::completion::HeldLanding;
-use super::disk_room::DiskHeld;
+use super::disk_room::{DiskHeld, OwedLanding};
 use super::fault::Shared;
 use super::intake::{About, Resolving};
 use super::moves::Moving;
@@ -37,12 +37,37 @@ use weaver_torrent::{ManagedTorrent, ResumePeers, Session, TorrentTotals, Tracke
 pub(super) struct LeftRun {
     pub(super) session: Arc<Session>,
     pub(super) handle: Arc<ManagedTorrent>,
+    // Closed once its session let the torrent go ([`LettingGo`]).
+    let_go: tokio::sync::watch::Receiver<()>,
 }
 
-// Until the last run of each in `left` has closed its connections and
-// counted what they moved. They share one bound, however many they are: it
-// runs from now for all of them, so a wait past it is over at once.
+// A recheck of a torrent's run, whose check of every piece is yet to be
+// judged. Another recheck of the run takes its place: the pieces this one
+// found are forgotten by then, so only the last is judged.
+pub(super) struct Rechecked {
+    pub(super) run: Arc<ManagedTorrent>,
+    pub(super) owed: OwedLanding,
+}
+
+// Held by who takes a torrent out of its session, from its last kept reading
+// (`Live::leaves`) until the session has let it go: until then its run goes
+// on, and whoever counts what it moved waits. Dropped with a step that is
+// cut short, so no wait outlasts it.
+#[must_use]
+pub(super) struct LettingGo {
+    _held: tokio::sync::watch::Sender<()>,
+}
+
+// Until each in `left` is out of its session and its last run there has
+// closed its connections and counted what they moved. They share one bound,
+// however many they are: it runs from when the last is out, so a wait past
+// it is over at once.
 pub(super) async fn runs_closed(left: &[LeftRun]) {
+    for run in left {
+        let mut let_go = run.let_go.clone();
+        // Nothing is sent: it ends as the other side goes.
+        while let_go.changed().await.is_ok() {}
+    }
     let now = tokio::time::Instant::now();
     for run in left {
         run.session.run_closed(&run.handle, now).await;
@@ -176,6 +201,9 @@ pub struct Live {
     // The sessions it left whose last reading is not kept yet
     // (`last_readings`).
     pub(super) uncounted: Vec<Left>,
+    // What its pauses and its goal's stop raise, each until its paused run is
+    // read for the last time (`TorrentService::end_events`).
+    pub(super) ends_owed: Vec<super::scripts::EndsTold<'static>>,
     // A magnet's metadata fetch, while it runs: its announce table, whose
     // trackers are announced to before the torrent is in a session, and
     // where it asks for peers.
@@ -215,7 +243,7 @@ pub struct Live {
     pub(super) engine: Engine,
     // Why the session last refused to pause or resume the torrent, until it
     // takes the next change.
-    pub(super) run_error: Option<Shared<anyhow::Error>>,
+    pub(super) run_error: Option<Shared<weaver_torrent::RunFault>>,
     // Why its restore is held, while it is: a checkpoint the database did
     // not give, tried again at each restore until it does.
     pub restore_held: Option<RestoreHeld>,
@@ -231,11 +259,10 @@ pub struct Live {
     // of the check the session it joins makes is judged as a recheck's is
     // (`rejudge_after_check`). Taken by that join.
     pub(super) check_owed: bool,
-    // The run whose check of every piece a recheck began, from then until
-    // the check's end is judged (`rejudge_after_check`): a run that goes
-    // on, whose refused start holds only its download, as that judgement
-    // holds it.
-    pub(super) rechecked: Option<Arc<weaver_torrent::ManagedTorrent>>,
+    // The latest recheck, from the start of its check until the check's end
+    // is judged (`rejudge_after_check`): its run goes on, and a refused
+    // start holds only its download, as that judgement holds it.
+    pub(super) rechecked: Option<Arc<Rechecked>>,
     // Why its pieces are read back: asked for by a recheck, until that
     // check ends (`rejudge_after_check`) or the torrent is stopped or
     // paused (`keep_intent`).
@@ -471,6 +498,7 @@ impl Live {
             intake: None,
             attached: None,
             uncounted: Vec::new(),
+            ends_owed: Vec::new(),
             fetching: None,
             resolving: None,
             adding_done: None,
@@ -853,7 +881,7 @@ impl Live {
     }
 
     // The session took a change to the torrent's run, or refused it.
-    pub fn ran(&mut self, result: anyhow::Result<()>) {
+    pub fn ran(&mut self, result: Result<(), weaver_torrent::RunFault>) {
         if let Err(error) = &result {
             tracing::warn!(job_id = self.record.job_id.0, error = %error, "a torrent's run did not change");
         }
@@ -1028,22 +1056,42 @@ impl Live {
     }
 
     // The torrent leaves the session it had in `attached`, its last kept
-    // reading taken: `last_readings` counts what the session moves after it.
-    pub(super) fn leaves(&mut self, attached: &Attached) {
+    // reading taken: `last_readings` counts what the session moves after it,
+    // once what this returns is dropped, the session having let it go.
+    pub(super) fn leaves(&mut self, attached: &Attached) -> LettingGo {
+        let (held, let_go) = tokio::sync::watch::channel(());
         self.uncounted.push(Left {
-            run: attached.run(),
+            run: LeftRun {
+                session: Arc::clone(&attached.session),
+                handle: Arc::clone(&attached.handle),
+                let_go,
+            },
             egress: attached
                 .leg
                 .as_ref()
                 .map(|leg| (Arc::clone(&leg.network), leg.egress_id)),
             seen: self.seen,
         });
+        LettingGo { _held: held }
     }
 
     // Where the torrent ran in the sessions it left whose last reading is
     // not kept yet.
     pub(super) fn left_runs(&self) -> impl Iterator<Item = LeftRun> + '_ {
         self.uncounted.iter().map(|left| left.run.clone())
+    }
+
+    // `left_runs`, and where it is in a session: a run of it that a pause
+    // ended there closes its connections as one it left does. A reading
+    // counts what that one moved, as the torrent is still in the session.
+    pub(super) fn ended_runs(&self) -> impl Iterator<Item = LeftRun> + '_ {
+        let paused = self.attached.as_ref().map(|attached| LeftRun {
+            session: Arc::clone(&attached.session),
+            handle: Arc::clone(&attached.handle),
+            // Nobody takes it out: there is no letting go to wait for.
+            let_go: tokio::sync::watch::channel(()).1,
+        });
+        self.left_runs().chain(paused)
     }
 
     // What each session left in `closed` moved after the last reading kept
@@ -1190,6 +1238,34 @@ impl Live {
         self.move_failed = None;
     }
 
+    // Why its pieces are read back, with the session reporting `engine`. A
+    // recheck asked for that ended is not over until it is judged; one that
+    // ended in an error, or that was stopped before its end, is.
+    fn checking(&self, engine: &Engine) -> CheckCause {
+        match engine {
+            Engine::Live { .. } | Engine::Paused { .. } | Engine::NeedsCertificate => {}
+            Engine::Absent
+            | Engine::Starting
+            | Engine::Checking
+            | Engine::Error(_)
+            | Engine::Linked(_) => return self.check,
+        }
+        let checked = self.check == CheckCause::Asked
+            && self.run_error.is_none()
+            && self.restore_held.is_none()
+            && self
+                .rechecked
+                .as_ref()
+                .zip(self.attached.as_ref())
+                .is_some_and(|(rechecked, attached)| {
+                    Arc::ptr_eq(&rechecked.run, &attached.handle) && attached.handle.is_checked()
+                });
+        match checked {
+            true => CheckCause::Unjudged,
+            false => self.check,
+        }
+    }
+
     // Everything the state is read from, with the session reporting
     // `engine`.
     pub fn observed(&self, engine: Engine) -> Observed {
@@ -1210,6 +1286,7 @@ impl Live {
         let fault = matches!(engine, Engine::Error(_))
             .then(|| self.store.as_ref()?.linked_fault())
             .flatten();
+        let check = self.checking(&engine);
         let engine = match fault {
             Some(fault) => Engine::Linked(fault),
             None => self
@@ -1232,7 +1309,7 @@ impl Live {
                 },
                 RestoreState::Done | RestoreState::Off => engine,
             },
-            check: self.check,
+            check,
             // One whose stored metainfo does not decrypt has its metadata;
             // it is held, not fetching, and says why.
             has_metadata: self.layout.is_some() || self.sealed.is_some(),

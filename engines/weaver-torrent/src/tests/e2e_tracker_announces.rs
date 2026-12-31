@@ -2154,7 +2154,7 @@ async fn hybrid_peer(
     Ok((addr, greeted))
 }
 
-type SpawnedAdd = tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>;
+type SpawnedAdd = tokio::task::JoinHandle<Result<crate::AddTorrentResponse, crate::AddFault>>;
 
 /// Adds `link` to `session` on a task of its own, announcing to `url`
 /// under `byte`'s peer id, its hook `hook`. Returns the task and the
@@ -2211,12 +2211,11 @@ fn noting_hook() -> (
     (hook, rx)
 }
 
-fn is_duplicate(result: &anyhow::Result<crate::AddTorrentResponse>) -> bool {
-    result
-        .as_ref()
-        .err()
-        .and_then(|e| e.downcast_ref::<crate::AddEnded>())
-        == Some(&crate::AddEnded::Duplicate)
+fn is_duplicate(result: &Result<crate::AddTorrentResponse, crate::AddFault>) -> bool {
+    matches!(
+        result,
+        Err(crate::AddFault::Ended(crate::AddEnded::Duplicate))
+    )
 }
 
 /// A hybrid added at once by its v1 hash (peer id `a`s) and by its v2
@@ -2507,9 +2506,8 @@ async fn test_a_magnet_naming_one_hash_of_a_hybrid_goes_live_answering_to_both()
         )
         .await;
     let refused = same.err().context("a second add by the v2 hash went on")?;
-    assert_eq!(
-        refused.downcast_ref::<crate::AddEnded>(),
-        Some(&crate::AddEnded::Taken),
+    assert!(
+        matches!(refused, crate::AddFault::Ended(crate::AddEnded::Taken)),
         "{refused:?}"
     );
 
@@ -2836,7 +2834,7 @@ async fn start_fetch(
     tiers: Vec<Vec<String>>,
     no_discovery: bool,
 ) -> anyhow::Result<(
-    tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>,
+    tokio::task::JoinHandle<Result<crate::AddTorrentResponse, crate::AddFault>>,
     crate::MetadataFetch,
 )> {
     start_fetch_with(session, magnet, tiers, no_discovery, None).await
@@ -2851,7 +2849,7 @@ async fn start_fetch_with(
     no_discovery: bool,
     hook: Option<crate::MetadataHook>,
 ) -> anyhow::Result<(
-    tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>,
+    tokio::task::JoinHandle<Result<crate::AddTorrentResponse, crate::AddFault>>,
     crate::MetadataFetch,
 )> {
     let (fetch_tx, fetch_rx) = tokio::sync::oneshot::channel();
@@ -3785,7 +3783,7 @@ async fn add_running_magnet(
     magnet: String,
     url: &str,
 ) -> anyhow::Result<(
-    tokio::task::JoinHandle<anyhow::Result<crate::AddTorrentResponse>>,
+    tokio::task::JoinHandle<Result<crate::AddTorrentResponse, crate::AddFault>>,
     crate::MetadataFetch,
 )> {
     let (fetch_tx, fetch_rx) = tokio::sync::oneshot::channel();

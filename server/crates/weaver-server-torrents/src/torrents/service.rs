@@ -1169,8 +1169,9 @@ pub struct Inner {
     // know every fetch a start began has said its end.
     #[cfg(any(test, feature = "test-support"))]
     fetches_ended: watch::Sender<u64>,
-    // How many ends of a check were judged (`rejudge_after_check`): what a
-    // test waits on to know the judgement a check's end makes was made.
+    // How many ends of a check were judged, or left to the recheck that took
+    // that one's place (`rejudge_after_check`): what a test waits on to know
+    // the judgement a check's end makes was made.
     #[cfg(any(test, feature = "test-support"))]
     pub checks_judged: watch::Sender<u64>,
     // A test's hold on the sweep of idle sessions, once it has read the
@@ -1448,11 +1449,13 @@ impl TorrentService {
         let mut left = Vec::new();
         for (&job_id, torrent) in self.inner.live.lock().await.iter_mut() {
             if let Some(attached) = torrent.attached.take() {
-                torrent.leaves(&attached);
+                // Its session has stopped.
+                drop(torrent.leaves(&attached));
                 left.push(job_id);
             }
         }
         self.keep_last_readings(&left).await;
+        self.tell_all_owed().await;
         // A move, a rename, a removal, a placing, a copy or a landing ends
         // as it would have: nothing of it is left for the next start
         // (libtorrent queues its stop behind the disk jobs of the storage,
@@ -2132,12 +2135,14 @@ pub struct Holds {
     pub mark: Hold,
     // A removal's mark, written, before anything of the torrent is let go.
     pub marked: Hold,
+    // A check of every piece a recheck began, over, before it is judged.
+    pub judge: Hold,
     // A magnet's metadata step, about to wait for a torrent on its way out.
     pub leaving: Hold,
     // A failure, just after its torrent left the live ones.
     pub fail: Hold,
     // Torrents read for the last time in their sessions, before any of them
-    // has let its torrent go.
+    // has let its torrent go; or seeds set paused, before their runs pause.
     pub let_go: Hold,
     // A move, shown moving, before it holds its destination.
     pub moving: Hold,
@@ -2211,6 +2216,11 @@ pub struct Seams {
     // The write that ends a failed move of placed files, of what the
     // torrent made as the move left it, is refused once.
     pub move_undo_fails: std::sync::atomic::AtomicBool,
+    // How many waits for the last runs of torrents out of their sessions
+    // began, each of one bound (`runs_over`).
+    pub last_waits: std::sync::atomic::AtomicUsize,
+    // What each torrent failed for, there before its history is written.
+    pub failed: Mutex<Vec<(JobId, FailCause)>>,
     // How many landings began to wait for another move to end.
     pub landings_held: watch::Sender<usize>,
     // How many stops began to wait for the work on files under way.

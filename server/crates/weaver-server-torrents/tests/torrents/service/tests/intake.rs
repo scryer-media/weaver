@@ -746,10 +746,7 @@ async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool, two_r
 
     let history = rig.db.get_job_history(by_v1.0).unwrap().unwrap();
     assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
-    assert_eq!(
-        history.error_message,
-        Some(weaver_torrent::AddEnded::Duplicate.to_string())
-    );
+    ended_for_another(&rig, by_v1);
     let stored = rig.db.get_torrent(by_v2).unwrap().unwrap_or_else(|| {
         let ended = rig.db.get_job_history(by_v2.0).unwrap();
         panic!("the v2 add ended: {:?}", ended.map(|row| row.error_message))
@@ -845,10 +842,7 @@ async fn left_as_the_v2_add(rig: &Rig, by_v1: &Fetching, by_v2: &Fetching, v1_an
     let (v1, v2) = (hashes.v1.unwrap(), hashes.v2.unwrap());
     let history = in_history(rig, by_v1.job_id).await;
     assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
-    assert_eq!(
-        history.error_message,
-        Some(weaver_torrent::AddEnded::Duplicate.to_string())
-    );
+    ended_for_another(rig, by_v1.job_id);
     let stored = rig
         .db
         .get_torrent(by_v2.job_id)
@@ -1011,13 +1005,31 @@ async fn a_magnet_its_session_already_has_fails_as_a_duplicate() {
         None,
     )
     .await;
-    let history = in_history(&rig, magnet.job_id).await;
-    assert_eq!(
-        history.error_message,
-        Some(weaver_torrent::AddEnded::Duplicate.to_string())
-    );
+    in_history(&rig, magnet.job_id).await;
+    ended_for_another(&rig, magnet.job_id);
     assert!(magnet.hashes().is_empty());
     rig.service.stop().await;
+}
+
+// The torrent `job_id` failed because another add of it goes on, whichever of
+// the service and its session found that first.
+fn ended_for_another(rig: &Rig, job_id: JobId) {
+    use weaver_torrent::{AddEnded, AddFault};
+    let failed = locked(&rig.service.inner.holds.seams.failed);
+    let causes: Vec<_> = failed
+        .iter()
+        .filter(|(failed, _)| *failed == job_id)
+        .map(|(_, cause)| cause)
+        .collect();
+    assert!(
+        matches!(
+            causes[..],
+            [FailCause::AddedTwice
+                | FailCause::Refused(AddError::EndedFor(_))
+                | FailCause::Session(AddFault::Ended(AddEnded::Duplicate))]
+        ),
+        "{causes:?}"
+    );
 }
 
 // The finished job `job_id` ended in, once it is in history.
@@ -1069,10 +1081,7 @@ async fn a_hybrid_whose_other_session_is_opening_goes_on_as_its_v2_add(v2_first:
     };
     let history = in_history(&rig, by_v1.job_id).await;
     assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
-    assert_eq!(
-        history.error_message,
-        Some(weaver_torrent::AddEnded::Duplicate.to_string())
-    );
+    ended_for_another(&rig, by_v1.job_id);
     assert_eq!(
         rig.db
             .get_job_history(by_v2.job_id.0)
@@ -1182,6 +1191,10 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
     {
         tokio::task::yield_now().await;
     }
+    assert!(matches!(
+        rig.service.inner.live.lock().await[&ended].failed_removing,
+        Some(FailCause::AddedTwice)
+    ));
     assert!(!waiting.is_finished());
 
     *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
@@ -1194,10 +1207,7 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
 
     let history = rig.db.get_job_history(ended.0).unwrap().unwrap();
     assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
-    assert_eq!(
-        history.error_message,
-        Some(weaver_torrent::AddEnded::Duplicate.to_string())
-    );
+    ended_for_another(&rig, ended);
     assert!(rig.db.get_torrent(ended).unwrap().is_none());
     rig.service.stop().await;
 }

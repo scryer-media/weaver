@@ -51,7 +51,7 @@ use crate::{
     torrent_state::{ManagedTorrentHandle, TorrentMetadata, live::peers::PeerList},
     type_aliases::{BoxAsyncReadVectored, PeerStream},
 };
-use anyhow::{Context, bail};
+use anyhow::Context;
 use bytes::Bytes;
 use futures::{StreamExt, stream::BoxStream};
 use parking_lot::RwLock;
@@ -70,6 +70,7 @@ use crate::{
 
 mod actions;
 mod add;
+mod add_fault;
 mod construction;
 pub(crate) mod external_ip;
 mod listeners;
@@ -79,6 +80,7 @@ mod peer_sources;
 mod ports;
 mod turnover;
 pub(crate) use add::selected_files;
+pub use add_fault::AddFault;
 pub use options::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
     FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
@@ -490,8 +492,8 @@ impl EndSignal {
     /// `step` where it waits.
     pub(crate) async fn unless_ended<T>(
         &self,
-        step: impl std::future::Future<Output = anyhow::Result<T>>,
-    ) -> anyhow::Result<T> {
+        step: impl std::future::Future<Output = Result<T, AddFault>>,
+    ) -> Result<T, AddFault> {
         tokio::select! {
             biased;
             () = self.token.cancelled() => Err(self.why().into()),
@@ -1018,41 +1020,55 @@ fn is_bare_info_hash(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+// A torrent file an add was given or fetched, read.
+fn decoded(bytes: Bytes) -> Result<ParsedTorrentFile, AddFault> {
+    torrent_from_bytes(bytes)
+        .context("error decoding torrent")
+        .map_err(AddFault::Metainfo)
+}
+
 async fn torrent_from_url(
     clients: &dyn HttpClients,
     url: &str,
-) -> anyhow::Result<ParsedTorrentFile> {
+) -> Result<ParsedTorrentFile, AddFault> {
     // A `.torrent` link can carry a credential in its user, path or query,
     // as a private tracker's download link does: errors name it by scheme,
     // host and port, and client errors lose their URL (SECURITY.md,
     // "Credentials stay with their scope").
     let shown = crate::tracker::redacted_tracker_url(url);
-    let parsed = url::Url::parse(url).with_context(|| format!("{shown} is not a URL"))?;
+    let parsed = url::Url::parse(url)
+        .with_context(|| format!("{shown} is not a URL"))
+        .map_err(AddFault::Download)?;
     let mut response = crate::reply::fetch(clients, &parsed)
         .await
-        .context("error downloading torrent metadata")?;
+        .context("error downloading torrent metadata")
+        .map_err(AddFault::Download)?;
     if !response.status().is_success() {
-        bail!("GET {shown} returned {}", response.status())
+        return Err(AddFault::DownloadStatus {
+            link: shown,
+            status: response.status(),
+        });
     }
     let limit = crate::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        bail!("torrent at {shown} is larger than {limit} bytes");
+        return Err(AddFault::DownloadTooLarge { link: shown, limit });
     }
     let mut b = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .with_context(|| format!("error reading response body from {shown}"))?
+        .with_context(|| format!("error reading response body from {shown}"))
+        .map_err(AddFault::Download)?
     {
         if b.len() + chunk.len() > limit {
-            bail!("torrent at {shown} is larger than {limit} bytes");
+            return Err(AddFault::DownloadTooLarge { link: shown, limit });
         }
         b.extend_from_slice(&chunk);
     }
-    torrent_from_bytes(Bytes::from(b)).context("error decoding torrent")
+    decoded(Bytes::from(b))
 }
 
 // The DHT is Weaver's own, whichever client the session's torrents go as:
@@ -1537,7 +1553,7 @@ impl Session {
             .context("the torrent is not an SSL torrent")?;
         ssl.set_identity(identity)?;
         if !ssl.has_identity() {
-            return handle.wait_for_certificate();
+            return Ok(handle.wait_for_certificate()?);
         }
         if handle.waits_for_certificate() {
             handle.start(false)?;

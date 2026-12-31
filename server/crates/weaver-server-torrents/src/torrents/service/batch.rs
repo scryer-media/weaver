@@ -10,7 +10,7 @@ use super::disk_room::DiskHeld;
 use super::fault::Shared;
 use super::intake::Resolving;
 use super::retire::Shown;
-use super::scripts::{Ending, StoppedSeeding};
+use super::scripts::Ending;
 use super::{ActionError, Asked, StateFault, TorrentService, locked, state_error};
 use crate::StateError;
 use crate::jobs::JobId;
@@ -313,7 +313,7 @@ impl TorrentService {
         self.ensure(job_ids).await;
         let now = self.inner.clock.unix_ms();
         let mut outcome = Outcome::new();
-        let mut stopped = Vec::new();
+        let mut stopping = Vec::new();
         let mut landings = Vec::new();
         let (present, steps) = self.claim_for_intents(job_ids, &mut outcome).await;
         if present.is_empty() {
@@ -334,7 +334,9 @@ impl TorrentService {
                 let Some(torrent) = live.get_mut(&job_id) else {
                     continue;
                 };
-                stopped.push(self.seeding_stopped(torrent, StoppedSeeding::Paused));
+                if self.told_as_it_pauses(torrent) {
+                    stopping.push(job_id);
+                }
                 landings.push(self.intend(torrent, TorrentIntent::Paused, now));
                 if let Some(Resolving::Fetching(fetch)) = &torrent.resolving {
                     fetch.abort();
@@ -350,11 +352,13 @@ impl TorrentService {
         for landing in landings {
             let _ = self.landed(landing).await;
         }
-        for stopped in stopped {
-            self.queue_script_event(stopped);
+        #[cfg(any(test, feature = "test-support"))]
+        if !stopping.is_empty() {
+            self.inner.holds.let_go.wait().await;
         }
         self.apply_queue().await;
         self.publish().await;
+        self.tell_owed(&stopping).await;
         outcome
     }
 
@@ -730,33 +734,35 @@ impl TorrentService {
             false => self.kept_of(going, keepers, &made).await,
         });
         // Each shows its end, and gives up its slot and rank, by the one
-        // publish and the one pass after the last. Their history rows are
-        // one write for each chunk, once the chunk's last is out.
+        // publish and the one pass after the last.
         let any = !begun.is_empty();
-        for chunk in begun.chunks(HISTORY_CHUNK) {
-            let mut out = Vec::with_capacity(chunk.len());
-            for &(job_id, delete_files) in chunk {
-                let taken = self
-                    .take_out(
-                        job_id,
-                        delete_files,
-                        Ending::Asked,
-                        Shown::ByBatch,
-                        made.remove(&job_id),
-                    )
-                    .await;
-                match taken {
-                    Ok(one) => {
-                        out.push(one);
-                        outcome.insert(job_id, Ok(()));
-                    }
-                    Err(error) => {
-                        outcome.insert(job_id, Err(error));
-                    }
-                }
+        let mut out = Vec::with_capacity(begun.len());
+        for (job_id, delete_files) in begun {
+            let taken = self
+                .take_out(
+                    job_id,
+                    delete_files,
+                    Ending::Asked,
+                    Shown::ByBatch,
+                    made.remove(&job_id),
+                )
+                .await;
+            outcome.insert(job_id, taken.map(|one| out.push(one)));
+        }
+        // Their runs end together: one bound for all of them.
+        self.read_taken(&mut out).await;
+        // Their history rows are one write for each chunk, and the files of
+        // a chunk go together, by one read of what others list.
+        let mut out = out.into_iter();
+        loop {
+            let mut taken = Vec::with_capacity(HISTORY_CHUNK.min(out.len()));
+            for one in out.by_ref().take(HISTORY_CHUNK) {
+                taken.push(self.taken(one).await);
             }
-            // Their files go together, by one read of what others list.
-            let retired = self.delete_taken(out, &kept).await;
+            if taken.is_empty() {
+                break;
+            }
+            let retired = self.delete_taken(taken, &kept).await;
             self.to_history(retired).await;
         }
         if any {

@@ -4,8 +4,8 @@
 use super::cause::InvalidCause;
 use super::fault::Shared;
 use super::intake::Resolving;
-use super::live::{LeftRun, Live, runs_closed};
-use super::scripts::{Ending, StoppedSeeding};
+use super::live::{LeftRun, Live};
+use super::scripts::{Ending, EndsTold};
 use super::{
     ActionError, FailCause, Leaving, MemoryRelease, StateFault, TorrentService, hashes_of, report,
     unpacking_dir,
@@ -17,9 +17,7 @@ use crate::jobs::model::{CopiedHistoryStatus, HistoryStatus};
 use crate::jobs::report::JobReport;
 use crate::persistence::Database;
 use crate::persistence::WriteLabel;
-use crate::post_processing::facts::DeletionReason;
 use crate::post_processing::handlers::RaisedEvent;
-use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::{FetchOutcome, LedgerTotals, TorrentEvent};
 use crate::torrents::model::{HistoryEnd, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
@@ -106,15 +104,13 @@ impl TorrentService {
         if let Some(intake) = &torrent.intake {
             intake.room().release_start();
         }
-        let ended = self
-            .seeding_stopped(&torrent, StoppedSeeding::Failed)
-            .into_iter()
-            .chain(self.failed_event(&torrent, &cause))
-            .collect();
+        let told = self.told_as_it_fails(&torrent, &cause);
         // Its slot and rank go to the torrents after it.
         self.inner.signal.want_pass();
         self.inner.counters.event(TorrentEvent::Failed);
-        self.leave_for_good(&mut torrent).await;
+        self.out_for_good(&mut torrent).await;
+        self.read_last(&mut [&mut torrent]).await;
+        let ended = self.end_events(&mut torrent, told);
         let written = read_written(self.written_of(&torrent)).await;
         let retired = self
             .ready_history(
@@ -128,32 +124,44 @@ impl TorrentService {
                 ended,
             )
             .await;
+        #[cfg(any(test, feature = "test-support"))]
+        super::locked(&self.inner.holds.seams.failed).push((job_id, cause));
         self.to_history(vec![retired]).await;
     }
 
     // A torrent leaving, failed or removed: its tee stopped first, so a
     // checkpoint of it held on its lane ends before the saves it makes on
-    // leaving its session wait behind that lane; then out of its session,
-    // and what its store has queued to be written given up and its files
-    // let go. Its unpacking goes with it, so the checkpoint lost nothing a
-    // later start would read.
-    async fn leave_for_good(&self, torrent: &mut Live) {
-        let store = torrent.store.clone();
-        if let Some(tee) = store.as_ref().and_then(|store| store.tee()) {
+    // leaving its session wait behind that lane; then out of its session.
+    // Its unpacking goes with it, so the checkpoint lost nothing a later
+    // start would read. `read_last` ends it.
+    async fn out_for_good(&self, torrent: &mut Live) {
+        if let Some(tee) = torrent.store.as_ref().and_then(|store| store.tee()) {
             self.stop_tee(torrent.record.job_id, &tee).await;
         }
         self.detach_for_good(torrent).await;
-        // Its history and the usage it leaves have what its run moved to
-        // its end.
-        let left: Vec<LeftRun> = torrent.left_runs().collect();
-        runs_closed(&left).await;
-        torrent.count_last(&left, self.inner.clock.unix_ms());
-        super::locked(&self.inner.published_at).left(
-            torrent.record.job_id,
-            Some(LedgerTotals::of(&torrent.counters)),
-        );
-        if let Some(store) = store {
-            store.forget().await;
+    }
+
+    // Torrents out of their sessions for good (`out_for_good`), read for the
+    // last time: their history, their events and the usage they leave have
+    // what each run moved to its end. The waits for those ends share one
+    // bound. Then what each store has queued to be written is given up, and
+    // its files let go.
+    async fn read_last(&self, torrents: &mut [&mut Live]) {
+        let left: Vec<LeftRun> = torrents.iter().flat_map(|one| one.left_runs()).collect();
+        self.runs_over(&left).await;
+        let now = self.inner.clock.unix_ms();
+        for torrent in torrents {
+            // Every run it left is among those waited for: it is in no
+            // session, and its own are all it has.
+            let own: Vec<LeftRun> = torrent.left_runs().collect();
+            torrent.count_last(&own, now);
+            super::locked(&self.inner.published_at).left(
+                torrent.record.job_id,
+                Some(LedgerTotals::of(&torrent.counters)),
+            );
+            if let Some(store) = torrent.store.clone() {
+                store.forget().await;
+            }
         }
     }
 
@@ -693,18 +701,19 @@ impl TorrentService {
         shown: Shown,
         made: Option<MadeRead>,
     ) -> Result<(), ActionError> {
-        let taken = self
+        let mut out = self
             .take_out(job_id, delete_files, ending, shown, made)
             .await?;
-        let retired = self
-            .delete_taken(vec![taken], &Arc::new(Kept::default()))
-            .await;
+        self.read_taken(std::slice::from_mut(&mut out)).await;
+        let taken = vec![self.taken(out).await];
+        let retired = self.delete_taken(taken, &Arc::new(Kept::default())).await;
         self.to_history(retired).await;
         Ok(())
     }
 
-    // The first part of `remove_marked`: out of the live torrents, with
-    // nothing of it running, its files still there (`delete_taken`).
+    // The first part of `remove_marked`: out of the live torrents and out of
+    // its session, what its run moved to its end not yet read
+    // (`read_taken`).
     pub(super) async fn take_out(
         &self,
         job_id: JobId,
@@ -712,18 +721,10 @@ impl TorrentService {
         ending: Ending,
         shown: Shown,
         made: Option<MadeRead>,
-    ) -> Result<Taken, ActionError> {
+    ) -> Result<TakenOut, ActionError> {
         let (mut torrent, leaving) = self
             .unlive(&mut *self.inner.live.lock().await, job_id)
             .ok_or(ActionError::NotFound(job_id))?;
-        let mut of = self.written_of(&torrent);
-        of.made = made;
-        let mut written = read_written(of).await;
-        // Where it downloads before it moves under its save path.
-        let moves = torrent.record.move_to.as_ref().filter(|_| delete_files);
-        written.deletion.download_dir = moves
-            .and(torrent.record.save_path.as_deref())
-            .map(Location::from_text);
         // The job's outcome: complete, or cut short. Its unpacking's never
         // changes it.
         let status = if torrent.complete() {
@@ -731,20 +732,7 @@ impl TorrentService {
         } else {
             HistoryEnd::Cancelled
         };
-        // What its scripts hear of a removal asked for: a seed stops
-        // seeding; a download is cancelled, as an NZB job's is.
-        let ended = match ending {
-            Ending::Goal => Vec::new(),
-            Ending::Asked if torrent.seeding() && torrent.resumed() => {
-                Vec::from_iter(self.seeding_stopped(&torrent, StoppedSeeding::Removed))
-            }
-            Ending::Asked if !torrent.complete() => self
-                .script_event(&torrent, QueueEvent::TorrentDeleted)
-                .map(|raised| raised.deleted(DeletionReason::Manual))
-                .into_iter()
-                .collect(),
-            Ending::Asked => Vec::new(),
-        };
+        let told = self.told_as_it_is_removed(&torrent, ending);
         // Its slot and rank go to the torrents after it, by a pass asked for
         // now, or by the one its batch asks for once its last is out.
         if shown == Shown::Now {
@@ -756,16 +744,55 @@ impl TorrentService {
         }
         // Nothing of its unpacking writes, and nothing holds its files
         // open, as they go.
-        self.leave_for_good(&mut torrent).await;
-        Ok(Taken {
+        self.out_for_good(&mut torrent).await;
+        Ok(TakenOut {
             torrent: Box::new(torrent),
+            leaving,
+            status,
+            told,
+            made,
+            delete_files,
+            shown,
+        })
+    }
+
+    // The last reading of torrents taken out together, whose waits share one
+    // bound (`read_last`).
+    pub(super) async fn read_taken(&self, out: &mut [TakenOut]) {
+        let mut torrents: Vec<&mut Live> = out.iter_mut().map(|one| &mut *one.torrent).collect();
+        self.read_last(&mut torrents).await;
+    }
+
+    // One taken out and read for the last time, with what it wrote and the
+    // events its end raises; its files are still there (`delete_taken`).
+    pub(super) async fn taken(&self, out: TakenOut) -> Taken {
+        let TakenOut {
+            mut torrent,
+            leaving,
+            status,
+            told,
+            made,
+            delete_files,
+            shown,
+        } = out;
+        let mut of = self.written_of(&torrent);
+        of.made = made;
+        let mut written = read_written(of).await;
+        // Where it downloads before it moves under its save path.
+        let moves = torrent.record.move_to.as_ref().filter(|_| delete_files);
+        written.deletion.download_dir = moves
+            .and(torrent.record.save_path.as_deref())
+            .map(Location::from_text);
+        let ended = self.end_events(&mut torrent, told);
+        Taken {
+            torrent,
             leaving,
             status,
             written,
             delete_files,
             shown,
             ended,
-        })
+        }
     }
 
     // Of the files of `going`, torrents still live that a request removes
@@ -987,8 +1014,20 @@ impl TorrentService {
     }
 }
 
-// A torrent removed that left the live ones, its files not yet deleted
-// (`TorrentService::take_out`, `TorrentService::delete_taken`).
+// A torrent removed that left the live ones and its session
+// (`TorrentService::take_out`).
+pub(super) struct TakenOut {
+    torrent: Box<Live>,
+    leaving: Leaving,
+    status: HistoryEnd,
+    told: Option<EndsTold<'static>>,
+    made: Option<MadeRead>,
+    delete_files: bool,
+    shown: Shown,
+}
+
+// One read for the last time, its files not yet deleted
+// (`TorrentService::taken`, `TorrentService::delete_taken`).
 pub(super) struct Taken {
     torrent: Box<Live>,
     leaving: Leaving,

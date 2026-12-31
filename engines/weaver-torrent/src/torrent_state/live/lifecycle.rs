@@ -29,7 +29,7 @@ use crate::{file_ops::Verdict, piece_tracker::PieceTracker, type_aliases::PeerHa
 use super::{peer::rate_estimator, peers::PeerStates, stats::atomic::AtomicStats};
 
 use crate::torrent_state::{
-    EndingRun, RunCounters, RunEnded, TorrentTotals, paused::TorrentStatePaused,
+    EndingRun, RunCounters, RunEnded, RunFault, TorrentTotals, paused::TorrentStatePaused,
     utils::TimedExistence,
 };
 
@@ -40,12 +40,12 @@ impl TorrentStateLive {
         paused: TorrentStatePaused,
         fatal_errors_tx: tokio::sync::oneshot::Sender<anyhow::Error>,
         cancellation_token: CancellationToken,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, RunFault> {
         let session = paused
             .shared
             .session
             .upgrade()
-            .context("session is dead, cannot start torrent")?;
+            .ok_or(RunFault::SessionGone)?;
         let session_stats = session.stats.clone();
         // The torrent's rates average over the same window its connections'
         // rates do: sampled every tick, a default estimator spans under half

@@ -11,6 +11,9 @@ use weaver_server_torrents::torrents::service::cross_seed::CrossSeedStart;
 use super::partial::{lacking, with_one_more};
 use super::reader::Reader;
 use super::*;
+use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+use crate::post_processing::handler_fixture::ToldEvents;
+use crate::post_processing::model::QueueEvent;
 use crate::settings::model::TorrentEncryption;
 use crate::settings::repository::SettingsRepositoryQueries;
 
@@ -785,6 +788,211 @@ async fn bytes_moved_as_a_torrent_is_removed_are_in_the_usage_it_leaves() {
     let left = usage.iter().find(|usage| usage.job_id == seed.job_id);
     assert_eq!(left.unwrap().now.uploaded_bytes, sent);
     seed.service().stop().await;
+}
+
+// The waits for last runs `service` began so far, each of one bound.
+fn last_waits(service: &TorrentService) -> usize {
+    service.inner.holds.seams.last_waits.load(Ordering::SeqCst)
+}
+
+// A torrent removed after its route's pass took it out of its session, and
+// before that session let it go: the removal waits for it to be let go, and
+// what a peer took meanwhile is in the usage the torrent leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bytes_moved_as_a_torrent_removed_leaves_with_its_route_are_in_the_usage_it_leaves() {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let service = seed.service().clone();
+    let job_id = seed.job_id;
+    let [a, b] = content();
+    let hash = hash_of(&renamed(&a, &b, false, None));
+    let addr = session_of(&service, job_id).await.listen_addr().unwrap();
+    // One address, one connection: the peer it seeded to leaves first.
+    seed.peer.stop().await;
+    let mut peer = Reader::of(addr, hash).await;
+
+    let (taken, was_taken) = tokio::sync::oneshot::channel();
+    let (let_go, go) = tokio::sync::oneshot::channel();
+    service.inner.holds.let_go.set(taken, go);
+    seed.held.rig.routes.set_down(Some("tunnel gone"));
+    let pass = tokio::spawn({
+        let service = service.clone();
+        async move { service.follow_routes().await }
+    });
+    was_taken.await.unwrap();
+    let waits = last_waits(&service);
+    let removing = tokio::spawn({
+        let service = service.clone();
+        async move { service.remove(job_id, false).await }
+    });
+    // Out of the live torrents, and at its last reading.
+    while last_waits(&service) == waits {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(peer.piece(0, PIECE).await.unwrap().len(), PIECE);
+    let_go.send(()).unwrap();
+    pass.await.unwrap();
+    removing.await.unwrap().unwrap();
+
+    let usage = service.take_usage();
+    let left = usage.iter().find(|usage| usage.job_id == job_id);
+    assert_eq!(left.unwrap().now.uploaded_bytes, seed.sent + PIECE as u64);
+    service.stop().await;
+}
+
+// The ends of the runs of torrents removed together are waited for once, of
+// one bound however many they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_removed_together_share_one_wait_for_their_runs() {
+    let seed = Announced::new(false).await;
+    let service = seed.service();
+    let removals = [(seed.held.source, false), (seed.job_id, false)];
+    for (job_id, _) in removals {
+        // In a session, whose run ends with the removal.
+        handle_of(service, job_id).await;
+    }
+    let waits = last_waits(service);
+    let outcome = service.remove_many(&removals, true).await;
+    assert!(outcome.values().all(Result::is_ok), "{outcome:?}");
+    assert_eq!(last_waits(service), waits + 1);
+    let usage = service.take_usage();
+    let left = usage.iter().find(|usage| usage.job_id == seed.job_id);
+    assert_eq!(left.unwrap().now.uploaded_bytes, seed.sent);
+    service.stop().await;
+    seed.peer.stop().await;
+}
+
+// SEEDING_STOPPED of a torrent that ends by `act` tells the ratio its last
+// reading makes, with what a peer took as it left its session.
+async fn told_as_it_ends<F>(act: impl FnOnce(TorrentService, JobId) -> F, reason: &str)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let mut told = ToldEvents::of(&seed.held.rig.db);
+    let sent = sending_as_it_leaves(&seed, act).await;
+    let stopped = told.next_of(QueueEvent::SeedingStopped).await;
+    assert_eq!(stopped.job_id, Some(seed.job_id.0));
+    assert_eq!(stopped.facts["reason"], reason);
+    let ratio = (sent as f64 / WHOLE as f64 * 1000.0).round() / 1000.0;
+    assert_eq!(stopped.facts["ratio"], ratio);
+    // Its tracker is told as it was in its session.
+    assert!(stopped.facts["tracker"].is_string(), "{:?}", stopped.facts);
+    seed.service().stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_seed_is_told_stopped_with_its_last_ratio() {
+    told_as_it_ends(
+        |service, job_id| async move { service.remove(job_id, false).await.unwrap() },
+        "removed",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_seed_is_told_stopped_with_its_last_ratio() {
+    told_as_it_ends(
+        |service, job_id| async move { service.fail(job_id, "no room".into()).await },
+        "failed",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_seed_is_told_stopped_with_its_last_ratio() {
+    told_as_it_ends(
+        |service, job_id| async move { service.pause(job_id).await.unwrap() },
+        "paused",
+    )
+    .await;
+}
+
+// SEEDING_FINISHED of a seed whose goal, met at a tick, does `action` tells
+// the ratio its last reading makes, with what a peer took after the goal was
+// met and before its run ended, and is told once.
+async fn told_as_its_goal_ends_it(action: SeedingAction) {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let mut told = ToldEvents::of(&seed.held.rig.db);
+    let sent = sending_as_it_leaves(&seed, move |service, job_id| async move {
+        let goal = super::super::pass::done_then(action);
+        service.set_policy_override(job_id, goal).await.unwrap();
+        service.tick().await;
+    })
+    .await;
+    let finished = told.next_of(QueueEvent::SeedingFinished).await;
+    assert_eq!(finished.job_id, Some(seed.job_id.0));
+    assert_eq!(finished.facts["action"], action.as_str());
+    let ratio = (sent as f64 / WHOLE as f64 * 1000.0).round() / 1000.0;
+    assert_eq!(finished.facts["ratio"], ratio);
+    // Its tracker is told as it was in its session.
+    assert!(
+        finished.facts["tracker"].is_string(),
+        "{:?}",
+        finished.facts
+    );
+    seed.service().tick().await;
+    seed.service().stop().await;
+    seed.held.rig.db.admitted_so_far().await;
+    loop {
+        let after = told.next().await.event;
+        assert_ne!(after, QueueEvent::SeedingFinished, "told once");
+        if after == QueueEvent::UrlCompleted {
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seed_its_goal_stops_is_told_finished_with_its_last_ratio() {
+    told_as_its_goal_ends_it(SeedingAction::Stop).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seed_its_goal_removes_is_told_finished_with_its_last_ratio() {
+    told_as_its_goal_ends_it(SeedingAction::Remove).await;
+}
+
+// A seed removed before its pause has read its run for the last time: the
+// removal tells of the pause, once, with the ratio its own reading makes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seed_removed_as_it_pauses_is_told_paused_once() {
+    let seed = Announced::over(bound(|_| {}).await, false, HARD_LINKS, None).await;
+    let mut told = ToldEvents::of(&seed.held.rig.db);
+    let (service, job_id) = (seed.service().clone(), seed.job_id);
+    let [a, b] = content();
+    let hash = hash_of(&renamed(&a, &b, false, None));
+    let addr = session_of(&service, job_id).await.listen_addr().unwrap();
+    // One address, one connection: the peer it seeded to leaves first.
+    seed.peer.stop().await;
+    let mut peer = Reader::of(addr, hash).await;
+
+    let (taken, was_taken) = tokio::sync::oneshot::channel();
+    let (let_go, go) = tokio::sync::oneshot::channel();
+    service.inner.holds.let_go.set(taken, go);
+    let pausing = tokio::spawn({
+        let service = service.clone();
+        async move { service.pause(job_id).await }
+    });
+    was_taken.await.unwrap();
+    assert_eq!(peer.piece(0, PIECE).await.unwrap().len(), PIECE);
+    service.remove(job_id, false).await.unwrap();
+    let_go.send(()).unwrap();
+    pausing.await.unwrap().unwrap();
+
+    let sent = seed.sent + PIECE as u64;
+    let stopped = told.next_of(QueueEvent::SeedingStopped).await;
+    assert_eq!(stopped.facts["reason"], "paused");
+    let ratio = (sent as f64 / WHOLE as f64 * 1000.0).round() / 1000.0;
+    assert_eq!(stopped.facts["ratio"], ratio);
+    seed.held.rig.db.admitted_so_far().await;
+    loop {
+        let after = told.next().await.event;
+        assert_ne!(after, QueueEvent::SeedingStopped, "told once");
+        if after == QueueEvent::UrlCompleted {
+            break;
+        }
+    }
+    service.stop().await;
 }
 
 // A cross-seed removed tells its own tracker as a pause does. The tracker of

@@ -5,7 +5,7 @@ use super::cause::InvalidCause;
 use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::file_work::Working;
 use super::intake::Resolving;
-use super::live::{LeftRun, Live, runs_closed};
+use super::live::{LeftRun, LettingGo, Live, runs_closed};
 use super::restore::Attached;
 use super::{
     ActionError, FailCause, PeerTerms, StateFault, TICK, TorrentService, ignored_of, load_of,
@@ -35,6 +35,7 @@ use weaver_torrent::{Identity, Leave, Session};
 struct Leaving {
     job_id: JobId,
     attached: Attached,
+    letting_go: LettingGo,
     moving: Option<Leave>,
 }
 
@@ -624,10 +625,12 @@ impl TorrentService {
         let now = self.tick_clock().await;
         // Each torrent read, its checkpoint written when it is behind, its
         // goals applied, then its queue turn, picking and limits.
-        self.policy_pass(now).await;
+        let stopping = self.policy_pass(now).await;
         self.drop_idle_sessions().await;
         self.read_sessions().await;
         self.publish().await;
+        // Those their goals stopped are shown so while their runs end.
+        self.tell_owed(&stopping).await;
         // A wind-down with nothing left running ends, off the tick, which
         // turning torrents off ends.
         if self.wind_down().is_some()
@@ -886,6 +889,9 @@ impl TorrentService {
         let mut left = Vec::with_capacity(leaving.len());
         for one in leaving {
             one.attached.leave(one.moving).await;
+            // A removal that took it meanwhile reads it for the last time
+            // from here.
+            drop(one.letting_go);
             left.push(one.job_id);
         }
         // Their runs went on until here: what each moved since it was read
@@ -961,10 +967,11 @@ impl TorrentService {
             checkpoints.push(super::checkpoints::CheckpointTaken::ledger(job_id, resume));
         }
         if let Some(attached) = torrent.attached.take() {
-            torrent.leaves(&attached);
+            let letting_go = torrent.leaves(&attached);
             leaving.push(Leaving {
                 job_id,
                 attached,
+                letting_go,
                 // A stop from here on is asked of a torrent in no session.
                 moving: moving.then(|| torrent.identity.leaving()),
             });
@@ -980,8 +987,8 @@ impl TorrentService {
         }
     }
 
-    // The last reading of each torrent in `left`, which left its session,
-    // taken once the connections of its run there have closed and counted
+    // The last reading of each torrent in `left`, which left its session or
+    // was paused in it, taken once the connections of its run there have closed and counted
     // what they moved: the one way a torrent out of its session is read.
     // Those that had one to take. The waits share one bound, and hold no
     // lock.
@@ -993,12 +1000,12 @@ impl TorrentService {
         {
             let live = self.inner.live.lock().await;
             runs.extend(left.iter().filter_map(|job_id| {
-                let left: Vec<LeftRun> = live.get(job_id)?.left_runs().collect();
+                let left: Vec<LeftRun> = live.get(job_id)?.ended_runs().collect();
                 (!left.is_empty()).then_some((*job_id, left))
             }));
         }
         let all: Vec<LeftRun> = runs.iter().flat_map(|(_, runs)| runs.clone()).collect();
-        runs_closed(&all).await;
+        self.runs_over(&all).await;
         let now = self.inner.clock.unix_ms();
         let mut live = self.inner.live.lock().await;
         runs.retain(|(job_id, runs)| {
@@ -1006,6 +1013,20 @@ impl TorrentService {
                 .is_some_and(|torrent| torrent.count_last(runs, now))
         });
         runs.into_iter().map(|(job_id, _)| job_id).collect()
+    }
+
+    // `runs_closed` of `left`: one wait, of one bound.
+    pub(super) async fn runs_over(&self, left: &[LeftRun]) {
+        if left.is_empty() {
+            return;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner
+            .holds
+            .seams
+            .last_waits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        runs_closed(left).await;
     }
 
     // `last_readings` of `left`, saved.

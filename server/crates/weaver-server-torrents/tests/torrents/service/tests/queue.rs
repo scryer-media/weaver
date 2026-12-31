@@ -406,7 +406,7 @@ async fn a_refused_unpause_keeps_the_intent_and_shows_the_error() {
     {
         let mut live = rig.service.inner.live.lock().await;
         let torrent = live.get_mut(&job_id).unwrap();
-        torrent.ran(Err(anyhow::anyhow!("already live")));
+        torrent.ran(Err(weaver_torrent::RunFault::AlreadyLive));
         torrent.record.completed_at_ms = Some(EPOCH_MS);
     }
     assert_eq!(
@@ -415,11 +415,16 @@ async fn a_refused_unpause_keeps_the_intent_and_shows_the_error() {
     );
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stopped);
-    assert_eq!(view.detail_words().as_deref(), Some("already live"));
+    assert_eq!(
+        view.detail_words().as_deref(),
+        Some("torrent is already live")
+    );
     assert_eq!(
         job_status(&view),
         JobStatus::Failed {
-            error: crate::jobs::job_failure::JobFailure::torrent_session_failed("already live")
+            error: crate::jobs::job_failure::JobFailure::torrent_session_failed(
+                "torrent is already live"
+            )
         }
     );
 }
