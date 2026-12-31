@@ -1813,35 +1813,88 @@ async fn transfer_action(
     }
 }
 
+/// A torrent's state as the client names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientState {
+    StoppedDownload,
+    StoppedUpload,
+    QueuedDownload,
+    QueuedUpload,
+    FetchingMetadata,
+    CheckingResumeData,
+    CheckingDownload,
+    CheckingUpload,
+    ForcedDownload,
+    Downloading,
+    StalledDownload,
+    StalledUpload,
+    ForcedUpload,
+    Uploading,
+    Moving,
+    MissingFiles,
+    Error,
+}
+
+impl ClientState {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::StoppedDownload => "stoppedDL",
+            Self::StoppedUpload => "stoppedUP",
+            Self::QueuedDownload => "queuedDL",
+            Self::QueuedUpload => "queuedUP",
+            Self::FetchingMetadata => "metaDL",
+            // qBittorrent serialize_torrent.cpp:80-81.
+            Self::CheckingResumeData => "checkingResumeData",
+            Self::CheckingDownload => "checkingDL",
+            Self::CheckingUpload => "checkingUP",
+            Self::ForcedDownload => "forcedDL",
+            Self::Downloading => "downloading",
+            Self::StalledDownload => "stalledDL",
+            Self::StalledUpload => "stalledUP",
+            Self::ForcedUpload => "forcedUP",
+            Self::Uploading => "uploading",
+            Self::Moving => "moving",
+            // qBittorrent serialize_torrent.cpp:50.
+            Self::MissingFiles => "missingFiles",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// The state string a torrent's row carries.
+fn state(view: &TorrentView) -> &'static str {
+    client_state(view).wire()
+}
+
 /// The client state a torrent's weaver state reads as.
-pub(super) fn state(view: &TorrentView) -> &'static str {
+fn client_state(view: &TorrentView) -> ClientState {
     let complete = view.completed_at_ms.is_some();
-    let side = |download: &'static str, upload: &'static str| {
-        if complete { upload } else { download }
-    };
+    let side = |download, upload| if complete { upload } else { download };
+    let stopped = || side(ClientState::StoppedDownload, ClientState::StoppedUpload);
+    let queued = || side(ClientState::QueuedDownload, ClientState::QueuedUpload);
     // qBittorrent stops a torrent only when the user stops it or its share
     // limit is met (an Arr removes a `stoppedUP` seed past its limit). Any
     // hold of Weaver's own, the schedule's, a speed test's, a wind-down's
     // or torrents being off, reads as queued.
     match view.state {
-        TorrentState::Queued if view.paused_by == Some(HoldOrigin::Manual) => {
-            side("stoppedDL", "stoppedUP")
+        TorrentState::Queued if view.paused_by == Some(HoldOrigin::Manual) => stopped(),
+        TorrentState::Queued => queued(),
+        TorrentState::FetchingMetadata => ClientState::FetchingMetadata,
+        TorrentState::CheckingResumeData => ClientState::CheckingResumeData,
+        TorrentState::CheckingFiles => {
+            side(ClientState::CheckingDownload, ClientState::CheckingUpload)
         }
-        TorrentState::Queued => side("queuedDL", "queuedUP"),
-        TorrentState::FetchingMetadata => "metaDL",
-        // qBittorrent serialize_torrent.cpp:80-81.
-        TorrentState::CheckingResumeData => "checkingResumeData",
-        TorrentState::CheckingFiles => side("checkingDL", "checkingUP"),
-        TorrentState::Downloading if view.forced => "forcedDL",
-        TorrentState::Downloading => "downloading",
-        TorrentState::Stalled | TorrentState::NeedsCertificate => side("stalledDL", "stalledUP"),
-        TorrentState::Seeding if view.forced => "forcedUP",
-        TorrentState::Seeding if view.upload_bps > 0 => "uploading",
-        TorrentState::Seeding => "stalledUP",
-        TorrentState::Paused => side("stoppedDL", "stoppedUP"),
-        TorrentState::Moving => "moving",
-        // qBittorrent serialize_torrent.cpp:50.
-        TorrentState::FilesMissing => "missingFiles",
+        TorrentState::Downloading if view.forced => ClientState::ForcedDownload,
+        TorrentState::Downloading => ClientState::Downloading,
+        TorrentState::Stalled | TorrentState::NeedsCertificate => {
+            side(ClientState::StalledDownload, ClientState::StalledUpload)
+        }
+        TorrentState::Seeding if view.forced => ClientState::ForcedUpload,
+        TorrentState::Seeding if view.upload_bps > 0 => ClientState::Uploading,
+        TorrentState::Seeding => ClientState::StalledUpload,
+        TorrentState::Paused => stopped(),
+        TorrentState::Moving => ClientState::Moving,
+        TorrentState::FilesMissing => ClientState::MissingFiles,
         // A stop for a fault is a failure. A stop for neither a fault nor a
         // met goal is Weaver's own hold.
         TorrentState::Stopped => match view.stop_cause {
@@ -1850,10 +1903,10 @@ pub(super) fn state(view: &TorrentView) -> &'static str {
                 | StopCause::RestoreHeld
                 | StopCause::Error
                 | StopCause::Linked,
-            ) => "error",
-            Some(StopCause::GoalMet) => side("stoppedDL", "stoppedUP"),
+            ) => ClientState::Error,
+            Some(StopCause::GoalMet) => stopped(),
             Some(StopCause::Asked | StopCause::TorrentsOff | StopCause::WoundDown) | None => {
-                side("queuedDL", "queuedUP")
+                queued()
             }
         },
     }
@@ -2269,44 +2322,94 @@ fn announce_stats(trackers: &TrackerSummary) -> [(&'static str, Value); 3] {
     ]
 }
 
+/// A `torrents/info` status filter of the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusFilter {
+    Downloading,
+    Seeding,
+    Completed,
+    Stopped,
+    Running,
+    Active,
+    Inactive,
+    Stalled,
+    StalledUploading,
+    StalledDownloading,
+    Checking,
+    Moving,
+    Errored,
+}
+
+impl StatusFilter {
+    /// The filter of this name; none, which passes every torrent, for `all`
+    /// and any name the client does not define.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "downloading" => Self::Downloading,
+            "seeding" => Self::Seeding,
+            "completed" => Self::Completed,
+            "stopped" => Self::Stopped,
+            "running" => Self::Running,
+            "active" => Self::Active,
+            "inactive" => Self::Inactive,
+            "stalled" => Self::Stalled,
+            "stalled_uploading" => Self::StalledUploading,
+            "stalled_downloading" => Self::StalledDownloading,
+            "checking" => Self::Checking,
+            "moving" => Self::Moving,
+            "errored" => Self::Errored,
+            _ => return None,
+        })
+    }
+}
+
 // Whether a torrent passes a `torrents/info` status filter (qBittorrent
-// `TorrentFilter::matchStatus`); a filter the client does not define is
-// all of them.
-fn wanted(view: &TorrentView, filter: &str) -> bool {
-    let state = state(view);
+// `TorrentFilter::matchStatus`); no filter passes them all.
+fn wanted(view: &TorrentView, filter: Option<StatusFilter>) -> bool {
+    use ClientState as S;
+    let Some(filter) = filter else {
+        return true;
+    };
+    let state = client_state(view);
     let active = view.download_bps > 0 || view.upload_bps > 0;
-    let stopped = matches!(state, "stoppedDL" | "stoppedUP");
+    let stopped = matches!(state, S::StoppedDownload | S::StoppedUpload);
     match filter {
-        "downloading" => matches!(
+        StatusFilter::Downloading => matches!(
             state,
-            "downloading"
-                | "metaDL"
-                | "forcedMetaDL"
-                | "stalledDL"
-                | "checkingDL"
-                | "stoppedDL"
-                | "queuedDL"
-                | "forcedDL"
+            S::Downloading
+                | S::FetchingMetadata
+                | S::StalledDownload
+                | S::CheckingDownload
+                | S::StoppedDownload
+                | S::QueuedDownload
+                | S::ForcedDownload
         ),
-        "seeding" => matches!(
+        StatusFilter::Seeding => matches!(
             state,
-            "uploading" | "stalledUP" | "checkingUP" | "queuedUP" | "forcedUP"
+            S::Uploading | S::StalledUpload | S::CheckingUpload | S::QueuedUpload | S::ForcedUpload
         ),
-        "completed" => matches!(
+        StatusFilter::Completed => matches!(
             state,
-            "uploading" | "stalledUP" | "checkingUP" | "stoppedUP" | "queuedUP" | "forcedUP"
+            S::Uploading
+                | S::StalledUpload
+                | S::CheckingUpload
+                | S::StoppedUpload
+                | S::QueuedUpload
+                | S::ForcedUpload
         ),
-        "stopped" => stopped,
-        "running" => !stopped,
-        "active" => active,
-        "inactive" => !active,
-        "stalled" => matches!(state, "stalledDL" | "stalledUP"),
-        "stalled_uploading" => state == "stalledUP",
-        "stalled_downloading" => state == "stalledDL",
-        "checking" => matches!(state, "checkingDL" | "checkingUP" | "checkingResumeData"),
-        "moving" => state == "moving",
-        "errored" => matches!(state, "error" | "missingFiles"),
-        _ => true,
+        StatusFilter::Stopped => stopped,
+        StatusFilter::Running => !stopped,
+        StatusFilter::Active => active,
+        StatusFilter::Inactive => !active,
+        StatusFilter::Stalled => matches!(state, S::StalledDownload | S::StalledUpload),
+        StatusFilter::StalledUploading => state == S::StalledUpload,
+        StatusFilter::StalledDownloading => state == S::StalledDownload,
+        StatusFilter::Checking => matches!(
+            state,
+            S::CheckingDownload | S::CheckingUpload | S::CheckingResumeData
+        ),
+        StatusFilter::Moving => state == S::Moving,
+        StatusFilter::Errored => matches!(state, S::Error | S::MissingFiles),
     }
 }
 
@@ -2543,7 +2646,7 @@ fn info_order(left: &Value, right: &Value, reverse: bool) -> std::cmp::Ordering 
 // What a `torrents/info` request asks for beyond the torrents' records.
 #[derive(Clone, Copy)]
 struct InfoAsk<'a> {
-    filter: &'a str,
+    filter: Option<StatusFilter>,
     // A tag the torrent carries; the empty tag passes the untagged ones
     // (qBittorrent `TorrentFilter::matchTag`).
     tag: Option<&'a str>,
@@ -2564,7 +2667,7 @@ impl<'a> InfoAsk<'a> {
                 .unwrap_or(0)
         };
         Self {
-            filter: params.get("filter").unwrap_or_default(),
+            filter: params.get("filter").and_then(StatusFilter::named),
             tag: params.get("tag").map(str::trim),
             with_files: params.flag("includeFiles").unwrap_or(false),
             with_trackers: params.flag("includeTrackers").unwrap_or(false),
@@ -2583,7 +2686,7 @@ impl<'a> InfoAsk<'a> {
     // every row, as does every other sort, a status filter and a tag.
     fn windowed(&self) -> bool {
         self.tag.is_none()
-            && filters_none(self.filter)
+            && self.filter.is_none()
             && match self.sort {
                 None => true,
                 Some(column) => column == "added_on" && !self.reverse,
@@ -2603,7 +2706,7 @@ impl<'a> InfoAsk<'a> {
     // records. When nothing else filters or sorts, the page is taken there
     // too, and only its views are built.
     fn paged_first(&self) -> bool {
-        self.sort.is_none() && self.tag.is_none() && filters_none(self.filter)
+        self.sort.is_none() && self.tag.is_none() && self.filter.is_none()
     }
 
     // Whether its tag and status filter pass the torrent `view` shows.
@@ -2708,27 +2811,6 @@ fn info_page(limit: i64, mut offset: i64, size: usize) -> Option<std::ops::Range
         size
     };
     Some(usize::try_from(start).unwrap_or(0)..usize::try_from(end).unwrap_or(0))
-}
-
-// Whether a `torrents/info` status filter passes every torrent: one the
-// client does not define.
-fn filters_none(filter: &str) -> bool {
-    !matches!(
-        filter,
-        "downloading"
-            | "seeding"
-            | "completed"
-            | "stopped"
-            | "running"
-            | "active"
-            | "inactive"
-            | "stalled"
-            | "stalled_uploading"
-            | "stalled_downloading"
-            | "checking"
-            | "moving"
-            | "errored"
-    )
 }
 
 fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
