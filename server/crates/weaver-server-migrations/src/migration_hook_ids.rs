@@ -29,13 +29,26 @@ pub fn is_known_migration_hook_id(hook_id: &str) -> bool {
             | "move_rss_attributes_v158"
             | "move_history_attributes_v159"
             | "move_candidate_attributes_v160"
+            | "one_form_per_stored_value_v200"
     )
 }
 
-pub fn validate_migration_hook_id(hook_id: &str) -> Result<(), String> {
+// A migration step that names a hook Weaver does not have.
+#[derive(Debug)]
+pub struct UnknownHookId(pub String);
+
+impl std::fmt::Display for UnknownHookId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown migration hook id '{}'", self.0)
+    }
+}
+
+impl std::error::Error for UnknownHookId {}
+
+pub fn validate_migration_hook_id(hook_id: &str) -> Result<(), UnknownHookId> {
     if is_known_migration_hook_id(hook_id) {
         Ok(())
     } else {
-        Err(format!("unknown migration hook id '{hook_id}'"))
+        Err(UnknownHookId(hook_id.to_owned()))
     }
 }

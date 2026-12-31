@@ -81,8 +81,8 @@ fn segment_id_display() {
 #[test]
 fn serde_roundtrip() {
     let job = JobId(99);
-    let json = serde_json::to_string(&job).unwrap();
-    let back: JobId = serde_json::from_str(&json).unwrap();
+    let json = weaver_json::to_string(&job).unwrap();
+    let back: JobId = weaver_json::from_str(&json).unwrap();
     assert_eq!(job, back);
 
     let seg = SegmentId {
@@ -92,7 +92,7 @@ fn serde_roundtrip() {
         },
         segment_number: 3,
     };
-    let json = serde_json::to_string(&seg).unwrap();
-    let back: SegmentId = serde_json::from_str(&json).unwrap();
+    let json = weaver_json::to_string(&seg).unwrap();
+    let back: SegmentId = weaver_json::from_str(&json).unwrap();
     assert_eq!(seg, back);
 }

@@ -93,9 +93,8 @@ fn torrent() -> (Bytes, Arc<Vec<u8>>) {
 
 /// A peer at `addr` that has `have` of the pieces and answers each request
 /// with the block asked for, the bytes of `bad` changed. It holds its
-/// answers for piece `hold` until it is handed an empty frame on `send`, and
-/// writes any other frame it is handed as it is, part of a block or a whole
-/// one. It answers the first connection the session dials to `addr`
+/// answers for piece `hold` until it is handed [`Hand::Release`] on `send`.
+/// It answers the first connection the session dials to `addr`
 /// ([`route_dials`]); any later one is held open and never answered.
 struct Double {
     addr: SocketAddr,
@@ -103,7 +102,16 @@ struct Double {
     wrote: Arc<AtomicU64>,
     // The block payload of the answers to requests.
     payload: Arc<AtomicU64>,
-    send: UnboundedSender<Vec<u8>>,
+    send: UnboundedSender<Hand>,
+}
+
+/// What a [`Double`] is handed to write.
+enum Hand {
+    /// These bytes as they are, part of a block or a whole one.
+    Frame(Vec<u8>),
+    /// The answers it holds, and these bytes behind them in the same write:
+    /// the torrent may close the connection once it has the answers.
+    Release(Vec<u8>),
 }
 
 #[derive(Clone, Copy)]
@@ -191,7 +199,7 @@ async fn serve(
     serves: Serves,
     wrote: Arc<AtomicU64>,
     payload: Arc<AtomicU64>,
-    mut sent: UnboundedReceiver<Vec<u8>>,
+    mut sent: UnboundedReceiver<Hand>,
 ) -> anyhow::Result<()> {
     let Serves {
         bitfield,
@@ -216,18 +224,17 @@ async fn serve(
     let (mut read, mut conn) = tokio::io::split(conn);
     loop {
         tokio::select! {
-            frame = sent.recv() => {
-                let Some(frame) = frame else { return Ok(()) };
-                let frames = if frame.is_empty() {
-                    hold = None;
-                    std::mem::take(&mut held)
-                } else {
-                    vec![frame]
+            hand = sent.recv() => {
+                let Some(hand) = hand else { return Ok(()) };
+                let bytes = match hand {
+                    Hand::Frame(frame) => frame,
+                    Hand::Release(behind) => {
+                        hold = None;
+                        held.push(behind);
+                        std::mem::take(&mut held).concat()
+                    }
                 };
-                for frame in frames {
-                    conn.write_all(&frame).await?;
-                    wrote.fetch_add(frame.len() as u64, Ordering::SeqCst);
-                }
+                write(&mut conn, &wrote, &bytes).await?;
             }
             len = read.read_u32() => {
                 let Ok(len) = len else { return Ok(()) };
@@ -472,13 +479,15 @@ async fn test_a_duplicate_block_spanning_padding_is_announced_redundant_at_its_w
 -> anyhow::Result<()> {
     let mut run = Run::start("waste_duplicate_block", Some(2)).await?;
     all_but_piece_2(&run).await;
-    run.good
-        .send
-        .send(piece_frame(1, 0, &run.laid[at(PIECE)..at(PIECE + BLOCK)]))?;
+    run.good.send.send(Hand::Frame(piece_frame(
+        1,
+        0,
+        &run.laid[at(PIECE)..at(PIECE + BLOCK)],
+    )))?;
     while run.handle.totals().redundant_bytes == 0 {
         tokio::task::yield_now().await;
     }
-    run.good.send.send(Vec::new())?;
+    run.good.send.send(Hand::Release(Vec::new()))?;
     let completed = run.completed().await?;
     assert_eq!(
         completed,
@@ -532,8 +541,8 @@ async fn test_the_download_cap_is_charged_the_bytes_that_crossed_and_not_the_pad
     // the pause does not wait for: the run's tasks are waited for here, or
     // have ended already and are named no longer.
     let ending = run.handle.shared.ending_run.lock().clone();
-    if let Some(tasks) = ending {
-        tasks.wait().await;
+    if let Some(run) = ending {
+        run.tasks.wait().await;
     }
     let crossed = run.bad.wrote.load(Ordering::SeqCst) + run.good.wrote.load(Ordering::SeqCst);
     assert_eq!(*torrent.borrow(), crossed);
@@ -554,8 +563,7 @@ async fn test_a_completed_announce_while_a_block_arrives_never_reports_more_than
     all_but_piece_2(&run).await;
     let mut frame = piece_frame(0, 0, &run.laid[..at(BLOCK)]);
     frame.truncate(frame.len() - (BLOCK / 2) as usize);
-    run.good.send.send(Vec::new())?;
-    run.good.send.send(frame)?;
+    run.good.send.send(Hand::Release(frame))?;
     let completed = run.completed().await?;
     assert!(completed.downloaded <= TOTAL, "{completed:?}");
     assert_eq!(completed.downloaded, run.moved() - PIECE);

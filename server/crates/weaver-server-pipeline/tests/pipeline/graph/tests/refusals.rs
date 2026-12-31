@@ -81,7 +81,7 @@ fn refusing(mode: Mode, count: u32, candidates: &[&str]) -> Refusing {
     }));
     let writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         accountant,
         CapacityReader::unknown(),
     );
@@ -308,10 +308,10 @@ fn what_a_refused_store_closed_whole_is_delivered_whole() {
                 "lantern.part2.rar".to_string(),
             ],
             files: vec![
-                super::delivered("lantern.part1.rar", 0, false),
-                super::delivered("inner-0.bin", 1, true),
-                super::delivered("inner-1.bin", 1, true),
-                super::delivered("lantern.part2.rar", 0, false),
+                super::delivered("lantern.part1.rar", 0, false, refusing.volumes[0].len()),
+                super::delivered("inner-0.bin", 1, true, body(0).len()),
+                super::delivered("inner-1.bin", 1, true, body(1).len()),
+                super::delivered("lantern.part2.rar", 0, false, refusing.volumes[1].len()),
             ],
             ..Delivery::default()
         }

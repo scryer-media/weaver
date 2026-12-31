@@ -19,7 +19,7 @@ fn posted_file(name: &str, size: u64, article_size: u64, parts: Vec<PostedPart>)
     PostedFile {
         name: name.to_owned(),
         size,
-        article_size,
+        cut: PostedCut::Fixed { article_size },
         crc32: u32::from_be_bytes([seed, 1, 2, 3]),
         blake3: [seed; 32],
         par2_blake3_pin: None,
@@ -396,7 +396,7 @@ fn sizes_that_disagree_are_a_sizes_fault() {
     );
 
     manifest.files[0].size = 2500;
-    manifest.files[0].article_size = 0;
+    manifest.files[0].cut = PostedCut::Fixed { article_size: 0 };
     assert_eq!(
         check(&text(&nzb), &manifest),
         [NzbCheckFault::Sizes {
@@ -404,6 +404,40 @@ fn sizes_that_disagree_are_a_sizes_fault() {
             name: manifest.files[0].name.clone(),
             problem: SizeProblem::ZeroArticleSize,
         }]
+    );
+}
+
+// A file cut into parts of listed sizes: as many parts as sizes, which add
+// up to the file.
+#[test]
+fn listed_part_sizes_are_checked_against_the_file() {
+    let mut manifest = manifest();
+    let nzb = nzb_for(&manifest);
+    let mut check_cut = |part_sizes: &[u64]| {
+        manifest.files[0].cut = PostedCut::Listed {
+            part_sizes: part_sizes.to_vec(),
+        };
+        check(&text(&nzb), &manifest)
+    };
+    assert_eq!(check_cut(&[1100, 400, 1000]), []);
+    let fault = |problem| NzbCheckFault::Sizes {
+        file: 0,
+        name: "Show Name (2026) [1080p] & 'Cut'.mkv".to_owned(),
+        problem,
+    };
+    assert_eq!(
+        check_cut(&[1100, 1400]),
+        [fault(SizeProblem::PartCount {
+            expected: 2,
+            found: 3
+        })]
+    );
+    assert_eq!(
+        check_cut(&[1100, 400, 999]),
+        [fault(SizeProblem::PartSizes {
+            expected: 2500,
+            found: 2499
+        })]
     );
 }
 

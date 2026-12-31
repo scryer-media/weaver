@@ -5,7 +5,7 @@
 // volumes, bound or only named so, and the pieces a join consumed.
 
 use super::harness::{ARTICLE, JOB, Post, Scenario, par2_set, payload, run, run_then};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::spent_fixtures::{
     owned_working_dirs, pin_spent,
 };
@@ -40,17 +40,20 @@ async fn a_consumed_input_that_cannot_be_removed_stays_and_the_job_completes() {
     posts.extend(par2_set("lantern", &[("lantern.bin", &data)], 2));
     let (pinned_tx, pinned_rx) = std::sync::mpsc::channel();
     let scenario = Scenario::new(posts);
-    let scenario = pin_spent(scenario, move |spent: &[std::path::PathBuf]| {
-        let pinned = spent
-            .iter()
-            .find(|path| path.is_file())
-            .expect("a recovery set is spent before delivery")
-            .clone();
-        std::fs::remove_file(&pinned).unwrap();
-        std::fs::create_dir(&pinned).unwrap();
-        std::fs::write(pinned.join("held"), b"held").unwrap();
-        let _ = pinned_tx.send(pinned.file_name().unwrap().to_owned());
-    });
+    let scenario = pin_spent(
+        scenario,
+        move |spent: &[weaver_server_disk::store::Location]| {
+            let pinned = spent
+                .iter()
+                .find(|path| path.is_file())
+                .expect("a recovery set is spent before delivery")
+                .clone();
+            std::fs::remove_file(&pinned).unwrap();
+            std::fs::create_dir(&pinned).unwrap();
+            std::fs::write(pinned.join("held"), b"held").unwrap();
+            let _ = pinned_tx.send(pinned.file_name().unwrap().to_owned());
+        },
+    );
     let graph = run(&scenario).await;
     let pinned = pinned_rx
         .try_recv()
@@ -81,24 +84,27 @@ async fn a_left_input_s_working_directory_goes_with_the_history_delete() {
     let mut posts = vec![Post::plain("lantern.bin", data.clone())];
     posts.extend(par2_set("lantern", &[("lantern.bin", &data)], 2));
     let scenario = Scenario::new(posts);
-    let scenario = pin_spent(scenario, move |spent: &[std::path::PathBuf]| {
-        let pinned = spent
-            .iter()
-            .find(|path| path.is_file())
-            .expect("a recovery set is spent before delivery");
-        std::fs::remove_file(pinned).unwrap();
-        std::fs::create_dir(pinned).unwrap();
-        std::fs::write(pinned.join("held"), b"held").unwrap();
-        // The harness admits with the empty marker older versions wrote; an
-        // admission now writes the job's own.
-        let working_dir = pinned.parent().unwrap();
-        crate::jobs::working_dir::mark_weaver_owned_working_dir(
-            working_dir.parent().unwrap(),
-            working_dir,
-            JOB,
-        )
-        .unwrap();
-    });
+    let scenario = pin_spent(
+        scenario,
+        move |spent: &[weaver_server_disk::store::Location]| {
+            let pinned = spent
+                .iter()
+                .find(|path| path.is_file())
+                .expect("a recovery set is spent before delivery");
+            std::fs::remove_file(pinned).unwrap();
+            std::fs::create_dir(pinned).unwrap();
+            std::fs::write(pinned.join("held"), b"held").unwrap();
+            // The harness admits with the empty marker older versions wrote; an
+            // admission now writes the job's own.
+            let working_dir = pinned.parent().unwrap();
+            crate::jobs::working_dir::mark_weaver_owned_working_dir(
+                &working_dir.parent().unwrap(),
+                &working_dir,
+                JOB,
+            )
+            .unwrap();
+        },
+    );
     let graph = run_then(&scenario, async |pipeline, complete_dir| {
         let jobs = std::collections::BTreeSet::from([JOB]);
         let owned = owned_working_dirs(pipeline, &jobs);

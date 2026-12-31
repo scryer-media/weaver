@@ -8,7 +8,7 @@
 use std::{collections::HashSet, path::Path, sync::Arc};
 
 use crate::{
-    FileInfos,
+    FileInfos, RunFault,
     api::TorrentIdOrHash,
     limits::LimitsConfig,
     piece_priority::FilePriority,
@@ -31,6 +31,15 @@ impl Session {
                 .map(|(id, _)| id)
                 .context("no such torrent in db")?,
         };
+        // Every torrent is added with its metadata, and nothing takes it
+        // away. Read before the torrent leaves the session, so an error
+        // here would leave it in it whole.
+        let metadata = self
+            .get(TorrentIdOrHash::Id(id))
+            .with_context(|| format!("torrent with id {id} did not exist"))?
+            .metadata
+            .load_full()
+            .ok_or(crate::Error::BugNoMetadata)?;
         let removed = self
             .db
             .write()
@@ -43,11 +52,9 @@ impl Session {
         // A tracker task held for its first run stops with it.
         drop(removed.shared.held_trackers.lock().take());
 
-        let metadata = removed.metadata.load_full().expect("TODO");
-
         let storage = removed
             .with_state_mut(|s| match s.take() {
-                ManagedTorrentState::Initializing(p) => p.files.take().ok(),
+                ManagedTorrentState::Initializing(p) => p.files.take().ok().map(Into::into),
                 ManagedTorrentState::Paused(p) => Some(p.files),
                 ManagedTorrentState::Live(l) => l
                     .pause()
@@ -66,6 +73,7 @@ impl Session {
                     .shared
                     .storage_factory
                     .create(removed.shared(), &metadata)
+                    .map(Into::into)
             });
 
         if let Some(p) = self.persistence.as_ref() {
@@ -83,7 +91,7 @@ impl Session {
             (Err(e), true) => return Err(e).context("torrent deleted, but could not delete files"),
             (Ok(storage), true) => {
                 debug!("will delete files");
-                remove_files_and_dirs(&metadata.file_infos, &storage);
+                remove_files_and_dirs(&metadata.file_infos, &*storage);
                 if removed.shared().options.output_folder != self.output_folder
                     && let Err(e) = storage.remove_directory_if_empty(Path::new(""))
                 {
@@ -111,7 +119,7 @@ impl Session {
         }
     }
 
-    pub async fn pause(&self, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub async fn pause(&self, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.pause()?;
         // Paused by the operator, not removed or stopped: the storage writes
         // out the pieces it holds in memory unfinished, and gives back their
@@ -125,7 +133,7 @@ impl Session {
         Ok(())
     }
 
-    pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.start(false)?;
         self.try_update_persistence_metadata(handle).await;
         Ok(())
@@ -138,7 +146,7 @@ impl Session {
     pub async fn force_recheck(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RunFault> {
         handle.recheck()?;
         self.start_check(handle)
     }
@@ -148,7 +156,7 @@ impl Session {
     /// ([`crate::ManagedTorrent::forget_for_recheck`]). For files about to
     /// change under it: nothing of them is served until
     /// [`Self::restart_check`] has checked them.
-    pub async fn forget_for_recheck(&self, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub async fn forget_for_recheck(&self, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.forget_for_recheck().await
     }
 
@@ -158,7 +166,7 @@ impl Session {
     pub async fn restart_check(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RunFault> {
         handle.forget_for_recheck().await?;
         self.start_check(handle)
     }
@@ -166,7 +174,7 @@ impl Session {
     /// The check a torrent that forgot its pieces
     /// ([`Self::forget_for_recheck`]) is left to make, begun: a running
     /// torrent runs again once checked, a paused one stays paused.
-    pub fn start_check(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    pub fn start_check(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> Result<(), RunFault> {
         handle.start(handle.is_paused())
     }
 

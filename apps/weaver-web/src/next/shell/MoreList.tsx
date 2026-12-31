@@ -6,26 +6,31 @@ import { Link, useLocation } from "react-router";
 import { androidApp, openAndroidDevice } from "@/lib/android-bridge";
 import { BrandMark } from "@/lib/brand";
 import { useTranslate } from "@/lib/context/translate-context";
-import { useLoginEnabled } from "@/lib/login-required";
+import { useCanSignOut } from "@/lib/login-required";
 import { cn } from "@/lib/utils";
 import { settingsIds, testIds } from "@/next/testids";
 import { upgradesInApp } from "@/next/features/updates/application-upgrade";
-import { androidPackageUrl } from "@/next/features/updates/update-notification";
 import { useApplicationUpgradeStatus } from "@/next/features/updates/use-application-upgrade";
 import { useNextData, useNextDataSelector } from "../data/next-data";
 import { torrentsAvailable } from "../data/torrents-shown";
-import { useTorrentsState } from "../data/use-torrents-shown";
-import { useUploadShown } from "../data/use-posting-shown";
+import { useCrossSeedInBuild } from "../data/use-cross-seed-in-build";
+import { useCrossSeedingOn } from "../data/use-cross-seeding";
+import { useI2pBrowsingListed } from "../data/use-i2p-browsing";
+import { useI2pBrowsingTo } from "../data/use-i2p-live-site";
+import { useRssInBuild } from "../data/use-rss-in-build";
+import { useScriptsOffered } from "../data/use-scripts-offered";
+import { useTorrentsShown, useTorrentsState } from "../data/use-torrents-shown";
 import { Square } from "../components/chrome";
 import { Card, GroupHeading } from "../components/cards";
 import { Icon, type IconName } from "../components/icons";
 import { WV } from "../data/palette";
 import {
-  PANEL_GROUPS,
-  settingsPanels,
+  groupOf,
+  PANEL_ENTRIES,
+  panelsHere,
   settingsRail,
-  type PanelGroup,
-} from "../pages/settings/panels";
+} from "../pages/settings/panel-list";
+import { CONNECTION_LABEL, shellConnectionState } from "./connection-state";
 import { RailShortcuts } from "./RailShortcuts";
 import { useSignOut } from "./use-sign-out";
 
@@ -33,20 +38,24 @@ import { useSignOut } from "./use-sign-out";
 export function useMoreSettings() {
   const t = useTranslate();
   const torrents = useTorrentsState();
+  const scripts = useScriptsOffered();
+  const crossSeeds = useCrossSeedInBuild();
+  const rssFeeds = useRssInBuild();
   const serverCount = useNextDataSelector((data) => data.providers.length);
   return useMemo(
     () =>
-      settingsRail(t, serverCount, settingsPanels(torrentsAvailable(torrents))),
-    [t, serverCount, torrents],
+      settingsRail(
+        t,
+        serverCount,
+        panelsHere(PANEL_ENTRIES, {
+          torrents: torrentsAvailable(torrents),
+          scripts,
+          crossSeeds,
+          rssFeeds,
+        }),
+      ),
+    [t, crossSeeds, rssFeeds, scripts, serverCount, torrents],
   );
-}
-
-/** The group a grouped settings row stands for, from the panel it opens. */
-export function groupOf(to: string): PanelGroup | null {
-  const head = to.slice("/settings/".length).split("/")[0];
-  return head !== undefined && head in PANEL_GROUPS
-    ? (head as PanelGroup)
-    : null;
 }
 
 /**
@@ -57,13 +66,38 @@ export function groupOf(to: string): PanelGroup | null {
  */
 export function MoreList({ pane = false }: { pane?: boolean }) {
   const t = useTranslate();
-  const uploadShown = useUploadShown();
   const settings = useMoreSettings();
-  const tools: { to: string; label: string; icon: IconName }[] = [
-    ...(uploadShown
-      ? [{ to: "/upload", label: t("next.nav.upload"), icon: "post" as const }]
-      : []),
+  const torrents = useTorrentsShown();
+  const crossSeeding = useCrossSeedingOn();
+  const browsing = useI2pBrowsingListed();
+  const browsingTo = useI2pBrowsingTo();
+  const tools: {
+    to: string;
+    under?: string;
+    label: string;
+    icon: IconName;
+  }[] = [
+    { to: "/upload", label: t("next.nav.upload"), icon: "post" },
     { to: "/system-info", label: t("next.nav.systemInfo"), icon: "systemInfo" },
+    ...(torrents && crossSeeding
+      ? [
+          {
+            to: "/cross-seeds",
+            label: t("next.nav.crossSeeds"),
+            icon: "compare" as const,
+          },
+        ]
+      : []),
+    ...(browsing
+      ? [
+          {
+            to: browsingTo,
+            under: "/i2p-browsing",
+            label: t("next.nav.i2pBrowsing"),
+            icon: "egress" as const,
+          },
+        ]
+      : []),
     { to: "/logs", label: t("next.nav.logs"), icon: "logs" },
     {
       to: "/tools/analyzer",
@@ -133,6 +167,7 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
             <MoreRow
               key={item.to}
               to={item.to}
+              under={item.under}
               icon={item.icon}
               label={item.label}
               testId={testIds.navLink(item.icon)}
@@ -152,14 +187,10 @@ export function MoreList({ pane = false }: { pane?: boolean }) {
 function StatusCard() {
   const t = useTranslate();
   const { version, connection } = useNextData("version", "connection");
-  const loginEnabled = useLoginEnabled();
+  const canSignOut = useCanSignOut();
   const android = androidApp() !== null;
   const { busy, failed, run } = useSignOut();
-  const state = connection.isDisconnected
-    ? connection.isPolling
-      ? t("next.shell.reconnectingPolling")
-      : t("next.shell.reconnecting")
-    : t("next.shell.connected");
+  const state = t(CONNECTION_LABEL[shellConnectionState(connection)]);
   return (
     <Card className="flex flex-col gap-[14px] p-4">
       <div className="flex items-center gap-[14px]">
@@ -174,7 +205,7 @@ function StatusCard() {
           </span>
         </div>
       </div>
-      {android || loginEnabled ? (
+      {android || canSignOut ? (
         <div className="flex flex-wrap gap-2">
           {android ? (
             <button
@@ -186,7 +217,7 @@ function StatusCard() {
               {t("next.nav.thisDevice")}
             </button>
           ) : null}
-          {loginEnabled ? (
+          {canSignOut ? (
             <button
               type="button"
               data-testid={testIds.shellSignOut}
@@ -250,7 +281,7 @@ function UpdateCard() {
     </Link>
   ) : (
     <a
-      href={androidApp() === null ? update.url : androidPackageUrl(update.url)}
+      href={update.url}
       target="_blank"
       rel="noreferrer noopener"
       aria-label={label}
@@ -263,6 +294,7 @@ function UpdateCard() {
 
 export function MoreRow({
   to,
+  under = to,
   icon,
   label,
   tag,
@@ -270,6 +302,8 @@ export function MoreRow({
   pane = false,
 }: {
   to: string;
+  /** Marked on every page beneath this, wherever it leads now. */
+  under?: string;
   icon?: IconName;
   label: string;
   tag?: ReactNode;
@@ -278,7 +312,7 @@ export function MoreRow({
   pane?: boolean;
 }) {
   const { pathname } = useLocation();
-  const open = pane && (pathname === to || pathname.startsWith(`${to}/`));
+  const open = pane && (pathname === under || pathname.startsWith(`${under}/`));
   return (
     <Link
       to={to}

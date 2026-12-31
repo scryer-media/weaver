@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Active"
+  },
+  "addPaused": {
+    "message": "Add paused"
+  },
+  "added": {
+    "message": "Added"
+  },
+  "address": {
+    "message": "Weaver address"
+  },
+  "addressMismatch": {
+    "message": "Weaver uses another address"
+  },
+  "alreadyAdded": {
+    "message": "Already added"
+  },
+  "ask": {
+    "message": "Ask…"
+  },
+  "askFirst": {
+    "message": "Ask before sending"
+  },
+  "back": {
+    "message": "Back"
+  },
+  "browsing": {
+    "message": "I2P Browsing"
+  },
+  "browsingOff": {
+    "message": "Off in Weaver"
+  },
+  "cancel": {
+    "message": "Cancel"
+  },
+  "cancelled": {
+    "message": "Cancelled"
+  },
+  "catchClicks": {
+    "message": "Send clicks on .i2p sites to Weaver"
+  },
+  "catching": {
+    "message": "Click catching"
+  },
+  "catchingNotLinked": {
+    "message": "Not linked"
+  },
+  "catchingSwitchedOff": {
+    "message": "Switched off"
+  },
+  "category": {
+    "message": "Category"
+  },
+  "controlledElsewhere": {
+    "message": "The proxy is controlled elsewhere"
+  },
+  "duplicateBlocked": {
+    "message": "Duplicate blocked"
+  },
+  "edit": {
+    "message": "Edit"
+  },
+  "extDescription": {
+    "message": "I2P sites and downloads through your Weaver"
+  },
+  "failed": {
+    "message": "Failed"
+  },
+  "fetchFailed": {
+    "message": "Could not be fetched"
+  },
+  "fetching": {
+    "message": "Fetching"
+  },
+  "finished": {
+    "message": "Finished"
+  },
+  "forbidden": {
+    "message": "Not allowed by Weaver"
+  },
+  "host": {
+    "message": "Host"
+  },
+  "interrupted": {
+    "message": "Interrupted"
+  },
+  "invalid": {
+    "message": "Not valid"
+  },
+  "limit": {
+    "message": "Limit"
+  },
+  "link": {
+    "message": "Link"
+  },
+  "linkEnded": {
+    "message": "Weaver ended the link"
+  },
+  "linked": {
+    "message": "Linked"
+  },
+  "linksOnPage": {
+    "message": "Links on this page"
+  },
+  "loading": {
+    "message": "Loading"
+  },
+  "loginRefused": {
+    "message": "Sign-in refused"
+  },
+  "newPassword": {
+    "message": "New password"
+  },
+  "newPasswordConfirm": {
+    "message": "The current password stops working."
+  },
+  "noAnswer": {
+    "message": "Unreachable"
+  },
+  "noLimit": {
+    "message": "No limit"
+  },
+  "noLinks": {
+    "message": "No links"
+  },
+  "noRecent": {
+    "message": "Nothing sent"
+  },
+  "none": {
+    "message": "None"
+  },
+  "notADownload": {
+    "message": "Not a torrent or NZB"
+  },
+  "notALink": {
+    "message": "Not a download link"
+  },
+  "notConfigured": {
+    "message": "Not configured"
+  },
+  "notLinked": {
+    "message": "Not linked to a Weaver"
+  },
+  "notListening": {
+    "message": "Not listening"
+  },
+  "notPausable": {
+    "message": "An NZB cannot be added paused"
+  },
+  "notWeaver": {
+    "message": "No Weaver at this address"
+  },
+  "notifyEnds": {
+    "message": "Notify when a download finishes or fails"
+  },
+  "off": {
+    "message": "Off"
+  },
+  "on": {
+    "message": "On"
+  },
+  "options": {
+    "message": "Settings"
+  },
+  "otherDevicesOff": {
+    "message": "Other devices are off in Weaver"
+  },
+  "pageUnreadable": {
+    "message": "This page cannot be read"
+  },
+  "password": {
+    "message": "Password"
+  },
+  "pauseAll": {
+    "message": "Pause Weaver"
+  },
+  "pauseFor": {
+    "message": "Pause for"
+  },
+  "paused": {
+    "message": "Paused"
+  },
+  "permissionDenied": {
+    "message": "Site access not allowed"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "Queued"
+  },
+  "recent": {
+    "message": "Recent"
+  },
+  "redirectedAway": {
+    "message": "Redirected to another site"
+  },
+  "refused": {
+    "message": "Refused"
+  },
+  "required": {
+    "message": "Required"
+  },
+  "resumeAll": {
+    "message": "Resume all"
+  },
+  "resumesAt": {
+    "message": "Resumes"
+  },
+  "save": {
+    "message": "Save"
+  },
+  "saved": {
+    "message": "Saved"
+  },
+  "send": {
+    "message": "Send"
+  },
+  "sendAll": {
+    "message": "Send all"
+  },
+  "sendPaused": {
+    "message": "Send paused"
+  },
+  "sendTab": {
+    "message": "Send this tab"
+  },
+  "sendToWeaver": {
+    "message": "Send to Weaver"
+  },
+  "sending": {
+    "message": "Sending"
+  },
+  "siteRefused": {
+    "message": "Refused by the site"
+  },
+  "speed": {
+    "message": "Speed"
+  },
+  "timedOut": {
+    "message": "Timed out"
+  },
+  "tooLarge": {
+    "message": "Too large"
+  },
+  "tooMany": {
+    "message": "Too many at once"
+  },
+  "torrentsOff": {
+    "message": "Torrents are off in Weaver"
+  },
+  "unlink": {
+    "message": "Unlink"
+  },
+  "unlinkedHereOnly": {
+    "message": "Unlinked here only"
+  },
+  "username": {
+    "message": "Username"
+  }
+}

@@ -6,6 +6,7 @@ use crate::bandwidth::persistence::BandwidthPersistenceQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use std::collections::BTreeMap;
 use std::time::{Duration as StdDuration, Instant};
+use weaver_server_db::persistence::WriteLabel;
 
 use crate::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use crate::pipeline::Pipeline;
@@ -119,7 +120,7 @@ impl BandwidthLedgerRuntime {
         let now_secs = weaver_server_base::e2e_clock::unix_seconds();
         let prune_cutoff = now_secs.div_euclid(60) - BANDWIDTH_LEDGER_RETENTION_DAYS * 24 * 60;
         if self.last_pruned_bucket_epoch_minute != Some(prune_cutoff) {
-            db.try_queue_write("bandwidth_usage_prune", move |db| {
+            db.try_queue_write(WriteLabel::BandwidthUsagePrune, move |db| {
                 db.prune_bandwidth_usage_before(prune_cutoff).map(|_| ())
             })?;
             self.last_pruned_bucket_epoch_minute = Some(prune_cutoff);
@@ -145,7 +146,7 @@ impl BandwidthLedgerRuntime {
             .collect::<Vec<_>>();
         let (committed_tx, committed) = tokio::sync::oneshot::channel();
         let written = entries.clone();
-        db.try_queue_write("bandwidth_usage_flush", move |db| {
+        db.try_queue_write(WriteLabel::BandwidthUsageFlush, move |db| {
             let started = std::time::Instant::now();
             let result = db.add_metered_bandwidth_usage_minutes(&written);
             weaver_server_base::runtime::perf_probe::record(
@@ -299,6 +300,27 @@ impl Pipeline {
         self.split_sampled = Some((now, usenet));
     }
 
+    // The global download limit shared between usenet and torrents by the
+    // split in force, from what each moved at over the split's last tick.
+    fn shared_download(&self) -> crate::bandwidth::SplitRates {
+        crate::bandwidth::split_rates(
+            self.global_rate(crate::bandwidth::Direction::Download),
+            self.split_in_force(),
+            self.split_tick.given,
+            self.split_tick.used,
+        )
+    }
+
+    /// The rates the torrents start at, before they are seated in the queue
+    /// and the pipeline gives them theirs: their share of the global
+    /// download limit, and the global upload limit.
+    pub fn torrent_start_rates(&self) -> crate::bandwidth::ClassRates {
+        crate::bandwidth::ClassRates {
+            download: self.shared_download().torrent,
+            upload: self.global_rate(crate::bandwidth::Direction::Upload),
+        }
+    }
+
     // Put the global rates in force: the download rate shared between
     // usenet and torrents by the split in force from what each moved at over
     // the split's last tick, and the upload rate, all of it the torrents'
@@ -315,12 +337,7 @@ impl Pipeline {
             .cloned();
         let torrents = torrents.as_deref().and_then(|class| class.rate());
         let rates = match &torrents {
-            Some(_) => crate::bandwidth::split_rates(
-                cap,
-                split,
-                self.split_tick.given,
-                self.split_tick.used,
-            ),
+            Some(_) => self.shared_download(),
             // With no torrent side there is nothing to share: usenet is held
             // to the limit itself.
             None => crate::bandwidth::SplitRates {
@@ -388,9 +405,11 @@ impl Pipeline {
         for (owner, setting) in HoldOwner::kept() {
             let held = self.applied_holds.held_by(HoldOrigin::Manual, owner);
             if held != before.held_by(HoldOrigin::Manual, owner)
-                && let Err(error) = self.db.try_queue_write(setting, move |db| {
-                    db.set_setting(setting, &held.to_string())
-                })
+                && let Err(error) = self
+                    .db
+                    .try_queue_write(WriteLabel::OperatorHold, move |db| {
+                        db.set_setting(setting, &held.to_string())
+                    })
             {
                 tracing::error!(%error, ?owner, "db write failed for the operator's hold");
             }

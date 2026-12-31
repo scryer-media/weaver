@@ -61,6 +61,11 @@ pub const DEFAULT_FIN_RESENDS: usize = 2;
 // How long a connect waits for the remote's answer to its SYN.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
+// The least a loss probe waits: Linux arms its tail loss probe no sooner than
+// this (tcp_schedule_loss_probe, TCP_TIMEOUT_MIN with the timer's tick at
+// 100 Hz). RFC 8985 section 7.2 sets no floor.
+pub const LOSS_PROBE_MIN_TIMEOUT: Duration = Duration::from_millis(10);
+
 pub const SACK_DUP_THRESH: u8 = 3;
 // Packets resent on loss evidence for each packet received, oldest first:
 // libtorrent resends at most five per SACK, the first hole first

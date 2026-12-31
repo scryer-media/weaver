@@ -35,6 +35,7 @@ import { categoryColor, UNCATEGORISED_COLOR, WV } from "../data/palette";
 import { UNTAGGED } from "../data/tags";
 import { jobIds, testIds } from "../testids";
 import { useNow } from "../data/clock";
+import { useTorrentsEnabled } from "../data/use-torrents-shown";
 import {
   formatClock,
   formatDayClock,
@@ -239,14 +240,20 @@ export const ProvidersBlock = memo(function ProvidersBlock() {
 /**
  * The rail's one loud control. With no provider nothing can download, so the
  * empty state is an instruction rather than a caption, and it opens the add
- * form itself instead of the list the form sits behind.
+ * form itself instead of the list the form sits behind. It calls for attention
+ * only while torrents are off too: with them on there is something to download
+ * with, and Usenet may never be wanted.
  */
 function AddProviderButton() {
   const t = useTranslate();
+  const torrents = useTorrentsEnabled();
   return (
     <Link
       to="/settings/servers?add"
-      className="wv-ping flex h-[40px] items-center justify-between gap-2 bg-wv-accent px-3 text-[13px] font-medium tracking-[0.08em] text-wv-on-accent uppercase hover:bg-wv-accent-hover"
+      className={cn(
+        "flex h-[40px] items-center justify-between gap-2 bg-wv-accent px-3 text-[13px] font-medium tracking-[0.08em] text-wv-on-accent uppercase hover:bg-wv-accent-hover",
+        !torrents && "wv-ping",
+      )}
     >
       <span className="flex items-center gap-2">
         <Icon name="add" size={15} className="-ml-[1px] flex-none" />

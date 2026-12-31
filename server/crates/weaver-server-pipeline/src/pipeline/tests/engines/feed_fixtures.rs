@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::harness::{JOB, Scenario, admit};
+use crate::jobs::feed_verdict::FeedStop;
 pub use crate::pipeline::post_health::AbandonWork;
 use crate::pipeline::post_health::{Gate, GivenUp, abandon_work, keep_booked};
 use crate::pipeline::tests::retire_pipeline_database;
@@ -30,6 +31,7 @@ pub struct Ended {
     pub failed_bytes: u64,
     pub derived_failed_bytes: u64,
     pub missing_bytes: u64,
+    pub abandoned_bytes: u64,
     pub abandoned_files: Option<BTreeSet<u32>>,
     pub queued: Option<(usize, usize)>,
     pub status: String,
@@ -46,10 +48,14 @@ pub async fn abandon(scenario: &Scenario, downloading: bool) -> (AbandonWork, En
         pipeline.active_download_passes.insert(JOB);
     }
     let mut sent = pipeline.event_tx.subscribe();
-    pipeline
-        .post_probes
-        .dead
-        .insert(JOB, "fixture: the post is given up".into());
+    pipeline.post_probes.dead.insert(
+        JOB,
+        FeedStop::Health {
+            health: 700,
+            critical: 850,
+            sampled: None,
+        },
+    );
     keep_booked();
     let before = abandon_work();
     pipeline.book_terminal_segment(segment(0, 0), SegmentTerminalState::Missing);
@@ -84,11 +90,15 @@ pub async fn abandon(scenario: &Scenario, downloading: bool) -> (AbandonWork, En
         failed_bytes: state.map_or(0, |state| state.failed_bytes),
         derived_failed_bytes: pipeline.derived_failed_bytes(JOB),
         missing_bytes: pipeline.missing_bytes(JOB),
+        abandoned_bytes: pipeline
+            .given_up
+            .get(&JOB)
+            .map_or(0, GivenUp::abandoned_bytes),
         abandoned_files: pipeline
             .post_probes
             .verdicts
             .get(&JOB)
-            .map(|verdict| verdict.abandoned_files.clone()),
+            .map(|verdict| verdict.abandoned_files().collect()),
         queued: state
             .and_then(|state| state.articles.active())
             .map(|active| (active.download_queue.len(), active.recovery_queue.len())),
@@ -190,7 +200,7 @@ pub async fn walk(
             SampleStep {
                 matches_read: sample.map(|sample| Some(&sample) == read.as_ref()),
                 gate: read.map(|sample| gate_name(sample.gate())),
-                kept,
+                kept: kept.map(|stop| stop.to_string()),
             },
         );
     }
@@ -217,4 +227,25 @@ pub fn files_with_losses(pipeline: &Pipeline) -> Vec<u32> {
         .given_up
         .get(&JOB)
         .map_or_default(|given_up| given_up.missing_files().collect())
+}
+
+// The job's running failed bytes, the ledger's, and the ledger's abandoned.
+pub fn given_up_bytes(pipeline: &Pipeline) -> (u64, u64, u64) {
+    (
+        pipeline
+            .jobs
+            .get(&JOB)
+            .map_or(0, |state| state.failed_bytes),
+        pipeline.derived_failed_bytes(JOB),
+        pipeline
+            .given_up
+            .get(&JOB)
+            .map_or(0, GivenUp::abandoned_bytes),
+    )
+}
+
+// Why the post was given up, as the job's queue row says it.
+pub fn reported_stop(pipeline: &Pipeline) -> Option<String> {
+    let stop = pipeline.job_report(JOB)?.feed_stop?;
+    Some(stop.to_string())
 }

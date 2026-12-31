@@ -14,7 +14,7 @@ pub use kernel::{
 pub use stream::{BodyEncoder, MIN_STREAM_LINE_SIZE};
 
 use crate::crc::Crc32;
-use crate::error::YencError;
+use crate::error::{HeaderFault, YencError};
 
 impl From<EncodeError> for YencError {
     fn from(err: EncodeError) -> Self {
@@ -22,15 +22,10 @@ impl From<EncodeError> for YencError {
             EncodeError::DestinationTooSmall { needed, available } => {
                 YencError::BufferTooSmall { needed, available }
             }
-            EncodeError::LineSizeOutOfRange { .. } => YencError::InvalidHeader {
-                field: "line".to_string(),
-                reason: err.to_string(),
-            },
-            EncodeError::ColumnOutOfRange { .. } | EncodeError::TierUnavailable { .. } => {
-                YencError::InvalidHeader {
-                    field: "body".to_string(),
-                    reason: err.to_string(),
-                }
+            EncodeError::LineSizeOutOfRange { .. }
+            | EncodeError::ColumnOutOfRange { .. }
+            | EncodeError::TierUnavailable { .. } => {
+                YencError::InvalidHeader(HeaderFault::Encode(err))
             }
         }
     }
@@ -373,7 +368,7 @@ mod tests {
         let mut output = b"keep".to_vec();
         assert!(matches!(
             encode(b"data", &mut output, 0, "x.bin"),
-            Err(YencError::InvalidHeader { .. })
+            Err(YencError::InvalidHeader(HeaderFault::Encode(_)))
         ));
         assert!(encode_part(b"data", &mut output, 0, "x.bin", 1, 1, 1, 4, 4).is_err());
         assert_eq!(output, b"keep");

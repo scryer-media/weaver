@@ -13,12 +13,12 @@ use super::harness::{
     recovery_blocks, run,
 };
 use super::recovery_fixtures::seek::{FOLDER, assert_members, members, named, posts, store_set};
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::obfuscate_volumes;
 use std::collections::BTreeSet;
 use std::io::Write;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::seek::{
     Stop, restart_after_announcement, restart_recovery_seek,
 };
@@ -49,14 +49,14 @@ fn find(haystack: &[u8], needle: &[u8]) -> usize {
         .expect("the needle is in the haystack")
 }
 
-fn assert_failed(outcome: &Outcome, kind: HistoryFailureKind) {
+fn assert_failed(outcome: &Outcome, kind: JobFailureCode) {
     assert!(
         matches!(outcome.status, Some(JobStatus::Failed { .. })),
         "{:?} {:?}",
         outcome.status,
         outcome.failure
     );
-    assert_eq!(outcome.failure_kind, Some(kind), "kind");
+    assert_eq!(outcome.failure_cause, Some(kind), "kind");
     assert_eq!(outcome.refetched(), Vec::new(), "refetched",);
 }
 
@@ -238,7 +238,7 @@ async fn a_lost_recovery_article_nothing_makes_up_fails_the_repair() {
         "{:?}",
         graph.failure
     );
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert_eq!(
         graph.graph().outcomes,
         vec![Some(RepairOutcome::Impossible {
@@ -390,7 +390,7 @@ async fn a_par2_volume_posted_in_a_stream_is_not_bound_to_its_set() {
     ])
     .damaged(0, 2);
     let graph = run(&scenario).await;
-    assert_failed(&graph, HistoryFailureKind::Repair);
+    assert_failed(&graph, JobFailureCode::RepairFailed);
 }
 
 // Row 7. A PAR2 set stored inside a two-volume RAR, over a member stored

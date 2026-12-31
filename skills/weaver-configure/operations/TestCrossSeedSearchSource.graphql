@@ -1,0 +1,13 @@
+# Contacts a saved search source, with its stored secret, and searches it once.
+# For one fixed word, on the cross-seed search route; nothing found is added.
+# items: how many results it gave. Needs the operator's yes naming the host.
+# Scope: ADMIN.
+# Variables: {"id": 1}
+mutation TestCrossSeedSearchSource($id: Int!) {
+  testCrossSeedSearchSource(id: $id) {
+    status
+    items
+    httpStatus
+    snoozedUntil
+  }
+}

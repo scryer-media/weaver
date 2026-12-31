@@ -18,6 +18,7 @@ use weaver_server_composition::operations::backup::{catalog, logical, permission
 mod archive;
 mod automatic;
 pub(crate) use logical::OperationsBackupLogicalInternalQueries;
+mod faults;
 mod manifest;
 mod pending;
 mod restore;
@@ -29,6 +30,10 @@ pub use upgrade::{
     skip_upgrade_backup,
 };
 
+pub use self::faults::{
+    BackupFault, BackupIoFault, BackupSource, RestoreBlocked, RestoreFolder, RestoreKeyRefused,
+    RestoreWarning,
+};
 #[cfg(test)]
 pub(crate) use self::manifest::{BACKUP_SCOPE, required_category_remaps};
 pub use self::manifest::{
@@ -52,7 +57,9 @@ fn artifact_datastore(pool: &sqlx::SqlitePool) -> crate::persistence::sql_runtim
 }
 
 #[cfg(test)]
-async fn open_postgres_backup_test_db(test_name: &str) -> Option<(Database, sqlx::PgPool, String)> {
+pub(crate) async fn open_postgres_backup_test_db(
+    test_name: &str,
+) -> Option<(Database, sqlx::PgPool, String)> {
     let Ok(base_url) = std::env::var("WEAVER_TEST_POSTGRES_URL") else {
         eprintln!("skipping {test_name}; WEAVER_TEST_POSTGRES_URL is not set");
         return None;
@@ -96,7 +103,7 @@ async fn open_postgres_backup_test_db(test_name: &str) -> Option<(Database, sqlx
 }
 
 #[cfg(test)]
-async fn drop_postgres_backup_test_schema(admin: sqlx::PgPool, schema: String) {
+pub(crate) async fn drop_postgres_backup_test_schema(admin: sqlx::PgPool, schema: String) {
     let drop_schema = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
     crate::persistence::sql_runtime::SqlRuntime::execute(
         crate::persistence::sql_runtime::StoreDatastore::Postgres {

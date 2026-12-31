@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 thiserror = { workspace = true }
 weaver-posting = { path = "../../../engines/weaver-posting" }
 weaver-server-db = { path = "../weaver-server-db" }

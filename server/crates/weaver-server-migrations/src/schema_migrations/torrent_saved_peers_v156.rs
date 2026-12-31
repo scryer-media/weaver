@@ -35,7 +35,7 @@ const PAGE_ROWS: i64 = 64;
 // by its column, for one that does not read.
 fn strings(job_id: i64, column: &str, json: Option<String>) -> Option<Vec<String>> {
     let json = json?;
-    match serde_json::from_str::<Vec<String>>(&json) {
+    match weaver_json::from_str::<Vec<String>>(&json) {
         Ok(items) => Some(items),
         Err(_) => {
             tracing::warn!(

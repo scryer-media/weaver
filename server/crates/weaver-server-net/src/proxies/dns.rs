@@ -8,10 +8,16 @@
 // System profile being either; editing a profile changes everything that
 // selects it.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, net::SocketAddr};
+use std::{
+    collections::{BTreeSet, HashMap},
+    net::SocketAddr,
+};
+use weaver_server_secrets::address::{self, Parts};
+use weaver_server_secrets::placeholder::{self, BraceRule, Piece};
+use weaver_server_secrets::{LinkFault, SecretId, SecretValues};
 use weaver_tunnel::{
     dns::{DnsServer, Trust, Wire},
-    pipe::{DnsChoice, DnsTransit as Transit},
+    pipe::{DnsChoice, DnsTransit as Transit, NamesRefused},
 };
 
 use super::NetworkRefusal as Refusal;
@@ -197,10 +203,7 @@ impl DnsProfile {
             },
             DnsWho::Weaver => {
                 let Some(list) = self.server_list_id.and_then(|id| lists.get(&id)) else {
-                    return DnsChoice::Refused(format!(
-                        "DNS profile {} names a server list that does not exist",
-                        self.name
-                    ));
+                    return DnsChoice::Refused(NamesRefused::ListMissing(self.name.clone()));
                 };
                 DnsChoice::Weaver {
                     servers: list.servers.iter().map(ListedServer::engine).collect(),
@@ -251,8 +254,49 @@ impl DnsServerList {
         if self.name.trim().is_empty() || self.name.len() > MAX_DNS_NAME_BYTES {
             return Err(Refusal::DnsListNameLength);
         }
-        validate_servers(&self.servers)
+        validate_linked_servers(&self.servers)
     }
+    // The secrets its servers link.
+    pub fn secrets(&self) -> Vec<SecretId> {
+        let ids: BTreeSet<_> = self
+            .servers
+            .iter()
+            .flat_map(ListedServer::secrets)
+            .collect();
+        ids.into_iter().collect()
+    }
+    // The list as it is asked, every value in its place. It holds secrets: it
+    // is not stored, shown or written to a log.
+    pub fn filled(&self, values: &SecretValues) -> Result<Self, LinkFault> {
+        let servers = self.servers.iter().map(|server| server.filled(values));
+        Ok(Self {
+            id: self.id,
+            name: self.name.clone(),
+            servers: servers.collect::<Result<_, _>>()?,
+        })
+    }
+    // Whether saving it over `saved` has a server handed a secret that no
+    // server at the same place was handed before.
+    pub fn directs_secret(&self, saved: Option<&Self>) -> bool {
+        self.servers.iter().any(|server| {
+            let there = saved
+                .into_iter()
+                .flat_map(|saved| &saved.servers)
+                .filter(|before| before.is_at_the_place_of(server));
+            let before: Vec<_> = there.flat_map(ListedServer::secrets).collect();
+            weaver_server_secrets::directs_secret(&before, &server.secrets(), false)
+        })
+    }
+}
+
+// What a saved list checks of its servers: as `validate_servers`, where an
+// HTTPS path may link secrets short of its query.
+fn validate_linked_servers(servers: &[ListedServer]) -> Result<(), Refusal> {
+    let read: Vec<_> = servers
+        .iter()
+        .map(ListedServer::without_links)
+        .collect::<Result<_, _>>()?;
+    validate_servers(&read)
 }
 
 impl DnsTrust {
@@ -302,6 +346,60 @@ pub fn validate_servers(servers: &[ListedServer]) -> Result<(), Refusal> {
 }
 
 impl ListedServer {
+    // The secrets its path links.
+    pub fn secrets(&self) -> Vec<SecretId> {
+        match &self.wire {
+            ListedWire::Plain | ListedWire::Tls { .. } => Vec::new(),
+            ListedWire::Https { path, .. } => address::ids(path),
+        }
+    }
+    // The server with every value in its path.
+    pub fn filled(&self, values: &SecretValues) -> Result<Self, LinkFault> {
+        self.with_path(|path| {
+            let path = address::filled(path, values)?;
+            // A value may be too long for a path with the rest of it.
+            if is_https_path(&path) {
+                Ok(path)
+            } else {
+                Err(LinkFault::Unusable)
+            }
+        })
+    }
+    // The server with the bare id where its path links a secret: its form is
+    // checked without what the secrets hold.
+    fn without_links(&self) -> Result<Self, Refusal> {
+        self.with_path(|path| {
+            address::check_placement(&format!("https://server{path}"), Parts::Path)?;
+            Ok(placeholder::pieces(path, BraceRule::Plain)
+                .map(|piece| match piece {
+                    Piece::Text(text) => text,
+                    Piece::Secret { named, .. } => named,
+                })
+                .collect())
+        })
+    }
+    // The server with its path, when it links secrets, as `write` has it.
+    fn with_path<E>(&self, write: impl FnOnce(&str) -> Result<String, E>) -> Result<Self, E> {
+        Ok(match &self.wire {
+            ListedWire::Https { path, name } if !address::ids(path).is_empty() => Self {
+                address: self.address,
+                wire: ListedWire::Https {
+                    path: write(path)?,
+                    name: name.clone(),
+                },
+            },
+            ListedWire::Https { .. } | ListedWire::Tls { .. } | ListedWire::Plain => self.clone(),
+        })
+    }
+    // Whether both are HTTPS servers dialled at one address under one name.
+    fn is_at_the_place_of(&self, other: &Self) -> bool {
+        match (&self.wire, &other.wire) {
+            (ListedWire::Https { name, .. }, ListedWire::Https { name: named, .. }) => {
+                self.address == other.address && name == named
+            }
+            (ListedWire::Https { .. } | ListedWire::Tls { .. } | ListedWire::Plain, _) => false,
+        }
+    }
     pub fn engine(&self) -> DnsServer {
         DnsServer {
             address: self.address,
@@ -379,24 +477,55 @@ const STORED_SERVERS_VERSION: u32 = 1;
 // HTTPS path fit in a little over 20 KiB.
 pub const MAX_STORED_SERVERS_BYTES: usize = 64 * 1024;
 
-pub fn stored_servers(servers: &[ListedServer]) -> Result<String, String> {
-    serde_json::to_string(&StoredServers {
+pub fn stored_servers(servers: &[ListedServer]) -> Result<String, weaver_json::JsonError> {
+    weaver_json::to_string(&StoredServers {
         v: STORED_SERVERS_VERSION,
         servers: servers.to_vec(),
     })
-    .map_err(|error| error.to_string())
 }
 
+// Why a stored list's servers cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredServersFault {
+    // Longer than a save writes.
+    TooLarge { bytes: usize },
+    // Not the stored form.
+    Malformed,
+    // A form this build does not read.
+    UnknownVersion(u32),
+    // Read, and not servers a save would take.
+    Refused(Refusal),
+    // Read, and a secret one of them links cannot be put in its path.
+    Secret(LinkFault),
+}
+
+impl std::fmt::Display for StoredServersFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { bytes } => write!(f, "{bytes} bytes, over the limit"),
+            Self::Malformed => f.write_str("not the stored form"),
+            Self::UnknownVersion(version) => write!(f, "unknown version {version}"),
+            Self::Refused(refusal) => refusal.fmt(f),
+            Self::Secret(fault) => fault.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StoredServersFault {}
+
 // The servers a stored list holds, or why they cannot be read.
-pub fn read_servers(stored: &str) -> Result<Vec<ListedServer>, String> {
+pub fn read_servers(stored: &str) -> Result<Vec<ListedServer>, StoredServersFault> {
     if stored.len() > MAX_STORED_SERVERS_BYTES {
-        return Err(format!("{} bytes, over the limit", stored.len()));
+        return Err(StoredServersFault::TooLarge {
+            bytes: stored.len(),
+        });
     }
-    let read: StoredServers = serde_json::from_str(stored).map_err(|error| error.to_string())?;
+    let read: StoredServers =
+        weaver_json::from_str(stored).map_err(|_| StoredServersFault::Malformed)?;
     if read.v != STORED_SERVERS_VERSION {
-        return Err(format!("unknown version {}", read.v));
+        return Err(StoredServersFault::UnknownVersion(read.v));
     }
-    validate_servers(&read.servers).map_err(|refusal| refusal.to_string())?;
+    validate_linked_servers(&read.servers).map_err(StoredServersFault::Refused)?;
     Ok(read.servers)
 }
 

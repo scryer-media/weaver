@@ -40,7 +40,7 @@ struct Answer {
 }
 
 pub(super) fn answer(hash: Id20, ours: Id20, reply: &OutgoingAnswer, left: u64) -> Option<String> {
-    let text = serde_json::to_string(&Answer {
+    let text = weaver_json::to_string(&Answer {
         action: "announce",
         info_hash: binary(&hash.0),
         peer_id: binary(&ours.0),
@@ -102,7 +102,7 @@ pub(super) fn encode(
             peer_id: binary(&ask.peer.0),
             offers: (count != 0).then_some(&encoded[..count]),
         };
-        let text = serde_json::to_string(&data)?;
+        let text = weaver_json::to_string(&data)?;
         if text.len() <= OUTGOING {
             return Ok((text, count));
         }
@@ -150,25 +150,39 @@ pub(super) enum Incoming {
     Unassigned,
 }
 
-// A refusal may echo an account or a bare passkey. Only fixed labels
-// can reach tracker status, logs and read-only callers.
-fn public_refusal(mut reason: String) -> &'static str {
+// What a tracker's refusal is about. A refusal may echo an account or a bare
+// passkey, so only these fixed labels reach tracker status, logs and
+// read-only callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(in crate::tracker::tracker_comms) enum Refusal {
+    #[error("Tracker authorization failed")]
+    Authorization,
+    #[error("Torrent not registered")]
+    NotRegistered,
+    #[error("Tracker rate limit reached")]
+    RateLimited,
+    #[error("Tracker rejected announce")]
+    Rejected,
+}
+
+// Reads the tracker's words once: a WebSocket tracker gives no code.
+fn refusal_of(mut reason: String) -> Refusal {
     reason.truncate(reason.floor_char_boundary(1024));
     reason.make_ascii_lowercase();
     let mentions = |terms: &[&str]| terms.iter().any(|term| reason.contains(term));
     if mentions(&["passkey", "auth", "login", "credential"]) {
-        "Tracker authorization failed"
+        Refusal::Authorization
     } else if mentions(&[
         "unregistered",
         "not registered",
         "torrent not found",
         "unknown torrent",
     ]) {
-        "Torrent not registered"
+        Refusal::NotRegistered
     } else if mentions(&["too many", "rate limit", "slow down", "interval"]) {
-        "Tracker rate limit reached"
+        Refusal::RateLimited
     } else {
-        "Tracker rejected announce"
+        Refusal::Rejected
     }
 }
 
@@ -176,7 +190,7 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
     if text.len() > INCOMING {
         return None;
     }
-    let e: Envelope = serde_json::from_str(text).ok()?;
+    let e: Envelope = weaver_json::from_str(text).ok()?;
     if e.action.as_deref() != Some("announce") && (e.action.is_some() || e.failure.is_none()) {
         return None;
     }
@@ -203,9 +217,8 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
                 return Some(Incoming::Reply(
                     hash,
                     Err(Refused {
-                        reason: public_refusal(reason).into(),
+                        reason: RefusedReason::Socket(refusal_of(reason)),
                         retry_interval: retry,
-                        failure: true,
                     }),
                 ));
             }
@@ -243,7 +256,7 @@ mod tests {
     #[test]
     fn a_reply_keeps_the_trackers_warning_message() {
         let hash = binary(&[7; 20]);
-        let warned = serde_json::json!({
+        let warned = weaver_json::json!({
             "action": "announce", "info_hash": hash, "interval": 120,
             "warning message": "slow down"
         });
@@ -251,11 +264,38 @@ mod tests {
             panic!("expected an announce acknowledgement");
         };
         assert_eq!(reply.warning.as_deref(), Some("slow down"));
-        let plain = serde_json::json!({"action": "announce", "info_hash": hash, "interval": 120});
+        let plain = weaver_json::json!({"action": "announce", "info_hash": hash, "interval": 120});
         let Some(Incoming::Reply(_, Ok(reply))) = decode(&plain.to_string()) else {
             panic!("expected an announce acknowledgement");
         };
         assert_eq!(reply.warning, None);
+    }
+
+    // A refusal is read once into what it is about, and says only that.
+    #[test]
+    fn a_refusal_reads_as_what_it_is_about() {
+        for (said, about, words) in [
+            (
+                "Invalid passkey s3cret",
+                Refusal::Authorization,
+                "Tracker authorization failed",
+            ),
+            (
+                "unregistered torrent",
+                Refusal::NotRegistered,
+                "Torrent not registered",
+            ),
+            (
+                "slow down",
+                Refusal::RateLimited,
+                "Tracker rate limit reached",
+            ),
+            ("no", Refusal::Rejected, "Tracker rejected announce"),
+        ] {
+            let refusal = refusal_of(said.to_owned());
+            assert_eq!(refusal, about);
+            assert_eq!(refusal.to_string(), words);
+        }
     }
 
     #[test]
@@ -266,7 +306,7 @@ mod tests {
             for minimum in values {
                 for seeders in values {
                     for leechers in values {
-                        let mut msg = serde_json::json!({
+                        let mut msg = weaver_json::json!({
                             "action": "announce", "info_hash": binary(&hash), "interval": interval
                         });
                         for (name, value) in [
@@ -275,7 +315,7 @@ mod tests {
                             ("incomplete", leechers),
                         ] {
                             if let Some(n) = value {
-                                msg[name] = n.into();
+                                msg.as_object_mut().unwrap().insert(name, n);
                             }
                         }
                         let Some(Incoming::Reply(id, Ok(reply))) = decode(&msg.to_string()) else {
@@ -305,7 +345,7 @@ mod tests {
             text.extend(std::iter::repeat_n('x', padding));
             text.push_str("\r\n");
             let message = |sdp: &str| {
-                serde_json::json!({
+                weaver_json::json!({
                     "action": "announce",
                     "info_hash": binary(&[1; 20]),
                     "offer_id": binary(&[2; 20]),
@@ -359,7 +399,7 @@ mod tests {
                 _space: budget.reserve(Class::Signalling, OUTGOING).unwrap(),
             };
             let text = answer(hash, ours, &reply, 31).unwrap();
-            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let json: weaver_json::Value = weaver_json::from_str(&text).unwrap();
             assert_eq!(json["left"], 31);
             assert_eq!(id(json["to_peer_id"].as_str().unwrap()), Some(to));
             let Some(Incoming::Signal {
@@ -385,27 +425,80 @@ mod tests {
         }
     }
 
+    // An identifier's octets go out as Latin-1 code points: the control ones
+    // escaped, the rest as they are.
+    #[test]
+    fn an_answer_is_written_byte_for_byte() {
+        use weaver_webrtc::sdp::Description;
+
+        let octets = |first: u8| {
+            let mut octets = [0; 20];
+            for (octet, after) in octets.iter_mut().zip(0u8..) {
+                *octet = first.wrapping_add(after);
+            }
+            Id20::new(octets)
+        };
+        let offer = Description::local([7; 24], [8; 32], None, &[]);
+        let description = Description::local([1; 24], [2; 32], Some(&offer), &[]);
+        let sdp = description.encode().replace("\r\n", r"\r\n");
+        let reply = OutgoingAnswer {
+            hash: octets(0),
+            to: octets(0x18),
+            offer_id: octets(0x50),
+            description,
+            _space: Arc::new(Budget::default())
+                .reserve(Class::Signalling, OUTGOING)
+                .unwrap(),
+        };
+        let expected = [
+            r#"{"action":"announce","info_hash":""#,
+            r"\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013",
+            r#"","peer_id":""#,
+            "\u{78}\u{79}\u{7a}\u{7b}\u{7c}\u{7d}\u{7e}\u{7f}\u{80}\u{81}\u{82}\u{83}\u{84}\u{85}\u{86}\u{87}\u{88}\u{89}\u{8a}\u{8b}",
+            r#"","to_peer_id":""#,
+            r##"\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f !\"#$%&'()*+"##,
+            r#"","offer_id":""#,
+            r"PQRSTUVWXYZ[\\]^_`abc",
+            r#"","left":31,"answer":{"type":"answer","sdp":""#,
+            &sdp,
+            r#""}}"#,
+        ]
+        .concat();
+        assert_eq!(
+            answer(octets(0), octets(0x78), &reply, 31).unwrap(),
+            expected
+        );
+    }
+
     #[test]
     fn relay_is_not_an_acknowledgement() {
         let hash = [0xff; 20];
         assert_eq!(id(&binary(&hash)).unwrap().0, hash);
         assert!(id(&"Ā".repeat(20)).is_none());
         let mut msg =
-            serde_json::json!({"action":"announce","info_hash":binary(&hash),"interval":120});
+            weaver_json::json!({"action":"announce","info_hash":binary(&hash),"interval":120});
         assert!(matches!(
             decode(&msg.to_string()),
             Some(Incoming::Reply(_, Ok(_)))
         ));
-        let refusal = serde_json::json!({"action":"announce","info_hash":binary(&hash),
+        let refusal = weaver_json::json!({"action":"announce","info_hash":binary(&hash),
             "failure reason":"retry later","interval":180,"min interval":360});
         assert!(matches!(decode(&refusal.to_string()),
             Some(Incoming::Reply(_, Err(refusal))) if refusal.retry_interval == Duration::from_secs(360)));
-        msg["answer"] = serde_json::Value::Null;
+        msg.as_object_mut()
+            .unwrap()
+            .insert("answer", weaver_json::Value::Null);
         assert!(decode(&msg.to_string()).is_none());
-        msg["answer"] = serde_json::json!({"type":"answer","sdp":"v=0"});
+        msg.as_object_mut()
+            .unwrap()
+            .insert("answer", weaver_json::json!({"type":"answer","sdp":"v=0"}));
         assert!(decode(&msg.to_string()).is_none());
-        msg["offer_id"] = binary(&hash).into();
-        msg["peer_id"] = binary(&hash).into();
+        msg.as_object_mut()
+            .unwrap()
+            .insert("offer_id", binary(&hash));
+        msg.as_object_mut()
+            .unwrap()
+            .insert("peer_id", binary(&hash));
         assert!(matches!(
             decode(&msg.to_string()),
             Some(Incoming::Signal { answer: true, .. })

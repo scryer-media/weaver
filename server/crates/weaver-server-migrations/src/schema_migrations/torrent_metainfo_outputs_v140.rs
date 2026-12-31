@@ -84,7 +84,7 @@ pub async fn move_torrent_metainfo_outputs(conn: &mut SqlConn<'_>) -> Result<(),
             let Some(text) = row.opt_text("outputs")? else {
                 continue;
             };
-            let Ok(names) = serde_json::from_str::<Vec<String>>(&text) else {
+            let Ok(names) = weaver_json::from_str::<Vec<String>>(&text) else {
                 tracing::warn!(
                     job_id,
                     "a torrent's placed files do not read; it keeps none"

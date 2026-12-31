@@ -42,7 +42,8 @@ fn an_article_told_again_is_held_once_at_its_first_end() {
         Some(SegmentTerminalState::RetriesExhausted),
         10,
     );
-    assert_eq!(given_up.bytes(), 160);
+    assert_eq!(given_up.failed_bytes(), 110);
+    assert_eq!(given_up.abandoned_bytes(), 50);
     assert_eq!(given_up.missing_bytes(), 100);
     assert_eq!(
         given_up.file(0),

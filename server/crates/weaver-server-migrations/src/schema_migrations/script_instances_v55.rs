@@ -9,12 +9,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::store_fault::MigrationFault;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_postproc::post_processing::listing::resolve_script;
 use weaver_server_postproc::post_processing::model::{
     OptionName, OptionValue, ScriptKind, ScriptManifest, ScriptName,
@@ -345,7 +347,7 @@ fn secret_name(script: &str, option: &str, taken: &BTreeSet<String>) -> String {
 
 fn new_id() -> Result<String, StateError> {
     let mut entropy = [0_u8; 12];
-    getrandom::fill(&mut entropy).map_err(|error| StateError::Database(error.to_string()))?;
+    getrandom::fill(&mut entropy).map_err(|error| StateError::Database(error.into()))?;
     Ok(hex::encode(entropy))
 }
 
@@ -563,6 +565,10 @@ fn default_text(value: &OptionValue) -> Option<String> {
     }
 }
 
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "a released migration stays as it shipped")
+)]
 fn decode<T: for<'de> Deserialize<'de> + Default>(
     raw: Option<&str>,
     what: &str,
@@ -583,12 +589,12 @@ fn plan(saved: &Saved) -> Result<Plan, StateError> {
     // Without the headers every script would be carried across turned off, so
     // a directory that is there but cannot be read stops the step instead.
     if let Some(directory) = &saved.directory
-        && let Err(error) = std::fs::read_dir(directory)
+        && let Err(error) = Disk::local().list_blocking(&Location::local(directory.as_path()))
     {
-        return Err(StateError::Database(format!(
-            "the scripts directory {} could not be read ({error}); make it readable and start again",
-            directory.display()
-        )));
+        return Err(StateError::from(MigrationFault::ScriptsUnreadable {
+            directory: directory.clone(),
+            error,
+        }));
     }
     let mut warnings = Vec::new();
     let lists: SavedLists = decode(saved.lists.as_deref(), "script lists", &mut warnings);
@@ -638,11 +644,12 @@ fn plan(saved: &Saved) -> Result<Plan, StateError> {
     // download, so that is how the new setting starts.
     if !lists.categories.is_empty() {
         let only = "only_without_category_scripts";
-        match saved
-            .settings
-            .as_deref()
-            .map(serde_json::from_str::<Value>)
-        {
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a released migration stays as it shipped")
+        )]
+        let settings = saved.settings.as_deref().map(serde_json::from_str::<Value>);
+        match settings {
             Some(Ok(Value::Object(mut settings))) => {
                 settings.insert("globalScriptsRun".into(), Value::String(only.into()));
                 planner.plan.settings = Some(Value::Object(settings).to_string());

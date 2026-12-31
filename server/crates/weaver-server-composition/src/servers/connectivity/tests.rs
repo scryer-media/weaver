@@ -3,27 +3,96 @@
 
 use super::*;
 
-#[test]
-fn hostname_mismatch_error_explains_the_operator_next_step() {
-    let error = weaver_nntp::NntpError::Io(std::io::Error::other(
-        "invalid peer certificate: certificate not valid for name configured.example",
-    ));
-
-    assert_eq!(
-        user_facing_connection_error(&error),
-        "We could not verify that this certificate belongs to the hostname you entered. Check the hostname with your provider, or review the presented certificate if one is available."
-    );
+// A rustls error as the connection's setup reports it: inside an I/O error.
+fn handshake(error: tokio_rustls::rustls::Error) -> ConnectionFault {
+    weaver_nntp::NntpError::from(std::io::Error::other(error)).into()
 }
 
 #[test]
-fn plaintext_on_a_tls_port_error_explains_the_operator_next_step() {
-    let error = weaver_nntp::NntpError::Io(std::io::Error::other(
-        "received corrupt message of type InvalidContentType",
-    ));
+fn a_name_mismatch_explains_the_operator_next_step() {
+    let words = "We could not verify that this certificate belongs to the hostname you entered. Check the hostname with your provider, or review the presented certificate if one is available.";
+    for mismatch in [
+        tokio_rustls::rustls::CertificateError::NotValidForName,
+        tokio_rustls::rustls::CertificateError::NotValidForNameContext {
+            expected: "configured.example".try_into().unwrap(),
+            presented: vec!["other.example".into()],
+        },
+    ] {
+        let fault = handshake(tokio_rustls::rustls::Error::InvalidCertificate(
+            mismatch.clone(),
+        ));
+        assert_eq!(fault, ConnectionFault::NameUnverified);
+        assert_eq!(fault.to_string(), words);
+        let fault = ConnectionFault::from(weaver_nntp::NntpError::from(
+            weaver_nntp::TlsFault::Session(tokio_rustls::rustls::Error::InvalidCertificate(
+                mismatch,
+            )),
+        ));
+        assert_eq!(fault, ConnectionFault::NameUnverified);
+    }
+}
 
+#[test]
+fn plaintext_on_a_tls_port_explains_the_operator_next_step() {
+    let fault = handshake(tokio_rustls::rustls::Error::InvalidMessage(
+        tokio_rustls::rustls::InvalidMessage::InvalidContentType,
+    ));
+    assert_eq!(fault, ConnectionFault::NotTls);
     assert_eq!(
-        user_facing_connection_error(&error),
+        fault.to_string(),
         "The configured port doesn't seem to accept TLS. Try another port or check your server's connection guidance."
+    );
+}
+
+// A certificate a proxy on the way presented is the proxy's: the failure names
+// the hop, and does not speak of the hostname entered for the server.
+#[test]
+fn a_proxys_certificate_failure_names_the_proxy_and_not_the_server() {
+    use weaver_tunnel::{TunnelError, pipe::DialError};
+
+    let mismatch = || {
+        tokio_rustls::rustls::Error::InvalidCertificate(
+            tokio_rustls::rustls::CertificateError::NotValidForName,
+        )
+    };
+    for (dial, words) in [
+        (
+            DialError::Hop {
+                proxy: 7,
+                source: TunnelError::Http3Tls {
+                    host: "proxy.example".into(),
+                    port: 443,
+                },
+            },
+            "route: proxy 7: HTTP/3 proxy TLS authentication failed for proxy.example:443"
+                .to_owned(),
+        ),
+        (
+            DialError::Egress(std::io::Error::other(mismatch())),
+            format!("route: egress connection failed: {}", mismatch()),
+        ),
+    ] {
+        let fault = ConnectionFault::from(weaver_nntp::NntpError::Route(std::sync::Arc::new(dial)));
+        assert!(matches!(fault, ConnectionFault::Setup(_)), "{fault:?}");
+        assert_eq!(fault.to_string(), words);
+    }
+}
+
+// Any other failure is told in its own words, and a text that only reads
+// like a TLS fault is not one.
+#[test]
+fn any_other_failure_is_told_in_its_own_words() {
+    for text in [
+        "connection refused",
+        "certificate not valid for name configured.example",
+    ] {
+        let error = weaver_nntp::NntpError::from(std::io::Error::other(text));
+        let words = error.to_string();
+        assert_eq!(ConnectionFault::from(error).to_string(), words);
+    }
+    assert_eq!(
+        ConnectionFault::NoAnswer(std::time::Duration::from_secs(10)).to_string(),
+        "no answer within 10 seconds"
     );
 }
 
@@ -99,8 +168,8 @@ async fn the_server_test_reports_capabilities_and_distance_on_a_plain_server() {
     )
     .await;
 
-    assert!(result.success, "{}", result.message);
-    assert_eq!(result.message, "Connected successfully");
+    assert!(result.success(), "{}", result.message());
+    assert_eq!(result.message(), "Connected successfully");
     assert!(result.latency_ms.is_some());
     assert!(result.first_byte_latency_ms.is_some());
     assert!(result.first_byte_latency_band.is_some());
@@ -128,8 +197,8 @@ async fn the_server_test_reports_a_refused_login() {
     )
     .await;
 
-    assert!(!result.success);
-    assert_eq!(result.message, "authentication failed (481)");
+    assert!(!result.success());
+    assert_eq!(result.message(), "authentication failed (481)");
     assert_eq!(result.latency_ms, None);
     assert!(!result.supports_pipelining);
     assert_eq!(
@@ -150,8 +219,12 @@ async fn the_server_test_reports_a_refused_connection() {
     )
     .await;
 
-    assert!(!result.success);
-    assert!(result.message.starts_with("route: "), "{}", result.message);
+    assert!(!result.success());
+    assert!(
+        result.message().starts_with("route: "),
+        "{}",
+        result.message()
+    );
     assert_eq!(result.latency_ms, None);
 }
 
@@ -178,9 +251,9 @@ async fn the_server_test_explains_a_port_that_does_not_speak_tls() {
     )
     .await;
 
-    assert!(!result.success);
+    assert!(!result.success());
     assert_eq!(
-        result.message,
+        result.message(),
         "The configured port doesn't seem to accept TLS. Try another port or check your server's connection guidance."
     );
     assert_eq!(result.tls_cipher_suite, None);

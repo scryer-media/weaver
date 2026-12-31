@@ -14,12 +14,13 @@ use weaver_server_core::post_processing::events::PostProcessingEventsCancelEvent
 use weaver_server_core::post_processing::instances::PostProcessingInstancesQueries;
 use weaver_server_core::post_processing::output::PostProcessingOutputQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
+use weaver_server_disk::store::Location;
 
 use weaver_server_core::jobs::record::ActiveJob;
 use weaver_server_core::post_processing::directives::{Directive, ScriptOutputEvent};
 use weaver_server_core::post_processing::effects::apply_job_directive;
 use weaver_server_core::post_processing::events::{
-    EventContext, drain_queue, run_event, wait_for_event,
+    About, EventContext, drain_queue, run_event, wait_for_event,
 };
 use weaver_server_core::post_processing::instances::{InstanceTrigger, ScriptInstanceDraft};
 use weaver_server_core::post_processing::listing::resolve_script;
@@ -77,14 +78,14 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         nzb_hash: [42; 32],
         nzb_path: directory.join("source.nzb"),
         nzb_zstd: Vec::new(),
-        output_dir: directory.into(),
+        output_dir: weaver_server_disk::store::Location::local(directory),
         created_at: 1,
         category: None,
         metadata: vec![("seed".into(), "input".into())],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Downloading,
+        download_state: weaver_server_core::jobs::model::DownloadState::Downloading,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -106,7 +107,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
         unpack_status: 0,
         compatibility: CompatibilityFacts {
             data_dir: Some(directory.into()),
-            complete_dir: Some(directory.into()),
+            complete_dir: Some(directory.join("complete")),
             password: Some("private-password".into()),
             ..Default::default()
         },
@@ -115,6 +116,7 @@ fn job(db: &Database, directory: &Path) -> JobExecutionContext {
 
 fn jobless(directory: &Path, event: ScriptEventLabel, env: &[(&str, String)]) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event,
         category: None,
@@ -134,8 +136,11 @@ fn supervisor() -> Option<PathBuf> {
 }
 
 // A pipe a test script stops at, so the test decides when the script goes on.
-fn gate(directory: &Path, name: &str) -> PathBuf {
-    let path = directory.join(name);
+// It is in the complete folder, which a confined script may write.
+fn gate(data: &Path, name: &str) -> PathBuf {
+    let complete = data.join("complete");
+    fs::create_dir_all(&complete).unwrap();
+    let path = complete.join(name);
     let made = std::process::Command::new("mkfifo")
         .arg(&path)
         .status()
@@ -266,7 +271,7 @@ async fn a_go_script_builds_and_a_missing_toolchain_fails_the_launch() {
             .contains("did not confirm script launch")
     );
 
-    settings.go_interpreter = Some(stub_go(data.path(), 93));
+    settings.go_interpreter = Some(stub_go(&root, 93));
     db.save_post_processing_settings(&settings).unwrap();
     let ran = run_event(&db, &mut event, "scan-go", None, supervisor())
         .await
@@ -460,6 +465,7 @@ async fn cancellation_keeps_redacted_directives_emitted_before_the_kill() {
         },
         facts: context.compatibility.clone(),
         interpreters: InterpreterConfig::default(),
+        confinement: Default::default(),
         supervisor_executable: supervisor(),
     };
     let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
@@ -656,8 +662,8 @@ fn directives_reject_foreign_markers_and_later_user_parameters_win() {
     let foreign = data.path().join("foreign");
     fs::create_dir(&foreign).unwrap();
     weaver_server_core::jobs::working_dir::mark_weaver_owned_working_dir(
-        data.path(),
-        &foreign,
+        &Location::local(data.path()),
+        &Location::local(&foreign),
         JobId(99),
     )
     .unwrap();

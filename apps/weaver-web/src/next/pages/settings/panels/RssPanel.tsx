@@ -16,11 +16,7 @@ import {
   UPDATE_RSS_RULE_MUTATION,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import {
-  blockedRouting,
-  type RoutingPolicy,
-  type RoutingStatus,
-} from "@/lib/proxies";
+import { type RoutingPolicy, type RoutingStatus } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { settingsIds, testIds } from "@/next/testids";
 import { Square } from "../../../components/chrome";
@@ -34,9 +30,50 @@ import { SecondaryButton, Select } from "../../../components/controls";
 import { Icon } from "../../../components/icons";
 import { RoutingState } from "../../../components/RoutingState";
 import { Cell } from "../../../components/rows";
+import { useCrossSeedingOn } from "../../../data/use-cross-seeding";
+import { useScriptsOffered } from "../../../data/use-scripts-offered";
+import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { formatDate, formatSize } from "../../../data/format";
 import { WV } from "../../../data/palette";
-import { aroundSlot, countLabel } from "../../../i18n/labels";
+import { readScriptKind } from "../../../data/script-instances";
+import type { SecretRef } from "../../../data/secrets";
+import {
+  usePasswordCheck,
+  type CheckedOutcome,
+} from "../../../features/PasswordCheckDialog";
+import { defaultRoute } from "../../../features/networking/data";
+import { LoadedRouteEditor } from "../../../features/networking/LoadedRouteEditor";
+import {
+  feedFailureText,
+  type RssFeedFault,
+} from "../../../features/rss/fault";
+import {
+  feedForm as formOf,
+  feedInput,
+  metadataText,
+  NEW_FEED,
+  newFeedInput,
+  NO_CATEGORY,
+  parseMetadata,
+  type FeedForm,
+  type MetadataEntry,
+} from "../../../features/rss/form";
+import {
+  feedFieldRefusal,
+  type FeedFieldRefusal,
+} from "../../../features/rss/refusal";
+import { secretTextProblem } from "../../../features/secrets/refusal";
+import {
+  typedChoice,
+  type SecretChoice,
+} from "../../../features/secrets/choice";
+import {
+  PasswordInput,
+  SecretField,
+} from "../../../features/secrets/SecretField";
+import { SecretTextInput } from "../../../features/secrets/SecretInserts";
+import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
+import { aroundSlot, countLabel, knownLabel } from "../../../i18n/labels";
 import {
   PanelControls,
   SettingsBlocks,
@@ -54,12 +91,7 @@ import {
  * to is just its first column.
  */
 
-interface MetadataEntry {
-  key: string;
-  value: string;
-}
-
-type RuleAction = "ACCEPT" | "REJECT";
+type RuleAction = "ACCEPT" | "REJECT" | "MATCH";
 
 interface RssRule {
   id: number;
@@ -87,11 +119,13 @@ interface RssFeed {
   pollIntervalSecs: number;
   username: string | null;
   hasPassword: boolean;
+  /** The secret that is the password; null for a typed one, and for none. */
+  passwordSecret: SecretRef | null;
   defaultCategory: string | null;
   defaultMetadata: MetadataEntry[];
   lastPolledAt: number | null;
   lastSuccessAt: number | null;
-  lastError: string | null;
+  lastFault: RssFeedFault | null;
   consecutiveFailures: number;
   rules: RssRule[];
 }
@@ -102,7 +136,7 @@ interface SeenItem {
   itemTitle: string;
   publishedAt: number | null;
   sizeBytes: number | null;
-  decision: string;
+  decision: RssDecision;
   seenAt: number;
   jobId: number | null;
   itemUrl: string | null;
@@ -133,24 +167,6 @@ interface RssData {
   }[];
 }
 
-interface FeedForm {
-  scriptInstanceIds: string[];
-  name: string;
-  url: string;
-  enabled: boolean;
-  pollIntervalSecs: number;
-  username: string;
-  password: string;
-  clearPassword: boolean;
-  defaultCategory: string;
-  metadata: string;
-  /**
-   * A new feed only: save it switched off behind a route nothing can take, so
-   * it cannot poll before its route is set under Networking.
-   */
-  killSwitch: boolean;
-}
-
 interface RuleForm {
   feedId: number;
   enabled: boolean;
@@ -163,22 +179,6 @@ interface RuleForm {
   categoryOverride: string;
   metadata: string;
 }
-
-const NO_CATEGORY = "";
-
-const NEW_FEED: FeedForm = {
-  scriptInstanceIds: [],
-  name: "",
-  url: "",
-  enabled: true,
-  pollIntervalSecs: 900,
-  username: "",
-  password: "",
-  clearPassword: false,
-  defaultCategory: NO_CATEGORY,
-  metadata: "",
-  killSwitch: false,
-};
 
 const NEW_RULE: Omit<RuleForm, "feedId"> = {
   enabled: true,
@@ -193,39 +193,24 @@ const NEW_RULE: Omit<RuleForm, "feedId"> = {
 };
 
 /** Labels are translation keys, resolved when the panel renders. */
-const ACTIONS = [
-  { value: "ACCEPT", label: "next.rss.accept" },
-  { value: "REJECT", label: "next.rss.reject" },
-];
+const ACTION_LABELS: Record<RuleAction, string> = {
+  ACCEPT: "next.rss.accept",
+  REJECT: "next.rss.reject",
+  MATCH: "next.rss.match",
+};
 
-const DECISIONS = new Set([
-  "submitted",
-  "accepted",
-  "rejected",
-  "ignored",
-  "error",
-  "waiting",
-]);
+const ACTIONS: readonly RuleAction[] = ["ACCEPT", "REJECT", "MATCH"];
 
-/** `key = value` per line — the same shape a feed's own metadata is written in. */
-function metadataText(entries: readonly MetadataEntry[]): string {
-  return entries.map((entry) => `${entry.key} = ${entry.value}`).join("\n");
-}
-
-function parseMetadata(text: string): MetadataEntry[] {
-  return text
-    .split(/\r?\n/)
-    .map((line) => {
-      const separator = line.indexOf("=");
-      return separator === -1
-        ? { key: line.trim(), value: "" }
-        : {
-            key: line.slice(0, separator).trim(),
-            value: line.slice(separator + 1).trim(),
-          };
-    })
-    .filter((entry) => entry.key !== "");
-}
+type RssDecision =
+  "submitted" | "accepted" | "rejected" | "ignored" | "error" | "waiting";
+const DECISION_LABELS: Record<RssDecision, string> = {
+  submitted: "next.rss.decision.submitted",
+  accepted: "next.rss.decision.accepted",
+  rejected: "next.rss.decision.rejected",
+  ignored: "next.rss.decision.ignored",
+  error: "next.rss.decision.error",
+  waiting: "next.rss.decision.waiting",
+};
 
 function splitCommaList(value: string): string[] {
   return value
@@ -243,11 +228,11 @@ function parseBytes(value: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** "In bytes", and what those bytes come to once something is typed. */
-function sizeHelp(t: Translate, value: string): string {
+/** What the bytes come to, once some are typed. */
+function sizeHelp(t: Translate, value: string): string | undefined {
   const bytes = parseBytes(value);
   return bytes === null || bytes <= 0
-    ? t("next.rss.sizeHelp")
+    ? undefined
     : t("next.rss.sizeHelpValue", { size: formatSize(bytes) });
 }
 
@@ -261,23 +246,23 @@ function pollHelp(t: Translate, seconds: number): string {
   return countLabel(t, "next.rss.everySeconds", seconds);
 }
 
-/** The daemon reports a decision as a lowercase word; unknown ones pass through. */
-function decisionLabel(t: Translate, decision: string): string {
-  const value = decision.toLowerCase();
-  return DECISIONS.has(value) ? t(`next.rss.decision.${value}`) : value;
+function decisionLabel(t: Translate, decision: RssDecision): string {
+  return knownLabel(t, DECISION_LABELS, decision);
 }
 
 function feedState(
   t: Translate,
   feed: RssFeed,
-): { color: string; text: string } {
+): { color: string; text: string; fault?: RssFeedFault } {
   if (!feed.enabled) {
     return { color: WV.inert, text: t("next.rss.paused") };
   }
-  if (feed.lastError) {
+  const failure = feedFailureText(t, feed);
+  if (failure !== null) {
     return {
       color: feed.consecutiveFailures > 2 ? WV.error : WV.warn,
-      text: feed.lastError,
+      text: failure,
+      fault: feed.lastFault ?? undefined,
     };
   }
   return {
@@ -336,6 +321,9 @@ function reportLine(t: Translate, report: SyncReport): ReactNode {
 
 export function RssPanel() {
   const t = useTranslate();
+  const torrents = useTorrentsShown();
+  const scripts = useScriptsOffered();
+  const crossSeeds = useCrossSeedingOn();
   const [{ data, fetching }, reexecute] = useQuery<RssData>({
     query: RSS_SETTINGS_QUERY,
   });
@@ -351,6 +339,10 @@ export function RssPanel() {
 
   const [feedId, setFeedId] = useState<number | "new" | null>(null);
   const [feedForm, setFeedForm] = useState<FeedForm>(NEW_FEED);
+  // The field of the feed that kept it from being saved, and why.
+  const [feedRefusal, setFeedRefusal] = useState<FeedFieldRefusal | null>(null);
+  const secrets = useSecretChoices(feedId === null);
+  const passwordCheck = usePasswordCheck();
   const [ruleId, setRuleId] = useState<number | "new" | null>(null);
   const [ruleForm, setRuleForm] = useState<RuleForm>({
     ...NEW_RULE,
@@ -419,29 +411,20 @@ export function RssPanel() {
 
   const patchFeed = (next: Partial<FeedForm>) =>
     setFeedForm((current) => ({ ...current, ...next }));
+  const clearFeedRefusal = (field: FeedFieldRefusal["field"]) =>
+    setFeedRefusal((current) => (current?.field === field ? null : current));
+  const feedProblem = (field: FeedFieldRefusal["field"]) =>
+    feedRefusal?.field === field
+      ? secretTextProblem(t, feedRefusal.refusal)
+      : null;
   const patchRule = (next: Partial<RuleForm>) =>
     setRuleForm((current) => ({ ...current, ...next }));
 
   const openFeed = (feed: RssFeed | null) => {
     setError(null);
     setStatus(null);
-    setFeedForm(
-      feed
-        ? {
-            name: feed.name,
-            url: feed.url,
-            enabled: feed.enabled,
-            pollIntervalSecs: feed.pollIntervalSecs,
-            scriptInstanceIds: feed.scriptInstanceIds ?? [],
-            username: feed.username ?? "",
-            password: "",
-            clearPassword: false,
-            defaultCategory: feed.defaultCategory ?? NO_CATEGORY,
-            metadata: metadataText(feed.defaultMetadata),
-            killSwitch: false,
-          }
-        : NEW_FEED,
-    );
+    setFeedRefusal(null);
+    setFeedForm(feed ? formOf(feed) : NEW_FEED);
     setFeedId(feed ? feed.id : "new");
   };
 
@@ -478,48 +461,38 @@ export function RssPanel() {
 
   const refresh = () => reexecute({ requestPolicy: "network-only" });
 
-  const saveFeed = async () => {
+  const saveFeed = async (): Promise<CheckedOutcome> => {
     if (!feedForm.name.trim()) {
       setError(t("next.rss.nameRequired"));
-      return;
+      return "done";
     }
     if (!feedForm.url.trim()) {
       setError(t("next.rss.urlRequired"));
-      return;
+      return "done";
     }
-    // The route is left out: it is set under Networking, and saving a feed keeps the one it has.
-    const input = {
-      name: feedForm.name.trim(),
-      url: feedForm.url.trim(),
-      enabled: feedForm.enabled,
-      pollIntervalSecs: Math.max(
-        30,
-        Math.round(feedForm.pollIntervalSecs || 900),
-      ),
-      scriptInstanceIds: feedForm.scriptInstanceIds,
-      username: feedForm.username.trim(),
-      // A blank password keeps the stored one; clearing it is explicit.
-      password: feedForm.clearPassword ? "" : feedForm.password.trim() || null,
-      defaultCategory: feedForm.defaultCategory,
-      defaultMetadata: parseMetadata(feedForm.metadata),
-    };
     setBusy(true);
+    setError(null);
+    setFeedRefusal(null);
     const result =
       feedId === "new"
-        ? await addFeed({
-            input: feedForm.killSwitch
-              ? { ...input, enabled: false, routing: blockedRouting }
-              : input,
-          })
-        : await updateFeed({ id: feedId, input });
+        ? await addFeed({ input: newFeedInput(feedForm) })
+        : await updateFeed({ id: feedId, input: feedInput(feedForm) });
     setBusy(false);
-    if (result.error) {
-      setError(refusalMessage(t, result.error));
-      return;
+    if (passwordCheck.needed(result.error)) {
+      return "password";
     }
-    setError(null);
+    if (result.error) {
+      const refusal = feedFieldRefusal(result.error);
+      if (refusal === null) {
+        setError(refusalMessage(t, result.error));
+      } else {
+        setFeedRefusal(refusal);
+      }
+      return "done";
+    }
     setFeedId(null);
     refresh();
+    return "done";
   };
 
   const saveRule = async () => {
@@ -602,7 +575,12 @@ export function RssPanel() {
             name: feed.name,
             status: (
               <RecordStatus color={state.color}>
-                <span data-testid={settingsIds.rssFeedState}>{state.text}</span>
+                <span
+                  data-testid={settingsIds.rssFeedState}
+                  data-fault={state.fault}
+                >
+                  {state.text}
+                </span>
               </RecordStatus>
             ),
             lines: [
@@ -636,14 +614,13 @@ export function RssPanel() {
             <Cell key="interval" mono className="text-wv-secondary">
               {feed.pollIntervalSecs}s
             </Cell>,
-            <Cell
-              key="state"
-              mono
-              className="text-wv-muted"
-              title={state.text}
-              testId={settingsIds.rssFeedState}
-            >
-              {state.text}
+            <Cell key="state" mono className="text-wv-muted" title={state.text}>
+              <span
+                data-testid={settingsIds.rssFeedState}
+                data-fault={state.fault}
+              >
+                {state.text}
+              </span>
             </Cell>,
             <span key="sync" onClick={(event) => event.stopPropagation()}>
               <SecondaryButton
@@ -663,8 +640,6 @@ export function RssPanel() {
       kind: "table",
       id: "rules",
       title: t("next.rss.rules"),
-      noteIsHelp: true,
-      note: t("next.rss.rulesNote"),
       columns: "minmax(0, 1fr) 74px 64px minmax(0, 1.4fr) minmax(0, 1fr)",
       headers: [
         t("next.rss.feed"),
@@ -702,9 +677,7 @@ export function RssPanel() {
                 }
                 data-testid={settingsIds.rssRuleAction(rule.action)}
               >
-                {rule.action === "REJECT"
-                  ? t("next.rss.reject")
-                  : t("next.rss.accept")}
+                {t(ACTION_LABELS[rule.action])}
               </span>
               {` · ${feed.name}`}
             </RecordStatus>
@@ -740,9 +713,7 @@ export function RssPanel() {
             }
             testId={settingsIds.rssRuleAction(rule.action)}
           >
-            {rule.action === "REJECT"
-              ? t("next.rss.reject")
-              : t("next.rss.accept")}
+            {t(ACTION_LABELS[rule.action])}
           </Cell>,
           <Cell key="order" mono className="text-wv-muted">
             {rule.sortOrder}
@@ -766,6 +737,7 @@ export function RssPanel() {
       id: "seen",
       title: t("next.rss.recentlySeen"),
       note: countLabel(t, "next.rss.remembered", seenItems.length),
+      wide: true,
       columns: "minmax(0, 1.6fr) minmax(0, 1fr) 96px 92px minmax(0, 140px)",
       headers: [
         t("next.rss.item"),
@@ -851,7 +823,7 @@ export function RssPanel() {
 
   // The scripts a feed runs are feed instances, attached in the order they run.
   const feedInstances = (data?.scriptInstances ?? []).filter(
-    (instance) => instance.trigger === "FEED",
+    (instance) => readScriptKind(instance.trigger) === "FEED",
   );
   const feedInstanceName = (id: string) =>
     feedInstances.find((instance) => instance.id === id)?.name ?? id;
@@ -944,6 +916,11 @@ export function RssPanel() {
     </div>
   );
 
+  const setFeedPassword = (password: SecretChoice) => {
+    clearFeedRefusal("password");
+    patchFeed({ password });
+  };
+
   const feedSections: EditorSection[] = [
     {
       id: "feed",
@@ -962,12 +939,23 @@ export function RssPanel() {
         {
           id: "url",
           label: t("next.rss.url"),
-          help: t("next.rss.urlHelp"),
+          stacked: true,
           control: {
-            kind: "text",
-            type: "url",
-            value: feedForm.url,
-            onChange: (next) => patchFeed({ url: next }),
+            kind: "custom",
+            control: (
+              <SecretTextInput
+                label={t("next.rss.url")}
+                type="url"
+                value={feedForm.url}
+                secrets={secrets.secrets}
+                problem={feedProblem("url")}
+                onChange={(url) => {
+                  clearFeedRefusal("url");
+                  patchFeed({ url });
+                }}
+                testId={testIds.field("url")}
+              />
+            ),
           },
         },
         {
@@ -997,7 +985,6 @@ export function RssPanel() {
         {
           id: "defaultCategory",
           label: t("next.rss.defaultCategory"),
-          help: t("next.rss.defaultCategoryHelp"),
           control: {
             kind: "select",
             value: feedForm.defaultCategory,
@@ -1005,22 +992,26 @@ export function RssPanel() {
             onChange: (next) => patchFeed({ defaultCategory: next }),
           },
         },
-        {
-          id: "scriptInstanceIds",
-          label: t("next.rss.feedScripts"),
-          help: t("next.rss.feedScriptsHelp"),
-          keywords: feedForm.scriptInstanceIds.map(feedInstanceName).join(" "),
-          control: { kind: "custom", control: feedScripts },
-        },
+        ...(scripts
+          ? [
+              {
+                id: "scriptInstanceIds",
+                label: t("next.rss.feedScripts"),
+                keywords: feedForm.scriptInstanceIds
+                  .map(feedInstanceName)
+                  .join(" "),
+                control: { kind: "custom" as const, control: feedScripts },
+              },
+            ]
+          : []),
         {
           id: "metadata",
           label: t("next.rss.defaultMetadata"),
-          help: t("next.rss.defaultMetadataHelp"),
           control: {
             kind: "textarea",
             value: feedForm.metadata,
             rows: 2,
-            placeholder: "indexer = example",
+            placeholder: "site = example",
             onChange: (next) => patchFeed({ metadata: next }),
           },
         },
@@ -1029,8 +1020,6 @@ export function RssPanel() {
     {
       id: "credentials",
       title: t("next.rss.credentials"),
-      noteIsHelp: true,
-      note: t("next.rss.credentialsNote"),
       fields: [
         {
           id: "username",
@@ -1045,35 +1034,40 @@ export function RssPanel() {
         {
           id: "password",
           label: t("next.rss.password"),
-          help: editingFeed?.hasPassword
-            ? t("next.rss.passwordStored")
-            : undefined,
           control: {
-            kind: "text",
-            type: "password",
-            value: feedForm.password,
-            placeholder: editingFeed?.hasPassword ? "••••••••" : "",
-            onChange: (next) =>
-              patchFeed({ password: next, clearPassword: false }),
+            kind: "custom",
+            control: (
+              <SecretField
+                id="password"
+                label={t("next.rss.password")}
+                choice={feedForm.password}
+                saved={feedForm.savedSecret}
+                choices={secrets}
+                problem={feedProblem("password")}
+                onChange={setFeedPassword}
+              >
+                {feedForm.password.kind === "typed" ? (
+                  <PasswordInput
+                    label={t("next.rss.password")}
+                    // A linked one is not kept as a typed one would be.
+                    stored={
+                      editingFeed?.hasPassword === true &&
+                      feedForm.savedSecret === null
+                    }
+                    edit={feedForm.password.edit}
+                    onEdit={(edit) =>
+                      setFeedPassword(typedChoice(edit, feedForm.savedSecret))
+                    }
+                    testId={testIds.field("password")}
+                  />
+                ) : null}
+              </SecretField>
+            ),
           },
         },
-        ...(editingFeed?.hasPassword
-          ? [
-              {
-                id: "clearPassword",
-                label: t("next.rss.forgetPassword"),
-                control: {
-                  kind: "toggle" as const,
-                  value: feedForm.clearPassword,
-                  onChange: (next: boolean) =>
-                    patchFeed({ clearPassword: next, password: "" }),
-                },
-              },
-            ]
-          : []),
       ],
     },
-    // A feed's route is drawn and edited under Networking; only a new feed sets something here.
+    // A saved feed's route is drawn and edited under Networking; a new feed's is chosen here.
     ...(feedId === "new"
       ? [
           {
@@ -1082,8 +1076,7 @@ export function RssPanel() {
             fields: [
               {
                 id: "killSwitch",
-                label: t("next.networking.killSwitch"),
-                help: t("next.rss.killSwitchHelp"),
+                label: t("next.networking.killSwitchNew"),
                 control: {
                   kind: "toggle" as const,
                   value: feedForm.killSwitch,
@@ -1091,6 +1084,15 @@ export function RssPanel() {
                 },
               },
             ],
+            body: feedForm.killSwitch ? undefined : (
+              <div className="px-4 py-4 sm:px-6">
+                <LoadedRouteEditor
+                  kind="RSS"
+                  value={feedForm.route ?? defaultRoute()}
+                  onChange={(route) => patchFeed({ route })}
+                />
+              </div>
+            ),
           },
         ]
       : []),
@@ -1117,10 +1119,13 @@ export function RssPanel() {
       control: {
         kind: "segmented",
         value: ruleForm.action,
-        options: ACTIONS.map((option) => ({
-          ...option,
-          label: t(option.label),
-        })),
+        // Match makes cross-seeds of torrents alone; a rule that has it keeps it.
+        options: ACTIONS.filter(
+          (action) =>
+            action !== "MATCH" ||
+            (torrents && crossSeeds) ||
+            ruleForm.action === "MATCH",
+        ).map((action) => ({ value: action, label: t(ACTION_LABELS[action]) })),
         onChange: (next) => patchRule({ action: next as RuleAction }),
       },
     },
@@ -1136,7 +1141,6 @@ export function RssPanel() {
     {
       id: "sortOrder",
       label: t("next.rss.order"),
-      help: t("next.rss.orderHelp"),
       control: {
         kind: "number",
         value: ruleForm.sortOrder,
@@ -1148,7 +1152,6 @@ export function RssPanel() {
     {
       id: "titleRegex",
       label: t("next.rss.titleMatches"),
-      help: t("next.rss.titleMatchesHelp"),
       control: {
         kind: "text",
         value: ruleForm.titleRegex,
@@ -1159,7 +1162,6 @@ export function RssPanel() {
     {
       id: "itemCategories",
       label: t("next.rss.feedCategories"),
-      help: t("next.rss.feedCategoriesHelp"),
       control: {
         kind: "text",
         value: ruleForm.itemCategories,
@@ -1169,7 +1171,7 @@ export function RssPanel() {
     },
     {
       id: "minSizeBytes",
-      label: t("next.rss.minSize"),
+      label: `${t("next.rss.minSize")} (B)`,
       help: sizeHelp(t, ruleForm.minSizeBytes),
       control: {
         kind: "text",
@@ -1180,7 +1182,7 @@ export function RssPanel() {
     },
     {
       id: "maxSizeBytes",
-      label: t("next.rss.maxSize"),
+      label: `${t("next.rss.maxSize")} (B)`,
       help: sizeHelp(t, ruleForm.maxSizeBytes),
       control: {
         kind: "text",
@@ -1192,7 +1194,6 @@ export function RssPanel() {
     {
       id: "categoryOverride",
       label: t("next.rss.fileInto"),
-      help: t("next.rss.fileIntoHelp"),
       control: {
         kind: "select",
         value: ruleForm.categoryOverride,
@@ -1203,11 +1204,11 @@ export function RssPanel() {
     {
       id: "metadata",
       label: t("next.rss.metadata"),
-      help: t("next.rss.metadataHelp"),
       control: {
         kind: "textarea",
         value: ruleForm.metadata,
         rows: 2,
+        placeholder: "site = example",
         onChange: (next) => patchRule({ metadata: next }),
       },
     },
@@ -1220,6 +1221,7 @@ export function RssPanel() {
           icon="refresh"
           onClick={() => void sync()}
           disabled={feeds.length === 0}
+          testId={settingsIds.rssPollAll}
         >
           {t("next.rss.pollAll")}
         </SecondaryButton>
@@ -1236,17 +1238,15 @@ export function RssPanel() {
             : (editingFeed?.name ?? t("next.rss.feed"))
         }
         note={
-          feedId === "new" ? (
-            t("next.rss.newFeed")
-          ) : editingFeed?.routingStatus ? (
+          editingFeed?.routingStatus ? (
             <RoutingState status={editingFeed.routingStatus} />
           ) : undefined
         }
         width={620}
         sections={feedSections}
-        error={error}
+        error={error ?? secrets.failure}
         busy={busy}
-        onSave={() => void saveFeed()}
+        onSave={() => void passwordCheck.run(saveFeed)}
         onDismiss={() => {
           setError(null);
           setFeedId(null);
@@ -1367,6 +1367,9 @@ export function RssPanel() {
         }}
         onDismiss={() => setConfirmSeen(null)}
       />
+      {secrets.editor}
+      {/* Last, so it opens over the editor it interrupts. */}
+      {passwordCheck.dialog}
     </>
   );
 }

@@ -36,6 +36,7 @@ const STATUS_TO_TOKEN: Record<string, StatusToken> = {
   POST_PROCESSING: "copying",
   AWAITING_QUEUE_SCRIPTS: "queued",
   MOVING: "copying",
+  SENDING: "copying",
   FINALIZING: "copying",
   COMPLETE: "completed",
   COMPLETED: "completed",
@@ -65,6 +66,7 @@ const STATUS_TO_I18N_KEY: Record<string, string> = {
   POST_PROCESSING: "status.postProcessing",
   AWAITING_QUEUE_SCRIPTS: "status.awaitingQueueScripts",
   MOVING: "status.moving",
+  SENDING: "status.sending",
   FINALIZING: "status.finalizing",
   COMPLETE: "status.complete",
   COMPLETED: "status.complete",
@@ -90,6 +92,7 @@ const ACTIVE_STATUSES = new Set([
   "POST_PROCESSING",
   "AWAITING_QUEUE_SCRIPTS",
   "MOVING",
+  "SENDING",
   "FINALIZING",
 ]);
 

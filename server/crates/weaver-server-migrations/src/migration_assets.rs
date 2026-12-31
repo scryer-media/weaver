@@ -33,6 +33,92 @@ impl ChecksumAlgorithm {
     }
 }
 
+// Why the migrations' own files, or the bundle made of them, cannot be used.
+#[derive(Debug)]
+pub enum AssetFault {
+    PayloadStart(std::num::TryFromIntError),
+    PayloadLength(std::num::TryFromIntError),
+    PayloadOverflow,
+    PayloadOutside,
+    PayloadText(std::str::Utf8Error),
+    Unread {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    Manifest {
+        path: PathBuf,
+        error: Box<toml::de::Error>,
+    },
+    ManifestVersion(u32),
+    StartingVersion,
+    Gap {
+        starting: i64,
+        expected: i64,
+        found: i64,
+    },
+    BaselineTwice {
+        version: i64,
+        engine: EngineScope,
+    },
+    BaselineUnknown(i64),
+    NoSteps(i64),
+    Hook(migration_hook_ids::UnknownHookId),
+    Canonical {
+        version: i64,
+        error: weaver_json::JsonError,
+    },
+    CatalogUnwritten(weaver_json::JsonError),
+    CatalogUnread(weaver_json::JsonError),
+}
+
+impl std::fmt::Display for AssetFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PayloadStart(_) => f.write_str("payload start out of range"),
+            Self::PayloadLength(_) => f.write_str("payload length out of range"),
+            Self::PayloadOverflow => f.write_str("payload slice overflow"),
+            Self::PayloadOutside => f.write_str("payload slice outside bundle"),
+            Self::PayloadText(error) => write!(f, "payload is not valid UTF-8: {error}"),
+            Self::Unread { path, error } => write!(f, "failed to read {}: {error}", path.display()),
+            Self::Manifest { path, error } => {
+                write!(f, "failed to parse {}: {error}", path.display())
+            }
+            Self::ManifestVersion(version) => {
+                write!(f, "unsupported migration manifest version {version}")
+            }
+            Self::StartingVersion => f.write_str("starting_version must be positive"),
+            Self::Gap {
+                starting,
+                expected,
+                found,
+            } => write!(
+                f,
+                "migration versions must be contiguous starting at {starting:04}; expected {expected:04}, found {found:04}"
+            ),
+            Self::BaselineTwice { version, engine } => write!(
+                f,
+                "duplicate baseline entry for version {version:04} and engine {engine:?}"
+            ),
+            Self::BaselineUnknown(version) => write!(
+                f,
+                "baseline {version:04} does not match any known migration version"
+            ),
+            Self::NoSteps(version) => write!(f, "migration {version:04} has no steps"),
+            Self::Hook(error) => error.fmt(f),
+            Self::Canonical { version, error } => write!(
+                f,
+                "failed to serialize canonical migration {version:04}: {error}"
+            ),
+            Self::CatalogUnwritten(error) => {
+                write!(f, "failed to serialize migration catalog: {error}")
+            }
+            Self::CatalogUnread(error) => write!(f, "failed to decode migration catalog: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for AssetFault {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MigrationInstallKind {
     FreshInstall,
@@ -275,23 +361,18 @@ pub struct PayloadSlice {
 }
 
 impl PayloadSlice {
-    pub fn bytes<'a>(&self, payload_bytes: &'a [u8]) -> Result<&'a [u8], String> {
-        let start = usize::try_from(self.start).map_err(|_| "payload start out of range")?;
-        let len = usize::try_from(self.len).map_err(|_| "payload length out of range")?;
+    pub fn bytes<'a>(&self, payload_bytes: &'a [u8]) -> Result<&'a [u8], AssetFault> {
+        let start = usize::try_from(self.start).map_err(AssetFault::PayloadStart)?;
+        let len = usize::try_from(self.len).map_err(AssetFault::PayloadLength)?;
         let range = Range {
             start,
-            end: start
-                .checked_add(len)
-                .ok_or_else(|| "payload slice overflow".to_string())?,
+            end: start.checked_add(len).ok_or(AssetFault::PayloadOverflow)?,
         };
-        payload_bytes
-            .get(range)
-            .ok_or_else(|| "payload slice outside bundle".to_string())
+        payload_bytes.get(range).ok_or(AssetFault::PayloadOutside)
     }
 
-    pub fn text<'a>(&self, payload_bytes: &'a [u8]) -> Result<&'a str, String> {
-        std::str::from_utf8(self.bytes(payload_bytes)?)
-            .map_err(|error| format!("payload is not valid UTF-8: {error}"))
+    pub fn text<'a>(&self, payload_bytes: &'a [u8]) -> Result<&'a str, AssetFault> {
+        std::str::from_utf8(self.bytes(payload_bytes)?).map_err(AssetFault::PayloadText)
     }
 }
 
@@ -331,23 +412,25 @@ pub fn source_manifest_path(db_root: &Path) -> PathBuf {
     db_root.join("migrations/manifest.toml")
 }
 
-pub fn load_source_manifest(db_root: &Path) -> Result<SourceMigrationManifest, String> {
+pub fn load_source_manifest(db_root: &Path) -> Result<SourceMigrationManifest, AssetFault> {
     let path = source_manifest_path(db_root);
-    let source = fs::read_to_string(&path)
-        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-    toml::from_str(&source).map_err(|error| format!("failed to parse {}: {error}", path.display()))
+    let source = fs::read_to_string(&path).map_err(|error| AssetFault::Unread {
+        path: path.clone(),
+        error,
+    })?;
+    toml::from_str(&source).map_err(|error| AssetFault::Manifest {
+        path,
+        error: Box::new(error),
+    })
 }
 
-pub fn compile_source_bundle(db_root: &Path) -> Result<CompiledMigrationBundle, String> {
+pub fn compile_source_bundle(db_root: &Path) -> Result<CompiledMigrationBundle, AssetFault> {
     let manifest = load_source_manifest(db_root)?;
     if manifest.format_version != DEFAULT_MANIFEST_VERSION {
-        return Err(format!(
-            "unsupported migration manifest version {}",
-            manifest.format_version
-        ));
+        return Err(AssetFault::ManifestVersion(manifest.format_version));
     }
     if manifest.starting_version <= 0 {
-        return Err("starting_version must be positive".to_string());
+        return Err(AssetFault::StartingVersion);
     }
 
     let mut payload_bytes = Vec::new();
@@ -357,10 +440,11 @@ pub fn compile_source_bundle(db_root: &Path) -> Result<CompiledMigrationBundle, 
     let mut compiled_migrations = Vec::with_capacity(migrations.len());
     for (expected_version, migration) in (manifest.starting_version..).zip(migrations) {
         if migration.version != expected_version {
-            return Err(format!(
-                "migration versions must be contiguous starting at {:04}; expected {:04}, found {:04}",
-                manifest.starting_version, expected_version, migration.version
-            ));
+            return Err(AssetFault::Gap {
+                starting: manifest.starting_version,
+                expected: expected_version,
+                found: migration.version,
+            });
         }
         compiled_migrations.push(compile_migration(db_root, &migration, &mut payload_bytes)?);
     }
@@ -369,23 +453,22 @@ pub fn compile_source_bundle(db_root: &Path) -> Result<CompiledMigrationBundle, 
     let mut baseline_versions = std::collections::HashSet::new();
     for baseline in manifest.baselines {
         if !baseline_versions.insert((baseline.through_version, baseline.engine)) {
-            return Err(format!(
-                "duplicate baseline entry for version {:04} and engine {:?}",
-                baseline.through_version, baseline.engine
-            ));
+            return Err(AssetFault::BaselineTwice {
+                version: baseline.through_version,
+                engine: baseline.engine,
+            });
         }
         if compiled_migrations
             .iter()
             .all(|migration| migration.version != baseline.through_version)
         {
-            return Err(format!(
-                "baseline {:04} does not match any known migration version",
-                baseline.through_version
-            ));
+            return Err(AssetFault::BaselineUnknown(baseline.through_version));
         }
         let path = db_root.join(&baseline.file);
-        let sql = fs::read(&path)
-            .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        let sql = fs::read(&path).map_err(|error| AssetFault::Unread {
+            path: path.clone(),
+            error,
+        })?;
         let payload = push_payload(&sql, &mut payload_bytes);
         baselines.push(CompiledBaseline {
             through_version: baseline.through_version,
@@ -415,9 +498,9 @@ fn compile_migration(
     db_root: &Path,
     migration: &SourceMigration,
     payload_bytes: &mut Vec<u8>,
-) -> Result<CompiledMigration, String> {
+) -> Result<CompiledMigration, AssetFault> {
     if migration.steps.is_empty() {
-        return Err(format!("migration {:04} has no steps", migration.version));
+        return Err(AssetFault::NoSteps(migration.version));
     }
 
     let mut compiled_steps = Vec::with_capacity(migration.steps.len());
@@ -427,8 +510,10 @@ fn compile_migration(
             SourceMigrationStep::Sql { file, scope, .. } => {
                 let engine = step.resolved_engine();
                 let path = db_root.join(file);
-                let sql = fs::read(&path)
-                    .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+                let sql = fs::read(&path).map_err(|error| AssetFault::Unread {
+                    path: path.clone(),
+                    error,
+                })?;
                 let payload = push_payload(&sql, payload_bytes);
                 compiled_steps.push(CompiledMigrationStep::Sql {
                     file: file.clone(),
@@ -444,7 +529,8 @@ fn compile_migration(
             }
             SourceMigrationStep::Rust { hook_id, scope, .. } => {
                 let engine = step.resolved_engine();
-                migration_hook_ids::validate_migration_hook_id(hook_id)?;
+                migration_hook_ids::validate_migration_hook_id(hook_id)
+                    .map_err(AssetFault::Hook)?;
                 compiled_steps.push(CompiledMigrationStep::Rust {
                     hook_id: hook_id.clone(),
                     engine,
@@ -555,7 +641,7 @@ fn migration_checksum(
     migration: &SourceMigration,
     step_sources: &[CanonicalStepSource],
     line_endings: SqlLineEndings,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, AssetFault> {
     let steps = step_sources
         .iter()
         .map(|source| match source {
@@ -583,12 +669,11 @@ fn migration_checksum(
         description: migration.description.clone(),
         steps,
     };
-    let canonical_bytes = serde_json::to_vec(&canonical).map_err(|error| {
-        format!(
-            "failed to serialize canonical migration {:04}: {error}",
-            migration.version
-        )
-    })?;
+    let canonical_bytes =
+        weaver_json::to_vec(&canonical).map_err(|error| AssetFault::Canonical {
+            version: migration.version,
+            error,
+        })?;
     Ok(migration.checksum_algo.digest(&canonical_bytes))
 }
 
@@ -611,14 +696,12 @@ fn push_payload(bytes: &[u8], payload_bytes: &mut Vec<u8>) -> PayloadSlice {
     }
 }
 
-pub fn encode_catalog(catalog: &CompiledMigrationCatalog) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(catalog)
-        .map_err(|error| format!("failed to serialize migration catalog: {error}"))
+pub fn encode_catalog(catalog: &CompiledMigrationCatalog) -> Result<Vec<u8>, AssetFault> {
+    weaver_json::to_vec(catalog).map_err(AssetFault::CatalogUnwritten)
 }
 
-pub fn decode_catalog(bytes: &[u8]) -> Result<CompiledMigrationCatalog, String> {
-    serde_json::from_slice(bytes)
-        .map_err(|error| format!("failed to decode migration catalog: {error}"))
+pub fn decode_catalog(bytes: &[u8]) -> Result<CompiledMigrationCatalog, AssetFault> {
+    weaver_json::from_slice(bytes).map_err(AssetFault::CatalogUnread)
 }
 
 pub fn checksum_hex(bytes: &[u8]) -> String {
@@ -784,6 +867,30 @@ file = "0021.sql"
 
         assert_eq!(baseline.through_version, 25);
         assert_eq!(baseline.file, "postgres/baselines/0025_baseline.sql");
+    }
+
+    // A database refuses to start when a migration it recorded no longer has
+    // the checksum it was recorded with.
+    #[test]
+    fn the_checksums_of_released_migrations_never_change() {
+        let db_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/db");
+        let catalog = compile_source_bundle(&db_root).unwrap().catalog;
+        let checksums = catalog
+            .migrations
+            .iter()
+            .filter(|migration| migration.version <= 165)
+            .flat_map(|migration| migration.checksum.iter().copied())
+            .collect::<Vec<_>>();
+        assert_eq!(checksums.len(), 145 * 32);
+        assert_eq!(
+            checksum_hex(&ChecksumAlgorithm::Blake3.digest(&checksums)),
+            "1bfa8aa3348beed2a5c0a262df1bb906143e994479287a4f2cfee00172018f15"
+        );
+        let read_back = decode_catalog(&encode_catalog(&catalog).unwrap()).unwrap();
+        assert_eq!(
+            encode_catalog(&read_back).unwrap(),
+            encode_catalog(&catalog).unwrap()
+        );
     }
 
     const LINE_ENDING_MANIFEST: &str = r#"

@@ -16,9 +16,12 @@ import { androidApp } from "./android-bridge.ts";
 
 const KEY = "weaverLayer";
 
+/** What a layer did with Back: closed, or stayed open to ask something first. */
+export type BackAnswer = "closed" | "stays";
+
 interface Layer {
   id: number;
-  dismiss: () => void;
+  dismiss: () => BackAnswer | void;
 }
 
 let nextId = 1;
@@ -27,6 +30,8 @@ const open: Layer[] = [];
 /** Layers waiting for a history step this page asked for to land before they push. */
 const waiting: Layer[] = [];
 let pendingBacks = 0;
+/** What leaves the page once no layer's entry is on top of it. */
+let leaving: (() => void) | null = null;
 let listening = false;
 
 function layerHere(): number {
@@ -51,6 +56,8 @@ function stepBack() {
 
 function onPopState() {
   const here = layerHere();
+  // Oldest first: the layers Back would have closed, had one not stayed open.
+  let kept: Layer[] = [];
   if (pendingBacks > 0) {
     pendingBacks -= 1;
   } else {
@@ -59,7 +66,13 @@ function onPopState() {
       const layer = open[index]!;
       if (layer.id > here && !waiting.includes(layer)) {
         open.splice(index, 1);
-        layer.dismiss();
+        if (layer.dismiss() === "stays") {
+          open.splice(index, 0, layer);
+          kept = open
+            .slice(0, index + 1)
+            .filter((one) => one.id > here && !waiting.includes(one));
+          break;
+        }
       }
     }
   }
@@ -67,13 +80,18 @@ function onPopState() {
   // holds nothing now: step past it rather than spend a press on it.
   if (here !== 0 && !open.some((layer) => layer.id === here)) {
     stepBack();
+    for (const layer of kept) pushEntry(layer);
     return;
   }
-  if (pendingBacks === 0)
-    for (const layer of waiting.splice(0)) pushEntry(layer);
+  for (const layer of kept) pushEntry(layer);
+  if (pendingBacks > 0) return;
+  for (const layer of waiting.splice(0)) pushEntry(layer);
+  const leave = leaving;
+  leaving = null;
+  leave?.();
 }
 
-function openLayer(dismiss: () => void): Layer {
+function openLayer(dismiss: Layer["dismiss"]): Layer {
   if (!listening) {
     window.addEventListener("popstate", onPopState);
     listening = true;
@@ -98,10 +116,32 @@ function closeLayer(layer: Layer) {
 }
 
 /**
- * While `isOpen`, Back calls `dismiss` (the surface's own Escape path) inside
- * the Android app. Does nothing in any other browser.
+ * Leaves the page by `leave`, with every layer open on it: their entries come
+ * off the history first, so that `leave` starts from the page's own.
  */
-export function useBackDismiss(isOpen: boolean, dismiss: () => void) {
+export function leaveLayers(leave: () => void) {
+  const entries = open.length - waiting.length;
+  open.splice(0);
+  waiting.splice(0);
+  if (entries === 0 && pendingBacks === 0) {
+    leave();
+    return;
+  }
+  leaving = leave;
+  if (entries === 0) return;
+  pendingBacks += 1;
+  window.history.go(-entries);
+}
+
+/**
+ * While `isOpen`, Back calls `dismiss` (the surface's own Escape path) inside
+ * the Android app; one that answers `"stays"` is still open and takes the next
+ * Back too. Does nothing in any other browser.
+ */
+export function useBackDismiss(
+  isOpen: boolean,
+  dismiss: () => BackAnswer | void,
+) {
   const dismissRef = useRef(dismiss);
   useLayoutEffect(() => {
     dismissRef.current = dismiss;

@@ -16,7 +16,7 @@ const DOWNLOAD: [DownloadState; 5] = [
     DownloadState::Failed,
 ];
 
-const POST: [PostState; 14] = [
+const POST: [PostState; 15] = [
     PostState::AwaitingQueueScripts,
     PostState::Idle,
     PostState::QueuedRepair,
@@ -27,6 +27,7 @@ const POST: [PostState; 14] = [
     PostState::AwaitingRepair,
     PostState::Verifying,
     PostState::Finalizing,
+    PostState::Sending,
     PostState::QueuedPostProcessing,
     PostState::PostProcessing,
     PostState::Completed,
@@ -45,12 +46,13 @@ fn statuses() -> Vec<JobStatus> {
         JobStatus::QueuedExtract,
         JobStatus::Extracting,
         JobStatus::Moving,
+        JobStatus::Sending,
         JobStatus::QueuedPostProcessing,
         JobStatus::PostProcessing,
         JobStatus::Complete,
         JobStatus::Partial,
         JobStatus::Failed {
-            error: "lost".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("lost"),
         },
         JobStatus::Paused,
         JobStatus::FetchingMetadata,
@@ -145,9 +147,9 @@ fn every_row() -> Queue {
 fn the_ended_rows_answer_over_every_combination() {
     let queue = every_row();
     queue.read(|inner| {
-        assert_eq!(inner.ended_rows().count(), 6656);
+        assert_eq!(inner.ended_rows().count(), 7344);
         let read = ended_queue_jobs(inner);
-        assert_eq!(read.len(), 2956);
+        assert_eq!(read.len(), 3272);
         assert!(
             read.windows(2)
                 .all(|pair| pair[0].job_id.0 < pair[1].job_id.0)

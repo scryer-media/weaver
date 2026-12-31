@@ -27,8 +27,8 @@ use super::harness::{
     ARTICLE, Outcome, Post, Scenario, par2_set, payload, run, run_holding_inspecting_reads,
 };
 use super::rar_rev::lz_four;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::single_member_rar4_old_numbering_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn delivered(name: &str) -> String {
     format!("lantern beacon/{name}")
@@ -47,7 +47,7 @@ struct Set {
 // volume number, and the compressed four-volume set.
 fn sets() -> Vec<Set> {
     let body = payload(9 * ARTICLE, 83);
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
     )))

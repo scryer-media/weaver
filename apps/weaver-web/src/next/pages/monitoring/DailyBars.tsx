@@ -2,8 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { memo } from "react";
+import { useTranslate } from "@/lib/context/translate-context";
 import { barHeights } from "../../data/dashboards";
 import { WV } from "../../data/palette";
+import { dayText } from "./day-text";
 
 /** One measure drawn per day: its name, its colour, and a value for each day. */
 export type DailySeries = {
@@ -29,6 +31,7 @@ export const DailyBars = memo(function DailyBars({
   format: (value: number) => string;
   label: string;
 }) {
+  const t = useTranslate();
   // Every series on one scale: each day's values in series order, then
   // each series' run of days, read back by series and day.
   const all = series.flatMap((one) =>
@@ -80,7 +83,7 @@ export const DailyBars = memo(function DailyBars({
               return (
                 <div
                   key={one.label}
-                  title={`${day} · ${one.label} ${format(value)}`}
+                  title={`${dayText(t, day)} · ${one.label} ${format(value)}`}
                   className="min-w-0 flex-1"
                   style={{
                     height: `${Math.max(height, value > 0 ? 2 : 0)}%`,
@@ -93,16 +96,16 @@ export const DailyBars = memo(function DailyBars({
         ))}
       </div>
       <div className="relative flex justify-between font-wv-mono text-[10.5px] text-wv-faint">
-        <span>{days[0] ?? ""}</span>
+        <span>{days.length > 0 ? dayText(t, days[0]!) : ""}</span>
         {middle > 0 ? (
           <span
             className="absolute -translate-x-1/2"
             style={{ left: `${((middle + 0.5) / days.length) * 100}%` }}
           >
-            {days[middle]}
+            {dayText(t, days[middle]!)}
           </span>
         ) : null}
-        <span>{days.length > 1 ? days[days.length - 1] : ""}</span>
+        <span>{days.length > 1 ? dayText(t, days[days.length - 1]!) : ""}</span>
       </div>
     </div>
   );

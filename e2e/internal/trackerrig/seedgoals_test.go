@@ -13,6 +13,86 @@ import (
 	"time"
 )
 
+// A client's list shows a download complete before it shows the bytes, and
+// the client under test counts an upload a moment after it is sent. Either
+// reading still in motion must not pass for a finished download that left
+// the client short of its goal.
+func TestFinishedShortWaitsForSettledReadings(t *testing.T) {
+	const payload = 67108864
+	seeding := func(uploaded int64) clientStatus {
+		return clientStatus{Uploaded: uploaded, Downloaded: payload, Ratio: float64(uploaded) / payload}
+	}
+	cases := []struct {
+		name      string
+		l         leecherSeen
+		st        clientStatus
+		base      int64
+		announced bool
+		wanted    bool
+	}{
+		{"complete in the list, no bytes counted yet, the client's upload not counted yet",
+			leecherSeen{complete: true, took: 0}, seeding(payload), payload, false, false},
+		{"complete with part of the bytes counted",
+			leecherSeen{complete: true, took: payload / 2}, seeding(payload + payload/2), payload, false, false},
+		{"the downloader settled, the client's upload not counted yet",
+			leecherSeen{complete: true, took: payload}, seeding(payload), payload, false, false},
+		{"still downloading",
+			leecherSeen{complete: false, took: payload / 2}, seeding(payload + payload/2), payload, false, false},
+		{"both settled, the client at its goal",
+			leecherSeen{complete: true, took: payload}, seeding(2 * payload), payload, false, false},
+		{"both settled, the client under its goal",
+			leecherSeen{complete: true, took: payload},
+			clientStatus{Uploaded: 2 * payload, Downloaded: payload + 16384, Ratio: 1.9995}, payload, false, true},
+		{"the client's announces settled, its list short of what the downloader took",
+			leecherSeen{complete: true, took: payload}, seeding(2*payload - 65536), payload, true, true},
+		{"the client's announces settled, the downloader's bytes not counted yet",
+			leecherSeen{complete: true, took: payload / 2}, seeding(payload + payload/2), payload, true, false},
+		{"the client's announces settled, its list at the goal",
+			leecherSeen{complete: true, took: payload}, seeding(2 * payload), payload, true, false},
+	}
+	for _, c := range cases {
+		if got := finishedShort(c.l, c.st, c.base, payload, 2, c.announced); got != c.wanted {
+			t.Errorf("%s: finishedShort = %t, want %t", c.name, got, c.wanted)
+		}
+	}
+}
+
+// The client's announces settle a wait only once they report every byte the
+// downloader took, after it completed, and one more follows.
+func TestUploadAnnouncedNeedsEveryByteAndOneMore(t *testing.T) {
+	line := func(key, event, uploaded, left string) announceLine {
+		return announceLine{Action: "announce", Key: key, Event: event, Uploaded: uploaded, Left: left}
+	}
+	list := []announceLine{
+		line("client", "", "100", "0"),
+		line("leecher", "started", "0", "100"),
+		line("client", "", "150", "0"), // before the completed
+		line("leecher", "completed", "0", "0"),
+		line("client", "", "190", "0"), // short of the 100 taken
+		line("client", "", "200", "0"),
+		{Action: "health"},
+		line("leecher", "", "0", "0"),
+		line("client", "", "200", "0"),
+	}
+	for n := range list {
+		if uploadAnnounced(list[:n], 1, "client", "leecher", 100) {
+			t.Fatalf("settled by the first %d lines", n)
+		}
+	}
+	if !uploadAnnounced(list, 1, "client", "leecher", 100) {
+		t.Fatal("not settled by the whole log")
+	}
+	if uploadAnnounced(list, 1, "client", "leecher", 101) {
+		t.Fatal("settled one byte short")
+	}
+	if uploadAnnounced(list, 1, "client", "another", 100) {
+		t.Fatal("settled by another downloader's completed")
+	}
+	if uploadAnnounced(list, len(list)+1, "client", "leecher", 100) {
+		t.Fatal("settled by lines before the mark")
+	}
+}
+
 func TestGoalBytes(t *testing.T) {
 	cases := []struct {
 		goal       float64

@@ -10,9 +10,7 @@ import {
   postingAddsOffered,
   postingShown,
   postingStateFrom,
-  postingView,
   uploadsAvailable,
-  uploadStateFrom,
   type UploadPresence,
 } from "../src/next/data/posting-shown.ts";
 import {
@@ -21,6 +19,7 @@ import {
   fieldLayer,
   inputsFolder,
   jobInput,
+  passwordReady,
   pathName,
   layerInput,
   layerOf,
@@ -49,7 +48,6 @@ test("posting stays hidden until the server has answered", () => {
     assert.equal(state, "unknown");
     assert.equal(postingShown(state), false);
     assert.equal(postingAddsOffered(answer), false);
-    assert.equal(postingView(state, "on", "off", "pending"), "pending");
   }
 });
 
@@ -59,7 +57,6 @@ test("posting is hidden when off with no job", () => {
   assert.equal(state, "off");
   assert.equal(postingShown(state), false);
   assert.equal(postingAddsOffered(answer), false);
-  assert.equal(postingView(state, "on", "off", "pending"), "off");
 });
 
 test("posting shows when off with a job left, without offering a new one", () => {
@@ -85,23 +82,11 @@ test("posting shows and offers new jobs while on", () => {
   }
 });
 
-test("the Upload section shows while the server has uploads, or a job is left", () => {
-  assert.equal(uploadStateFrom(undefined), "unknown");
-  // Posting and torrents off: it still shows, to turn Usenet uploads on.
-  assert.equal(uploadStateFrom(presence(false, false)), "on");
-  assert.equal(uploadStateFrom(presence(true, false)), "on");
-  assert.equal(uploadStateFrom(presence(false, true)), "on");
-});
-
-test("a server without uploads offers none, and shows the section only for a job left", () => {
+test("a server without uploads says so", () => {
   const none = { ...presence(false, false), available: false };
   assert.equal(uploadsAvailable(undefined), false);
   assert.equal(uploadsAvailable(presence(false, false)), true);
   assert.equal(uploadsAvailable(none), false);
-  // Torrents are on there, and still none is made.
-  assert.equal(uploadStateFrom(none), "off");
-  assert.equal(uploadStateFrom({ ...none, torrentJobs: true }), "on");
-  assert.equal(uploadStateFrom({ ...none, jobs: true }), "on");
 });
 
 test("the server editor asks for no posting field while posting is hidden", () => {
@@ -230,4 +215,47 @@ test("a connection test result stands only while the fields it tested hold", () 
     connectionTestKey({ ...server }, { ...posting }, true),
     byPosting,
   );
+});
+
+test("a job input sends its archive password only for a 7z job", () => {
+  const draft = {
+    name: "x",
+    inputs: ["/d/a"],
+    profile: null,
+    overrides: EMPTY_LAYER,
+    servers: null,
+    password: { generate: false, text: "s3cret pass", inNzb: false },
+  };
+  assert.deepEqual(jobInput(draft, true), {
+    name: "x",
+    baseDir: "/d",
+    inputs: ["/d/a"],
+    archivePassword: "s3cret pass",
+    passwordInNzb: false,
+  });
+  assert.equal("archivePassword" in jobInput(draft), false);
+  assert.equal(
+    "archivePassword" in jobInput({ ...draft, password: null }, true),
+    false,
+  );
+});
+
+test("a password is ready at 1 to 128 characters, or with none", () => {
+  const draft = {
+    name: "x",
+    inputs: ["/d/a"],
+    profile: null,
+    overrides: EMPTY_LAYER,
+    servers: null,
+  };
+  const at = (text: string) =>
+    passwordReady({
+      ...draft,
+      password: { generate: false, text, inNzb: true },
+    });
+  assert.equal(passwordReady(draft), true);
+  assert.equal(at(""), false);
+  assert.equal(at("a"), true);
+  assert.equal(at("é".repeat(128)), true);
+  assert.equal(at("x".repeat(129)), false);
 });

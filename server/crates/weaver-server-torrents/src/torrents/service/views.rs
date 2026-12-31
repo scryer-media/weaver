@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::disk_room::disk_warning;
+use super::disk_room::StandingWarning;
 use super::listing::{CategoryPick, FileTotals, Pick, Shown};
 use super::live::Live;
 use super::settings::{Presence, SeedingLevels, TorrentSettings};
@@ -10,16 +10,18 @@ use super::{
 };
 use crate::jobs::JobId;
 use crate::jobs::handle::{HoldOrigin, JobInfo};
+use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::jobs::model::JobStatus;
 use crate::proxies::TorrentScope;
 use crate::settings::model::TrackerRule;
 use crate::settings::{Seeding, SeedingPolicy};
 use crate::tags::TagsQueries;
+use crate::torrents::file_paths::{TorrentFilePathsQueries, name_under};
 use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::{
-    Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
+    LedgerTotals, Published, SeedingSeries, SessionSeries, TorrentMetrics, TorrentSeries,
 };
-use crate::torrents::model::current_name;
+use crate::torrents::model::{CrossSeed, LinkedFault, current_name};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::sessions::{RouteKey, RoutePlan, TorrentRouteReason};
 use crate::torrents::status::Engine;
@@ -31,6 +33,8 @@ use bytes::Bytes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::operations::disk::StorageCapacity;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 
@@ -58,9 +62,12 @@ pub struct TorrentView {
     pub magnet: String,
     pub source: TorrentSource,
     pub state: TorrentState,
-    pub detail: Option<String>,
+    /// What it says of its state beside its reason.
+    pub detail: Option<Arc<status::TorrentDetail>>,
     /// The reason the service states itself, when `detail` is its words.
     pub stated: Option<status::Stated>,
+    /// What stopped it, while its state is `Stopped`.
+    pub stop_cause: Option<status::StopCause>,
     /// While its start waits for room: what it needs on its disk, and what
     /// the disk leaves, or the most it ever holds, as a usenet job shows.
     pub disk_need_bytes: Option<u64>,
@@ -69,7 +76,12 @@ pub struct TorrentView {
     pub route_reason: Option<TorrentRouteReason>,
     /// Who holds it stopped, while a hold does.
     pub paused_by: Option<HoldOrigin>,
+    /// The category it is stored in; what a client is told over the API of
+    /// another download client is `reported_category`.
     pub category: Option<String>,
+    /// How it was placed from another torrent's files; None for one that
+    /// was not.
+    pub cross_seed: Option<CrossSeed>,
     /// The scope selected by its tracker rule, category, or the default.
     pub scope: TorrentScope,
     pub private: bool,
@@ -142,6 +154,8 @@ pub struct TorrentView {
     /// Where its files sit when they were placed outside its storage
     /// directory, with no folder of their own.
     pub files_dir: Option<String>,
+    /// The folder it moves under once complete, while it is elsewhere.
+    pub move_to: Option<String>,
     /// Its place among the torrents still downloading, from 1; None while
     /// it seeds.
     pub queue_position: Option<u32>,
@@ -195,6 +209,11 @@ pub struct TorrentView {
 }
 
 impl TorrentView {
+    /// `detail` in words.
+    pub fn detail_words(&self) -> Option<String> {
+        self.detail.as_ref().map(ToString::to_string)
+    }
+
     /// The view a list's row keeps: every field but its files, each file's
     /// bytes in hand, its trackers and its attributes, which are read one
     /// torrent at a time. Those four are never copied.
@@ -213,11 +232,13 @@ impl TorrentView {
             state,
             detail,
             stated,
+            stop_cause,
             disk_need_bytes,
             disk_free_bytes,
             route_reason,
             paused_by,
             category,
+            cross_seed,
             scope,
             private,
             forced,
@@ -260,6 +281,7 @@ impl TorrentView {
             completed_at_ms,
             storage_dir,
             files_dir,
+            move_to,
             queue_position,
             seeding_left,
             seeding_goals,
@@ -299,11 +321,13 @@ impl TorrentView {
             state: *state,
             detail: detail.clone(),
             stated: *stated,
+            stop_cause: *stop_cause,
             disk_need_bytes: *disk_need_bytes,
             disk_free_bytes: *disk_free_bytes,
             route_reason: *route_reason,
             paused_by: *paused_by,
             category: category.clone(),
+            cross_seed: cross_seed.clone(),
             scope: *scope,
             private: *private,
             forced: *forced,
@@ -346,6 +370,7 @@ impl TorrentView {
             completed_at_ms: *completed_at_ms,
             storage_dir: storage_dir.clone(),
             files_dir: files_dir.clone(),
+            move_to: move_to.clone(),
             queue_position: *queue_position,
             seeding_left: seeding_left.clone(),
             seeding_goals: seeding_goals.clone(),
@@ -486,10 +511,11 @@ impl PeerKinds {
 pub use weaver_server_torrent_store::torrents::metrics::TorrentPieces;
 
 impl TorrentView {
-    /// Where the torrent's output is: the folder that holds it, and the
-    /// output itself, its file when it is one file with no folder of its
-    /// own, else its folder. Both are empty until weaver has placed the
-    /// torrent.
+    /// The torrent's save path, and where its output is: its file when it is
+    /// one file with no folder of its own, else its folder. The save path is
+    /// the folder that holds the output, or the one it moves under once
+    /// complete while it is elsewhere (qBittorrent `TorrentImpl::savePath`).
+    /// Both are empty until weaver has placed the torrent.
     pub fn paths(&self) -> (String, String) {
         self.paths_as(self.is_one_file())
     }
@@ -502,10 +528,24 @@ impl TorrentView {
 
     /// Its `paths`, given whether it is one file with no folder of its own.
     pub fn paths_as(&self, one_file: bool) -> (String, String) {
-        let Some(dir) = self.files_dir.as_ref().or(self.storage_dir.as_ref()) else {
-            return (String::new(), String::new());
-        };
-        let dir = PathBuf::from(dir);
+        self.places_as(one_file).map_or_default(|(holds, content)| {
+            let save = self.move_to.clone();
+            (
+                save.unwrap_or_else(|| holds.into_text()),
+                content.into_text(),
+            )
+        })
+    }
+
+    /// The folder that holds the torrent's output as it is now, and the
+    /// output, where `paths` says it is; none until weaver has placed it.
+    pub fn places(&self) -> Option<(Location, Location)> {
+        self.places_as(self.is_one_file())
+    }
+
+    fn places_as(&self, one_file: bool) -> Option<(Location, Location)> {
+        let dir = self.files_dir.as_ref().or(self.storage_dir.as_ref())?;
+        let dir = Location::from_text(dir);
         // One file's content path is where the file is, whatever folders
         // a rename put it under (qBittorrent `TorrentImpl::contentPath`
         // joins the storage location and the file's whole path). A name
@@ -529,14 +569,9 @@ impl TorrentView {
         // is the save path for files with no root folder).
         let save = match (&self.files_dir, &single) {
             (Some(_), _) | (None, Some(_)) => dir,
-            (None, None) => content
-                .parent()
-                .map_or_else(|| content.clone(), Path::to_path_buf),
+            (None, None) => content.above().unwrap_or(content.view()).to_location(),
         };
-        (
-            save.to_string_lossy().into_owned(),
-            content.to_string_lossy().into_owned(),
-        )
+        Some((save, content))
     }
 
     /// The tracker it goes by (qBittorrent `TorrentImpl::currentTracker`:
@@ -622,12 +657,12 @@ pub struct FilesPage {
     pub total: usize,
 }
 
-/// One page of the files a finished torrent holds whole
-/// (`TorrentService::completed_files`).
+/// One page of the files a torrent holds whole
+/// (`TorrentService::completed_files`, `TorrentService::output_files`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedPage {
     /// The directory its files are in.
-    pub root: std::path::PathBuf,
+    pub root: PathBuf,
     /// Each file's place in the list, its path under `root`, and its length.
     pub files: Vec<(u64, String, u64)>,
     /// The place the next page follows, when files may follow this one.
@@ -640,6 +675,7 @@ const COMPLETED_CHUNK: usize = 4096;
 
 // What the exporter reads of a torrent beside its view.
 struct Unviewed {
+    start: LedgerTotals,
     wanted_bytes: u64,
     hash_failed_bytes: u64,
     redundant_bytes: u64,
@@ -665,6 +701,7 @@ impl Unviewed {
             pieces: view.pieces,
             downloaded_bytes: view.downloaded_bytes,
             uploaded_bytes: view.uploaded_bytes,
+            start: self.start,
             hash_failed_bytes: self.hash_failed_bytes,
             redundant_bytes: self.redundant_bytes,
             active_seconds: view.active_seconds,
@@ -693,7 +730,7 @@ impl TorrentService {
         let now = self.inner.clock.unix_ms();
         // Whether every stored torrent is here, taken before they are read.
         let every = self.whole().is_ok();
-        let stamp = self.inner.snapshot.stamp();
+        let mut stamp = 0;
         // Presence, and whether any torrent downloads, are counted in the
         // walk that picks the torrents.
         let mut presence = Presence::default();
@@ -704,11 +741,25 @@ impl TorrentService {
             ..Shown::LISTED
         };
         let listed = self
-            .listed_noting(None, shown, true, now, |torrent| {
-                presence.note(torrent);
-                downloading |= torrent.downloading();
-            })
+            .listed_noting(
+                None,
+                shown,
+                true,
+                now,
+                || stamp = self.inner.snapshot.stamp(),
+                |torrent| {
+                    presence.note(torrent);
+                    downloading |= torrent.downloading();
+                },
+            )
             .await;
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let meets = super::locked(&self.inner.holds.seams.publish_read_meets).take();
+            if let Some(meets) = meets {
+                meets();
+            }
+        }
         self.note_downloading(downloading);
         let sessions = self.inner.sessions.series();
         let mut torrents = Vec::with_capacity(listed.len());
@@ -725,15 +776,15 @@ impl TorrentService {
         });
         let sessions = with_routes_of(sessions, &torrents);
         {
-            let mut at = super::locked(&self.inner.published_at);
-            *at = torrents
-                .iter()
-                .enumerate()
-                .map(|(place, torrent)| (torrent.job_id, place))
-                .collect();
-            self.inner
-                .published
-                .send_replace(Arc::new(Published { torrents, sessions }));
+            // Two publishes may cross: the figures of the older reading,
+            // landing last, would take away a torrent added since and bring
+            // back one that left.
+            let mut shelf = super::locked(&self.inner.published_at);
+            if shelf.put(stamp, torrents.iter().map(|torrent| torrent.job_id)) {
+                self.inner
+                    .published
+                    .send_replace(Arc::new(Published { torrents, sessions }));
+            }
         }
         if let Some(queue) = self.queue() {
             let views = rows.into_iter().map(|(view, _)| view).collect();
@@ -780,14 +831,17 @@ impl TorrentService {
     // `publish_hashes` says.
     async fn publish_picked(&self, pick: impl FnOnce(&BTreeMap<JobId, Live>) -> Vec<JobId>) {
         let now = self.inner.clock.unix_ms();
-        let stamp = self.inner.snapshot.stamp();
+        let mut stamp = 0;
         // Its job's row carries its attributes.
         let shown = Shown {
             attributes: true,
             ..Shown::LISTED
         };
         let listed = self
-            .listed_by(shown, true, true, now, |_, live| pick(live))
+            .listed_by(shown, true, true, now, |_, live| {
+                stamp = self.inner.snapshot.stamp();
+                pick(live)
+            })
             .await;
         if listed.is_empty() {
             return;
@@ -800,11 +854,11 @@ impl TorrentService {
         }
         self.inner.snapshot.put_some(&rows, stamp);
         {
-            let at = super::locked(&self.inner.published_at);
+            let shelf = super::locked(&self.inner.published_at);
             self.inner.published.send_if_modified(|published| {
                 let mut moved = false;
                 for figures in series {
-                    let Some(&place) = at.get(&figures.job_id) else {
+                    let Some(place) = shelf.place(figures.job_id, stamp) else {
                         continue;
                     };
                     if published.torrents.get(place) != Some(&figures) {
@@ -844,8 +898,13 @@ impl TorrentService {
 
     async fn publish_job_as(&self, job_id: JobId, added: bool) {
         let now = self.inner.clock.unix_ms();
-        let stamp = self.inner.snapshot.stamp();
-        let view = self.torrent(job_id).await;
+        let mut stamp = 0;
+        let view = self
+            .torrent_read_from(job_id, Shown::WHOLE, || {
+                stamp = self.inner.snapshot.stamp();
+            })
+            .await
+            .map(|(view, _)| view);
         self.inner.snapshot.put_one(job_id, view.as_ref(), stamp);
         let Some(queue) = self.queue() else {
             return;
@@ -895,21 +954,21 @@ impl TorrentService {
 
     /// Warnings that stand: the stored torrents not all loaded, and the
     /// disk filling up under waiting torrents.
-    pub async fn warnings(&self) -> Vec<String> {
-        let mut warnings: Vec<String> = self
+    pub async fn warnings(&self) -> Vec<StandingWarning> {
+        let mut warnings: Vec<StandingWarning> = self
             .load_fault()
-            .map(|why| NotReady::Faulted(why).to_string())
+            .map(|why| StandingWarning::NotLoaded(NotReady::Faulted(why)))
             .into_iter()
             .collect();
         let live = self.inner.live.lock().await;
-        let waiting: Vec<&str> = live
+        let waiting: Vec<String> = live
             .values()
             .filter(|torrent| torrent.upload_mode())
-            .map(|torrent| torrent.record.shown_name())
+            .map(|torrent| torrent.record.shown_name().to_owned())
             .collect();
         if !waiting.is_empty() {
             let volume = self.settings().complete_dir;
-            warnings.push(disk_warning(&volume, &waiting));
+            warnings.push(StandingWarning::DiskFull { volume, waiting });
         }
         warnings
     }
@@ -948,12 +1007,44 @@ impl TorrentService {
         let mut observed = torrent.observed(reading.engine.clone());
         observed.goal_met =
             status::stopped_goal_met(&policy, counters, have, now, record.wound_down());
-        let (state, why) = status::project(&observed);
+        let status::Projected {
+            state,
+            why,
+            stopped,
+        } = status::project(&observed);
         let status::WhyParts {
             detail,
             stated,
             route_reason,
         } = status::Why::split(why);
+        // The other torrent goes by its name where a person reads it.
+        let detail = match stated {
+            Some(status::Stated::Linked(LinkedFault::ListedByAnother { other })) => self
+                .inner
+                .snapshot
+                .row(other)
+                .map(|row| status::TorrentDetail::ListedByAnother {
+                    name: row.view.name.clone(),
+                })
+                .or(detail),
+            // The error the copy failed with, while it is held.
+            Some(status::Stated::CopyFailed) => torrent
+                .copy_error
+                .clone()
+                .map(status::TorrentDetail::CopyFailedWith)
+                .or(detail),
+            Some(
+                status::Stated::DiskSpace
+                | status::Stated::DiskTooSmall
+                | status::Stated::DiskFull
+                | status::Stated::GoalMet
+                | status::Stated::Held(_)
+                | status::Stated::Fetching(_)
+                | status::Stated::ListersUnknown
+                | status::Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }),
+            )
+            | None => detail,
+        };
         let (wanted, wanted_have) = wanted(
             torrent.layout.as_deref(),
             &torrent.levels,
@@ -978,8 +1069,9 @@ impl TorrentService {
                 .to_string(),
             source: record.source,
             state,
-            detail,
+            detail: detail.map(Arc::new),
             stated,
+            stop_cause: stopped,
             disk_need_bytes: torrent
                 .start_refused
                 .and_then(|refused| refused.figures().0),
@@ -991,6 +1083,7 @@ impl TorrentService {
             category: settings
                 .category(record.category_id)
                 .map(|category| category.name.clone()),
+            cross_seed: record.cross_seed.clone(),
             private: torrent.record.private,
             forced: record.forced,
             // Over the bytes it wants, all of them had when it wants none
@@ -1052,8 +1145,10 @@ impl TorrentService {
             completed_at_ms: record.completed_at_ms,
             storage_dir: record.storage_dir.clone(),
             files_dir: record.files_dir.clone(),
+            move_to: record.move_to.clone(),
             queue_position: torrent.queue_rank,
-            seeding_left: status::goal_left(&policy, counters, have, now),
+            seeding_left: status::goal_left(&policy, counters, have, now)
+                .map(|left| left.to_string()),
             seeding_goal_met: status::goals_met(&policy, &seeding_goals),
             seeding_goals,
             seeding_override: record.policy_override,
@@ -1099,7 +1194,7 @@ impl TorrentService {
                 let db = self.inner.db.clone();
                 tokio::task::spawn_blocking(move || db.tag_snapshot())
                     .await
-                    .map_err(|error| crate::StateError::Database(error.to_string()))
+                    .map_err(crate::StateError::TaskEnded)
                     .and_then(|result| result)
             }
         };
@@ -1130,11 +1225,23 @@ impl TorrentService {
     /// are shown:
     /// what its save path is read from.
     pub async fn torrent_read(&self, job_id: JobId, shown: Shown) -> Option<(TorrentView, bool)> {
+        self.torrent_read_from(job_id, shown, || ()).await
+    }
+
+    // `torrent_read`, with `begun` run under the live lock before the
+    // torrent is looked for, whether or not there is one.
+    async fn torrent_read_from(
+        &self,
+        job_id: JobId,
+        shown: Shown,
+        begun: impl FnOnce() + Send,
+    ) -> Option<(TorrentView, bool)> {
         self.ensure(&[job_id]).await;
         let settings = self.settings();
         let now = self.inner.clock.unix_ms();
         let (mut view, tracked, one_file) = {
             let live = self.inner.live.lock().await;
+            begun();
             let torrent = live.get(&job_id)?;
             let mut view = self.view_of(&settings, torrent, torrent.reading(now), now);
             let one_file = view.is_one_file();
@@ -1226,17 +1333,108 @@ impl TorrentService {
         from: u64,
         limit: usize,
     ) -> Result<Option<CompletedPage>, ActionError> {
+        self.whole_files_page(job_id, from, limit, true).await
+    }
+
+    /// [`Self::completed_files`] of a torrent at any time: before it has
+    /// completed, the files it has whole so far, and what its unpacking
+    /// placed once that is over.
+    pub async fn output_files(
+        &self,
+        job_id: JobId,
+        from: u64,
+        limit: usize,
+    ) -> Result<CompletedPage, ActionError> {
+        self.whole_files_page(job_id, from, limit, false)
+            .await?
+            .ok_or(ActionError::NotFound(job_id))
+    }
+
+    /// How many files every page of [`Self::output_files`] has together, and
+    /// their bytes. Reads every file's figure, and looks at each file its
+    /// unpacking placed.
+    pub async fn output_totals(&self, job_id: JobId) -> Result<(u64, u64), ActionError> {
+        let (mut count, mut bytes) = (0u64, 0u64);
+        for file in self.unpacked_files(job_id).await? {
+            count += 1;
+            bytes = bytes.saturating_add(file.length);
+        }
+        let live = self.inner.live.lock().await;
+        let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        if let Some(layout) = torrent.layout.as_deref() {
+            for index in torrent.whole_now(0..layout.file_count()) {
+                count += 1;
+                bytes = bytes.saturating_add(layout.file(index).map_or(0, |file| file.length));
+            }
+        }
+        Ok((count, bytes))
+    }
+
+    /// The folder the torrent's files are in, and the name there of the one
+    /// `requested` names, a path from that folder or an absolute one: a file
+    /// the torrent lists or one its unpacking placed, looked up by the path.
+    /// None for any other path. Nothing says it is on disk.
+    pub async fn listed_file(
+        &self,
+        job_id: JobId,
+        requested: String,
+    ) -> Result<Option<(Location, String)>, ActionError> {
+        self.ensure(&[job_id]).await;
+        let root = {
+            let live = self.inner.live.lock().await;
+            super::files_dir(live.get(&job_id).ok_or(ActionError::NotFound(job_id))?)
+        };
+        let db = self.inner.db.clone();
+        let dir = root.clone();
+        let look = move || {
+            let Some(name) = name_under(&dir, &requested) else {
+                return Ok(None);
+            };
+            db.torrent_file_named(job_id, &dir, &name)
+                .map(|found| Some((name, found)))
+        };
+        let found =
+            StorageCapacity::request_read(self.inner.env.capacity.as_deref(), root.clone(), look)
+                .await
+                .map_err(ActionError::Unanswered)?
+                .map_err(|error| ActionError::State(error.into()))?;
+        let Some((name, found)) = found else {
+            return Ok(None);
+        };
+        let live = self.inner.live.lock().await;
+        let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+        let own = found.files.iter().any(|&file| {
+            let index = file as usize;
+            torrent
+                .layout
+                .as_deref()
+                .and_then(|layout| layout.file(index))
+                .is_some_and(|file| current_name(&torrent.renamed, index, &file.name) == name)
+        });
+        let placed = found.placed && torrent.record.unpack_end.is_some();
+        Ok((own || placed).then_some((root, name)))
+    }
+
+    // One page of the files a torrent has whole. None for one that is not
+    // complete or still unpacking when only a `finished` one is asked for.
+    async fn whole_files_page(
+        &self,
+        job_id: JobId,
+        from: u64,
+        limit: usize,
+        finished: bool,
+    ) -> Result<Option<CompletedPage>, ActionError> {
         self.ensure(&[job_id]).await;
         let (root, mut files, count, unpacked) = {
             let live = self.inner.live.lock().await;
             let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
-            if !torrent.complete() || torrent.unpacking() {
+            if finished && (!torrent.complete() || torrent.unpacking()) {
                 return Ok(None);
             }
             let root = super::files_dir(torrent);
             let Some(layout) = torrent.layout.as_deref() else {
                 return Ok(Some(CompletedPage {
-                    root,
+                    root: PathBuf::from(root.to_string()),
                     files: Vec::new(),
                     next: None,
                 }));
@@ -1248,7 +1446,7 @@ impl TorrentService {
             while at < count && files.len() <= limit {
                 let chunk = at..at.saturating_add(COMPLETED_CHUNK).min(count);
                 at = chunk.end;
-                for index in torrent.whole_wanted(chunk) {
+                for index in torrent.whole_now(chunk) {
                     let Some(file) = layout.file(index) else {
                         continue;
                     };
@@ -1270,32 +1468,15 @@ impl TorrentService {
         if files.len() <= limit && unpacked {
             let offset = from.saturating_sub(count);
             let want = limit + 1 - files.len();
-            let db = self.inner.db.clone();
-            let dir = root.clone();
-            let outputs = tokio::task::spawn_blocking(move || {
-                let names = db
-                    .torrent_outputs_page(
-                        job_id,
-                        usize::try_from(offset).unwrap_or(usize::MAX),
-                        want,
-                    )
-                    .map_err(|error| ActionError::State(error.to_string()))?;
-                let more = names.len() == want;
-                let mut found = Vec::with_capacity(names.len());
-                for (at, name) in names.into_iter().enumerate() {
-                    let Ok(meta) = std::fs::metadata(dir.join(&name)) else {
-                        continue;
-                    };
-                    if meta.is_file() {
-                        found.push((count + offset + at as u64, name, meta.len()));
-                    }
-                }
-                Ok::<_, ActionError>((found, more))
-            })
-            .await
-            .map_err(|error| ActionError::State(error.to_string()))??;
-            let (found, full) = outputs;
-            files.extend(found);
+            let skip = usize::try_from(offset).unwrap_or(usize::MAX);
+            let names = self.outputs_page(job_id, skip, want).await?;
+            let full = names.len() == want;
+            let found = self.still_there(&root, names).await?;
+            files.extend(
+                found
+                    .into_iter()
+                    .map(|(at, file)| (count + offset + at as u64, file.name, file.length)),
+            );
             // A name gone from the disk leaves the page short of one past
             // it: a full read says more may follow its last name.
             if full {
@@ -1306,7 +1487,11 @@ impl TorrentService {
             files.truncate(limit);
             next = files.last().map(|file| file.0);
         }
-        Ok(Some(CompletedPage { root, files, next }))
+        Ok(Some(CompletedPage {
+            root: PathBuf::from(root.to_string()),
+            files,
+            next,
+        }))
     }
 
     /// One page of the files the torrent's unpacking placed beside its own,
@@ -1329,27 +1514,51 @@ impl TorrentService {
             }
             super::files_dir(torrent)
         };
+        let mut names = self.outputs_page(job_id, offset, limit + 1).await?;
+        let more = names.len() > limit;
+        names.truncate(limit);
+        let found = self.still_there(&dir, names).await?;
+        Ok((found.into_iter().map(|(_, file)| file).collect(), more))
+    }
+
+    // The names its unpacking placed, at most `limit` after the first
+    // `offset`, as its row keeps them.
+    async fn outputs_page(
+        &self,
+        job_id: JobId,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<String>, ActionError> {
         let db = self.inner.db.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut names = db
-                .torrent_outputs_page(job_id, offset, limit + 1)
-                .map_err(|error| ActionError::State(error.to_string()))?;
-            let more = names.len() > limit;
-            names.truncate(limit);
-            let files = names
-                .into_iter()
-                .filter_map(|name| {
-                    let meta = std::fs::metadata(dir.join(&name)).ok()?;
-                    meta.is_file().then_some(UnpackedFile {
-                        name,
-                        length: meta.len(),
-                    })
-                })
-                .collect();
-            Ok((files, more))
-        })
-        .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        tokio::task::spawn_blocking(move || db.torrent_outputs_page(job_id, offset, limit))
+            .await
+            .map_err(|error| ActionError::State(error.into()))?
+            .map_err(|error| ActionError::State(error.into()))
+    }
+
+    // Those of `names` that are files under `dir`, each with its place among
+    // them: one look at each, waited for as a request's read is.
+    async fn still_there(
+        &self,
+        dir: &Location,
+        names: Vec<String>,
+    ) -> Result<Vec<(usize, UnpackedFile)>, ActionError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let at = dir.clone();
+        let look = move || {
+            let looked = names.into_iter().enumerate().filter_map(|(place, name)| {
+                let stat = Disk::local().stat_blocking(&at.join(&name)).ok()?;
+                let length = stat.len;
+                stat.is_plain_file()
+                    .then_some((place, UnpackedFile { name, length }))
+            });
+            looked.collect()
+        };
+        StorageCapacity::request_read(self.inner.env.capacity.as_deref(), dir.clone(), look)
+            .await
+            .map_err(ActionError::Unanswered)
     }
 
     /// The files the torrent's unpacking placed beside its own, which its
@@ -1369,23 +1578,12 @@ impl TorrentService {
             super::files_dir(torrent)
         };
         let db = self.inner.db.clone();
-        tokio::task::spawn_blocking(move || {
-            let names = db
-                .torrent_outputs(job_id)
-                .map_err(|error| ActionError::State(error.to_string()))?;
-            Ok(names
-                .into_iter()
-                .filter_map(|name| {
-                    let meta = std::fs::metadata(dir.join(&name)).ok()?;
-                    meta.is_file().then_some(UnpackedFile {
-                        name,
-                        length: meta.len(),
-                    })
-                })
-                .collect())
-        })
-        .await
-        .map_err(|error| ActionError::State(error.to_string()))?
+        let names = tokio::task::spawn_blocking(move || db.torrent_outputs(job_id))
+            .await
+            .map_err(|error| ActionError::State(error.into()))?
+            .map_err(|error| ActionError::State(error.into()))?;
+        let found = self.still_there(&dir, names).await?;
+        Ok(found.into_iter().map(|(_, file)| file).collect())
     }
 
     /// What a support report reads of one torrent: its view, its metainfo,
@@ -1492,15 +1690,16 @@ impl TorrentService {
         } else {
             Shown::LISTED
         };
-        self.listed_noting(category, shown, false, now, |_| {})
+        self.listed_noting(category, shown, false, now, || (), |_| {})
             .await
             .into_iter()
             .map(|(view, series, _)| (view, series))
             .collect()
     }
 
-    // As `listed`, with `note` shown every live torrent in the walk that
-    // picks them, and with the totals of their files when `totals` asks for
+    // As `listed`, with `begun` run under the live lock before any torrent
+    // is read, with `note` shown every live torrent in the walk that picks
+    // them, and with the totals of their files when `totals` asks for
     // them (default ones otherwise).
     async fn listed_noting(
         &self,
@@ -1508,6 +1707,7 @@ impl TorrentService {
         shown: Shown,
         totals: bool,
         now: i64,
+        begun: impl FnOnce() + Send,
         note: impl FnMut(&Live) + Send,
     ) -> Vec<(TorrentView, TorrentSeries, FileTotals)> {
         let pick = Pick {
@@ -1515,6 +1715,7 @@ impl TorrentService {
             ..Pick::default()
         };
         self.listed_by(shown, true, totals, now, |settings, live| {
+            begun();
             pick.ids_noting(settings, live, note)
         })
         .await
@@ -1529,7 +1730,8 @@ impl TorrentService {
     // `shown` asks for, with its figures as the exporter reads them when
     // `series` asks for those, both from one reading of its session, and
     // with the totals of its files when `totals` asks for those. Only the
-    // torrents picked are read.
+    // torrents picked are read, under the hold of the live lock `pick` runs
+    // under.
     pub(super) async fn listed_by(
         &self,
         shown: Shown,
@@ -1645,6 +1847,7 @@ impl TorrentService {
             &reading.file_have,
         );
         Unviewed {
+            start: torrent.start,
             wanted_bytes,
             hash_failed_bytes: reading.counters.failed_bytes,
             redundant_bytes: reading.counters.redundant_bytes,
@@ -1782,7 +1985,7 @@ impl TorrentService {
             ..Shown::LISTED
         };
         let views = self
-            .listed_noting(None, shown, false, now, |_| {})
+            .listed_noting(None, shown, false, now, || (), |_| {})
             .await
             .into_iter()
             .map(|(view, ..)| view)
@@ -1849,12 +2052,37 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
         TorrentState::NeedsCertificate => JobStatus::Stalled,
         // Held stopped until the operator starts it again.
         TorrentState::FilesMissing => JobStatus::Paused,
-        // A stop with any reason but its met goal is a failure.
-        TorrentState::Stopped => match view.detail.as_deref() {
-            _ if view.stated == Some(status::Stated::GoalMet) => JobStatus::Complete,
-            None if view.completed_at_ms.is_some() => JobStatus::Complete,
-            detail => JobStatus::Failed {
-                error: detail.unwrap_or_default().to_owned(),
+        TorrentState::Stopped => match view.stop_cause {
+            Some(status::StopCause::GoalMet) => JobStatus::Complete,
+            // Once torrents are on it goes on from where it is.
+            Some(status::StopCause::TorrentsOff | status::StopCause::WoundDown)
+                if view.completed_at_ms.is_none() =>
+            {
+                JobStatus::Queued
+            }
+            Some(status::StopCause::TorrentsOff | status::StopCause::WoundDown) => {
+                JobStatus::Complete
+            }
+            // Stopped with nothing wrong, once it had completed.
+            Some(status::StopCause::Asked) | None if view.completed_at_ms.is_some() => {
+                JobStatus::Complete
+            }
+            // Stopped with more to fetch and nothing wrong: held until it is
+            // started again.
+            Some(status::StopCause::Asked) => JobStatus::Paused,
+            Some(
+                status::StopCause::CopyFailed
+                | status::StopCause::RestoreHeld
+                | status::StopCause::Error
+                | status::StopCause::Linked,
+            )
+            | None => JobStatus::Failed {
+                error: JobFailure::of(
+                    view.detail
+                        .as_deref()
+                        .map_or(JobFailureCode::TorrentFailed, status::TorrentDetail::code),
+                    view.detail_words().unwrap_or_default(),
+                ),
             },
         },
     }

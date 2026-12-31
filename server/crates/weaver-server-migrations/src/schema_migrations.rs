@@ -4,6 +4,9 @@
 pub mod attribute_lists;
 pub mod candidate_attributes_v160;
 pub mod egress_quotas_v53;
+pub mod event_kinds_v200;
+pub mod failure_causes_v200;
+pub mod feed_verdicts_v200;
 pub mod history_attributes_v159;
 pub mod history_release_name_v87;
 pub mod history_retention_v89;
@@ -17,6 +20,7 @@ pub mod rss_attributes_v158;
 pub mod schedule_tracks_v55;
 pub mod script_concurrency_v58;
 pub mod script_instances_v55;
+pub mod stored_forms_v200;
 pub mod torrent_metainfo_outputs_v140;
 pub mod torrent_private_v126;
 pub mod torrent_saved_peers_v156;
@@ -27,6 +31,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
+use weaver_server_db::persistence::store_fault::MigrationFault;
 
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{AssertSqlSafe, Row, SqlitePool};
@@ -75,8 +80,8 @@ struct MigrationLedgerRow {
     checksum_algo: String,
 }
 
-pub fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+pub fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 pub fn sqlite_connect_options(path: &Path) -> SqliteConnectOptions {
@@ -112,10 +117,7 @@ pub async fn run_embedded_migrations<H: SqliteMigrationHooks>(
         return Ok(());
     }
     if validate_only {
-        return Err(StateError::Database(format!(
-            "database migration check failed; pending migrations: {}",
-            pending.join(", ")
-        )));
+        return Err(StateError::from(MigrationFault::Pending(pending)));
     }
 
     let payload_bytes = embedded_payload_bytes()?;
@@ -151,9 +153,7 @@ pub async fn replay_catalog_into_fresh_db<H: SqliteMigrationHooks>(
     ensure_migration_ledger_shape(pool).await?;
     let applied = load_applied_migrations(pool).await?;
     if !applied.is_empty() || has_weaver_schema_objects(pool).await? {
-        return Err(StateError::Database(
-            "replay_catalog_into_fresh_db requires an empty database".to_string(),
-        ));
+        return Err(StateError::from(MigrationFault::ReplayNotEmpty));
     }
 
     let target_version = through_version.unwrap_or_else(|| catalog.max_version());
@@ -187,16 +187,15 @@ pub async fn replay_catalog_into_fresh_db<H: SqliteMigrationHooks>(
 }
 
 pub fn embedded_catalog() -> Result<CompiledMigrationCatalog, StateError> {
-    let bytes = zstd::stream::decode_all(EMBEDDED_MIGRATION_CATALOG).map_err(|error| {
-        StateError::Database(format!("failed to decompress migration catalog: {error}"))
-    })?;
-    crate::migration_assets::decode_catalog(&bytes).map_err(StateError::Database)
+    let bytes = zstd::stream::decode_all(EMBEDDED_MIGRATION_CATALOG)
+        .map_err(|error| StateError::from(MigrationFault::CatalogCompressed(error)))?;
+    crate::migration_assets::decode_catalog(&bytes)
+        .map_err(|error| StateError::from(MigrationFault::Embedded(Box::new(error))))
 }
 
 pub fn embedded_payload_bytes() -> Result<Vec<u8>, StateError> {
-    zstd::stream::decode_all(EMBEDDED_MIGRATION_PAYLOAD).map_err(|error| {
-        StateError::Database(format!("failed to decompress migration payload: {error}"))
-    })
+    zstd::stream::decode_all(EMBEDDED_MIGRATION_PAYLOAD)
+        .map_err(|error| StateError::from(MigrationFault::PayloadCompressed(error)))
 }
 
 pub fn validate_payload_checksum(
@@ -207,9 +206,7 @@ pub fn validate_payload_checksum(
     if actual == catalog.payload_checksum {
         Ok(())
     } else {
-        Err(StateError::Database(
-            "embedded migration payload checksum mismatch".to_string(),
-        ))
+        Err(StateError::from(MigrationFault::PayloadChecksum))
     }
 }
 
@@ -373,30 +370,26 @@ fn validate_known_migrations(
     let mut stale_line_endings = Vec::new();
     for row in applied {
         if !row.success {
-            return Err(StateError::Database(format!(
-                "database has failed migration version {} recorded in _sqlx_migrations; manual recovery required before startup can continue",
-                row.version
-            )));
+            return Err(StateError::from(MigrationFault::FailedBefore(row.version)));
         }
         let Some(migration) = catalog.find_migration(row.version) else {
-            return Err(StateError::Database(format!(
-                "database has unknown migration version {}",
-                row.version
+            return Err(StateError::from(MigrationFault::UnknownVersion(
+                row.version,
             )));
         };
         if row.description != migration.description {
-            return Err(StateError::Database(format!(
-                "database migration {} description mismatch: ledger `{}`, embedded `{}`",
-                row.version, row.description, migration.description
-            )));
+            return Err(StateError::from(MigrationFault::Description {
+                version: row.version,
+                ledger: row.description.clone(),
+                embedded: migration.description.clone(),
+            }));
         }
         if row.checksum_algo != migration.checksum_algo.as_str() {
-            return Err(StateError::Database(format!(
-                "database migration {} checksum algorithm mismatch: ledger `{}`, embedded `{}`",
-                row.version,
-                row.checksum_algo,
-                migration.checksum_algo.as_str()
-            )));
+            return Err(StateError::from(MigrationFault::ChecksumAlgorithm {
+                version: row.version,
+                ledger: row.checksum_algo.clone(),
+                embedded: migration.checksum_algo.as_str(),
+            }));
         }
         if row.success && row.checksum != migration.checksum {
             if migration.is_legacy_line_ending_checksum(&row.checksum_algo, &row.checksum) {
@@ -406,10 +399,7 @@ fn validate_known_migrations(
                 &row.checksum_algo,
                 &row.checksum,
             ) {
-                return Err(StateError::Database(format!(
-                    "database migration {} checksum mismatch",
-                    row.version
-                )));
+                return Err(StateError::from(MigrationFault::Checksum(row.version)));
             }
         }
     }
@@ -472,7 +462,7 @@ async fn apply_baseline(
     let sql = baseline
         .payload
         .text(payload_bytes)
-        .map_err(StateError::Database)?
+        .map_err(|error| StateError::from(MigrationFault::Embedded(Box::new(error))))?
         .to_owned();
     let mut tx = pool.begin().await.map_err(db_err)?;
     if !sql.trim().is_empty() {
@@ -567,7 +557,7 @@ pub async fn apply_single_migration<H: SqliteMigrationHooks>(
             CompiledMigrationStep::Sql { payload, .. } => {
                 let sql = payload
                     .text(payload_bytes)
-                    .map_err(StateError::Database)?
+                    .map_err(|error| StateError::from(MigrationFault::Embedded(Box::new(error))))?
                     .to_owned();
                 if !sql.trim().is_empty() {
                     sqlx::raw_sql(AssertSqlSafe(sql.as_str()))
@@ -639,7 +629,7 @@ pub async fn mirror_schema_version(
 
 use crate::{MIGRATION_21_BASE_SCHEMA_SQL, MIGRATION_22_SCHEMA_SQL};
 const LEGACY_SCHEMA_VERSION: i64 = 20;
-pub const CURRENT_SCHEMA_VERSION: i64 = 165;
+pub const CURRENT_SCHEMA_VERSION: i64 = 212;
 
 #[expect(
     clippy::disallowed_methods,
@@ -840,16 +830,14 @@ pub async fn adopt_legacy_schema_to_21(
     install_kind: MigrationInstallKind,
 ) -> Result<(), StateError> {
     if install_kind != MigrationInstallKind::Upgrade {
-        return Err(StateError::Database(
-            "adopt_legacy_schema_to_21 can only run during upgrade".to_string(),
-        ));
+        return Err(StateError::from(MigrationFault::AdoptOnFresh));
     }
     execute_sql(tx, MIGRATION_21_BASE_SCHEMA_SQL).await?;
 
     let legacy_version = query_schema_version(tx).await?;
     let Some(legacy_version) = legacy_version else {
-        return Err(StateError::Database(format!(
-            "legacy schema adoption requires an existing schema_version row, found {legacy_version:?}"
+        return Err(StateError::from(MigrationFault::AdoptNoVersion(
+            legacy_version,
         )));
     };
 
@@ -881,9 +869,10 @@ pub async fn adopt_legacy_schema_to_21(
         }
         19..=CURRENT_SCHEMA_VERSION => {}
         other => {
-            return Err(StateError::Database(format!(
-                "unsupported legacy schema version {other} (expected <= {CURRENT_SCHEMA_VERSION})"
-            )));
+            return Err(StateError::from(MigrationFault::AdoptNewer {
+                found: other,
+                newest: CURRENT_SCHEMA_VERSION,
+            }));
         }
     }
 

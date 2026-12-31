@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Aktiv"
+  },
+  "addPaused": {
+    "message": "Tilføj på pause"
+  },
+  "added": {
+    "message": "Tilføjet"
+  },
+  "address": {
+    "message": "Weaver-adresse"
+  },
+  "addressMismatch": {
+    "message": "Weaver bruger en anden adresse"
+  },
+  "alreadyAdded": {
+    "message": "Allerede tilføjet"
+  },
+  "ask": {
+    "message": "Spørg…"
+  },
+  "askFirst": {
+    "message": "Spørg før afsendelse"
+  },
+  "back": {
+    "message": "Tilbage"
+  },
+  "browsing": {
+    "message": "I2P-browsing"
+  },
+  "browsingOff": {
+    "message": "Slået fra i Weaver"
+  },
+  "cancel": {
+    "message": "Annuller"
+  },
+  "cancelled": {
+    "message": "Annulleret"
+  },
+  "catchClicks": {
+    "message": "Send klik på .i2p-websteder til Weaver"
+  },
+  "catching": {
+    "message": "Opfangning af klik"
+  },
+  "catchingNotLinked": {
+    "message": "Ikke tilknyttet"
+  },
+  "catchingSwitchedOff": {
+    "message": "Slået fra"
+  },
+  "category": {
+    "message": "Kategori"
+  },
+  "controlledElsewhere": {
+    "message": "Proxyen styres et andet sted fra"
+  },
+  "duplicateBlocked": {
+    "message": "Dublet blokeret"
+  },
+  "edit": {
+    "message": "Rediger"
+  },
+  "extDescription": {
+    "message": "I2P-sider og downloads gennem din Weaver"
+  },
+  "failed": {
+    "message": "Mislykkedes"
+  },
+  "fetchFailed": {
+    "message": "Kunne ikke hentes"
+  },
+  "fetching": {
+    "message": "Henter"
+  },
+  "finished": {
+    "message": "Færdig"
+  },
+  "forbidden": {
+    "message": "Ikke tilladt af Weaver"
+  },
+  "host": {
+    "message": "Vært"
+  },
+  "interrupted": {
+    "message": "Afbrudt"
+  },
+  "invalid": {
+    "message": "Ikke gyldigt"
+  },
+  "limit": {
+    "message": "Grænse"
+  },
+  "link": {
+    "message": "Tilknyt"
+  },
+  "linkEnded": {
+    "message": "Weaver afsluttede tilknytningen"
+  },
+  "linked": {
+    "message": "Tilknyttet"
+  },
+  "linksOnPage": {
+    "message": "Links på denne side"
+  },
+  "loading": {
+    "message": "Indlæser"
+  },
+  "loginRefused": {
+    "message": "Login afvist"
+  },
+  "newPassword": {
+    "message": "Ny adgangskode"
+  },
+  "newPasswordConfirm": {
+    "message": "Den nuværende adgangskode holder op med at virke."
+  },
+  "noAnswer": {
+    "message": "Kan ikke nås"
+  },
+  "noLimit": {
+    "message": "Ingen grænse"
+  },
+  "noLinks": {
+    "message": "Ingen links"
+  },
+  "noRecent": {
+    "message": "Intet sendt"
+  },
+  "none": {
+    "message": "Ingen"
+  },
+  "notADownload": {
+    "message": "Ikke en torrent eller NZB"
+  },
+  "notALink": {
+    "message": "Ikke et downloadlink"
+  },
+  "notConfigured": {
+    "message": "Ikke konfigureret"
+  },
+  "notLinked": {
+    "message": "Ikke tilknyttet en Weaver"
+  },
+  "notListening": {
+    "message": "Lytter ikke"
+  },
+  "notPausable": {
+    "message": "En NZB kan ikke tilføjes på pause"
+  },
+  "notWeaver": {
+    "message": "Ingen Weaver på denne adresse"
+  },
+  "notifyEnds": {
+    "message": "Giv besked, når en download er færdig eller mislykkes"
+  },
+  "off": {
+    "message": "Fra"
+  },
+  "on": {
+    "message": "Til"
+  },
+  "options": {
+    "message": "Indstillinger"
+  },
+  "otherDevicesOff": {
+    "message": "Andre enheder er slået fra i Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Siden kan ikke læses"
+  },
+  "password": {
+    "message": "Adgangskode"
+  },
+  "pauseAll": {
+    "message": "Sæt Weaver på pause"
+  },
+  "pauseFor": {
+    "message": "Pause i"
+  },
+  "paused": {
+    "message": "På pause"
+  },
+  "permissionDenied": {
+    "message": "Adgang til siden er ikke tilladt"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "I kø"
+  },
+  "recent": {
+    "message": "Seneste"
+  },
+  "redirectedAway": {
+    "message": "Omdirigeret til en anden side"
+  },
+  "refused": {
+    "message": "Afvist"
+  },
+  "required": {
+    "message": "Påkrævet"
+  },
+  "resumeAll": {
+    "message": "Genoptag alle"
+  },
+  "resumesAt": {
+    "message": "Genoptages"
+  },
+  "save": {
+    "message": "Gem"
+  },
+  "saved": {
+    "message": "Gemt"
+  },
+  "send": {
+    "message": "Send"
+  },
+  "sendAll": {
+    "message": "Send alle"
+  },
+  "sendPaused": {
+    "message": "Send på pause"
+  },
+  "sendTab": {
+    "message": "Send denne fane"
+  },
+  "sendToWeaver": {
+    "message": "Send til Weaver"
+  },
+  "sending": {
+    "message": "Sender"
+  },
+  "siteRefused": {
+    "message": "Afvist af siden"
+  },
+  "speed": {
+    "message": "Hastighed"
+  },
+  "timedOut": {
+    "message": "Timeout"
+  },
+  "tooLarge": {
+    "message": "For stor"
+  },
+  "tooMany": {
+    "message": "For mange på én gang"
+  },
+  "torrentsOff": {
+    "message": "Torrents er slået fra i Weaver"
+  },
+  "unlink": {
+    "message": "Fjern tilknytning"
+  },
+  "unlinkedHereOnly": {
+    "message": "Kun fjernet her"
+  },
+  "username": {
+    "message": "Brugernavn"
+  }
+}

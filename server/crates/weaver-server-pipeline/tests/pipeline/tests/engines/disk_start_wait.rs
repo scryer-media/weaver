@@ -11,8 +11,8 @@ use super::disk_reserve::*;
 use super::harness::{ARTICLE, JOB, Post, admit, payload};
 use std::sync::{Arc, atomic::AtomicU64, atomic::Ordering};
 use weaver_server_composition::operations::StorageRoot;
-use weaver_server_pipeline::jobs::handle::DISK_SPACE_WAIT_REASON;
 use weaver_server_pipeline::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::pipeline::Pipeline;
 use weaver_server_pipeline::pipeline::tests::disk_start_fixture::{
     promised_here, remaining, shown, started,
@@ -238,7 +238,7 @@ async fn a_full_disk_hold_goes_on_only_at_a_later_reading_with_the_room_it_needs
     assert_eq!(
         shown(&pipeline, JOB.0),
         (
-            Some(DISK_SPACE_WAIT_REASON.to_string()),
+            Some(WaitCode::DiskSpace.as_str().to_string()),
             Some(need),
             Some(need - 1)
         )
@@ -324,7 +324,7 @@ async fn a_resume_found_short_is_judged_as_a_start_when_room_comes() {
     assert_eq!(
         shown(&pipeline, JOB.0),
         (
-            Some(DISK_SPACE_WAIT_REASON.to_string()),
+            Some(WaitCode::DiskSpace.as_str().to_string()),
             Some(need),
             Some(0)
         ),

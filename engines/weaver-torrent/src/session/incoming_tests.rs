@@ -227,6 +227,10 @@ impl crate::network::StreamListener for std::sync::Arc<Scripted> {
 }
 
 impl crate::network::SocketFactory for Scripted {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: std::net::SocketAddr,
@@ -1235,7 +1239,7 @@ async fn fetching(
     session: &Arc<Session>,
     hashes: crate::core::hash_id::InfoHashes,
     opts: AddTorrentOptions,
-) -> tokio::task::JoinHandle<anyhow::Result<AddTorrentResponse>> {
+) -> tokio::task::JoinHandle<Result<AddTorrentResponse, crate::AddFault>> {
     let magnet = crate::core::magnet::Magnet::of(hashes, None, Vec::new()).to_string();
     let add = tokio::spawn({
         let session = session.clone();
@@ -1798,6 +1802,40 @@ async fn a_hybrids_known_add_and_its_magnet_today() {
         assert_eq!(db.ended_for(known), Some(named));
         db.release_fetch(known);
         assert!(db.fetching.is_empty());
+    }
+
+    // The v1 magnet's claim grown onto both hashes: the v2 magnet is told
+    // once it is over, which the drop of the add's registration ends.
+    let key = {
+        let mut db = session.db.write();
+        let key = fetch(db.claim(v1_only, None, magnet()));
+        assert!(matches!(db.grow_claim(key, v1_only, both), Grown::Claimed));
+        key
+    };
+    let registration = super::FetchRegistration {
+        session: Arc::downgrade(&session),
+        key: Some(key),
+    };
+    let held = session.db.write().claim(v2_only, None, magnet());
+    let Registered::Held(over) = held else {
+        panic!("the v2 magnet does not wait");
+    };
+    // One naming both hashes names a hash the v1 magnet named.
+    let named_both = session.db.write().claim(both, None, magnet());
+    assert!(matches!(named_both, Registered::Taken));
+    assert!(!over.is_cancelled());
+    drop(registration);
+    assert!(over.is_cancelled());
+    {
+        let mut db = session.db.write();
+        let key = fetch(db.claim(v2_only, None, magnet()));
+        // The v2 magnet's claim grown onto both: the v1 magnet ends at once.
+        assert!(matches!(db.grow_claim(key, v2_only, both), Grown::Claimed));
+        assert!(matches!(
+            db.claim(v1_only, None, magnet()),
+            Registered::Ended(super::AddEnded::Duplicate)
+        ));
+        db.release_fetch(key);
     }
     session.stop().await;
 }
@@ -3085,6 +3123,64 @@ async fn a_peer_that_connected_and_is_then_named_is_one_entry_redialled_where_it
     assert_eq!(dialled, listen);
     assert!(tokio::time::Instant::now() >= dropped + MIN_RECONNECT_TIME);
     assert_eq!(entries_at(&live, from.ip()), [listen]);
+    session.stop().await;
+}
+
+// A peer the operator names is handed to the running torrent's own list,
+// marked as theirs, and dialled through the torrent's connect path
+// (libtorrent `torrent_handle::connect_peer`). A private torrent takes
+// none: it takes peers from its trackers alone.
+#[tokio::test(start_paused = true)]
+async fn an_operator_peer_is_dialled_and_a_private_torrent_takes_none() {
+    use crate::{
+        create::{CreateTorrentOptions, TorrentMeta, create_torrent},
+        spawn_utils::BlockingSpawner,
+        tests::embedder_util::TestTorrent,
+        type_aliases::PeerSourceFlag,
+    };
+    let t = TestTorrent::new("operator_peer", 3 * 16384 + 100, 16384)
+        .await
+        .unwrap();
+    let dir = TempDir::with_prefix("operator_peer").unwrap();
+    let (session, mut dials) = dialling(&dir).await;
+    let (handle, live) = running(&session, &t, false).await;
+    let named: std::net::SocketAddr = "10.0.0.9:6881".parse().unwrap();
+    assert_eq!(handle.add_operator_peers(&[named]), 1);
+    let (dialled, _stream) = dials.recv().await.unwrap();
+    assert_eq!(dialled, named);
+    assert_eq!(
+        live.peer_states().with_peer(named.into(), |peer| peer
+            .sources()
+            .iter()
+            .collect::<Vec<_>>()),
+        Some(vec![PeerSourceFlag::Operator])
+    );
+
+    let private = TestTorrent {
+        torrent: create_torrent(
+            crate::SourceReads::AtOnce,
+            t.dir.path(),
+            CreateTorrentOptions {
+                format: crate::TorrentFormat::V1,
+                piece_length: Some(16384),
+                meta: TorrentMeta {
+                    private: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap()
+        .torrent_bytes(),
+        dir: TempDir::with_prefix("operator_peer_private").unwrap(),
+        content: Vec::new(),
+    };
+    let (handle, live) = running(&session, &private, false).await;
+    assert!(handle.is_private());
+    assert_eq!(handle.add_operator_peers(&[named]), 0);
+    assert_eq!(live.peer_states().with_peer(named.into(), |_| ()), None);
     session.stop().await;
 }
 

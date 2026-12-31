@@ -299,7 +299,18 @@ impl StillTracker {
             .expect("the tracker stopped")
     }
 
-    fn reply(mut conn: std::net::TcpStream) {
+    /// Where the tracker listens.
+    pub(super) fn addr(&self) -> std::net::SocketAddr {
+        self.addr
+    }
+
+    /// The next request heard, unanswered, for a run something else drives.
+    pub(super) async fn heard(&mut self) -> (std::net::TcpStream, String) {
+        self.heard.recv().await.expect("the tracker stopped")
+    }
+
+    /// Answers `conn` with an answer that names no peer.
+    pub(super) fn reply(mut conn: std::net::TcpStream) {
         use std::io::Write;
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",

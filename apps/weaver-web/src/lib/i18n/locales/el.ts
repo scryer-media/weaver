@@ -58,6 +58,7 @@ const el: LocaleDictionary = {
   "status.postProcessing": "Μετεπεξεργασία",
   "status.awaitingQueueScripts": "Αναμονή για σενάρια ουράς",
   "status.moving": "Μετακίνηση",
+  "status.sending": "Αποστολή σε κοινόχρηστο φάκελο",
   "status.complete": "Ολοκληρώθηκε",
   "status.failed": "Απέτυχε",
   "status.paused": "Σε παύση",
@@ -67,6 +68,7 @@ const el: LocaleDictionary = {
   "phase.repairing": "Επιδιόρθωση",
   "phase.extracting": "Αποσυμπίεση",
   "phase.moving": "Μετακίνηση",
+  "phase.sending": "Αποστολή σε κοινόχρηστο φάκελο",
 
   // Actions
   "action.pause": "Παύση",

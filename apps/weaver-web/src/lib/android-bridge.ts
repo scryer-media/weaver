@@ -188,7 +188,7 @@ export function appearanceMessage(
  * in its own cascade (palette, mode, accent) and painted to read back its
  * pixel, so whatever form the computed value takes, the app gets `#rrggbb`.
  */
-function readAppearance() {
+export function drawnAppearance() {
   const probe = document.createElement("span");
   probe.hidden = true;
   document.documentElement.appendChild(probe);
@@ -211,6 +211,17 @@ function readAppearance() {
   } finally {
     probe.remove();
   }
+}
+
+/** Calls `changed` when the document may be drawn in other colours. */
+export function subscribeDrawnAppearance(changed: () => void): () => void {
+  const system = window.matchMedia("(prefers-color-scheme: dark)");
+  const unsubscribe = subscribeAppearance(changed);
+  system.addEventListener("change", changed);
+  return () => {
+    unsubscribe();
+    system.removeEventListener("change", changed);
+  };
 }
 
 /*
@@ -286,6 +297,7 @@ function post(message: object) {
 export const SAVE_CHUNK_BYTES = 192 * 1024;
 
 const waiting = new Map<number, (answer: AppAnswer) => void>();
+const waitingForAddress = new Map<number, (address: string | null) => void>();
 let lastRequest = 0;
 
 interface AppAnswer {
@@ -316,6 +328,37 @@ export function parseAppAnswer(
   } catch {
     return null;
   }
+}
+
+/**
+ * The app's answer to a request for the device's address on the local network:
+ * the address, or null while it is on none. Null for any other message.
+ */
+export function parseLanAddress(
+  raw: unknown,
+): { id: number; address: string | null } | null {
+  if (typeof raw !== "string" || raw.length > 4096) return null;
+  try {
+    const record = JSON.parse(raw) as Record<string, unknown> | null;
+    if (record?.type !== "lanAddress" || typeof record.id !== "number")
+      return null;
+    const { address } = record;
+    return {
+      id: record.id,
+      address:
+        typeof address === "string" && isIpv4Address(address) ? address : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isIpv4Address(text: string): boolean {
+  const parts = text.split(".");
+  return (
+    parts.length === 4 &&
+    parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) < 256)
+  );
 }
 
 function base64Of(bytes: Uint8Array): string {
@@ -376,6 +419,20 @@ export async function openWithAndroid(path: string) {
   }
 }
 
+/**
+ * Asks the app for the device's IPv4 address on the local network. Null while
+ * the device is on none, and in any other browser.
+ */
+export function lanAddress(): Promise<string | null> {
+  if (host === null) return Promise.resolve(null);
+  lastRequest += 1;
+  const id = lastRequest;
+  return new Promise((resolve) => {
+    waitingForAddress.set(id, resolve);
+    post({ type: "lanAddress", id });
+  });
+}
+
 /** Asks the app to show its own Device screen. */
 export function openAndroidDevice() {
   post({ type: "openDevice" });
@@ -406,6 +463,12 @@ export function startAndroidBridge(
       waiting.get(answer.id)?.(answer);
       return;
     }
+    const lan = parseLanAddress(event.data);
+    if (lan !== null) {
+      waitingForAddress.get(lan.id)?.(lan.address);
+      waitingForAddress.delete(lan.id);
+      return;
+    }
     const items = parseOpenMessage(event.data);
     if (items !== null) queueOpenItems(items);
   };
@@ -420,7 +483,7 @@ export function startAndroidBridge(
   const system = target.matchMedia("(prefers-color-scheme: dark)");
   let last = "";
   const sendAppearance = () => {
-    const message = readAppearance();
+    const message = drawnAppearance();
     if (message === null) return;
     const text = `${system.matches} ${JSON.stringify(message)}`;
     if (text === last) return;

@@ -3,15 +3,16 @@
 
 use super::*;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 #[test]
 fn moving_a_missing_owned_file_keeps_the_old_name_and_intent() {
     let dir = tempfile::tempdir().unwrap();
-    let mut leaf = Leaf::at(dir.path(), "source.bin");
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "source.bin");
     leaf.write(LoopSite::LeafWrite, 0, b"source", None, false)
         .unwrap();
     leaf.close(LoopSite::LeafWrite, 6, false).unwrap();
-    std::fs::remove_file(leaf.path()).unwrap();
+    std::fs::remove_file(leaf.location()).unwrap();
     leaf.intend("destination.bin");
 
     assert!(leaf.move_on().is_err());
@@ -23,8 +24,8 @@ fn moving_a_missing_owned_file_keeps_the_old_name_and_intent() {
 #[test]
 fn moving_an_unwritten_leaf_never_takes_someone_elses_file() {
     let dir = tempfile::tempdir().unwrap();
-    let mut leaf = Leaf::at(dir.path(), "source.bin");
-    std::fs::write(leaf.path(), b"another owner").unwrap();
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "source.bin");
+    std::fs::write(leaf.location(), b"another owner").unwrap();
     leaf.intend("destination.bin");
 
     leaf.move_on().unwrap();
@@ -39,8 +40,8 @@ fn moving_an_unwritten_leaf_never_takes_someone_elses_file() {
 #[test]
 fn removing_an_unwritten_leaf_preserves_another_owners_file() {
     let dir = tempfile::tempdir().unwrap();
-    let leaf = Leaf::at(dir.path(), "source.bin");
-    std::fs::write(leaf.path(), b"another owner").unwrap();
+    let leaf = Leaf::at(&Location::local(dir.path()), "source.bin");
+    std::fs::write(leaf.location(), b"another owner").unwrap();
     leaf.remove().unwrap();
     assert_eq!(
         std::fs::read(dir.path().join("source.bin")).unwrap(),
@@ -53,7 +54,7 @@ fn removing_an_unwritten_leaf_preserves_another_owners_file() {
 fn truncation_propagates_inspection_errors() {
     let dir = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink("loop", dir.path().join("loop")).unwrap();
-    let mut leaf = Leaf::at(dir.path(), "loop");
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "loop");
     assert!(leaf.truncate(false).is_err());
 }
 
@@ -63,7 +64,7 @@ fn truncation_propagates_inspection_errors() {
 fn a_refused_name_is_told_apart_from_other_write_errors() {
     let dir = tempfile::tempdir().unwrap();
     let name = format!("{}.mkv", "a".repeat(300));
-    let mut leaf = Leaf::at(dir.path(), &name);
+    let mut leaf = Leaf::at(&Location::local(dir.path()), &name);
     let error = leaf
         .write(LoopSite::LeafWrite, 0, b"lantern", None, false)
         .unwrap_err();
@@ -71,7 +72,7 @@ fn a_refused_name_is_told_apart_from_other_write_errors() {
     assert!(!leaf.on_disk());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
-    let mut full = Leaf::at(dir.path(), "full.bin");
+    let mut full = Leaf::at(&Location::local(dir.path()), "full.bin");
     counting::fill_after(Some(0));
     let error = full
         .write(LoopSite::LeafWrite, 0, b"lantern", None, false)
@@ -87,8 +88,9 @@ fn a_refused_name_is_told_apart_from_other_write_errors() {
 #[test]
 fn a_write_does_not_preallocate_the_declared_unwritten_tail() {
     let dir = tempfile::tempdir().unwrap();
-    let sized = weaver_server_disk::pipeline::graph::sparse::sizes_files_in(dir.path());
-    let mut leaf = Leaf::at(dir.path(), "payload.bin");
+    let sized =
+        weaver_server_disk::pipeline::graph::sparse::sizes_files_in(&Location::local(dir.path()));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "payload.bin");
     leaf.write(LoopSite::LeafWrite, 0, b"a", Some(1 << 30), false)
         .unwrap();
     let length = leaf.len(LoopSite::LeafWrite).unwrap();
@@ -96,13 +98,13 @@ fn a_write_does_not_preallocate_the_declared_unwritten_tail() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let taken = std::fs::metadata(leaf.path()).unwrap().blocks() * 512;
+        let taken = std::fs::metadata(leaf.location()).unwrap().blocks() * 512;
         assert!(taken < 1 << 30, "{taken} bytes taken for one written");
     }
     leaf.write(LoopSite::LeafWrite, 1, b"b", None, false)
         .unwrap();
     leaf.close(LoopSite::LeafWrite, 2, false).unwrap();
-    assert_eq!(std::fs::read(leaf.path()).unwrap(), b"ab");
+    assert_eq!(std::fs::read(leaf.location()).unwrap(), b"ab");
 }
 
 #[cfg(unix)]
@@ -110,8 +112,12 @@ fn a_write_does_not_preallocate_the_declared_unwritten_tail() {
 fn restoring_a_leaf_propagates_inspection_errors() {
     let dir = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink("loop", dir.path().join("loop")).unwrap();
-    assert!(Leaf::found(dir.path(), "loop").is_err());
-    assert!(!Leaf::found(dir.path(), "missing").unwrap().on_disk());
+    assert!(Leaf::found(&Location::local(dir.path()), "loop").is_err());
+    assert!(
+        !Leaf::found(&Location::local(dir.path()), "missing")
+            .unwrap()
+            .on_disk()
+    );
 }
 
 fn bytes(len: usize, seed: u8) -> Vec<u8> {
@@ -146,7 +152,7 @@ fn folding(leaf: &mut Leaf, offset: u64, bytes: Vec<u8>) {
 #[test]
 fn the_fold_answers_for_the_file_through_rewrites_cuts_and_restores() {
     let dir = tempfile::tempdir().unwrap();
-    let mut leaf = Leaf::at(dir.path(), "lantern.bin");
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "lantern.bin");
     folding(&mut leaf, 0, bytes(4096, 1));
     folding(&mut leaf, 6000, bytes(2192, 2));
     // Over the end of one run, the gap and the start of the next.
@@ -170,7 +176,7 @@ fn the_fold_answers_for_the_file_through_rewrites_cuts_and_restores() {
         (ByteRange::new(0, 3000), digest(0, 3000)),
         (ByteRange::new(3000, 7000), digest(3000, 7000)),
     ];
-    let mut restored = Leaf::at(dir.path(), "lantern.bin");
+    let mut restored = Leaf::at(&Location::local(dir.path()), "lantern.bin");
     assert_eq!(restored.folded(7000, crc), None);
     let hashed = weaver_graph::evidence::counting::hashed();
     let (read, written) = counting::so_far();
@@ -179,7 +185,7 @@ fn the_fold_answers_for_the_file_through_rewrites_cuts_and_restores() {
     assert_eq!(counting::so_far(), (read, written));
     assert_eq!(restored.folded(7000, crc), Some(file_crc(&leaf, 7000)));
     // A run nothing vouches for leaves the fold short.
-    let mut short = Leaf::at(dir.path(), "lantern.bin");
+    let mut short = Leaf::at(&Location::local(dir.path()), "lantern.bin");
     short.fold_vouched([vouched[1]]);
     assert_eq!(short.folded(7000, crc), None);
     // A file cut short since: a run past its length folds nothing, and
@@ -187,11 +193,11 @@ fn the_fold_answers_for_the_file_through_rewrites_cuts_and_restores() {
     let first = file_crc(&leaf, 3000);
     std::fs::OpenOptions::new()
         .write(true)
-        .open(leaf.path())
+        .open(leaf.location())
         .unwrap()
         .set_len(5000)
         .unwrap();
-    let mut cut = Leaf::at(dir.path(), "lantern.bin");
+    let mut cut = Leaf::at(&Location::local(dir.path()), "lantern.bin");
     cut.fold_vouched(vouched);
     assert_eq!(cut.folded(3000, crc), Some(first));
     assert_eq!(cut.folded(7000, crc), None);
@@ -240,8 +246,8 @@ impl Through {
 fn a_read_back_does_not_wait_for_a_later_write_of_other_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let through = through();
-    let mut leaf = Leaf::at(dir.path(), "lantern.bin").through(Some(&through.to));
-    let mut other = Leaf::at(dir.path(), "other.bin").through(Some(&through.to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "lantern.bin").through(Some(&through.to));
+    let mut other = Leaf::at(&Location::local(dir.path()), "other.bin").through(Some(&through.to));
     folding(&mut leaf, 0, bytes(4096, 1));
     folding(&mut leaf, 4096, bytes(4096, 2));
     other
@@ -276,7 +282,7 @@ fn a_read_back_does_not_wait_for_a_later_write_of_other_bytes() {
     let crc = Algorithm::Crc32;
     assert_eq!(leaf.folded(8192, crc), Some(crc.hash(&all).value));
     assert_eq!(
-        std::fs::read(other.path()).unwrap(),
+        std::fs::read(other.location()).unwrap(),
         [bytes(4096, 7), bytes(4096, 8)].concat()
     );
     assert_eq!(through.read_waits(), 0);
@@ -293,13 +299,13 @@ fn handed_over(handed: impl FnOnce(&Path, &Arc<Submitter>) -> Leaf) -> (Vec<u8>,
     let through = through();
     let all = bytes(67_584, 5);
     let length = all.len() as u64;
-    let mut other = Leaf::at(dir.path(), "other.bin").through(Some(&through.to));
+    let mut other = Leaf::at(&Location::local(dir.path()), "other.bin").through(Some(&through.to));
     let hold = through.writers.hold(&through.volume);
     other
         .write(LoopSite::LeafWrite, 0, &bytes(16, 1), None, false)
         .unwrap();
     hold.wait_held();
-    let mut first = Leaf::at(dir.path(), "bundle.tar").through(Some(&through.to));
+    let mut first = Leaf::at(&Location::local(dir.path()), "bundle.tar").through(Some(&through.to));
     first.truncate(false).unwrap();
     first
         .write(LoopSite::LeafWrite, 0, &all[..512], None, false)
@@ -312,12 +318,20 @@ fn handed_over(handed: impl FnOnce(&Path, &Arc<Submitter>) -> Leaf) -> (Vec<u8>,
     first.release_handle();
     hold.open();
     through.writers.settle();
-    (std::fs::read(second.path()).unwrap(), all)
+    (std::fs::read(second.location()).unwrap(), all)
 }
 
 #[test]
 fn a_file_handed_to_another_leaf_keeps_what_that_leaf_writes() {
-    let (kept, all) = handed_over(|dir, to| Leaf::handed(dir, "bundle.tar", false, Some(to), 0));
+    let (kept, all) = handed_over(|dir, to| {
+        Leaf::handed(
+            &weaver_server_disk::store::Location::local(dir),
+            "bundle.tar",
+            false,
+            Some(to),
+            0,
+        )
+    });
     assert_eq!(kept.len(), all.len());
     assert!(kept == all, "every byte of the stream is kept");
 }
@@ -326,7 +340,8 @@ fn a_file_handed_to_another_leaf_keeps_what_that_leaf_writes() {
 // after the second's close: this is the order `handed` exists to stop.
 #[test]
 fn two_leaves_over_one_file_are_not_ordered_by_the_writer() {
-    let (kept, all) = handed_over(|dir, to| Leaf::at(dir, "bundle.tar").through(Some(to)));
+    let (kept, all) =
+        handed_over(|dir, to| Leaf::at(&Location::local(dir), "bundle.tar").through(Some(to)));
     assert_eq!(kept.len(), 512);
     assert!(kept != all);
 }
@@ -338,7 +353,7 @@ fn two_leaves_over_one_file_are_not_ordered_by_the_writer() {
 fn a_read_of_bytes_still_out_waits_for_their_write() {
     let dir = tempfile::tempdir().unwrap();
     let through = through();
-    let mut leaf = Leaf::at(dir.path(), "lantern.bin").through(Some(&through.to));
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "lantern.bin").through(Some(&through.to));
     leaf.write(LoopSite::LeafWrite, 0, &bytes(4096, 1), None, false)
         .unwrap();
     leaf.write(LoopSite::LeafWrite, 4096, &bytes(4096, 2), None, false)
@@ -417,7 +432,7 @@ fn a_read_waits_for_what_put_its_bytes_there() {
 fn a_fold_across_four_gib_keeps_its_digest() {
     const LINE: u64 = 1 << 32;
     let dir = tempfile::tempdir().unwrap();
-    let mut leaf = Leaf::at(dir.path(), "lantern.bin");
+    let mut leaf = Leaf::at(&Location::local(dir.path()), "lantern.bin");
     let crc = Algorithm::Crc32;
     let held = |leaf: &Leaf, from: u64, to: u64| {
         let mut bytes = Vec::new();

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { useSubscription } from "urql";
 import { useGraphqlConnectionState } from "@/graphql/client";
 import { HISTORY_FACADE_EVENTS_SUBSCRIPTION } from "@/graphql/queries";
+import { useOnResubscribe } from "@/lib/hooks/use-on-resubscribe";
 
 /** Several jobs finishing together are one refetch, not one each. */
 const COALESCE_MS = 400;
@@ -20,8 +21,9 @@ interface QueueEvent {
  *
  * History is paged on the server and never held in the client, so there is no
  * row to patch: a job reaching an outcome, or leaving, is a reason to read the
- * page again. So is a reconnect, which may have missed any number of those, and
- * a subscription error, after which no more will arrive. Removals are ignored
+ * page again. So is a reconnect, or a subscription opened again after the
+ * server ended it, which may have missed any number of those, and a
+ * subscription error. Removals are ignored
  * while a delete is running, because that delete is their cause and it
  * refreshes the page itself once it drains.
  */
@@ -84,6 +86,8 @@ export function useHistoryLiveRefresh({
     { query: HISTORY_FACADE_EVENTS_SUBSCRIPTION },
     handle,
   );
+
+  useOnResubscribe(schedule);
 
   const lastConnectedAt = useRef<number | null | undefined>(undefined);
   useEffect(() => {

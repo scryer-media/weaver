@@ -17,6 +17,8 @@ import {
   type Translate,
 } from "@/lib/context/translate-context";
 import { interpolate } from "@/lib/i18n/types";
+import { tvSafe } from "@/lib/tv-safe-area";
+import { cn } from "@/lib/utils";
 
 /**
  * The page the interface shows when it cannot show anything else.
@@ -147,7 +149,10 @@ export function ErrorPage({
 
   return (
     <div
-      className="flex min-h-dvh items-center justify-center bg-wv-app px-6 py-12 text-wv-fg"
+      className={cn(
+        "flex min-h-dvh items-center justify-center bg-wv-app px-6 py-12 text-wv-fg",
+        tvSafe("screen"),
+      )}
       style={UI_FONT}
     >
       <main className="flex w-full max-w-[460px] flex-col items-center text-center">

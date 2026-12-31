@@ -42,12 +42,6 @@ const NAME_KEY: Record<HardwareProfileName, string> = {
   PERFORMANCE: "next.performance.performance",
 };
 
-const BODY_KEY: Record<HardwareProfileName, string> = {
-  EFFICIENT: "next.performance.efficientBody",
-  BALANCED: "next.performance.balancedBody",
-  PERFORMANCE: "next.performance.performanceBody",
-};
-
 /**
  * Whether the question is worth asking.
  *
@@ -80,13 +74,6 @@ export function profileName(
   profile: HardwareProfileName,
 ): string {
   return t(NAME_KEY[profile]);
-}
-
-export function profileBody(
-  t: Translate,
-  profile: HardwareProfileName,
-): string {
-  return t(BODY_KEY[profile]);
 }
 
 /**

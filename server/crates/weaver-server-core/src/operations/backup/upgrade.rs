@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::BackupFault;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sqlx::Connection;
 
@@ -13,6 +15,7 @@ use super::stored::{
     validate_storage_dir, write_metadata,
 };
 use crate::persistence::database_target::DatabaseTarget;
+use weaver_server_disk::store::{Disk, Location};
 
 // Settings key holding the version that last started against this database.
 // It is written as soon as the database opens, before first-run configuration
@@ -65,7 +68,7 @@ pub async fn reset_automatic_backup_settings(config_path: &Path) -> Result<(), B
     let restore_locator = crate::persistence::setup::default_data_dir_for_config_path(config_path);
     if super::pending::pending_restore_status(&restore_locator).is_some() {
         return Err(BackupServiceError::Validation(
-            "cannot reset automatic backup settings while restore recovery is pending".into(),
+            BackupFault::RestoreRecoveryPending,
         ));
     }
     let target = DatabaseTarget::resolve(config_path).map_err(io_err)?;
@@ -76,7 +79,7 @@ async fn reset_automatic_backup_settings_for_target(
     target: &DatabaseTarget,
 ) -> Result<(), BackupServiceError> {
     if read_settings(target).await?.is_some() {
-        let defaults = serde_json::to_string(&super::automatic::StoredAutoSettings::default())
+        let defaults = weaver_json::to_string(&super::automatic::StoredAutoSettings::default())
             .map_err(io_err)?;
         write_marker(target, AUTO_SETTINGS_KEY, &defaults).await?;
     }
@@ -102,10 +105,14 @@ async fn read_settings(
                 .map_err(io_err)?
         }
         target => {
-            let path = target.sqlite_path().map_err(io_err)?.ok_or_else(|| {
-                BackupServiceError::Validation("SQLite backup has no path".into())
-            })?;
-            if !path.exists() {
+            let path = target
+                .sqlite_path()
+                .map_err(io_err)?
+                .ok_or_else(|| BackupServiceError::Validation(BackupFault::SqliteWithoutPath))?;
+            if !Disk::local()
+                .exists_blocking(&Location::local(&path))
+                .unwrap_or(false)
+            {
                 return Ok(None);
             }
             let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -149,9 +156,10 @@ async fn write_marker(
             conn.close().await.map_err(io_err)?;
         }
         target => {
-            let path = target.sqlite_path().map_err(io_err)?.ok_or_else(|| {
-                BackupServiceError::Validation("SQLite backup has no path".into())
-            })?;
+            let path = target
+                .sqlite_path()
+                .map_err(io_err)?
+                .ok_or_else(|| BackupServiceError::Validation(BackupFault::SqliteWithoutPath))?;
             let options = sqlx::sqlite::SqliteConnectOptions::new()
                 .filename(path)
                 .create_if_missing(false);
@@ -184,7 +192,12 @@ pub(super) async fn prepare_upgrade_backup_for_target(
     target: &DatabaseTarget,
     config_path: &Path,
     current_version: &str,
-    load_key: impl FnOnce(PathBuf) -> Result<crate::persistence::encryption::EncryptionKey, String>,
+    load_key: impl FnOnce(
+        PathBuf,
+    ) -> Result<
+        crate::persistence::encryption::EncryptionKey,
+        crate::persistence::encryption::MasterKeyFault,
+    >,
 ) -> Result<(), BackupServiceError> {
     let restore_locator = crate::persistence::setup::default_data_dir_for_config_path(config_path);
     if super::pending::pending_restore_status(&restore_locator).is_some() {
@@ -217,8 +230,7 @@ pub(super) async fn prepare_upgrade_backup_for_target(
     }
     let auto = settings
         .get(AUTO_SETTINGS_KEY)
-        .map(|value| decode_auto_settings(value).map_err(BackupServiceError::Validation))
-        .transpose()?
+        .map(|value| decode_auto_settings(value))
         .unwrap_or_default();
     if !auto.enabled || auto.encrypted_key.is_none() {
         tracing::info!(
@@ -246,14 +258,16 @@ pub(super) async fn prepare_upgrade_backup_for_target(
     if let Err(error) = super::stored::cleanup_stale_files(&dir, std::time::SystemTime::now()) {
         tracing::warn!(%error, "could not clean abandoned pre-migration backup files");
     }
-    let key = load_key(data_dir.clone()).map_err(BackupServiceError::Validation)?;
+    let key = load_key(data_dir.clone()).map_err(|error| {
+        BackupServiceError::Validation(BackupFault::MasterKeyUnavailable(Arc::new(error)))
+    })?;
     let password = crate::persistence::encryption::decrypt_value(
         &key,
         auto.encrypted_key
             .as_deref()
             .ok_or(BackupServiceError::PasswordRequired)?,
     )
-    .map_err(BackupServiceError::Validation)?;
+    .map_err(BackupServiceError::Seal)?;
     let source_version = previous.map(String::as_str).unwrap_or("unknown");
     let engine = if matches!(target, DatabaseTarget::PostgresUrl(_)) {
         "postgres"
@@ -328,7 +342,7 @@ mod tests {
     use super::super::stored::{BackupArtifactStatus, list_backups};
     use super::*;
     use crate::operations::recovery::credentials::StoredCredentialQueries;
-    use crate::persistence::encryption::{EncryptionKey, encrypt_value};
+    use crate::persistence::encryption::{EncryptionKey, seal_value};
     use crate::servers::persistence::ServersPersistenceQueries;
     use crate::settings::persistence::SettingsPersistenceQueries;
     use crate::settings::queries::SettingsQueries;
@@ -346,10 +360,10 @@ mod tests {
         db.set_setting(PENDING_VERSION, "0.14.2").unwrap();
         db.set_setting(
             AUTO_SETTINGS_KEY,
-            &serde_json::to_string(&StoredAutoSettings {
+            &weaver_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
-                encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
+                encrypted_key: Some(seal_value(&key, "upgrade password").unwrap()),
             })
             .unwrap(),
         )
@@ -384,7 +398,7 @@ mod tests {
         let mut db = crate::Database::open(&path).unwrap();
         let key = EncryptionKey::generate();
         db.set_encryption_key(key.clone());
-        let server = serde_json::from_value::<crate::servers::ServerConfig>(serde_json::json!({
+        let server = weaver_json::from_value::<crate::servers::ServerConfig>(weaver_json::json!({
             "id": 1, "host": "provider.invalid", "port": 563, "tls": true,
             "username": "fixture", "password": "provider password", "connections": 1
         }))
@@ -402,7 +416,7 @@ mod tests {
             .await
             .unwrap();
         let mut after = read_settings(&target).await.unwrap().unwrap();
-        let reset = decode_auto_settings(&after.remove(AUTO_SETTINGS_KEY).unwrap()).unwrap();
+        let reset = decode_auto_settings(&after.remove(AUTO_SETTINGS_KEY).unwrap());
         assert!(!reset.enabled);
         assert!(reset.encrypted_key.is_none());
         assert_eq!(after, before);
@@ -474,10 +488,10 @@ mod tests {
         db.set_setting(LAST_VERSION, "0.14.1").unwrap();
         db.set_setting(
             AUTO_SETTINGS_KEY,
-            &serde_json::to_string(&StoredAutoSettings {
+            &weaver_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
-                encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
+                encrypted_key: Some(seal_value(&key, "upgrade password").unwrap()),
             })
             .unwrap(),
         )
@@ -508,7 +522,7 @@ mod tests {
         // A key read failure must preserve the source version and leave a retry marker.
         assert!(
             prepare_upgrade_backup_for_target(&target, root.path(), "0.14.2", |_| Err(
-                "key unavailable".into()
+                crate::persistence::encryption::MasterKeyFault::Lost
             ))
             .await
             .is_err()
@@ -579,10 +593,10 @@ mod tests {
             .unwrap();
         db.set_setting(
             AUTO_SETTINGS_KEY,
-            &serde_json::to_string(&StoredAutoSettings {
+            &weaver_json::to_string(&StoredAutoSettings {
                 enabled: true,
                 daily_time_local: "03:00".into(),
-                encrypted_key: Some(encrypt_value(&key, "upgrade password").unwrap()),
+                encrypted_key: Some(seal_value(&key, "upgrade password").unwrap()),
             })
             .unwrap(),
         )

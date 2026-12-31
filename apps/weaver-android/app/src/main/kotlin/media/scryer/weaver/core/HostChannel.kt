@@ -12,9 +12,19 @@ sealed interface HostMessage {
     data class Ready(val host: String, val port: Int) : HostMessage
     data class SetupCode(val code: String) : HostMessage
     data object SetupComplete : HostMessage
+    data class DeviceSession(val token: DeviceToken) : HostMessage
+    data class DeviceSessionUnavailable(val reason: DeviceSessionFailure) : HostMessage
     data class Activity(val active: Int, val downBps: Long, val upBps: Long, val paused: Boolean) : HostMessage
     data class Finished(val id: Long, val name: String, val status: FinishStatus) : HostMessage
 }
+
+/** What makes the app's own web view the owner of the server it runs. Never written anywhere. */
+data class DeviceToken(val value: String) {
+    override fun toString(): String = "DeviceToken(****)"
+}
+
+/** Why the server opened no device session. Setup then asks for the code instead. */
+enum class DeviceSessionFailure { RANDOM_UNAVAILABLE }
 
 /** One volume's media folder, as the storage line names it. */
 data class StorageVolume(val path: String, val label: String)
@@ -37,6 +47,8 @@ object HostChannel {
     // The page takes a code of at most 32 characters from its address (setup-fragment.ts).
     private const val MAX_CODE_CHARS = 32
     private const val MAX_NAME_CHARS = 1024
+    /** 32 bytes in lower-case hex. */
+    private val DEVICE_TOKEN = Regex("[0-9a-f]{64}")
     private val CODE = Regex("[A-Za-z0-9-]{1,$MAX_CODE_CHARS}")
 
     /** Returns the record on a channel line, or null for log text and for anything malformed. */
@@ -52,6 +64,12 @@ object HostChannel {
                 "ready" -> ready(record.getString("address"), expectedHost)
                 "setup_code" -> record.getString("code").takeIf(CODE::matches)?.let(HostMessage::SetupCode)
                 "setup_complete" -> HostMessage.SetupComplete
+                "device_session" -> (record.get("token") as? String)?.takeIf(DEVICE_TOKEN::matches)
+                    ?.let { HostMessage.DeviceSession(DeviceToken(it)) }
+                "device_session_unavailable" -> when (record.get("reason")) {
+                    "random_unavailable" -> HostMessage.DeviceSessionUnavailable(DeviceSessionFailure.RANDOM_UNAVAILABLE)
+                    else -> null
+                }
                 "activity" -> activity(record)
                 "finished" -> finished(record)
                 else -> null

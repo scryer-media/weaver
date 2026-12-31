@@ -74,6 +74,7 @@ use weaver_server_api::WeaverSchema;
 use weaver_server_core::operations::disk::{OnDemandSpace, Reach, StorageCapacity};
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::{Database, SchedulerHandle};
+use weaver_server_disk::store::{Disk, DiskError, Location, OpenMode};
 
 use self::archive::Component;
 use self::graphql::SchemaShape;
@@ -140,7 +141,57 @@ struct HostFacts {
     memory_total_bytes: u64,
     memory_available_bytes: u64,
     memory_cgroup_limit_bytes: Option<u64>,
+    #[cfg(target_os = "linux")]
+    send_buffer_limits: SendBufferLimits,
     storage: Vec<HostStorage>,
+}
+
+// What the kernel holds a TCP socket's send buffer to.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Serialize)]
+struct SendBufferLimits {
+    // `net.core.wmem_max`: the most a socket gets of a size it asks for.
+    wmem_max: KernelSizes,
+    // `net.ipv4.tcp_wmem`: the least, the first and the most a socket holds
+    // that asks for no size.
+    tcp_wmem: KernelSizes,
+}
+
+#[cfg(target_os = "linux")]
+impl SendBufferLimits {
+    fn read() -> Self {
+        Self {
+            wmem_max: KernelSizes::read("/proc/sys/net/core/wmem_max"),
+            tcp_wmem: KernelSizes::read("/proc/sys/net/ipv4/tcp_wmem"),
+        }
+    }
+}
+
+// The byte counts one kernel setting holds, or that this process could not
+// read them.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum KernelSizes {
+    Read { bytes: Vec<u64> },
+    NotReadable,
+}
+
+#[cfg(target_os = "linux")]
+impl KernelSizes {
+    fn read(path: &str) -> Self {
+        Disk::local()
+            .read_to_string_blocking(&Location::local(path))
+            .map_or(Self::NotReadable, |text| Self::parse(&text))
+    }
+
+    fn parse(text: &str) -> Self {
+        let sizes: Result<Vec<u64>, _> = text.split_ascii_whitespace().map(str::parse).collect();
+        match sizes {
+            Ok(bytes) if !bytes.is_empty() => Self::Read { bytes },
+            Ok(_) | Err(_) => Self::NotReadable,
+        }
+    }
 }
 
 // The caller a package is built for, or the coded refusal: a package holds
@@ -281,6 +332,12 @@ async fn collect_components(
 
         let dirs = ConfiguredDirs::current(config).await;
         components.push(collect_host(Some(disk_space.as_ref()), &dirs).await);
+        components.push(router_events(
+            &handle
+                .proxy_runtime()
+                .map(|runtime| runtime.network.i2p_events())
+                .unwrap_or_default(),
+        ));
 
         components.extend(collect_log_files().await);
         components.extend(collect_config_files(&dirs.data).await);
@@ -393,8 +450,8 @@ async fn table_over(
 #[derive(Clone)]
 struct ConfiguredDirs {
     data: PathBuf,
-    intermediate: PathBuf,
-    complete: PathBuf,
+    intermediate: Location,
+    complete: Location,
     watch: Option<PathBuf>,
 }
 
@@ -403,8 +460,8 @@ impl ConfiguredDirs {
         let config = config.read().await;
         Self {
             data: PathBuf::from(&config.data_dir),
-            intermediate: PathBuf::from(config.intermediate_dir()),
-            complete: PathBuf::from(config.complete_dir()),
+            intermediate: Location::from_text(&config.intermediate_dir()),
+            complete: Location::from_text(&config.complete_dir()),
             watch: config
                 .watch_folder
                 .path
@@ -417,8 +474,8 @@ impl ConfiguredDirs {
     fn local_names(self, volumes: Vec<String>) -> sanitize::LocalNames {
         sanitize::LocalNames::current(
             self.data,
-            self.intermediate,
-            self.complete,
+            PathBuf::from(self.intermediate.to_string()),
+            PathBuf::from(self.complete.to_string()),
             self.watch,
             volumes,
         )
@@ -430,19 +487,15 @@ impl ConfiguredDirs {
 async fn collect_host(disk_space: Option<&StorageCapacity>, dirs: &ConfiguredDirs) -> Component {
     let host_dirs = (
         dirs.data.clone(),
-        dirs.intermediate.clone(),
-        dirs.complete.clone(),
+        PathBuf::from(dirs.intermediate.to_string()),
+        PathBuf::from(dirs.complete.to_string()),
     );
     let host_paths = [
-        dirs.data.clone(),
+        Location::local(&dirs.data),
         dirs.intermediate.clone(),
         dirs.complete.clone(),
     ];
-    let host_asks = [
-        (dirs.data.clone(), Reach::Exact),
-        (dirs.intermediate.clone(), Reach::Exact),
-        (dirs.complete.clone(), Reach::Exact),
-    ];
+    let host_asks = host_paths.clone().map(|dir| (dir, Reach::Exact));
     let (host_spaces, host_classes) = tokio::join!(
         StorageCapacity::spaces(disk_space, &host_asks),
         StorageCapacity::classifications(disk_space, &host_paths),
@@ -528,7 +581,7 @@ async fn sanitize_components(
     })
     .await;
     let (components, count, errors, built) = pass.unwrap_or_else(|error| {
-        let reason = format!("the stand-in table could not be built: {error}");
+        let reason = sanitize::TableUnbuilt::Task(error);
         (
             sanitize::left_out(&fallback, shells, &reason, None),
             sanitize::StandInCount::default(),
@@ -585,7 +638,7 @@ async fn collect_graphql_components(
         Err(error) => {
             return GRAPHQL_COMPONENTS
                 .iter()
-                .map(|group| Component::failed(group.file, &error))
+                .map(|group| Component::failed(group.file, error))
                 .collect();
         }
     };
@@ -613,7 +666,7 @@ async fn collect_graphql_within<Run, Fut>(
 ) -> Vec<Component>
 where
     Run: Fn(&'static str, Option<&'static str>) -> Fut,
-    Fut: std::future::Future<Output = Result<(serde_json::Value, Vec<String>), String>>,
+    Fut: std::future::Future<Output = Result<(weaver_json::Value, Vec<String>), graphql::FieldFault>>,
 {
     let fields: Vec<_> = groups
         .iter()
@@ -624,7 +677,7 @@ where
 
     let mut components = Vec::new();
     for group in groups {
-        let mut data = serde_json::Map::new();
+        let mut data = weaver_json::Map::new();
         let mut errors = Vec::new();
         let mut timed_out = Vec::new();
         for (field, _) in group.fields {
@@ -633,20 +686,20 @@ where
                     data.insert((*field).to_string(), value);
                     errors.extend(field_errors);
                 }
-                Err(refused) if refused.reason == bounded::REASON_TIMED_OUT => {
-                    errors.push(format!("`{field}`: {}", refused.message));
+                Err(refused @ bounded::ReadRefused::TimedOut) => {
+                    errors.push(format!("`{field}`: {refused}"));
                     timed_out.push(*field);
                 }
-                Err(refused) => errors.push(refused.message),
+                Err(bounded::ReadRefused::Failed(fault)) => errors.push(fault.to_string()),
             }
         }
 
-        let mut data = serde_json::Value::Object(data);
+        let mut data = weaver_json::Value::Object(data);
         if group.redact {
             redact_json(&mut data, is_sensitive_json_key);
         }
 
-        let empty = data.as_object().is_some_and(serde_json::Map::is_empty);
+        let empty = data.as_object().is_some_and(weaver_json::Map::is_empty);
         if !timed_out.is_empty() && (empty || group.file == SERVICE_LOG_FILE) {
             components.push(Component::failed_because(
                 group.file,
@@ -665,7 +718,7 @@ where
             ));
             components.push(Component::json(
                 group.file,
-                &serde_json::json!({ "data": data, "errors": errors, "timed_out": timed_out }),
+                &weaver_json::json!({ "data": data, "errors": errors, "timed_out": timed_out }),
             ));
             continue;
         }
@@ -680,7 +733,7 @@ where
             // that it is partial.
             Component::json(
                 group.file,
-                &serde_json::json!({ "data": data, "errors": errors }),
+                &weaver_json::json!({ "data": data, "errors": errors }),
             )
         });
     }
@@ -688,6 +741,26 @@ where
 }
 
 const SERVICE_LOG_FILE: &str = "service-log.txt";
+
+// Each running router generation's last events, under its role, oldest
+// first, one per line with its Unix time in milliseconds. An event names no
+// router, destination or tunnel; the file is sanitized with the rest.
+fn router_events(
+    routers: &[(
+        weaver_server_core::proxies::network_metrics::i2p::events::Role,
+        Arc<weaver_server_core::proxies::network_metrics::i2p::events::Events>,
+    )],
+) -> Component {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for (role, events) in routers {
+        let _ = writeln!(text, "# {role:?}");
+        for (wall_ms, event) in events.recent() {
+            let _ = writeln!(text, "{wall_ms} {event:?}");
+        }
+    }
+    Component::text("i2p-router-events.txt", text)
+}
 
 // One output file and the root fields that fill it.
 struct GraphqlComponent {
@@ -713,6 +786,11 @@ const GRAPHQL_COMPONENTS: &[GraphqlComponent] = &[
         redact: true,
     },
     GraphqlComponent {
+        file: "i2p-router.json",
+        fields: &[("i2pRouterStatus", None)],
+        redact: true,
+    },
+    GraphqlComponent {
         file: "queue.json",
         fields: &[("queueSnapshot", None), ("jobs", Some(JOBS_ARGUMENTS))],
         redact: true,
@@ -733,6 +811,11 @@ const GRAPHQL_COMPONENTS: &[GraphqlComponent] = &[
         redact: true,
     },
     GraphqlComponent {
+        file: "rules.json",
+        fields: &[("rules", None)],
+        redact: true,
+    },
+    GraphqlComponent {
         file: SERVICE_LOG_FILE,
         fields: &[("serviceLogs", Some(SERVICE_LOG_ARGUMENTS))],
         redact: false,
@@ -740,11 +823,11 @@ const GRAPHQL_COMPONENTS: &[GraphqlComponent] = &[
 ];
 
 // Flattens the `serviceLogs` payload into the plain text a reader wants.
-fn service_log_text(data: &serde_json::Value) -> String {
+fn service_log_text(data: &weaver_json::Value) -> String {
     let Some(lines) = data
         .get("serviceLogs")
         .and_then(|payload| payload.get("lines"))
-        .and_then(serde_json::Value::as_array)
+        .and_then(weaver_json::Value::as_array)
     else {
         return String::new();
     };
@@ -811,7 +894,8 @@ fn collect_host_facts(
                 entry.used_bytes = Some(space.used_bytes());
                 entry.free_bytes = Some(space.available_bytes);
             }
-            OnDemandSpace::Failed(error) | OnDemandSpace::Lost(error) => entry.error = Some(error),
+            OnDemandSpace::Failed(error) => entry.error = Some(error.to_string()),
+            OnDemandSpace::Lost(lost) => entry.error = Some(lost.to_string()),
             OnDemandSpace::TimedOut => {
                 entry.error = Some("filesystem capacity did not answer in time".to_string());
             }
@@ -830,6 +914,8 @@ fn collect_host_facts(
         memory_total_bytes: memory.total_bytes,
         memory_available_bytes: memory.available_bytes,
         memory_cgroup_limit_bytes: memory.cgroup_limit,
+        #[cfg(target_os = "linux")]
+        send_buffer_limits: SendBufferLimits::read(),
         storage,
     }
 }
@@ -862,25 +948,26 @@ async fn collect_log_files() -> Vec<Component> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "weaver.log".to_string());
+        let at = Location::local(path);
         // A rotated log is gzipped, and the tail of a gzip stream decompresses
         // to nothing. An oversized rotated file is therefore reported rather
         // than truncated into an unreadable member.
         if name.ends_with(".gz") {
-            components.push(match tokio::fs::metadata(&path).await {
-                Ok(metadata) if metadata.len() > MAX_LOG_BYTES => Component::failed(
+            components.push(match Disk::local().stat(at.clone()).await {
+                Ok(stat) if stat.len > MAX_LOG_BYTES => Component::failed(
                     name,
                     format!(
                         "left out because the compressed file is {} bytes, past the {MAX_LOG_BYTES} \
                          byte ceiling, and a partial gzip stream cannot be read",
-                        metadata.len()
+                        stat.len
                     ),
                 ),
-                Ok(_) => match read_file_tail(&path, MAX_LOG_BYTES).await {
+                Ok(_) => match read_file_tail(&at, MAX_LOG_BYTES).await {
                     Ok(data) => Component::gzip(name, data),
                     Err(error) => Component::failed(name, error),
                 },
                 Err(error) => {
-                    Component::failed(name, format!("could not stat {}: {error}", path.display()))
+                    Component::failed(name, format!("could not stat {at}: {error}"))
                 }
             });
             continue;
@@ -888,7 +975,7 @@ async fn collect_log_files() -> Vec<Component> {
 
         // The live log is written while it is read: it ends at its last
         // whole line, so a line cut mid-name does not leave as a fragment.
-        components.push(match read_file_tail(&path, MAX_LOG_BYTES).await {
+        components.push(match read_file_tail(&at, MAX_LOG_BYTES).await {
             Ok(mut data) => {
                 sanitize::to_last_line(&mut data);
                 Component::bytes(name, data)
@@ -903,7 +990,7 @@ async fn collect_log_files() -> Vec<Component> {
 // is named by its place in sorted order, because its own name is the
 // operator's to choose.
 async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
-    let mut entries = match tokio::fs::read_dir(data_dir).await {
+    let mut entries = match Disk::local().list(Location::local(data_dir)).await {
         Ok(entries) => entries,
         Err(error) => {
             return vec![Component::failed(
@@ -913,16 +1000,16 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
         }
     };
 
-    let mut paths = Vec::new();
+    let mut files = Vec::new();
     loop {
-        match entries.next_entry().await {
+        match entries.next().await {
             Ok(Some(entry)) => {
-                let path = entry.path();
-                if path
+                let name = entry.name();
+                if Path::new(&name)
                     .extension()
                     .is_some_and(|extension| extension == "toml")
                 {
-                    paths.push(path);
+                    files.push((name.into_owned(), entry.at().into_owned()));
                 }
             }
             Ok(None) => break,
@@ -934,12 +1021,12 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
             }
         }
     }
-    paths.sort();
+    files.sort_by(|(left, _), (right, _)| left.cmp(right));
 
-    let mut components = Vec::with_capacity(paths.len());
-    for (index, path) in paths.into_iter().enumerate() {
+    let mut components = Vec::with_capacity(files.len());
+    for (index, (_, at)) in files.into_iter().enumerate() {
         let name = format!("config/config-{}.toml", index + 1);
-        components.push(match read_file_tail(&path, MAX_CONFIG_BYTES).await {
+        components.push(match read_file_tail(&at, MAX_CONFIG_BYTES).await {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(contents) => match redact::redact_toml_document(&contents) {
                     Ok(redacted) => Component::toml(name, redacted),
@@ -962,29 +1049,71 @@ async fn collect_config_files(data_dir: &Path) -> Vec<Component> {
     components
 }
 
+// Where the read of a file's end stopped.
+#[derive(Debug, Clone, Copy)]
+enum TailStep {
+    Open,
+    Stat,
+    Read,
+}
+
+// Why the end of a file was not read.
+#[derive(Debug)]
+struct TailUnread {
+    step: TailStep,
+    at: Location,
+    error: DiskError,
+}
+
+impl TailUnread {
+    fn new(step: TailStep, at: &Location, error: DiskError) -> Self {
+        Self {
+            step,
+            at: at.clone(),
+            error,
+        }
+    }
+}
+
+impl std::fmt::Display for TailUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let step = match self.step {
+            TailStep::Open => "open",
+            TailStep::Stat => "stat",
+            TailStep::Read => "read",
+        };
+        write!(f, "could not {step} {}: {}", self.at, self.error)
+    }
+}
+
 // Reads at most `max_bytes` from the end of a file. A file cut short starts
 // at its first whole line, so no name is left as a fragment.
-async fn read_file_tail(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+async fn read_file_tail(at: &Location, max_bytes: u64) -> Result<Vec<u8>, TailUnread> {
+    use std::io::Read as _;
 
-    let mut file = tokio::fs::File::open(path)
+    let disk = Disk::local();
+    let file = disk
+        .open(at.clone(), OpenMode::Read)
         .await
-        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
-    let length = file
-        .metadata()
+        .map_err(|error| TailUnread::new(TailStep::Open, at, error))?;
+    let (file, length) = disk
+        .run(move |_| {
+            let length = file.len()?;
+            Ok((file, length))
+        })
         .await
-        .map_err(|error| format!("could not stat {}: {error}", path.display()))?
-        .len();
-    if length > max_bytes {
-        file.seek(std::io::SeekFrom::Start(length - max_bytes))
-            .await
-            .map_err(|error| format!("could not seek {}: {error}", path.display()))?;
-    }
-    let mut data = Vec::with_capacity(usize::try_from(length.min(max_bytes)).unwrap_or_default());
-    file.take(max_bytes)
-        .read_to_end(&mut data)
+        .map_err(|error| TailUnread::new(TailStep::Stat, at, error))?;
+    let mut data = disk
+        .run(move |_| {
+            let kept = length.min(max_bytes);
+            let mut data = Vec::with_capacity(usize::try_from(kept).unwrap_or_default());
+            file.cursor(length - kept)
+                .take(max_bytes)
+                .read_to_end(&mut data)?;
+            Ok(data)
+        })
         .await
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        .map_err(|error| TailUnread::new(TailStep::Read, at, error))?;
     if length > max_bytes {
         sanitize::from_first_line(&mut data);
     }

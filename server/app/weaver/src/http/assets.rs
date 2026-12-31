@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-use async_graphql::InputType;
 use axum::extract::{ConnectInfo, Extension};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use graphql_turbo::resolver_utils::EnumType;
 use rust_embed::Embed;
 use std::net::SocketAddr;
 use weaver_server_api::settings::appearance::{AppearanceStore, WebAppearance};
@@ -15,9 +19,211 @@ use weaver_server_core::auth::LoginAuthCache;
 use weaver_server_core::runtime::environment::DeploymentEnvironment;
 use weaver_server_core::security::{RuntimeSecurityConfig, ip_is_loopback};
 
+// A text asset is embedded as its Brotli copy alone: the build writes
+// `<name>.br` beside each one, and the plain file stays out of the binary.
+// `asset_response` sends that copy as it is, or makes the other forms from it.
 #[derive(Embed)]
 #[folder = "../../../apps/weaver-web/dist/"]
+#[exclude = "*.js"]
+#[exclude = "*.css"]
+#[exclude = "*.svg"]
+#[exclude = "*.webmanifest"]
+#[exclude = "*.json"]
+#[exclude = "*.gz"]
 struct FrontendAssets;
+
+/// The form an asset is sent in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssetEncoding {
+    Brotli,
+    Gzip,
+    Identity,
+}
+
+/// Why a form other than the embedded one could not be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssetCopyError {
+    /// The embedded Brotli copy did not decode.
+    Decode,
+    /// The decoded asset did not compress.
+    Encode,
+    /// The worker making the copy ended before it answered.
+    Worker,
+}
+
+// The gzip form of each asset a browser asked for that way, made once from
+// the Brotli copy. It holds at most one entry per embedded text asset, and
+// none until a browser that does not take Brotli asks.
+static GZIP_COPIES: LazyLock<RwLock<HashMap<String, Bytes>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// The best form the request takes: Brotli unless gzip is rated above it,
+/// and the plain asset when it takes neither.
+fn preferred_encoding(headers: &HeaderMap) -> AssetEncoding {
+    let Some(value) = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return AssetEncoding::Identity;
+    };
+    let brotli = accepted_quality(value, "br");
+    let gzip = accepted_quality(value, "gzip");
+    if brotli <= 0.0 && gzip <= 0.0 {
+        AssetEncoding::Identity
+    } else if brotli >= gzip {
+        AssetEncoding::Brotli
+    } else {
+        AssetEncoding::Gzip
+    }
+}
+
+/// The weight `Accept-Encoding` gives one coding: its own entry, else the
+/// wildcard's, else none. A weight that does not parse counts as refused.
+pub(super) fn accepted_quality(value: &str, encoding: &str) -> f32 {
+    let mut wildcard = None;
+    let mut named = None;
+    for entry in value.split(',') {
+        let mut parts = entry.trim().split(';');
+        let token = parts.next().unwrap_or("").trim();
+        if token.is_empty() {
+            continue;
+        }
+        let mut quality = 1.0_f32;
+        for parameter in parts {
+            if let Some(raw) = parameter.trim().strip_prefix("q=") {
+                quality = raw
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|quality| (0.0..=1.0).contains(quality))
+                    .unwrap_or(0.0);
+            }
+        }
+        if token.eq_ignore_ascii_case(encoding) {
+            named = Some(quality);
+        } else if token == "*" {
+            wildcard = Some(quality);
+        }
+    }
+    named.or(wildcard).unwrap_or(0.0)
+}
+
+fn brotli_decoded(brotli: &[u8]) -> Result<Vec<u8>, AssetCopyError> {
+    let mut plain = Vec::new();
+    brotli::Decompressor::new(brotli, 4096)
+        .read_to_end(&mut plain)
+        .map_err(|_| AssetCopyError::Decode)?;
+    Ok(plain)
+}
+
+fn gzip_from_brotli(brotli: &[u8]) -> Result<Vec<u8>, AssetCopyError> {
+    let plain = brotli_decoded(brotli)?;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder
+        .write_all(&plain)
+        .map_err(|_| AssetCopyError::Encode)?;
+    encoder.finish().map_err(|_| AssetCopyError::Encode)
+}
+
+/// The plain asset, decoded off the async runtime for this one request.
+async fn plain_copy(brotli: Cow<'static, [u8]>) -> Result<Bytes, AssetCopyError> {
+    tokio::task::spawn_blocking(move || brotli_decoded(&brotli))
+        .await
+        .map_err(|_| AssetCopyError::Worker)?
+        .map(Bytes::from)
+}
+
+/// The gzip form, made off the async runtime the first time and kept.
+async fn gzip_copy(path: &str, brotli: Cow<'static, [u8]>) -> Result<Bytes, AssetCopyError> {
+    let kept = GZIP_COPIES
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(path)
+        .cloned();
+    if let Some(kept) = kept {
+        return Ok(kept);
+    }
+    let made = tokio::task::spawn_blocking(move || gzip_from_brotli(&brotli))
+        .await
+        .map_err(|_| AssetCopyError::Worker)?
+        .map(Bytes::from)?;
+    Ok(GZIP_COPIES
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(path.to_string())
+        .or_insert(made)
+        .clone())
+}
+
+/// A built asset in the best form the request takes, or none when the build
+/// holds no such file.
+async fn asset_response(path: &str, headers: &HeaderMap) -> Option<Response> {
+    match packed(path) {
+        Some(brotli) => Some(packed_response(path, brotli, headers).await),
+        // An image or a font: embedded as it is, and sent as it is.
+        None => FrontendAssets::get(path).map(|file| sent(path, None, file.data.into())),
+    }
+}
+
+/// The Brotli copy of a built text asset, if the build holds it.
+pub(super) fn packed(path: &str) -> Option<Cow<'static, [u8]>> {
+    FrontendAssets::get(&format!("{path}.br")).map(|file| file.data)
+}
+
+fn sent(path: &str, encoding: Option<&'static str>, body: axum::body::Body) -> Response {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    // Hashed assets (Vite output in assets/) are immutable - cache for 1 year.
+    // Everything else (sw.js, manifest, etc.) gets no-cache.
+    let cache_control = if path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let mut response = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime.as_ref().to_string()),
+            (header::CACHE_CONTROL, cache_control.to_string()),
+        ],
+        body,
+    )
+        .into_response();
+    if let Some(encoding) = encoding {
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+    }
+    response
+}
+
+/// The text asset at `path`, whose Brotli copy is `brotli`, in the best form
+/// the request takes.
+pub(super) async fn packed_response(
+    path: &str,
+    brotli: Cow<'static, [u8]>,
+    headers: &HeaderMap,
+) -> Response {
+    let copy = match preferred_encoding(headers) {
+        AssetEncoding::Brotli => Ok((Some("br"), axum::body::Body::from(brotli))),
+        AssetEncoding::Gzip => gzip_copy(path, brotli)
+            .await
+            .map(|gzip| (Some("gzip"), gzip.into())),
+        AssetEncoding::Identity => plain_copy(brotli).await.map(|plain| (None, plain.into())),
+    };
+    let mut response = match copy {
+        Ok((encoding, body)) => sent(path, encoding, body),
+        Err(cause) => {
+            tracing::warn!(
+                ?cause,
+                path,
+                "a web asset could not be sent in the form asked for"
+            );
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    };
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    response
+}
 
 #[derive(Clone)]
 pub(super) struct BaseUrl(pub(super) Arc<String>);
@@ -28,7 +234,7 @@ pub(super) struct BaseUrl(pub(super) Arc<String>);
 // Vite names a file `<stem>-<hash>.<extension>` with an eight-character
 // hash; matching on the hash's length keeps `weaver-loading` from finding
 // `weaver-loading-still`.
-pub(super) fn built_asset(stem: &str, extension: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+pub(super) fn built_asset(stem: &str, extension: &str) -> Option<Cow<'static, [u8]>> {
     FrontendAssets::iter()
         .find(|path| is_built_asset(path, stem, extension))
         .and_then(|path| FrontendAssets::get(&path))
@@ -56,11 +262,9 @@ fn rewrite_index_html(raw: &[u8], entry: &SpaEntry<'_>) -> Vec<u8> {
     // Every attribute comes from a closed GraphQL enum.
     let attributes = format!(
         "data-palette=\"{}\" data-mode=\"{}\" data-accent=\"{}\"",
-        appearance.palette.to_value(),
-        appearance.mode.to_value(),
-        appearance
-            .accent
-            .map_or_default(|accent| accent.to_value().to_string()),
+        appearance.palette.name(),
+        appearance.mode.name(),
+        appearance.accent.map_or_default(|accent| accent.name()),
     );
     let html = String::from_utf8_lossy(raw).replacen("data-appearance-root", &attributes, 1);
     let html = if base_url.is_empty() {
@@ -74,18 +278,11 @@ fn rewrite_index_html(raw: &[u8], entry: &SpaEntry<'_>) -> Vec<u8> {
             "</head>",
             &format!(
                 "<script>window.__WEAVER_BASE__={}</script>\n  </head>",
-                serde_json::to_string(base_url).unwrap_or_default()
+                weaver_json::to_string(base_url).unwrap_or_default()
             ),
         )
     };
     html.into_bytes()
-}
-
-fn accepts_gzip(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.contains("gzip"))
 }
 
 #[expect(
@@ -110,44 +307,15 @@ pub(super) async fn static_handler(
     // exact /index.html path.
     if !path.is_empty()
         && path != "index.html"
-        && let Some(file) = FrontendAssets::get(path)
+        && let Some(response) = asset_response(path, &headers).await
     {
-        let mime = mime_guess::from_path(path).first_or_octet_stream();
-
-        // Hashed assets (Vite output in assets/) are immutable - cache for 1 year.
-        // Everything else (sw.js, manifest, etc.) gets no-cache.
-        let cache_control = if path.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
-
-        // Serve pre-compressed .gz variant if client accepts gzip.
-        if accepts_gzip(&headers) {
-            let gz_path = format!("{path}.gz");
-            if let Some(gz_file) = FrontendAssets::get(&gz_path) {
-                return (
-                    StatusCode::OK,
-                    [
-                        (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                        (header::CONTENT_ENCODING, "gzip".to_string()),
-                        (header::CACHE_CONTROL, cache_control.to_string()),
-                    ],
-                    gz_file.data,
-                )
-                    .into_response();
-            }
-        }
-
-        return (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                (header::CACHE_CONTROL, cache_control.to_string()),
-            ],
-            file.data,
-        )
-            .into_response();
+        return response;
+    }
+    // The shell is a page, for a browser showing one. A program asking for a
+    // path there is nothing at (a download client trying another client's
+    // address) is told so, and is not handed a page to read as its answer.
+    if !path.is_empty() && path != "index.html" && !asks_for_a_page(&headers) {
+        return StatusCode::NOT_FOUND.into_response();
     }
 
     let entry = SpaEntry {
@@ -171,6 +339,9 @@ pub(super) async fn static_handler(
     if security.authenticated_access_mode()
         && auth_cache.snapshot().is_none()
         && setup_challenge.is_none()
+        // The Android app's server is set up without a login: its own window
+        // is the owner, and any other browser gets the sign-in page.
+        && !security.device_session_open()
     {
         return SETUP_RECOVERY_REQUIRED_PAGE.response_for(&security, peer, &headers, deployment);
     }
@@ -247,6 +418,17 @@ fn entry_response(
     }
 
     spa_entry_response(entry, trusted_peer, session_token, security)
+}
+
+// Whether a request is a browser's for a page to show, as its `Accept` says.
+fn asks_for_a_page(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|range| range.split(';').next())
+        .any(|range| range.trim().eq_ignore_ascii_case("text/html"))
 }
 
 fn spa_entry_response(
@@ -828,6 +1010,27 @@ mod tests {
         assert!(!body.contains("<title>Set up Weaver</title>"), "{body}");
     }
 
+    // A download client that tries an address of another client's (qBittorrent's
+    // old `/version/api`, `/query/torrents`) is told there is nothing there, as
+    // that client tells it, and never reads Weaver's page as the answer.
+    #[tokio::test]
+    async fn a_program_asking_for_a_path_there_is_nothing_at_gets_no_page() {
+        let security = RuntimeSecurityConfig::default();
+        for path in ["/version/api", "/query/torrents", "/api/v2/torrents/info"] {
+            let response = entry_page(path, security.clone(), None).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        // A browser going to a page of the web is shown the web.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"),
+        );
+        assert!(asks_for_a_page(&headers));
+        headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        assert!(!asks_for_a_page(&headers));
+    }
+
     #[tokio::test]
     async fn trusted_root_and_index_issue_peer_bound_browser_cookie() {
         let security = {
@@ -1001,15 +1204,141 @@ mod tests {
 
     #[test]
     fn built_assets_are_found_past_their_content_hash() {
-        let animated = "assets/weaver-loading-tWAxluo1.webp";
-        let still = "assets/weaver-loading-still-SFHdK-fZ.webp";
-        assert!(is_built_asset(animated, "weaver-loading", "webp"));
-        assert!(!is_built_asset(still, "weaver-loading", "webp"));
-        assert!(is_built_asset(still, "weaver-loading-still", "webp"));
+        let animated = "assets/shuttle-160-9398Fbjh.webp";
+        let still = "assets/still-160-pyvsuBYP.webp";
+        assert!(is_built_asset(animated, "shuttle-160", "webp"));
+        assert!(!is_built_asset(still, "shuttle-160", "webp"));
+        assert!(is_built_asset(still, "still-160", "webp"));
         assert!(!is_built_asset(
-            "assets/weaver-loading-tWAxluo1.webp.gz",
-            "weaver-loading",
+            "assets/shuttle-160-9398Fbjh.webp.br",
+            "shuttle-160",
             "webp"
         ));
+        assert!(!is_built_asset(
+            "assets/shuttle-160-white-9398Fbjh.webp",
+            "shuttle-160",
+            "webp"
+        ));
+    }
+
+    fn accepting(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
+        headers
+    }
+
+    #[test]
+    fn brotli_is_sent_unless_gzip_is_rated_above_it_or_neither_is_taken() {
+        for (accept, encoding) in [
+            ("br", AssetEncoding::Brotli),
+            ("gzip, deflate, br", AssetEncoding::Brotli),
+            ("gzip, deflate, br, zstd", AssetEncoding::Brotli),
+            ("*", AssetEncoding::Brotli),
+            ("BR;q=0.5, gzip;q=0.5", AssetEncoding::Brotli),
+            ("gzip, deflate", AssetEncoding::Gzip),
+            ("br;q=0.2, gzip;q=0.8", AssetEncoding::Gzip),
+            ("br;q=0, *;q=0.5", AssetEncoding::Gzip),
+            ("deflate", AssetEncoding::Identity),
+            ("identity", AssetEncoding::Identity),
+            ("br;q=0, gzip;q=0", AssetEncoding::Identity),
+            ("br;q=7, gzip;q=x", AssetEncoding::Identity),
+            ("", AssetEncoding::Identity),
+        ] {
+            assert_eq!(preferred_encoding(&accepting(accept)), encoding, "{accept}");
+        }
+        assert_eq!(
+            preferred_encoding(&HeaderMap::new()),
+            AssetEncoding::Identity
+        );
+    }
+
+    #[test]
+    fn the_gzip_form_made_from_a_brotli_copy_holds_the_same_asset() {
+        let plain = b"export const queue = [];\n".repeat(400);
+        let mut brotli = Vec::new();
+        brotli::CompressorWriter::new(&mut brotli, 4096, 5, 22)
+            .write_all(&plain)
+            .unwrap();
+        assert_eq!(brotli_decoded(&brotli).unwrap(), plain);
+
+        let gzip = gzip_from_brotli(&brotli).unwrap();
+        let mut read = Vec::new();
+        flate2::read::GzDecoder::new(gzip.as_slice())
+            .read_to_end(&mut read)
+            .unwrap();
+        assert_eq!(read, plain);
+
+        assert_eq!(
+            gzip_from_brotli(b"not a brotli stream"),
+            Err(AssetCopyError::Decode)
+        );
+    }
+
+    async fn asset(path: &str, headers: &HeaderMap) -> (Option<String>, Vec<u8>) {
+        let response = asset_response(path, headers).await.expect(path);
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::VARY], "accept-encoding");
+        let encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .map(|value| value.to_str().unwrap().to_string());
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (encoding, body.to_vec())
+    }
+
+    // Reads the web build beside this crate, as the binary embeds it.
+    #[tokio::test]
+    async fn a_text_asset_is_embedded_as_brotli_alone_and_sent_in_the_form_asked_for() {
+        let embedded: Vec<String> = FrontendAssets::iter()
+            .map(|path| path.into_owned())
+            .collect();
+        for path in &embedded {
+            assert!(
+                !path.ends_with(".gz")
+                    && !["js", "css", "svg", "webmanifest", "json"]
+                        .iter()
+                        .any(|extension| path.ends_with(&format!(".{extension}"))),
+                "{path} is embedded besides its Brotli copy"
+            );
+        }
+        for name in ["sw.js", "manifest.webmanifest"] {
+            assert!(
+                embedded.iter().any(|path| path == &format!("{name}.br")),
+                "the web build wrote no Brotli copy of {name}"
+            );
+        }
+        let path = embedded
+            .iter()
+            .filter_map(|path| path.strip_suffix(".br"))
+            .find(|path| path.starts_with("assets/") && path.ends_with(".js"))
+            .expect("the web build holds a script");
+        let stored = FrontendAssets::get(&format!("{path}.br")).unwrap().data;
+        let plain = brotli_decoded(&stored).unwrap();
+
+        let (encoding, body) = asset(path, &accepting("gzip, deflate, br")).await;
+        assert_eq!(encoding.as_deref(), Some("br"));
+        assert_eq!(body.as_slice(), &stored[..]);
+
+        for _ in 0..2 {
+            let (encoding, body) = asset(path, &accepting("gzip, deflate")).await;
+            assert_eq!(encoding.as_deref(), Some("gzip"));
+            let mut read = Vec::new();
+            flate2::read::GzDecoder::new(body.as_slice())
+                .read_to_end(&mut read)
+                .unwrap();
+            assert_eq!(read, plain);
+        }
+
+        let (encoding, body) = asset(path, &HeaderMap::new()).await;
+        assert_eq!(encoding, None);
+        assert_eq!(body, plain);
+
+        assert!(
+            asset_response("assets/absent.js", &HeaderMap::new())
+                .await
+                .is_none()
+        );
     }
 }

@@ -154,7 +154,7 @@ async fn a_private_destination_is_refused_before_connecting() {
         .await
         .unwrap_err();
 
-    assert!(error.contains("not allowed"), "{error}");
+    assert!(error.to_string().contains("not allowed"), "{error}");
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -188,5 +188,6 @@ async fn a_body_past_the_cap_is_refused() {
     .unwrap_err();
 
     server.await.unwrap();
-    assert!(error.contains("exceeds"), "{error}");
+    assert!(matches!(error, TorrentFetchError::TooLarge(_)), "{error}");
+    assert!(error.to_string().contains("exceeds"), "{error}");
 }

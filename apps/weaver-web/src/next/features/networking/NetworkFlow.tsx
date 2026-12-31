@@ -9,22 +9,24 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type FocusEvent,
   type ReactNode,
 } from "react";
-import { useTranslate } from "@/lib/context/translate-context";
+import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { cn } from "@/lib/utils";
 import {
   closedPath,
   isDown,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
   type DownTarget,
   type Egress,
-  type FailingHop,
   type LegFlow,
   type NetworkFlow as Flow,
   type PathOverride,
-  type PoolMemberFlow,
+  type PoolFlow,
   type ProxyPool,
-  type Rung,
 } from "@/lib/networking";
 import {
   legLookup,
@@ -35,12 +37,13 @@ import {
   type LegLookup,
   type LookupDestination,
 } from "@/lib/dns";
-import { proxyFaultSentence } from "@/lib/proxy-fault";
-import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
+import type { ProxyProfile } from "@/lib/proxies";
 import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { SecondaryButton, Select } from "../../components/controls";
 import { Icon } from "../../components/icons";
+import { onTv } from "../../components/tv-frame";
+import { formatWhen } from "../../data/format";
 import { countLabel } from "../../i18n/labels";
 import {
   metered,
@@ -49,13 +52,22 @@ import {
   quotaSummary,
 } from "./egress-quota";
 import {
+  boxFacts,
+  boxTitle,
+  heldBy,
+  memberWords,
+  type BoxFacts,
+  type BoxHop,
+  type BoxMember,
+  type BoxSlot,
+} from "./box-facts";
+import {
   canCheck,
   heldPublicCheck,
   DNS_PAGE,
+  endpointIcon,
   EGRESS_PAGE,
-  hopState,
   legKey,
-  memberState,
   PROXIES_PAGE,
   routeOrder,
   routePage,
@@ -67,9 +79,22 @@ import {
   type FlowTarget,
   type PublicCheck,
 } from "./flow-facts";
+import {
+  laneOrder,
+  proxyLane,
+  slotOrdinal,
+  stackLane,
+  type LaneBox,
+} from "./proxy-lane";
 import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
 
 export type { FlowEndpoint, FlowTarget } from "./flow-facts";
+
+/** When the figures were taken: the TV app tells it as its lists tell a moment. */
+function sampledText(sampledAt: number): string {
+  const epochMs = sampledAt * 1000;
+  return onTv() ? formatWhen(epochMs) : new Date(epochMs).toISOString();
+}
 
 /** The flow's colours: the theme's own tokens, as literal values. The accent stays a variable. */
 const INK = {
@@ -135,8 +160,18 @@ const MEMBER_INSET = 8;
 const DIRECT_SIZE = 9.5;
 const DIRECT_X = 14;
 const DIRECT_GAP = 6;
+/** The height a line going direct takes in the proxy lane. */
+const DIRECT_ROW = 20;
+/** The space between one leg's card and the next, and between what stands in the proxy lane. */
+const ROW_GAP = 18;
 /** The connections that fill the widest ribbon, unless a cap is larger: twenty is not many. */
 const RIBBON_FULL = 100;
+/** How thick the widest ribbon is. */
+const RIBBON_WIDEST = 28;
+/** The row a proxy lane box keeps for each line through it: a full ribbon's height, so no two overlap. */
+const SLOT_ROW = RIBBON_WIDEST;
+/** The space a box keeps below its last slot. */
+const SLOT_END = 6;
 /** The row a box adds at its bottom for a DNS pill, the pill's own height, and its words' size. */
 const DNS_ROW = 28;
 const DNS_PILL = 20;
@@ -149,64 +184,82 @@ const DNS_CARD_NOTE = 18;
 const DNS_TURN = 28;
 
 type Point = [number, number];
-type Member = {
-  id: number;
-  state: string;
-  live: PoolMemberFlow | undefined;
-  /** The pool has timed the member's connections or measured what they deliver. */
-  measured: boolean;
-  /** The member holds connections for the pool right now. */
-  carrying: boolean;
+type Member = BoxMember & {
   /** Why the member is out of use, broken to fit its row. */
   note: string[];
-  height: number;
-};
-/** One ladder rung as the proxy lane draws it. */
-type Block = {
-  rung: Rung;
-  rungIndex: number;
+  /** Where the member's row starts, below its box's top. */
   top: number;
   height: number;
-  failing: FailingHop | undefined;
-  /** The failing hop's reason, broken to fit the box that hop is drawn in. */
+};
+/** One leg's line through a box: what the box is doing for that leg, and where the line meets it. */
+type Slot = BoxSlot & {
+  /** What the leg alone met at the box, broken to fit the slot. */
   note: string[];
-  members: Member[];
-  /** Where each member's row starts, below the block's top. */
-  memberTops: number[];
+  /** Where the slot's row starts, below the box's top. */
+  top: number;
+  height: number;
   /**
-   * The members carrying the pool: where a line carrying the rung meets each one's row, below the
-   * block's top, and the connections it holds. With none, the line meets the head.
+   * The pool members carrying the leg: where its line meets each one's row, below the box's top, and
+   * the connections the member holds. With none, the line meets the slot's own row.
    */
   carriers: { at: number; open: number }[];
-  /** Where the DNS pill of a lookup leaving through this rung stands, below the block's top; null with none. */
-  dnsTop: number | null;
 };
-/** One leg's row: where it stands, how tall it is, and its ladder. */
+/** The lookups that leave through a box for one DNS profile, and the legs they are for. */
+type BoxAsk = {
+  legs: LegFlow[];
+  lookup: LegLookup;
+  profile: FlowDnsProfile;
+  /** The middle of their pill, below the box's top. */
+  mid: number;
+};
+/** One box of the proxy lane, whatever number of legs pass through it. */
+type Block = {
+  box: LaneBox;
+  height: number;
+  /** How tall the box's own words are, above its members and slots. */
+  head: number;
+  state: BoxFacts["state"];
+  /** The box carries a leg right now. */
+  active: boolean;
+  /** Every failure met at the box, once each. */
+  reasons: string[];
+  /** The failure every leg through the box met, broken to fit it, and the chain's hop that says it. */
+  note: string[];
+  noteHop: number;
+  hops: BoxHop[];
+  members: Member[];
+  slots: Slot[];
+  asks: BoxAsk[];
+};
+/** One of a leg's lines as it is drawn: the box it passes, null going direct, and where it breaks off and resumes. */
+type LegLine = {
+  box: string | null;
+  branches: { at: number; share: number }[];
+  stop: number;
+  resume: number;
+  /** The gaps between a chain's hops, where the line runs on. */
+  gaps: [number, number][];
+  status: Slot["status"];
+};
+/** One leg's row: where its card stands and how tall it is. */
 type Row = {
   leg: LegFlow;
   y: number;
-  height: number;
   cardHeight: number;
   /** The rows the card adds for its public address and the button that asks it. */
   publicHeight: number;
   note: string[];
-  blocks: Block[];
-  /** Where the line with no tunnel crosses, or null when the leg has none. */
-  bypass: number | null;
-  closed: boolean;
-  /** The leg's lookup, when DNS is drawn and the leg dials anything. */
-  lookup: LegLookup | null;
 };
 
 /**
- * The box the reader is pointing at. Its routes are the legs that pass
- * through it; a rung narrows that to the one way through its own leg.
+ * What the reader is pointing at. Its routes are the legs that pass through
+ * it; a proxy lane box narrows those to their lines through that box.
  */
 type Focus =
   | { kind: "egress"; id: number }
   | { kind: "endpoint"; key: string }
-  | { kind: "leg"; key: string }
-  | { kind: "way"; key: string; index: number };
+  | { kind: "legs"; keys: string[] }
+  | { kind: "box"; key: string };
 /** How far everything off the pointed-at routes fades. */
 const FADE = 0.2;
 
@@ -267,6 +320,171 @@ function wrap(text: string, width: number, size: number, limit: number) {
 /** The room a box makes for the lines written under its state. */
 const noteHeight = (lines: number) => (lines ? lines * NOTE_LINE + 4 : 0);
 
+/** What answers a lookup, as one key: two lookups with the same one share a card. */
+const answerKey = (destination: LookupDestination) =>
+  destination.kind === "host"
+    ? "host"
+    : destination.kind === "list"
+      ? `list:${destination.id}`
+      : destination.kind === "tunnel"
+        ? `tunnel:${destination.proxyId}`
+        : `proxy:${destination.proxyId}:${destination.poolId}`;
+
+/**
+ * One box of the proxy lane, from its top down: its own words, a slot for
+ * each line through it, a pool's members, then the DNS pills of the lookups
+ * that leave through it. The box says only what holds of it for every leg; the
+ * slots say what it is doing for each.
+ */
+function laneBlock(
+  box: LaneBox,
+  {
+    t,
+    legs,
+    flows,
+    pools,
+    profiles,
+    overrides,
+    lookups,
+    proxyLaneAt,
+    toggleWidth,
+  }: {
+    t: Translate;
+    legs: Map<string, LegFlow>;
+    flows: PoolFlow[];
+    pools: ProxyPool[];
+    profiles: ProxyProfile[];
+    overrides: PathOverride | undefined;
+    lookups: Map<string, { lookup: LegLookup; profile: FlowDnsProfile }>;
+    proxyLaneAt: Lane;
+    toggleWidth: number;
+  },
+): Block {
+  const { target } = box;
+  const facts = boxFacts(box, { t, legs, flows, pools, profiles, overrides });
+  const linesTo = new Map<number, BoxSlot[]>();
+  for (const slot of facts.slots) {
+    for (const { id } of slot.holding) {
+      linesTo.set(id, [...(linesTo.get(id) ?? []), slot]);
+    }
+  }
+
+  const chainIds = target.kind === "CHAIN" ? target.ids : [];
+  const boxWidth = chainIds.length
+    ? hopWidth(proxyLaneAt, chainIds.length)
+    : proxyLaneAt.width;
+  const noteLines = chainIds.length ? 4 : 2;
+  const { shared } = facts;
+  const note = shared ? wrap(shared.reason, boxWidth - 26, 9.5, noteLines) : [];
+  const head = BOX_HEIGHT + noteHeight(note.length);
+
+  const members = facts.members.map((member): Member => {
+    const lines = member.said
+      ? wrap(member.said, proxyLaneAt.width - 45 - toggleWidth, 9.5, 2)
+      : [];
+    return {
+      ...member,
+      note: lines,
+      top: 0,
+      // Each line into the member has a ribbon's height of its row.
+      height: Math.max(
+        (member.measured || member.carrying ? 32 : 20) +
+          lines.length * NOTE_LINE,
+        (linesTo.get(member.id)?.length ?? 0) * SLOT_ROW + 2,
+      ),
+    };
+  });
+  // The slots follow the box's own words, then a pool's members a gap below them.
+  const slotNotes = facts.slots.map(({ said }) =>
+    said ? wrap(said, boxWidth - 45, 9.5, noteLines) : [],
+  );
+  let bottom =
+    head +
+    slotNotes.reduce(
+      (sum, lines) => sum + SLOT_ROW + noteHeight(lines.length),
+      0,
+    ) +
+    (members.length ? MEMBER_GAP : SLOT_END);
+  for (const member of members) {
+    member.top = bottom;
+    bottom += member.height;
+  }
+  bottom += members.length ? MEMBER_GAP : 0;
+
+  let slotTop = head;
+  const slots = facts.slots.map((through, index): Slot => {
+    const lines = slotNotes[index]!;
+    const slot: Slot = {
+      ...through,
+      note: lines,
+      top: slotTop,
+      height: SLOT_ROW + noteHeight(lines.length),
+      carriers: through.holding.flatMap(({ id, open }) => {
+        const member = members.find((candidate) => candidate.id === id);
+        const sharing = linesTo.get(id);
+        if (!member || !sharing) return [];
+        return [
+          {
+            at:
+              member.top +
+              ((member.height - 2) * (sharing.indexOf(through) + 0.5)) /
+                sharing.length,
+            open,
+          },
+        ];
+      }),
+    };
+    // The lines split between the members in the order those stand.
+    slot.carriers.sort((a, b) => a.at - b.at);
+    slotTop += slot.height;
+    return slot;
+  });
+
+  // A lookup at the proxy carrying a leg stands at the bottom of that rung's box, one pill for each
+  // profile and way of asking, with the legs it asks for.
+  const asks = new Map<string, BoxAsk>();
+  for (const { key, leg, rung } of facts.slots) {
+    const found = lookups.get(key);
+    if (found?.lookup.at !== "proxy" || rung !== (leg.selectedRung ?? 0)) {
+      continue;
+    }
+    const { lookup, profile } = found;
+    const same = [
+      profile.id,
+      lookup.refused,
+      lookup.exit?.proxyId,
+      lookup.destination && answerKey(lookup.destination),
+    ].join("|");
+    const ask = asks.get(same);
+    if (ask) {
+      ask.legs.push(leg);
+    } else {
+      asks.set(same, {
+        legs: [leg],
+        lookup,
+        profile,
+        mid: bottom + 4 + DNS_PILL / 2,
+      });
+      bottom += DNS_ROW;
+    }
+  }
+
+  return {
+    box,
+    height: bottom,
+    head,
+    state: facts.state,
+    active: slots.some((slot) => slot.status === "ACTIVE"),
+    reasons: facts.reasons,
+    note,
+    noteHop: shared ? Math.max(0, chainIds.indexOf(shared.proxyId)) : 0,
+    hops: facts.hops,
+    members,
+    slots,
+    asks: [...asks.values()],
+  };
+}
+
 /** The steps from each waypoint to the next: level stretches run straight, the rest ease between heights. */
 function steps(points: Point[], shift: number) {
   return points
@@ -305,9 +523,14 @@ const MAX_CELLS = 100;
 const ENDPOINT_HEIGHT = 106;
 const ENDPOINT_GAP = 20;
 // Only a server's card counts its connections. A feed's card is its name over
-// what it is; Default outbound's is its name alone.
+// what it is; Default outbound's, the sign-in provider's and the cross-seed
+// search's are their names, which already say it.
 const FEED_HEIGHT = 56;
 const OUTBOUND_HEIGHT = 38;
+const nameOnly = (consumer: string) =>
+  consumer === OUTBOUND_CONSUMER ||
+  consumer === SIGN_IN_CONSUMER ||
+  consumer === CROSS_SEED_SEARCH_CONSUMER;
 
 type EndpointCard = {
   cap: number;
@@ -317,6 +540,9 @@ type EndpointCard = {
   height: number;
   anchor: number;
 };
+
+/** Whether a route's card is a small one: a feed's or a share's, which counts no connections. */
+const brief = (consumer: string) => !nameOnly(consumer) && !sustained(consumer);
 
 /**
  * Where each route card sits, and where its legs meet it: halfway down, or on
@@ -334,12 +560,11 @@ function endpointCards(
     const cap = consumer.cap ?? own.reduce((sum, leg) => sum + leg.target, 0);
     const cells = Math.min(cap, MAX_CELLS);
     const rows = Math.max(1, Math.ceil(cells / CELLS_PER_ROW));
-    const height =
-      consumer.key === OUTBOUND_CONSUMER
-        ? OUTBOUND_HEIGHT
-        : consumer.key.startsWith("rss:")
-          ? FEED_HEIGHT
-          : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
+    const height = nameOnly(consumer.key)
+      ? OUTBOUND_HEIGHT
+      : brief(consumer.key)
+        ? FEED_HEIGHT
+        : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
     cards.set(consumer.key, {
       cap,
       cells,
@@ -381,6 +606,15 @@ function useMeasurements(legs: LegFlow[]) {
           Object.hasOwn(current.current, value.key) && value.from === value.to,
       )
     ) {
+      return;
+    }
+    // The first measurements have nothing to move from.
+    if (values.every((value) => value.from === value.to)) {
+      const held = Object.fromEntries(
+        values.map((value) => [value.key, value.to]),
+      );
+      current.current = held;
+      setCounts(held);
       return;
     }
     let start: number | undefined;
@@ -493,7 +727,6 @@ function HopBox({
   active,
   toggle,
   toggleWidth = 0,
-  stateTestId,
 }: {
   x: number;
   y: number;
@@ -509,8 +742,6 @@ function HopBox({
   /** The box's Up/Down switch, drawn at the right of the title's line. */
   toggle?: (x: number, y: number) => ReactNode;
   toggleWidth?: number;
-  /** The test ID of the box's state, keyed by what the box stands for. */
-  stateTestId?: string;
 }) {
   const down = state === "DOWN";
   const switchRoom = toggle ? toggleWidth + 8 : 0;
@@ -550,7 +781,6 @@ function HopBox({
         size={9.5}
         state={state}
         label={fit(label, width - 39, 9.5)}
-        testId={stateTestId}
       />
       <Note x={x + 14} y={y + BOX_HEIGHT + 5} lines={note} />
       {toggle ? toggle(x + width - 10 - toggleWidth, y + 6) : null}
@@ -568,7 +798,8 @@ const switchHalf = (words: readonly string[]) =>
 /**
  * An Up/Down switch drawn inside a box, Up until it is turned: Down leaves the
  * box out of the route a speed test measures. A click does not leave a focus
- * ring behind; the keyboard still shows where it is.
+ * ring behind; the keyboard still shows where it is. On a TV the arrows only
+ * pass over it, and OK turns it.
  */
 function UpDownSwitch({
   x,
@@ -589,10 +820,15 @@ function UpDownSwitch({
   onToggle: () => void;
   testId: string;
 }) {
+  const tv = androidApp() === "tv";
   const pick = (wantDown: boolean) => {
     if (wantDown !== down) {
       onToggle();
     }
+  };
+  const turn = (group: Element, wantDown: boolean) => {
+    pick(wantDown);
+    (group.children[wantDown ? 1 : 0] as SVGGElement | undefined)?.focus();
   };
   return (
     <g
@@ -605,18 +841,12 @@ function UpDownSwitch({
           : ["ArrowLeft", "ArrowUp"].includes(event.key)
             ? false
             : null;
-        // On a TV the arrows also move between controls: one that would
-        // change nothing here is left to take focus on to the next.
-        if (wantDown === null || (wantDown === down && androidApp() === "tv")) {
+        if (wantDown === null || tv) {
           return;
         }
         event.preventDefault();
         event.stopPropagation();
-        pick(wantDown);
-        (
-          event.currentTarget.children[wantDown ? 1 : 0] as
-            SVGGElement | undefined
-        )?.focus();
+        turn(event.currentTarget, wantDown);
       }}
     >
       {words.map((word, index) => {
@@ -631,7 +861,7 @@ function UpDownSwitch({
             data-testid={networkIds.switchSide(testId, isDown ? "down" : "up")}
             aria-checked={checked}
             tabIndex={checked ? 0 : -1}
-            className="group cursor-pointer outline-none"
+            className="group wv-own-ring cursor-pointer outline-none"
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
               event.preventDefault();
@@ -642,7 +872,12 @@ function UpDownSwitch({
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 event.stopPropagation();
-                pick(isDown);
+                const group = event.currentTarget.parentElement;
+                if (tv && group !== null) {
+                  turn(group, !down);
+                } else {
+                  pick(isDown);
+                }
               }
             }}
           >
@@ -660,7 +895,8 @@ function UpDownSwitch({
               width={half - 3}
               height="13"
               fill="none"
-              stroke={INK.fg}
+              stroke={tv && checked ? INK.ground : INK.fg}
+              strokeWidth={tv ? 2 : undefined}
               className="opacity-0 group-focus-visible:opacity-100"
             />
             <text
@@ -813,33 +1049,35 @@ function Traffic({
 /**
  * Which route leg carries every connection, where it leaves, what it tunnels
  * through, and which endpoint it serves: each route's legs on the left, a
- * split route's with their shares, then the egress each leaves on, then each
- * leg's proxies, then the endpoints, joined by ribbons as thick as the
- * connections they carry. A path with nothing open is a
- * dashed line. Only what a route uses is drawn: an egress with no leg on it
- * has no card.
+ * split route's with their shares, then the egress each leaves on, then the
+ * proxies they tunnel through, then the endpoints, joined by ribbons as thick
+ * as the connections they carry. A path with nothing open is a dashed line.
+ * Only what a route uses is drawn: an egress with no leg on it has no card.
  *
- * The proxy lane draws a leg's ladder top to bottom. A proxy is one box, a
- * chain is its hops in order with its line running on between them, and a
- * pool lists its members. Every rung has a line in from its leg and out to
- * the endpoint, whether or not it is the one carrying the leg; the line
- * carrying a pool runs inside its box to the members carrying it, split
- * between them. Going direct has no box: the line crosses the lane, broken
- * where it says it goes direct. A leg behind a kill switch has no rung and
- * may not go direct, so the kill switch is the box its line stops at.
+ * Everything in the proxy lane is drawn once, whatever number of legs use it.
+ * A proxy is one box, a chain is its hops in order with its lines running on
+ * between them, and a pool lists its members. Every rung of a leg's ladder has
+ * a line in to its box and out to the endpoint, whether or not it is the one
+ * carrying the leg, at a slot of its own that says whose it is, which rung,
+ * and what the box is doing for that leg. A line carrying a pool runs inside
+ * its box to the members carrying it, split between them. Going direct has no
+ * box: the line crosses the lane, broken where it says it goes direct. A leg
+ * behind a kill switch has no rung and may not go direct, so its line stops
+ * at the kill switch, one box for every such leg.
  *
  * Every box wears its state as a bar down its left edge, and says what is
- * wrong with it inside itself. Pointing at a box lights the routes through
- * it, from egress to endpoint, and fades the rest. Picking a box opens the
- * editor for what it stands for, through `onEdit`; without one the flow is
- * only shown.
+ * wrong with it inside itself. A proxy lane box wears only what holds of it
+ * for every leg through it. Pointing at a box, with the pointer or by moving
+ * keyboard focus to it, lights the routes through it, from egress to endpoint,
+ * and fades the rest. Picking a box opens the editor for what it stands for,
+ * through `onEdit`; without one the flow is only shown.
  *
  * With `endpoint` it is one route's flow, ending at that box instead of the
  * route's own card: the far end a speed test measures against. It then has no
  * endpoint picker, egress groups or sample time. With `traffic` the lines carrying a leg that is moving
  * bytes move, except those a pointed-at box fades. With `trace`, pointing at
  * a box sets the routes it lights moving the same way, each in its ribbon,
- * along the way each leg takes (or the one way pointed at); a line that is
+ * along the way each leg takes (or its way through the proxy pointed at); a line that is
  * down, failing or blocked stays still. Nothing moves for a reader who asks
  * for less motion.
  */
@@ -898,6 +1136,9 @@ export const NetworkFlow = memo(function NetworkFlow({
 }) {
   const t = useTranslate();
   const [hover, setHover] = useState<Focus | null>(null);
+  /** The box whose editor was opened last, until focus next lands in the flow. */
+  const picked = useRef<Element | null>(null);
+  const tv = androidApp() === "tv";
   const {
     checks: publicChecks,
     heldCheck,
@@ -1085,166 +1326,72 @@ export const NetworkFlow = memo(function NetworkFlow({
     let offset = 58;
     const rows: Row[] = [];
     for (const leg of order.legs) {
-      let bottom = 0;
-      const blocks: Block[] = [];
-      const rungs: Rung[] = leg.path.kind === "DIRECT" ? [] : leg.path.rungs;
-      for (const [rungIndex, rung] of rungs.entries()) {
-        const live =
-          rung.kind === "POOL"
-            ? flow.pools.find(
-                (candidate) =>
-                  candidate.poolId === rung.poolId &&
-                  candidate.egressId === leg.egressId,
-              )
-            : undefined;
-        const configured =
-          rung.kind === "POOL"
-            ? pools.find((candidate) => candidate.id === rung.poolId)
-            : undefined;
-        const hop = leg.failingHops?.find(
-          (candidate) => candidate.rung === rungIndex,
-        );
-        // The hop's failure in our sentence for its code.
-        const failing = hop && {
-          ...hop,
-          reason: proxyFaultSentence(t, { ...hop, message: hop.reason }),
-        };
-        const members: Member[] = (
-          configured?.memberIds ??
-          live?.members.map((member) => member.id) ??
-          []
-        ).map((id) => {
-          const member = live?.members.find((candidate) => candidate.id === id);
-          const measured =
-            member != null &&
-            (member.connectMs != null || member.bytesPerSecond != null);
-          const carrying = (member?.open ?? 0) > 0;
-          const said =
-            member?.blocked ??
-            (failing?.proxyId === id ? failing.reason : null);
-          const note = said
-            ? wrap(said, PROXY.width - 45 - toggleWidth, 9.5, 2)
-            : [];
-          return {
-            id,
-            live: member,
-            state:
-              overrides && isDown(overrides, { kind: "proxy", id })
-                ? "DOWN"
-                : memberState(
-                    member,
-                    live?.pinnedMember === id,
-                    profiles.find((profile) => profile.id === id)?.enabled !==
-                      false,
-                  ),
-            measured,
-            carrying,
-            note,
-            height: (measured || carrying ? 32 : 20) + note.length * NOTE_LINE,
-          };
-        });
-        // A failing hop says why inside its own box: the hop's in a chain, the member's row in a pool.
-        const boxWidth =
-          rung.kind === "CHAIN"
-            ? hopWidth(PROXY, rung.chainIds.length)
-            : PROXY.width;
-        const note =
-          failing && !members.some((member) => member.id === failing.proxyId)
-            ? wrap(
-                failing.reason,
-                boxWidth - 26,
-                9.5,
-                rung.kind === "CHAIN" ? 4 : 2,
-              )
-            : [];
-        // What carries the pool's traffic first, then the quickest to connect; the unmeasured last.
-        const latency = (member: Member) =>
-          member.live?.connectMs ?? Number.POSITIVE_INFINITY;
-        members.sort(
-          (a, b) =>
-            Number(b.state === "ACTIVE") - Number(a.state === "ACTIVE") ||
-            latency(a) - latency(b) ||
-            0,
-        );
-        // An active head and a carrying member share a tint, so the rows start a gap below the head.
-        const memberTops: number[] = [];
-        let memberTop = BOX_HEIGHT + noteHeight(note.length) + MEMBER_GAP;
-        for (const member of members) {
-          memberTops.push(memberTop);
-          memberTop += member.height;
-        }
-        const carriers = members.flatMap((member, index) =>
-          member.carrying
-            ? [
-                {
-                  at: memberTops[index]! + (member.height - 2) / 2,
-                  open: member.live?.open ?? 0,
-                },
-              ]
-            : [],
-        );
-        const height =
-          BOX_HEIGHT +
-          noteHeight(note.length) +
-          members.reduce((sum, member) => sum + member.height, 0) +
-          (members.length ? 2 * MEMBER_GAP : 0);
-        // A lookup at the proxy carrying the leg stands at the bottom of that rung's box.
-        const asked =
-          lookups.get(legKey(leg))?.lookup.at === "proxy" &&
-          rungIndex === (leg.selectedRung ?? 0);
-        const dnsTop = asked ? height : null;
-        const top = bottom;
-        bottom = top + height + (asked ? DNS_ROW : 0) + 8;
-        blocks.push({
-          rung,
-          rungIndex,
-          top,
-          height: height + (asked ? DNS_ROW : 0),
-          failing,
-          note,
-          members,
-          memberTops,
-          carriers,
-          dnsTop,
-        });
-      }
-      // Direct has no box: its line crosses level with the leg, or beneath the ladder it backs up.
-      const bypass =
-        leg.path.kind === "DIRECT"
-          ? LEG_HEIGHT / 2
-          : leg.path.directFallback
-            ? bottom + 14
-            : null;
-      // A kill switch stands where the ladder's first rung would.
-      const closed = closedPath(leg.path);
       const note = leg.reason ? wrap(leg.reason, LEGS.width - 28, 9.5, 2) : [];
-      const lookup = lookups.get(legKey(leg))?.lookup ?? null;
       // The host's lookup, or one refused for want of a proxy, stands at the bottom of the leg's own card.
       // Its public address rows stand under its own lines, above its note.
       const publicHeight =
         publicRows(leg, publicChecks, publicLookup) * PUBLIC_ROW;
       const cardHeight = LEG_HEIGHT + publicHeight + noteHeight(note.length);
-      const y = offset;
-      const height = Math.max(
-        cardHeight,
-        closed ? BOX_HEIGHT : bypass == null ? bottom - 8 : bypass + 16,
-      );
-      offset += height + 18;
-      rows.push({
-        leg,
-        y,
-        height,
-        cardHeight,
-        publicHeight,
-        note,
-        blocks,
-        bypass,
-        closed,
-        lookup,
-      });
+      rows.push({ leg, y: offset, cardHeight, publicHeight, note });
+      offset += cardHeight + ROW_GAP;
     }
+    const lane = proxyLane(
+      laneOrder(
+        order.legs,
+        order.egresses.map((egress) => egress.id),
+      ).map(({ leg, ends }) => ({ key: legKey(leg), path: leg.path, ends })),
+    );
+    const legs = new Map(order.legs.map((leg) => [legKey(leg), leg]));
+    const rowTops = new Map(rows.map((row) => [legKey(row.leg), row.y]));
+    const stacked = lane.items.map((item) =>
+      item.kind === "box"
+        ? {
+            block: laneBlock(item.box, {
+              t,
+              legs,
+              flows: flow.pools,
+              pools,
+              profiles,
+              overrides,
+              lookups,
+              proxyLaneAt: PROXY,
+              toggleWidth,
+            }),
+          }
+        : { direct: item },
+    );
+    // A leg that only goes direct crosses level with its card where the lane is free there; a direct way
+    // backing up a ladder stands among the boxes, after its rungs.
+    const measured = stacked.map(({ block, direct }) => {
+      const rowTop =
+        direct?.beneath === 0 ? rowTops.get(direct.leg) : undefined;
+      return {
+        height: block ? block.height : DIRECT_ROW,
+        level:
+          rowTop === undefined
+            ? null
+            : rowTop + LEG_HEIGHT / 2 - DIRECT_ROW / 2,
+      };
+    });
+    const tops = stackLane(measured, 58, ROW_GAP);
+    const blocks: (Block & { y: number })[] = [];
+    /** Where each leg's line going direct crosses the lane. */
+    const directs = new Map<string, number>();
+    for (const [index, { block, direct }] of stacked.entries()) {
+      const y = tops[index]!;
+      if (block) blocks.push({ ...block, y });
+      else directs.set(direct.leg, y + DIRECT_ROW / 2);
+    }
+    // A flow no leg tunnels through has no proxy lane: the endpoints stand where it would start, and
+    // a leg's line runs straight to its endpoint with nothing written on it.
+    const tunnelled = blocks.length > 0;
+    const laneBottoms = tunnelled
+      ? tops.map((y, index) => y + measured[index]!.height)
+      : [];
+    const laneBottom = laneBottoms.at(-1) ?? 0;
     // The one endpoint stands level with the middle of everything that leads to it.
-    const middle = (58 + Math.max(offset - 18, egressBottom)) / 2;
+    const middle =
+      (58 + Math.max(offset - ROW_GAP, egressBottom, laneBottom)) / 2;
     const endpointY = Math.max(
       58,
       Math.round(middle - ENDPOINT_BOX_HEIGHT / 2),
@@ -1252,15 +1399,26 @@ export const NetworkFlow = memo(function NetworkFlow({
     const bottom = Math.max(
       offset - 16,
       egressBottom,
+      laneBottom,
       single ? endpointY + ENDPOINT_BOX_HEIGHT : cardsBottom,
     );
     return {
       rows,
+      blocks,
+      directs,
+      lines: lane.lines,
+      tunnelled,
+      // The gaps a DNS line may run along past what stands right of the egresses.
+      gaps: (tunnelled
+        ? laneBottoms
+        : rows.map((row) => row.y + row.cardHeight)
+      ).map((bottom) => bottom + ROW_GAP / 2),
       endpointY,
       height: single ? bottom + 12 : Math.max(bottom + 52, 260),
     };
   }, [
     order.legs,
+    order.egresses,
     flow.pools,
     pools,
     profiles,
@@ -1276,16 +1434,15 @@ export const NetworkFlow = memo(function NetworkFlow({
     publicLookup,
   ]);
 
-  // A flow no leg tunnels through has no proxy lane: the endpoints stand where it would start, and
-  // a leg's line runs straight to its endpoint with nothing written on it.
-  const tunnelled = layout.rows.some(
-    ({ blocks, closed }) => blocks.length > 0 || closed,
+  const { tunnelled } = layout;
+  const blockByKey = new Map(
+    layout.blocks.map((block) => [block.box.key, block]),
   );
   const endpoints = tunnelled ? ENDPOINTS : lane(PROXY.x, ENDPOINTS.width);
   const span = tunnelled ? WIDTH : endpoints.end + 16;
   const width = scale(
     Math.max(RIBBON_FULL, ...consumers.map((consumer) => consumer.cap ?? 1)),
-    28,
+    RIBBON_WIDEST,
   );
   const profile = (id: number | null) =>
     profiles.find((candidate) => candidate.id === id);
@@ -1392,19 +1549,26 @@ export const NetworkFlow = memo(function NetworkFlow({
   const holds = (leg: LegFlow) =>
     byKey.get(leg.consumer)?.route?.failover === "HOLD";
 
-  // The box under the pointer picks the routes to light. Everything else fades, and with nothing
-  // pointed at the whole flow is lit.
+  // The box under the pointer or the keyboard picks the routes to light. Everything else fades, and
+  // with nothing pointed at the whole flow is lit.
   const focus = hover;
+  const focusLegs = new Set(
+    focus?.kind === "legs"
+      ? focus.keys
+      : focus?.kind === "box"
+        ? blockByKey.get(focus.key)?.slots.map((slot) => legKey(slot.leg))
+        : [],
+  );
   const onRoute = (leg: LegFlow) =>
     !focus ||
     (focus.kind === "egress"
       ? leg.egressId === focus.id
       : focus.kind === "endpoint"
         ? leg.consumer === focus.key
-        : legKey(leg) === focus.key);
-  /** A leg's ways are its rungs in order, then the one with no tunnel. */
-  const onWay = (leg: LegFlow, index: number) =>
-    onRoute(leg) && (focus?.kind !== "way" || focus.index === index);
+        : focusLegs.has(legKey(leg)));
+  /** Whether a leg's line through a proxy lane box is lit; `box` is null for its line going direct. */
+  const onWay = (leg: LegFlow, box: string | null) =>
+    onRoute(leg) && (focus?.kind !== "box" || focus.key === box);
   const lit = layout.rows.filter(({ leg }) => onRoute(leg));
   const egressLit = (id: number) =>
     !focus ||
@@ -1419,6 +1583,16 @@ export const NetworkFlow = memo(function NetworkFlow({
   const point = (target: Focus) => ({
     onPointerEnter: () => setHover(target),
     onPointerLeave: () => setHover(null),
+    // The keyboard and a TV's remote point by moving focus. A click's focus is the pointer's, and the
+    // focus an editor hands back to the box it was opened from is not the reader pointing at it.
+    onFocus: (event: FocusEvent<SVGGElement>) => {
+      const handedBack = picked.current === event.target;
+      picked.current = null;
+      if (tv || (!handedBack && event.target.matches(":focus-visible"))) {
+        setHover(target);
+      }
+    },
+    onBlur: () => setHover(null),
   });
   /**
    * A box that opens the editor for what it stands for. It is a real link to that thing's page; on
@@ -1430,6 +1604,7 @@ export const NetworkFlow = memo(function NetworkFlow({
     children: ReactNode,
     label?: string,
     key?: number,
+    testId?: string,
   ) {
     if (!onEdit || !target) {
       return <g key={key}>{children}</g>;
@@ -1439,10 +1614,12 @@ export const NetworkFlow = memo(function NetworkFlow({
         key={key}
         href={href}
         aria-label={label}
+        data-testid={testId}
         onClick={(event) => {
           event.preventDefault();
           // The editor covers the box, so the pointer leaves it without saying so.
           setHover(null);
+          picked.current = event.currentTarget;
           onEdit(target);
         }}
       >
@@ -1477,11 +1654,15 @@ export const NetworkFlow = memo(function NetworkFlow({
           />
         )
       : undefined;
-  const proxyDown = (id: number) =>
-    !!toggles && isDown(toggles.overrides, { kind: "proxy", id });
-  /** What a leg's line says where it goes direct, past the rungs of its ladder. */
-  const directLabel = (leg: LegFlow, rungs: number) =>
-    `${t("next.networking.route.direct")} · ${stateLabel(t, rungStatus(leg, rungs, true))}`;
+  /** What a leg's line going direct is doing, past the rungs of its ladder. */
+  const directStatus = (leg: LegFlow) =>
+    rungStatus(
+      leg,
+      leg.path.kind === "DIRECT" ? 0 : leg.path.rungs.length,
+      true,
+    );
+  const directLabel = (leg: LegFlow) =>
+    `${t("next.networking.route.direct")} · ${stateLabel(t, directStatus(leg))}`;
 
   // DNS: a pill for each lookup in the box it leaves from, a card below the endpoints for each
   // thing that answers, and a line from one to the other.
@@ -1489,14 +1670,6 @@ export const NetworkFlow = memo(function NetworkFlow({
     exit: { proxyId: number | null; poolId: number | null } | null,
   ) =>
     exit?.proxyId != null ? name(exit.proxyId) : poolName(exit?.poolId ?? null);
-  const answerKey = (destination: LookupDestination) =>
-    destination.kind === "host"
-      ? "host"
-      : destination.kind === "list"
-        ? `list:${destination.id}`
-        : destination.kind === "tunnel"
-          ? `tunnel:${destination.proxyId}`
-          : `proxy:${destination.proxyId}:${destination.poolId}`;
   const listById = new Map((dns?.lists ?? []).map((list) => [list.id, list]));
   const rowByKey = new Map(layout.rows.map((row) => [legKey(row.leg), row]));
   /** The box a lookup leaves from, where its pill stands in it, and the gap below the row its line runs along. */
@@ -1507,28 +1680,21 @@ export const NetworkFlow = memo(function NetworkFlow({
     profile: FlowDnsProfile;
     legs: LegFlow[];
   }[] = [];
-  for (const row of layout.rows) {
-    const { leg, y, blocks, lookup } = row;
-    const found = lookups.get(legKey(leg));
-    if (!lookup || !found) continue;
-    if (lookup.at === "proxy") {
-      const block = blocks.find((candidate) => candidate.dnsTop !== null);
-      if (!block) continue;
-      const hops = block.rung.kind === "CHAIN" ? block.rung.chainIds.length : 1;
-      const x = PROXY.x + (hops - 1) * (hopWidth(PROXY, hops) + HOP_GAP) + 14;
-      const mid = y + block.top + block.dnsTop! + 4 + DNS_PILL / 2;
+  for (const { box, y, asks } of layout.blocks) {
+    const hops = box.target.kind === "CHAIN" ? box.target.ids.length : 1;
+    const x = PROXY.x + (hops - 1) * (hopWidth(PROXY, hops) + HOP_GAP) + 14;
+    for (const { mid, lookup, profile, legs } of asks) {
       origins.push({
-        origin: { x, mid, boxEnd: PROXY.end, gapY: null },
+        origin: { x, mid: y + mid, boxEnd: PROXY.end, gapY: null },
         lookup,
-        profile: found.profile,
-        legs: [leg],
+        profile,
+        legs,
       });
     }
   }
   // A line out of an egress runs along the first gap between rows at or below its pill, so it never jogs up;
   // below every row, nothing stands in its way and it runs straight to its answer. Lines sharing a gap
   // run a few pixels apart in it, in the order their pills stand.
-  const rowGaps = layout.rows.map((row) => row.y + row.height + 9);
   const egressOrigins: (typeof origins)[number][] = [];
   for (const { egress, y, base } of egressCards) {
     for (const [index, ask] of (egressSlots.get(egress.id) ?? []).entries()) {
@@ -1539,7 +1705,7 @@ export const NetworkFlow = memo(function NetworkFlow({
           x: EGRESS.x + 14,
           mid,
           boxEnd: EGRESS.end,
-          gapY: rowGaps.find((gap) => gap >= mid - 2) ?? null,
+          gapY: layout.gaps.find((gap) => gap >= mid - 2) ?? null,
         },
         lookup: ask.lookup,
         profile: ask.profile,
@@ -1821,287 +1987,341 @@ export const NetworkFlow = memo(function NetworkFlow({
     ? Math.max(layout.height, answerTop + 32)
     : layout.height;
 
-  /** One rung of a leg's ladder, drawn in the proxy lane. */
-  function rungBlock(leg: LegFlow, rowY: number, block: Block) {
-    const { rung, rungIndex, failing, members } = block;
-    const y = rowY + block.top;
-    const status = rungStatus(leg, rungIndex, false);
-    const isActive = status === "ACTIVE";
-    const way = {
-      opacity: onWay(leg, rungIndex) ? undefined : FADE,
-      ...point({ kind: "way", key: legKey(leg), index: rungIndex }),
+  /** Whether a leg's route is split across several: only then are its legs told apart by number. */
+  const isSplit = (leg: LegFlow) =>
+    sustained(leg.consumer) && (legCounts.get(leg.consumer) ?? 1) > 1;
+  /** A leg's name as its card has it, the route's own name cut so the whole fits `room`. */
+  const legName = (leg: LegFlow, room: number, size: number) => {
+    const position = leg.position + 1;
+    if (single && sustained(leg.consumer)) {
+      return t("next.networking.flow.legShort", { position });
+    }
+    if (!isSplit(leg)) return fit(consumerName(leg), room, size);
+    const bare = t("next.networking.flow.legTitle", { name: "", position });
+    return t("next.networking.flow.legTitle", {
+      name: fit(consumerName(leg), room - bare.length * size * 0.6, size),
+      position,
+    });
+  };
+  /**
+   * The rows of a box's lines: whose each is, which rung of that leg's ladder it is where the ladder
+   * has more ways than one, and what the box is doing for that leg. A chain says whose in its last hop,
+   * and what it is doing in its first.
+   */
+  function slotRows(block: Block & { y: number }) {
+    const { target, key: boxKey } = block.box;
+    const hops = target.kind === "CHAIN" ? target.ids.length : 1;
+    const boxWidth = hopWidth(PROXY, hops);
+    const boxLit = block.slots.some(({ leg }) => onWay(leg, boxKey));
+    return block.slots.map((slot) => {
+      const { leg, rung, state } = slot;
+      const key = `${legKey(leg)}:${rung}`;
+      const top = block.y + slot.top;
+      const baseline = top + SLOT_ROW / 2 + 3.5;
+      const switched = target.kind === "PROXY" || target.kind === "POOL";
+      const rungName = t("next.networking.route.rungTarget", {
+        leg: leg.position + 1,
+        rung: rung + 1,
+      });
+      const rungToggle = switched
+        ? toggle({ kind: "rung", leg: leg.position, rung }, rungName)
+        : undefined;
+      const room = boxWidth - 45 - (rungToggle ? toggleWidth + 8 : 0);
+      const nth = slotOrdinal(layout.lines, { leg: legKey(leg), rung });
+      const ordinal = nth === null ? [] : [String(nth)];
+      const said = stateLabel(t, state);
+      /** Whose the line is and which of their rungs, in `chars` characters. */
+      const whose = (chars: number) =>
+        [
+          ...ordinal,
+          legName(
+            leg,
+            (chars - (ordinal.length ? ordinal[0]!.length + 3 : 0)) * 9.5 * 0.6,
+            9.5,
+          ),
+        ].join(" · ");
+      const chars = room / (9.5 * 0.6);
+      const words =
+        hops > 1 ? said : `${whose(chars - said.length - 3)} · ${said}`;
+      const row = (
+        <>
+          <title>
+            {[
+              consumerName(leg),
+              ...(target.kind === "KILL_SWITCH" ? [] : [rungName]),
+              said,
+              ...(slot.reason ? [slot.reason] : []),
+            ].join(" · ")}
+          </title>
+          {Array.from({ length: hops }, (_, hop) => (
+            <rect
+              key={hop}
+              x={PROXY.x + hop * (boxWidth + HOP_GAP) + MEMBER_INSET}
+              y={top + 2}
+              width={boxWidth - 2 * MEMBER_INSET}
+              height={slot.height - 4}
+              fill={INK.row}
+            />
+          ))}
+          <StateText
+            x={PROXY.x + 16}
+            y={baseline}
+            size={9.5}
+            state={state}
+            label={fit(words, room, 9.5)}
+            testId={
+              target.kind === "KILL_SWITCH"
+                ? undefined
+                : networkIds.flowRung(leg.position, rung, state)
+            }
+          />
+          {hops > 1 ? (
+            <text
+              x={PROXY.end - boxWidth + 16}
+              y={baseline}
+              fill={INK.secondary}
+              fontSize="9.5"
+            >
+              {whose((boxWidth - 32) / (9.5 * 0.6))}
+            </text>
+          ) : null}
+          <Note x={PROXY.x + 29} y={top + SLOT_ROW + 5} lines={slot.note} />
+          {rungToggle?.(PROXY.end - 16 - toggleWidth, top + 6)}
+        </>
+      );
+      return (
+        // A box that is faded whole fades its slots with it.
+        <g key={key} opacity={boxLit && !onWay(leg, boxKey) ? FADE : undefined}>
+          {target.kind === "KILL_SWITCH"
+            ? card(
+                { kind: "route", consumer: leg.consumer },
+                routePage(leg.consumer),
+                row,
+                t("next.networking.flow.openKillSwitch", {
+                  name: consumerName(leg),
+                }),
+              )
+            : row}
+        </g>
+      );
+    });
+  }
+
+  /** One box of the proxy lane: a proxy, a pool, a chain or the kill switch, with the lines of every leg through it. */
+  function laneBox(block: Block & { y: number }) {
+    const { box, y, state, active, members, height } = block;
+    const { target } = box;
+    const around = {
+      opacity: block.slots.some(({ leg }) => onWay(leg, box.key))
+        ? undefined
+        : FADE,
+      ...point({ kind: "box", key: box.key }),
     };
-    // The whole block answers the pointer, the gaps between its boxes included.
+    // The whole box answers the pointer, the gaps between its parts included.
     const ground = (
       <rect
         x={PROXY.x}
         y={y}
         width={PROXY.width}
-        height={block.height}
+        height={height}
         fill="transparent"
       />
     );
+    const why = block.reasons.length ? (
+      <title>{block.reasons.join(" · ")}</title>
+    ) : null;
 
-    if (rung.kind === "CHAIN") {
-      const boxWidth = hopWidth(PROXY, rung.chainIds.length);
-      const failingAt = failing ? rung.chainIds.indexOf(failing.proxyId) : -1;
-      return (
-        <g
-          key={rungIndex}
-          role="group"
-          aria-label={rung.chainIds.map(name).join(" > ")}
-          {...way}
-        >
-          {ground}
-          {rung.chainIds.map((id, position) => {
-            const x = PROXY.x + position * (boxWidth + HOP_GAP);
-            const state = proxyDown(id)
-              ? "DOWN"
-              : hopState(
-                  position,
-                  failingAt,
-                  status,
-                  profile(id)?.enabled !== false,
-                );
-            return (
-              <g key={id}>
-                <title>
-                  {[
-                    name(id),
-                    ...(failing && position === failingAt
-                      ? [failing.reason]
-                      : []),
-                  ].join(" · ")}
-                </title>
+    switch (target.kind) {
+      case "CHAIN": {
+        const boxWidth = hopWidth(PROXY, target.ids.length);
+        return (
+          <g
+            key={box.key}
+            role="group"
+            aria-label={boxTitle(t, target, { profiles, pools })}
+            {...around}
+          >
+            {ground}
+            {block.hops.map((hop, position) => (
+              <g key={hop.id}>
+                <title>{[name(hop.id), ...hop.reasons].join(" · ")}</title>
                 {card(
-                  proxyTarget(id),
+                  proxyTarget(hop.id),
                   PROXIES_PAGE,
                   <HopBox
-                    x={x}
+                    x={PROXY.x + position * (boxWidth + HOP_GAP)}
                     y={y}
                     width={boxWidth}
-                    height={block.height}
-                    title={name(id)}
-                    state={state}
-                    label={stateLabel(t, state)}
-                    note={position === Math.max(0, failingAt) ? block.note : []}
-                    active={isActive}
-                    toggle={toggle({ kind: "proxy", id }, name(id))}
+                    height={height}
+                    title={name(hop.id)}
+                    state={hop.state}
+                    label={stateLabel(t, hop.state)}
+                    note={position === block.noteHop ? block.note : []}
+                    active={active}
+                    toggle={toggle({ kind: "proxy", id: hop.id }, name(hop.id))}
                     toggleWidth={toggleWidth}
-                    stateTestId={networkIds.flowRung(
-                      leg.position,
-                      rungIndex,
-                      state,
-                    )}
                   />,
                 )}
               </g>
-            );
-          })}
-        </g>
-      );
-    }
-
-    if (rung.kind === "POOL") {
-      const configured = pools.find((pool) => pool.id === rung.poolId);
-      const state = configured?.enabled === false ? "DISABLED" : status;
-      const held = members.reduce(
-        (sum, member) => sum + (member.live?.open ?? 0),
-        0,
-      );
-      const head = BOX_HEIGHT + noteHeight(block.note.length);
-      return (
-        <g key={rungIndex} {...way}>
-          {failing ? <title>{failing.reason}</title> : null}
-          {/* The box itself is laid under the lines, so the one carrying the pool runs inside it to the member. */}
-          {ground}
-          {card(
-            rung.poolId == null ? null : { kind: "pool", id: rung.poolId },
-            PROXIES_PAGE,
+            ))}
+            {/* Written over the hops: picking a hop goes through to it. */}
+            <g pointerEvents="none">{slotRows(block)}</g>
+          </g>
+        );
+      }
+      case "POOL": {
+        const held = heldBy(members);
+        return (
+          <g key={box.key} {...around}>
+            {why}
+            {/* The box itself is laid under the lines, so one carrying the pool runs inside it to the member. */}
+            {ground}
+            {card(
+              target.id == null ? null : { kind: "pool", id: target.id },
+              PROXIES_PAGE,
+              <>
+                <HopBox
+                  x={PROXY.x}
+                  y={y}
+                  width={PROXY.width}
+                  height={block.head}
+                  title={boxTitle(t, target, { profiles, pools })}
+                  aside={
+                    held > 0
+                      ? countLabel(t, "next.networking.flow.holding", held)
+                      : undefined
+                  }
+                  state={state}
+                  label={stateLabel(t, state)}
+                  note={block.note}
+                  active={active}
+                />
+                {slotRows(block)}
+              </>,
+            )}
+            <StateBar x={PROXY.x} y={y} height={height} state={state} />
+            <g
+              role="group"
+              aria-label={t("next.networking.flow.poolMembers", {
+                name: poolName(target.id),
+              })}
+            >
+              {members.map((member) => {
+                const top = y + member.top;
+                // The hover has no room for the signal mark, so it says what the figure is. A member
+                // carrying traffic shows what it carries now; its timings move to the hover.
+                const { detail, timing, signal } = memberWords(t, member);
+                const detailX = PROXY.x + 29 + (signal ? 14 : 0);
+                return card(
+                  proxyTarget(member.id),
+                  PROXIES_PAGE,
+                  <g opacity={member.state === "DISABLED" ? 0.6 : 1}>
+                    {member.carrying && timing ? <title>{timing}</title> : null}
+                    <rect
+                      x={PROXY.x + MEMBER_INSET}
+                      y={top}
+                      width={PROXY.width - 2 * MEMBER_INSET}
+                      height={member.height - 2}
+                      fill={member.carrying ? INK.rowActive : INK.row}
+                    />
+                    <rect
+                      x={PROXY.x + 16}
+                      y={top + 6}
+                      width="7"
+                      height="7"
+                      fill={stateColor(member.state)}
+                    />
+                    <text
+                      x={PROXY.x + 29}
+                      y={top + 13}
+                      fill={INK.secondary}
+                      fontSize="10"
+                    >
+                      {`${fit(name(member.id), PROXY.width / 2 - 20, 10)} · ${stateLabel(t, member.state)}`}
+                    </text>
+                    {signal ? (
+                      <g
+                        transform={`translate(${PROXY.x + 29} ${top + 17})`}
+                        color={INK.muted}
+                      >
+                        <Icon name="signal" size={10} />
+                      </g>
+                    ) : null}
+                    {detail ? (
+                      <text
+                        x={detailX}
+                        y={top + 25}
+                        fill={INK.muted}
+                        fontSize="9.5"
+                      >
+                        {fit(detail, PROXY.end - 16 - detailX, 9.5)}
+                      </text>
+                    ) : null}
+                    <Note
+                      x={PROXY.x + 29}
+                      y={top + (detail ? 37 : 25)}
+                      lines={member.note}
+                    />
+                    {toggle(
+                      { kind: "proxy", id: member.id },
+                      name(member.id),
+                    )?.(PROXY.end - 16 - toggleWidth, top + 2)}
+                  </g>,
+                  undefined,
+                  member.id,
+                );
+              })}
+            </g>
+          </g>
+        );
+      }
+      case "PROXY":
+        return (
+          <g key={box.key} {...around}>
+            {why}
+            {ground}
+            {card(
+              proxyTarget(target.id),
+              PROXIES_PAGE,
+              <>
+                <HopBox
+                  x={PROXY.x}
+                  y={y}
+                  width={PROXY.width}
+                  height={height}
+                  title={boxTitle(t, target, { profiles, pools })}
+                  state={state}
+                  label={stateLabel(t, state)}
+                  note={block.note}
+                  active={active}
+                />
+                {slotRows(block)}
+              </>,
+            )}
+          </g>
+        );
+      case "KILL_SWITCH":
+        return (
+          <g key={box.key} {...around}>
+            {ground}
             <HopBox
               x={PROXY.x}
               y={y}
               width={PROXY.width}
-              height={head}
-              title={t("next.networking.flow.poolRung", {
-                name: poolName(rung.poolId),
-              })}
-              aside={
-                held > 0
-                  ? countLabel(t, "next.networking.flow.holding", held)
-                  : undefined
-              }
+              height={height}
+              title={boxTitle(t, target, { profiles, pools })}
               state={state}
-              label={stateLabel(t, state)}
-              note={block.note}
-              active={isActive}
-              toggleWidth={toggleWidth}
-              toggle={toggle(
-                { kind: "rung", leg: leg.position, rung: rungIndex },
-                t("next.networking.route.rungTarget", {
-                  leg: leg.position + 1,
-                  rung: rungIndex + 1,
-                }),
-              )}
-              stateTestId={networkIds.flowRung(leg.position, rungIndex, state)}
-            />,
-          )}
-          <StateBar x={PROXY.x} y={y} height={block.height} state={state} />
-          <g
-            role="group"
-            aria-label={t("next.networking.flow.poolMembers", {
-              name: poolName(rung.poolId),
-            })}
-          >
-            {members.map((member, index) => {
-              const top = y + block.memberTops[index]!;
-              // Only what the pool has measured: a figure it has not taken is left out, not dashed.
-              const ms = member.measured ? member.live?.connectMs : null;
-              const speed =
-                member.measured && member.live?.bytesPerSecond != null
-                  ? t("next.networking.flow.memberSpeed", {
-                      rate: formatRate(member.live.bytesPerSecond),
-                    })
-                  : null;
-              const timings = (latency: string | null) =>
-                member.measured
-                  ? [latency, speed].filter((part) => part !== null).join(" · ")
-                  : null;
-              // The hover has no room for the signal mark, so it says what the figure is.
-              const timing = timings(
-                ms == null
-                  ? null
-                  : t("next.networking.flow.memberConnect", {
-                      ms: ms.toFixed(0),
-                    }),
-              );
-              // A member carrying traffic shows what it carries now; its timings move to the hover.
-              const signal = !member.carrying && ms != null;
-              const detail = member.carrying
-                ? t("next.networking.flow.egressLoad", {
-                    open: member.live?.open ?? 0,
-                    rate: formatRate(member.live?.liveBytesPerSecond ?? 0),
-                  })
-                : timings(
-                    ms == null
-                      ? null
-                      : t("next.networking.flow.memberLatency", {
-                          ms: ms.toFixed(0),
-                        }),
-                  );
-              const detailX = PROXY.x + 29 + (signal ? 14 : 0);
-              return card(
-                proxyTarget(member.id),
-                PROXIES_PAGE,
-                <g opacity={member.state === "DISABLED" ? 0.6 : 1}>
-                  {member.carrying && timing ? <title>{timing}</title> : null}
-                  <rect
-                    x={PROXY.x + MEMBER_INSET}
-                    y={top}
-                    width={PROXY.width - 2 * MEMBER_INSET}
-                    height={member.height - 2}
-                    fill={member.carrying ? INK.rowActive : INK.row}
-                  />
-                  <rect
-                    x={PROXY.x + 16}
-                    y={top + 6}
-                    width="7"
-                    height="7"
-                    fill={stateColor(member.state)}
-                  />
-                  <text
-                    x={PROXY.x + 29}
-                    y={top + 13}
-                    fill={INK.secondary}
-                    fontSize="10"
-                  >
-                    {`${fit(name(member.id), PROXY.width / 2 - 20, 10)} · ${stateLabel(t, member.state)}`}
-                  </text>
-                  {signal ? (
-                    <g
-                      transform={`translate(${PROXY.x + 29} ${top + 17})`}
-                      color={INK.muted}
-                    >
-                      <Icon name="signal" size={10} />
-                    </g>
-                  ) : null}
-                  {detail ? (
-                    <text
-                      x={detailX}
-                      y={top + 25}
-                      fill={INK.muted}
-                      fontSize="9.5"
-                    >
-                      {fit(detail, PROXY.end - 16 - detailX, 9.5)}
-                    </text>
-                  ) : null}
-                  <Note
-                    x={PROXY.x + 29}
-                    y={top + (detail ? 37 : 25)}
-                    lines={member.note}
-                  />
-                  {toggle({ kind: "proxy", id: member.id }, name(member.id))?.(
-                    PROXY.end - 16 - toggleWidth,
-                    top + 2,
-                  )}
-                </g>,
-                undefined,
-                member.id,
-              );
-            })}
+              label={`${stateLabel(t, state)} · ${t("next.networking.flow.killSwitchNote")}`}
+              active={false}
+            />
+            {slotRows(block)}
           </g>
-        </g>
-      );
+        );
     }
-
-    const hop = profile(rung.proxyId);
-    const state =
-      hop?.enabled === false
-        ? "DISABLED"
-        : status === "DOWN"
-          ? "DOWN"
-          : failing && status !== "COOLDOWN"
-            ? "FAILING"
-            : status;
-    return (
-      <g key={rungIndex} {...way}>
-        {failing ? <title>{failing.reason}</title> : null}
-        {ground}
-        {card(
-          proxyTarget(rung.proxyId),
-          PROXIES_PAGE,
-          <HopBox
-            x={PROXY.x}
-            y={y}
-            width={PROXY.width}
-            height={block.height}
-            title={`${name(rung.proxyId ?? 0)} · ${hop ? proxyLabel(t, hop) : t("next.networking.flow.proxy")}`}
-            state={state}
-            label={stateLabel(t, state)}
-            note={block.note}
-            active={isActive}
-            toggleWidth={toggleWidth}
-            toggle={toggle(
-              { kind: "rung", leg: leg.position, rung: rungIndex },
-              t("next.networking.route.rungTarget", {
-                leg: leg.position + 1,
-                rung: rungIndex + 1,
-              }),
-            )}
-            stateTestId={networkIds.flowRung(leg.position, rungIndex, state)}
-          />,
-        )}
-      </g>
-    );
   }
 
   if (consumers.length === 0 && egresses.length === 0) {
-    return (
-      <EmptyState
-        title={t("next.networking.flow.emptyTitle")}
-        body={t("next.networking.flow.emptyBody")}
-      />
-    );
+    return <EmptyState title={t("next.networking.flow.emptyTitle")} />;
   }
 
   return (
@@ -2146,22 +2366,33 @@ export const NetworkFlow = memo(function NetworkFlow({
           ))}
         </div>
       ) : null}
-      <div className="min-w-0 overflow-x-auto bg-wv-app">
+      <div
+        className={cn(
+          "min-w-0 bg-wv-app",
+          tv ? "px-[var(--wv-safe-x)]" : "overflow-x-auto",
+        )}
+      >
         <svg
           xmlns="http://www.w3.org/2000/svg"
-          viewBox={`0 0 ${span} ${drawnHeight}`}
+          // On a TV the screen's own inset is the only margin: the drawing's is cut off.
+          viewBox={
+            tv
+              ? `${LEGS.x} 0 ${span - 2 * LEGS.x} ${drawnHeight}`
+              : `0 0 ${span} ${drawnHeight}`
+          }
           role="group"
           aria-label={t("next.networking.flow.diagram")}
           data-testid={networkIds.flowDiagram}
-          className="block"
+          className={tv ? "block overflow-visible" : "block"}
           style={
             fitWidth
               ? { background: INK.ground, fontFamily: FONT, width: "100%" }
               : {
                   background: INK.ground,
                   fontFamily: FONT,
-                  width: `${(100 * span) / WIDTH}%`,
-                  minWidth: (1160 * span) / WIDTH,
+                  // A TV has no sideways scroll: the drawing takes the screen's width.
+                  width: tv ? "100%" : `${(100 * span) / WIDTH}%`,
+                  minWidth: tv ? undefined : (1160 * span) / WIDTH,
                 }
           }
         >
@@ -2194,24 +2425,26 @@ export const NetworkFlow = memo(function NetworkFlow({
             </text>
           ))}
 
-          {layout.rows.flatMap(({ leg, y, blocks }) =>
-            blocks
-              .filter((block) => block.rung.kind === "POOL")
-              .map((block) => (
-                <rect
-                  key={`pool:${legKey(leg)}:${block.rungIndex}`}
-                  x={PROXY.x}
-                  y={y + block.top}
-                  width={PROXY.width}
-                  height={block.height}
-                  fill={INK.card}
-                  stroke={INK.line}
-                  opacity={onWay(leg, block.rungIndex) ? undefined : FADE}
-                />
-              )),
-          )}
+          {layout.blocks
+            .filter(({ box }) => box.target.kind === "POOL")
+            .map(({ box, y, height, slots }) => (
+              <rect
+                key={`pool:${box.key}`}
+                x={PROXY.x}
+                y={y}
+                width={PROXY.width}
+                height={height}
+                fill={INK.card}
+                stroke={INK.line}
+                opacity={
+                  slots.some(({ leg }) => onWay(leg, box.key))
+                    ? undefined
+                    : FADE
+                }
+              />
+            ))}
 
-          {layout.rows.map(({ leg, y, blocks, bypass, closed }) => {
+          {layout.rows.map(({ leg, y }) => {
             const egressCard =
               egressCardById.get(leg.egressId) ?? egressCards[0];
             const egressY = egressCard ? egressCard.y + EGRESS_HEIGHT / 2 : 112;
@@ -2233,67 +2466,62 @@ export const NetworkFlow = memo(function NetworkFlow({
               ...(publicText(leg) ? [publicText(leg)] : []),
               ...(leg.reason ? [leg.reason] : []),
             ].join(" · ");
-            // Every way the leg can take is drawn: a line stops at a rung's box and resumes past it, and
+            // Every way the leg can take is drawn: a line stops at its slot in a box and resumes past it, and
             // the way with no tunnel crosses the lane, broken where it says so. The one carrying the leg is the ribbon.
-            const ways = [
-              ...blocks.map((block) => {
-                const status = rungStatus(leg, block.rungIndex, false);
-                // The rung carrying the leg is met where its traffic goes: a pool's inside its box, split
-                // between the members carrying it as they share its connections.
-                const carriers = status === "ACTIVE" ? block.carriers : [];
-                const held = carriers.reduce(
-                  (sum, carrier) => sum + carrier.open,
-                  0,
-                );
-                return {
-                  branches: carriers.length
-                    ? carriers.map((carrier) => ({
-                        at: y + block.top + carrier.at,
-                        share:
-                          held > 0 ? carrier.open / held : 1 / carriers.length,
-                      }))
-                    : [{ at: y + block.top + BOX_HEIGHT / 2, share: 1 }],
-                  stop: PROXY.x + (carriers.length ? MEMBER_INSET : 0),
-                  resume: PROXY.end - (carriers.length ? MEMBER_INSET : 0),
-                  // A chain's line runs on through the gap between each hop and the next.
-                  gaps:
-                    block.rung.kind === "CHAIN"
-                      ? chainGaps(PROXY, block.rung.chainIds.length)
-                      : [],
-                  status,
-                };
-              }),
-              ...(bypass == null
-                ? []
-                : [
+            const ways = (layout.lines.get(legKey(leg)) ?? []).flatMap(
+              (line): LegLine[] => {
+                if (line.kind === "direct") {
+                  const at = layout.directs.get(legKey(leg)) ?? legY;
+                  return [
                     {
-                      branches: [{ at: y + bypass, share: 1 }],
+                      box: null,
+                      branches: [{ at, share: 1 }],
                       stop: PROXY.x + DIRECT_X - DIRECT_GAP,
                       // The words are monospaced, after their state's square.
                       resume:
                         PROXY.x +
                         DIRECT_X +
                         13 +
-                        directLabel(leg, blocks.length).length *
-                          DIRECT_SIZE *
-                          0.6 +
+                        directLabel(leg).length * DIRECT_SIZE * 0.6 +
                         DIRECT_GAP,
                       gaps: [],
-                      status: rungStatus(leg, blocks.length, true),
+                      status: directStatus(leg),
                     },
-                  ]),
-              ...(closed
-                ? [
-                    {
-                      branches: [{ at: y + BOX_HEIGHT / 2, share: 1 }],
-                      stop: PROXY.x,
-                      resume: PROXY.end,
-                      gaps: [],
-                      status: "BLOCKED",
-                    },
-                  ]
-                : []),
-            ];
+                  ];
+                }
+                const block = blockByKey.get(line.box);
+                const slot = block?.slots[line.slot];
+                if (!block || !slot) return [];
+                const { target } = block.box;
+                // A pool carrying the leg is met where its traffic goes: inside its box, split between
+                // the members carrying it as they share its connections.
+                const { carriers } = slot;
+                const held = carriers.reduce(
+                  (sum, carrier) => sum + carrier.open,
+                  0,
+                );
+                const inset = carriers.length ? MEMBER_INSET : 0;
+                return [
+                  {
+                    box: line.box,
+                    branches: carriers.length
+                      ? carriers.map((carrier) => ({
+                          at: block.y + carrier.at,
+                          share: carrier.open / held,
+                        }))
+                      : [{ at: block.y + slot.top + SLOT_ROW / 2, share: 1 }],
+                    stop: PROXY.x + inset,
+                    resume: PROXY.end - inset,
+                    // A chain's line runs on through the gap between each hop and the next.
+                    gaps:
+                      target.kind === "CHAIN"
+                        ? chainGaps(PROXY, target.ids.length)
+                        : [],
+                    status: slot.status,
+                  },
+                ];
+              },
+            );
             const taken =
               ways.find((way) => way.status === "ACTIVE") ??
               ways[leg.selectedRung ?? 0] ??
@@ -2325,15 +2553,15 @@ export const NetworkFlow = memo(function NetworkFlow({
                 lit: onRoute(leg),
                 moves: passable,
               },
-              ...ways.flatMap((way, index) => {
+              ...ways.flatMap((way) => {
                 const line = {
                   carries: way === taken,
                   color: way === taken ? color : stateColor(way.status),
-                  lit: onWay(leg, index),
+                  lit: onWay(leg, way.box),
                   moves:
                     passable &&
                     stateTone(way.status) !== "bad" &&
-                    (way === taken || focus?.kind === "way"),
+                    (way === taken || focus?.kind === "box"),
                 };
                 const enter = way.branches.map(({ at, share }) => ({
                   points: tunnelled
@@ -2638,6 +2866,9 @@ export const NetworkFlow = memo(function NetworkFlow({
                       );
                     })}
                   </>,
+                  undefined,
+                  undefined,
+                  networkIds.flowBox("egress", egress.id),
                 )}
               </g>
             );
@@ -2649,9 +2880,7 @@ export const NetworkFlow = memo(function NetworkFlow({
               const open = Math.round(counts[key] ?? leg.open);
               const x = LEGS.x + 14;
               const room = LEGS.width - 28;
-              const split =
-                sustained(leg.consumer) &&
-                (legCounts.get(leg.consumer) ?? 1) > 1;
+              const split = isSplit(leg);
               const weight = t("next.networking.flow.legWeight", {
                 weight: leg.weight,
               });
@@ -2661,7 +2890,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                 <g
                   key={key}
                   opacity={onRoute(leg) ? undefined : FADE}
-                  {...point({ kind: "leg", key })}
+                  {...point({ kind: "legs", keys: [key] })}
                 >
                   <title>
                     {[
@@ -2826,57 +3055,39 @@ export const NetworkFlow = memo(function NetworkFlow({
             },
           )}
 
-          {layout.rows.map(({ leg, y, blocks, bypass, closed }) => {
-            const status = rungStatus(leg, blocks.length, true);
-            return (
-              <g key={`proxies:${legKey(leg)}`}>
-                {blocks.map((block) => rungBlock(leg, y, block))}
-                {closed ? (
+          {layout.blocks.map(laneBox)}
+
+          {/* Written on each line going direct, in the break the line leaves for it. */}
+          {tunnelled
+            ? layout.rows.map(({ leg }) => {
+                const at = layout.directs.get(legKey(leg));
+                return at === undefined ? null : (
                   <g
-                    opacity={onWay(leg, 0) ? undefined : FADE}
-                    {...point({ kind: "way", key: legKey(leg), index: 0 })}
+                    key={`direct:${legKey(leg)}`}
+                    opacity={onWay(leg, null) ? undefined : FADE}
                   >
-                    {card(
-                      { kind: "route", consumer: leg.consumer },
-                      routePage(leg.consumer),
-                      <HopBox
-                        x={PROXY.x}
-                        y={y}
-                        width={PROXY.width}
-                        title={t("next.networking.killSwitch")}
-                        state="BLOCKED"
-                        label={`${stateLabel(t, "BLOCKED")} · ${t("next.networking.flow.killSwitchNote")}`}
-                        active={false}
-                      />,
-                      t("next.networking.flow.openKillSwitch", {
-                        name: consumerName(leg),
-                      }),
-                    )}
-                  </g>
-                ) : null}
-                {bypass == null || !tunnelled ? null : (
-                  <g opacity={onWay(leg, blocks.length) ? undefined : FADE}>
-                    {/* Written on the line, in the break the line leaves for it. */}
                     <StateText
                       x={PROXY.x + DIRECT_X}
-                      y={y + bypass + 3.5}
+                      y={at + 3.5}
                       size={DIRECT_SIZE}
-                      state={status}
-                      label={directLabel(leg, blocks.length)}
-                      testId={networkIds.flowDirect(leg.position, status)}
+                      state={directStatus(leg)}
+                      label={directLabel(leg)}
+                      testId={networkIds.flowDirect(
+                        leg.position,
+                        directStatus(leg),
+                      )}
                     />
                   </g>
-                )}
-              </g>
-            );
-          })}
+                );
+              })
+            : null}
 
           {/* Who asks, in the box the lookup leaves from, with its line out to that box's edge. */}
           {asks.map((ask) => (
             <g
               key={ask.key}
               opacity={ask.lit ? undefined : FADE}
-              {...point({ kind: "leg", key: legKey(ask.legs[0]!) })}
+              {...point({ kind: "legs", keys: ask.legs.map(legKey) })}
             >
               <title>{ask.says}</title>
               {ask.refused ? null : (
@@ -2919,7 +3130,10 @@ export const NetworkFlow = memo(function NetworkFlow({
               )}
               {ask.feeds.map((feed) =>
                 feed.pass === null ? null : (
-                  <g key={`dns-pass:${feed.key}`}>
+                  <g
+                    key={`dns-pass:${feed.key}`}
+                    opacity={ask.lit && !feed.lit ? FADE : undefined}
+                  >
                     <path
                       d={`M ${EGRESS.x} ${feed.pass} L ${EGRESS.x + 14} ${feed.pass} M ${EGRESS.x + 14 + ask.width} ${feed.pass} L ${EGRESS.end} ${feed.pass}`}
                       stroke={INK.dns}
@@ -3017,11 +3231,12 @@ export const NetworkFlow = memo(function NetworkFlow({
                 Math.max(1, Math.min(cells, CELLS_PER_ROW)),
                 188,
               );
+              // A feed or a share says under its name what it is.
+              const small = brief(consumer.key);
               const rss = consumer.key.startsWith("rss:");
-              // Default outbound's name already says what it is.
-              const outbound = consumer.key === OUTBOUND_CONSUMER;
+              const outbound = nameOnly(consumer.key);
               // Only a server's card counts its connections.
-              const server = !rss && !outbound;
+              const server = !small && !outbound;
               const x = endpoints.x + 14;
               return (
                 <g
@@ -3057,21 +3272,28 @@ export const NetworkFlow = memo(function NetworkFlow({
                         fontFamily={TITLE_FONT}
                         fontWeight="600"
                       >
-                        {rss
+                        {small
                           ? fit(consumer.name, endpoints.width - 50, 12.5)
                           : consumer.name.slice(0, 24)}
                       </text>
-                      {rss ? (
+                      {small ? (
                         <g
                           transform={`translate(${endpoints.end - 26} ${y + 12})`}
                           color={INK.muted}
                         >
-                          <Icon name="rss" size={12} />
+                          <Icon
+                            name={endpointIcon(rss ? "RSS" : "SHARE")}
+                            size={12}
+                          />
                         </g>
                       ) : null}
-                      {rss ? (
+                      {small ? (
                         <text x={x} y={y + 41} fill={INK.muted} fontSize="9.5">
-                          {t("next.networking.routes.rssFeed")}
+                          {t(
+                            rss
+                              ? "next.networking.routes.rssFeed"
+                              : "next.networking.routes.typeSmb",
+                          )}
                         </text>
                       ) : null}
                       {server ? (
@@ -3114,6 +3336,9 @@ export const NetworkFlow = memo(function NetworkFlow({
                         </>
                       ) : null}
                     </>,
+                    undefined,
+                    undefined,
+                    networkIds.flowBox("endpoint", consumer.key),
                   )}
                 </g>
               );
@@ -3194,16 +3419,14 @@ export const NetworkFlow = memo(function NetworkFlow({
             </g>
           ))}
 
-          {layout.rows.length ? null : (
+          {layout.rows.length || grouped ? null : (
             <text x={LEGS.x} y="85" fill={INK.muted} fontSize="12">
-              {grouped
-                ? t("next.networking.flow.expandGroup")
-                : t("next.networking.flow.noLegs")}
+              {t("next.networking.flow.noLegs")}
             </text>
           )}
           {single ? null : (
             <text x="20" y={drawnHeight - 15} fill={INK.faint} fontSize="10">
-              {`Weaver · ${flow.sampledAt ? new Date(flow.sampledAt * 1000).toISOString() : t("next.networking.flow.waiting")}`}
+              {`Weaver · ${flow.sampledAt ? sampledText(flow.sampledAt) : t("next.networking.flow.waiting")}`}
             </text>
           )}
         </svg>

@@ -69,14 +69,6 @@ impl ApiError {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn not_implemented(msg: &'static str) -> Self {
-        Self {
-            status: Some(StatusCode::INTERNAL_SERVER_ERROR),
-            kind: ApiErrorKind::Text(msg),
-        }
-    }
-
     pub const fn dht_disabled() -> Self {
         Self {
             status: Some(StatusCode::NOT_FOUND),
@@ -96,6 +88,32 @@ impl ApiError {
     }
 }
 
+/// What an [`ApiError`] is to a caller: the `error_kind` it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorCode {
+    TorrentNotFound,
+    DhtDisabled,
+    Unauthorized,
+    Internal,
+}
+
+impl ErrorCode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::TorrentNotFound => "torrent_not_found",
+            Self::DhtDisabled => "dht_disabled",
+            Self::Unauthorized => "unauthorized",
+            Self::Internal => "internal_error",
+        }
+    }
+}
+
+impl Serialize for ErrorCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 #[derive(thiserror::Error, Debug)]
 pub enum ApiErrorKind {
     #[error("torrent not found {0}")]
@@ -104,8 +122,14 @@ pub enum ApiErrorKind {
     DhtDisabled,
     #[error("unauthorized")]
     Unauthorized,
-    #[error("{0}")]
-    Text(&'static str),
+    #[error("torrent not live")]
+    StatsNotLive,
+    #[error("cannot determine mime type for file")]
+    UnknownMimeType,
+    #[error("rust_log_reload_tx was not set")]
+    LogReloadUnset,
+    #[error("noone is listening to RUST_LOG changes: {0}")]
+    LogReloadUnheard(#[source] tokio::sync::mpsc::error::SendError<String>),
 
     // TODO: consider just boxing all other errors into anyhow
     #[error(transparent)]
@@ -116,9 +140,36 @@ pub enum ApiErrorKind {
     OtherError(#[from] crate::Error),
 }
 
-impl From<&'static str> for ApiErrorKind {
-    fn from(value: &'static str) -> Self {
-        Self::Text(value)
+impl ApiErrorKind {
+    const fn code(&self) -> ErrorCode {
+        match self {
+            Self::TorrentNotFound(_) => ErrorCode::TorrentNotFound,
+            Self::DhtDisabled => ErrorCode::DhtDisabled,
+            Self::Unauthorized => ErrorCode::Unauthorized,
+            Self::StatsNotLive
+            | Self::UnknownMimeType
+            | Self::LogReloadUnset
+            | Self::LogReloadUnheard(_)
+            | Self::OtherAnyhow(_)
+            | Self::OtherCore(_)
+            | Self::OtherError(_) => ErrorCode::Internal,
+        }
+    }
+
+    // The torrent it is about, where the caller is told which.
+    const fn torrent(&self) -> Option<TorrentIdOrHash> {
+        match self {
+            Self::TorrentNotFound(id) => Some(*id),
+            Self::DhtDisabled
+            | Self::Unauthorized
+            | Self::StatsNotLive
+            | Self::UnknownMimeType
+            | Self::LogReloadUnset
+            | Self::LogReloadUnheard(_)
+            | Self::OtherAnyhow(_)
+            | Self::OtherCore(_)
+            | Self::OtherError(_) => None,
+        }
     }
 }
 
@@ -127,34 +178,23 @@ impl Serialize for ApiError {
     where
         S: Serializer,
     {
-        #[derive(Serialize, Default)]
-        struct SerializedError<'a> {
-            error_kind: &'a str,
+        #[derive(Serialize)]
+        struct SerializedError {
+            error_kind: ErrorCode,
             human_readable: String,
             status: u16,
             status_text: String,
             #[serde(skip_serializing_if = "Option::is_none")]
             id: Option<TorrentIdOrHash>,
         }
-        let mut serr: SerializedError = SerializedError {
-            error_kind: match self.kind {
-                ApiErrorKind::TorrentNotFound(_) => "torrent_not_found",
-                ApiErrorKind::DhtDisabled => "dht_disabled",
-                ApiErrorKind::Unauthorized => "unauthorized",
-                ApiErrorKind::OtherAnyhow(_) => "internal_error",
-                ApiErrorKind::OtherError(_) => "internal_error",
-                ApiErrorKind::OtherCore(_) => "internal_error",
-                ApiErrorKind::Text(_) => "internal_error",
-            },
+        SerializedError {
+            error_kind: self.kind.code(),
             human_readable: format!("{self}"),
             status: self.status().as_u16(),
             status_text: self.status().to_string(),
-            ..Default::default()
-        };
-        if let ApiErrorKind::TorrentNotFound(id) = &self.kind {
-            serr.id = Some(*id)
+            id: self.kind.torrent(),
         }
-        serr.serialize(serializer)
+        .serialize(serializer)
     }
 }
 
@@ -203,7 +243,14 @@ impl std::error::Error for ApiError {
         match &self.kind {
             ApiErrorKind::OtherAnyhow(err) => Some(err.as_ref()),
             ApiErrorKind::OtherError(err) => Some(err),
-            _ => None,
+            ApiErrorKind::LogReloadUnheard(err) => Some(err),
+            ApiErrorKind::TorrentNotFound(_)
+            | ApiErrorKind::DhtDisabled
+            | ApiErrorKind::Unauthorized
+            | ApiErrorKind::StatsNotLive
+            | ApiErrorKind::UnknownMimeType
+            | ApiErrorKind::LogReloadUnset
+            | ApiErrorKind::OtherCore(_) => None,
         }
     }
 }
@@ -211,5 +258,67 @@ impl std::error::Error for ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:#}", self.kind)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Context;
+
+    // What a caller is sent for each kind of error, byte for byte.
+    #[test]
+    fn each_error_is_sent_as_it_always_was() {
+        let internal = StatusCode::INTERNAL_SERVER_ERROR;
+        let unheard = tokio::sync::mpsc::error::SendError("info".to_owned());
+        let wrapped: anyhow::Result<()> = Err(anyhow::anyhow!("no such file"));
+        for (error, sent) in [
+            (
+                ApiError::torrent_not_found(TorrentIdOrHash::Id(7)),
+                r#"{"error_kind":"torrent_not_found","human_readable":"torrent not found 7","status":404,"status_text":"404 Not Found","id":7}"#,
+            ),
+            (
+                ApiError::dht_disabled(),
+                r#"{"error_kind":"dht_disabled","human_readable":"DHT is disabled","status":404,"status_text":"404 Not Found"}"#,
+            ),
+            (
+                ApiError::unauthorized(),
+                r#"{"error_kind":"unauthorized","human_readable":"unauthorized","status":401,"status_text":"401 Unauthorized"}"#,
+            ),
+            (
+                (internal, ApiErrorKind::StatsNotLive).into(),
+                r#"{"error_kind":"internal_error","human_readable":"torrent not live","status":500,"status_text":"500 Internal Server Error"}"#,
+            ),
+            (
+                (internal, ApiErrorKind::UnknownMimeType).into(),
+                r#"{"error_kind":"internal_error","human_readable":"cannot determine mime type for file","status":500,"status_text":"500 Internal Server Error"}"#,
+            ),
+            (
+                (internal, ApiErrorKind::LogReloadUnset).into(),
+                r#"{"error_kind":"internal_error","human_readable":"rust_log_reload_tx was not set","status":500,"status_text":"500 Internal Server Error"}"#,
+            ),
+            (
+                (internal, ApiErrorKind::LogReloadUnheard(unheard)).into(),
+                r#"{"error_kind":"internal_error","human_readable":"noone is listening to RUST_LOG changes: channel closed","status":500,"status_text":"500 Internal Server Error"}"#,
+            ),
+            (
+                wrapped.context("error adding torrent").unwrap_err().into(),
+                r#"{"error_kind":"internal_error","human_readable":"error adding torrent: no such file","status":500,"status_text":"500 Internal Server Error"}"#,
+            ),
+            (
+                crate::core::Error::BadTorrentFileNoName.into(),
+                r#"{"error_kind":"internal_error","human_readable":"torrent has a file with no name","status":500,"status_text":"500 Internal Server Error"}"#,
+            ),
+            (
+                (
+                    StatusCode::PRECONDITION_FAILED,
+                    crate::Error::TorrentIsNotLive,
+                )
+                    .into(),
+                r#"{"error_kind":"internal_error","human_readable":"torrent is not live","status":412,"status_text":"412 Precondition Failed"}"#,
+            ),
+        ] {
+            assert_eq!(weaver_json::to_string(&error).unwrap(), sent, "{error:?}");
+        }
     }
 }

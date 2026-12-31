@@ -1,0 +1,8 @@
+# Write. Chooses whether an I2P site shown in Weaver runs its scripts, on or off.
+# Weaver opens a site once this is chosen, and its web asks at the first visit.
+# The site need not be in the address book. A page of it that is open ends, and
+# is opened again. The 4096 sites set last are held. Scope: ADMIN.
+# Variables: {"host": "tracker.i2p", "scripts": false}
+mutation SetI2pSiteScripts($host: String!, $scripts: Boolean!) {
+  setI2pSiteScripts(host: $host, scripts: $scripts)
+}

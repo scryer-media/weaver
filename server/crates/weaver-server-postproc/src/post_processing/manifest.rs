@@ -22,6 +22,9 @@ use super::model::{
 pub enum ManifestError {
     InvalidJson,
     InvalidShape,
+    /// Past the largest a manifest may be.
+    TooLarge,
+    NotUtf8,
     Validation(PostProcessingValidationError),
 }
 
@@ -30,6 +33,8 @@ impl std::fmt::Display for ManifestError {
         let message = match self {
             Self::InvalidJson => "invalid script manifest JSON",
             Self::InvalidShape => "invalid script manifest shape",
+            Self::TooLarge => "script manifest exceeds the 1 MiB limit",
+            Self::NotUtf8 => "script manifest is not valid UTF-8",
             Self::Validation(error) => return error.fmt(f),
         };
         f.write_str(message)
@@ -355,6 +360,10 @@ fn apply_declarations(
 
 // Parses the NZBGet v24+/v2 manifest contract.
 pub fn parse_nzbget_manifest(input: &str) -> Result<ScriptManifest, ManifestError> {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a negative zero is kept")
+    )]
     let value: Value = serde_json::from_str(input).map_err(|_| ManifestError::InvalidJson)?;
     if !value.is_object() {
         return Err(ManifestError::InvalidShape);

@@ -30,15 +30,9 @@ import {
   type ChainLimits,
   type ProxyProfile,
 } from "@/lib/proxies";
-import {
-  SYSTEM_DNS_PROFILE_ID,
-  dnsRouteProblem,
-  dnsRouteProblemKey,
-  wireGuardWithoutDns,
-  type DnsProfileChoice,
-} from "@/lib/dns";
+import type { DnsProfileChoice } from "@/lib/dns";
 import { cn } from "@/lib/utils";
-import { networkIds, testIds } from "@/next/testids";
+import { networkIds } from "@/next/testids";
 import { Square } from "../../components/chrome";
 import { Icon } from "../../components/icons";
 import {
@@ -56,6 +50,13 @@ import {
   stateLabel,
   StatusMark,
 } from "./presentation";
+import {
+  RouteDnsProblem,
+  RouteDnsSelect,
+  routeDnsProblem,
+  routeDnsProfileId,
+  type RouteDnsKnown,
+} from "./RouteDns";
 
 /** One hue per leg, repeated past four: the weight bar and each leg's marker agree. */
 const LEG_COLORS = [WV.info, WV.violet, WV.gold, WV.green] as const;
@@ -135,8 +136,8 @@ export function RouteEditor({
   // Only a server's connections, downloading or posting, are shared out across legs by weight.
   const split = kind === "SERVER" || kind === "SERVER_POSTING";
   const torrent = isTorrentConsumer(kind);
-  const profiles = routeOffers(allProfiles, torrent);
-  const pools = routeOffers(allPools, torrent);
+  const profiles = routeOffers(allProfiles, kind);
+  const pools = routeOffers(allPools, kind);
   // A lone leg is the whole route, so it is not boxed and numbered as one of several.
   const framed = value.legs.length > 1;
   const Frame = framed ? "fieldset" : "div";
@@ -150,23 +151,21 @@ export function RouteEditor({
     ),
   });
   const update = (index: number, leg: Leg) => onChange(withLeg(index, leg));
-  /** Whether the owner may run on the route a change makes: a torrent route stays one leg of at most eight exits, and reaches nothing else once it reaches I2P. */
+  /** Whether the owner may run on the route a change makes: a torrent route stays one leg of at most eight exits, and any route that reaches I2P reaches nothing else. */
   const allows = (route: NetworkRoute) =>
-    !torrent ||
-    (torrentRouteFault(route) === null && !mixesI2p(route, profiles, pools));
+    (!torrent || torrentRouteFault(route) === null) &&
+    !mixesI2p(route, profiles, pools);
   const targets = routeTargets(value, cap, down);
   const assigned = targets.reduce((sum, target) => sum + target, 0);
   const weight = (index: number, next: number) =>
     onChange({ ...value, legs: adjustWeight(value.legs, index, next) });
   const problem = routeProblem(value, { egresses, pools, kind });
-  const dnsProfileId = value.dnsProfileId ?? SYSTEM_DNS_PROFILE_ID;
-  const dnsProblem = dnsProfiles
-    ? dnsRouteProblem(
-        value,
-        dnsProfiles.find((choice) => choice.id === dnsProfileId),
-        { proxies: profiles, pools },
-      )
-    : null;
+  const dnsKnown: RouteDnsKnown = {
+    profiles: allProfiles,
+    pools: allPools,
+    kind,
+  };
+  const dnsProblem = routeDnsProblem(value, dnsProfiles, dnsKnown);
   const reorder = (legs: Leg[]) => {
     setDown(new Set());
     onChange({ ...value, legs });
@@ -258,12 +257,6 @@ export function RouteEditor({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      {shared ? (
-        <p className="text-[12.5px] leading-[1.5] text-pretty text-wv-muted">
-          {t("next.networking.route.intro", { count: cap })}
-        </p>
-      ) : null}
-
       {shared ? (
         <div
           aria-label={t("next.networking.route.distribution")}
@@ -804,15 +797,11 @@ export function RouteEditor({
           label={t("next.dns.routeProfile")}
           className="w-[268px] max-w-full"
         >
-          <Select<string>
+          <RouteDnsSelect
             label={t("next.dns.routeProfile")}
-            value={String(dnsProfileId)}
-            options={dnsProfiles.map((choice) => ({
-              value: String(choice.id),
-              label: choice.name,
-            }))}
-            testId={testIds.field("dnsProfile")}
-            onChange={(id) => onChange({ ...value, dnsProfileId: Number(id) })}
+            value={routeDnsProfileId(value)}
+            dnsProfiles={dnsProfiles}
+            onChange={(dnsProfileId) => onChange({ ...value, dnsProfileId })}
           />
         </ControlLabel>
       ) : null}
@@ -825,24 +814,7 @@ export function RouteEditor({
           {routeProblemText(t, problem)}
         </p>
       ) : null}
-      {dnsProblem ? (
-        <p
-          role="alert"
-          data-testid={testIds.fieldHelp("dnsProfile")}
-          data-problem={dnsProblem}
-          className="text-[12.5px] leading-[1.5] text-wv-error-text"
-        >
-          {t(dnsRouteProblemKey(dnsProblem), {
-            proxies: wireGuardWithoutDns(value, { proxies: profiles, pools })
-              .map(
-                (id) =>
-                  profiles.find((profile) => profile.id === id)?.name ??
-                  t("next.networking.proxyNumber", { id }),
-              )
-              .join(", "),
-          })}
-        </p>
-      ) : null}
+      <RouteDnsProblem problem={dnsProblem} route={value} known={dnsKnown} />
     </div>
   );
 }

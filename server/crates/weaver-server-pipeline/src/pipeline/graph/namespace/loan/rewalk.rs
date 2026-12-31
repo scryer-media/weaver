@@ -17,6 +17,7 @@ use weaver_graph::{ByteRange, NodeId, Placement, Posted, Rewalk, Tree, VolumeInd
 
 use super::super::super::hardware::Shutdown;
 use super::super::super::leaf::LeafError;
+use super::super::super::limits::Device;
 use super::super::{NamespaceWriter, read_placed};
 use super::{Lent, Repaired, ScratchRead};
 
@@ -72,6 +73,7 @@ impl RewalkLoan {
         said: &mut dyn FnMut(VolumeIndex, Result<Posted, ByteRange>, ScratchRead) -> bool,
     ) -> bool {
         self.access.begin(shutdown);
+        self.access.look();
         let access = &self.access;
         let node = self.rewalk.node;
         let mut placed = |volume: VolumeIndex, placement: &Placement, into: &mut Vec<u8>| {
@@ -90,6 +92,12 @@ impl RewalkLoan {
             // Each piece waits for the loop to hear it, reading nothing:
             // the loan's read turn goes back meanwhile.
             access.let_go();
+            // A piece the directory going kept from being read is no piece
+            // that does not read back.
+            if matches!(read, Some((_, Err(_)))) && access.look() {
+                whole = false;
+                break;
+            }
             if let Some((volume, piece)) = read
                 && !said(volume, piece, access.scratch_read())
             {
@@ -97,6 +105,8 @@ impl RewalkLoan {
                 break;
             }
         }
+        // Files held open read on after their directory went.
+        whole = whole && !(self.access.look() && self.access.gone.get());
         self.access.let_go();
         let _ = self.access.repaired.discard();
         whole
@@ -107,12 +117,10 @@ impl NamespaceWriter {
     // The error a rewalk cut short with no shutdown stands for: the job's
     // working directory, where its files lie, went.
     pub(crate) fn gone(&self) -> LeafError {
-        let path = self.working_dir.join(weaver_graph::names::INTERNAL_DIR);
-        LeafError::Io {
-            device: crate::pipeline::graph::limits::Device::Working,
-            path,
-            source: std::io::Error::from(std::io::ErrorKind::NotFound),
-        }
+        let internal = self.working_at.join(weaver_graph::names::INTERNAL_DIR);
+        LeafError::on(&internal, Device::Working)(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        ))
     }
 
     // What the restored recovery object at `node` asked again, with the
@@ -140,7 +148,7 @@ impl NamespaceWriter {
             settled: self.unsettled(),
             scratch_later: BTreeMap::new(),
             unwritten: false,
-            internal: self.working_dir.join(weaver_graph::names::INTERNAL_DIR),
+            internal: self.working_at.join(weaver_graph::names::INTERNAL_DIR),
             gone: std::cell::Cell::new(false),
             members: BTreeMap::new(),
             homes: BTreeMap::new(),
@@ -152,10 +160,9 @@ impl NamespaceWriter {
             open: RefCell::new(None),
             reads: 0,
             shared_reads: Arc::default(),
-            repaired: Repaired::new(&self.working_dir, parent, node)?,
+            repaired: Repaired::new(&self.working_at, parent, node)?,
             found: Vec::new(),
             diagnostics: Vec::new(),
-            scratch: None,
             shutdown: Shutdown::default(),
             withheld: BTreeSet::new(),
             vouched: BTreeSet::new(),
@@ -169,16 +176,7 @@ impl NamespaceWriter {
             access.volumes.insert(volume, (parent, member));
             self.take_member(tree, parent, member, &mut access, &mut seen);
         }
-        match std::fs::create_dir(&access.internal) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                return Err(LeafError::Io {
-                    device: crate::pipeline::graph::limits::Device::Working,
-                    path: access.internal,
-                    source: error,
-                });
-            }
-            _ => {}
-        }
+        access.make_internal()?;
         Ok(tree
             .take_rewalk(node)
             .map(|rewalk| RewalkLoan { rewalk, access }))

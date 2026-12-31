@@ -5,12 +5,16 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use weaver_server_disk::operations::disk::{NameRules, name_rules};
+use weaver_server_disk::store::{Disk, Location};
 use weaver_torrent::core::InfoHashes;
+use weaver_torrent::core::v2_tree;
 use weaver_torrent::{NamedBy, TorrentVersion, WebSeed, WebSeedKind, torrent_from_bytes};
 
 use super::admission::Manifest;
-use super::layout::{PieceLayout, layout_of};
-use super::model::TrackerEntry;
+use super::fault::Shared;
+use super::layout::{LayoutError, PieceLayout, layout_of};
+use super::model::{Renamed, TrackerEntry};
 
 // A tracker the torrent's metainfo names.
 pub fn tracker(tier: u32, url: &[u8]) -> Option<TrackerEntry> {
@@ -55,15 +59,31 @@ pub fn metainfo_is_private(bytes: &[u8]) -> bool {
     parse(bytes).is_ok_and(|parsed| parsed.private)
 }
 
-pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
-    let invalid = |error: &dyn std::fmt::Display| format!("not a torrent: {error}");
-    let metainfo = torrent_from_bytes(bytes).map_err(|error| invalid(&error))?;
-    let info = metainfo
-        .info
-        .data
-        .validate()
-        .map_err(|error| invalid(&error))?;
-    let layout = Arc::new(layout_of(&info).map_err(|error| invalid(&error))?);
+/// Why bytes are not a torrent.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum MetainfoFault {
+    #[error("not a torrent: {0}")]
+    Unread(Shared<weaver_torrent::core::Error>),
+    #[error("not a torrent: {0}")]
+    Layout(Shared<LayoutError>),
+}
+
+impl From<weaver_torrent::core::Error> for MetainfoFault {
+    fn from(error: weaver_torrent::core::Error) -> Self {
+        Self::Unread(error.into())
+    }
+}
+
+impl From<LayoutError> for MetainfoFault {
+    fn from(error: LayoutError) -> Self {
+        Self::Layout(error.into())
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Parsed, MetainfoFault> {
+    let metainfo = torrent_from_bytes(bytes)?;
+    let info = metainfo.info.data.validate()?;
+    let layout = Arc::new(layout_of(&info)?);
     let name = info.name().map_or_default(|name| name.into_owned());
     let mut trackers: Vec<TrackerEntry> = metainfo
         .announce_list
@@ -112,6 +132,118 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
             comment: text(metainfo.comment.as_ref().map(|comment| comment.as_ref())),
         },
     })
+}
+
+// The engine's rules for a folder that takes the names `rules` says.
+fn engine_rules(rules: NameRules) -> v2_tree::NameRules {
+    match rules {
+        NameRules::Portable => v2_tree::NameRules::PORTABLE,
+        NameRules::Windows => v2_tree::NameRules::WINDOWS,
+    }
+}
+
+// Whether a folder that takes the names `rules` says takes `name`, its parts
+// joined by `/`, as it is written.
+pub fn takes_name(rules: NameRules, name: &str) -> bool {
+    match rules {
+        NameRules::Portable => true,
+        NameRules::Windows => name.split('/').all(|part| {
+            let under = |rules| v2_tree::sanitize_name_with(part.as_bytes(), rules);
+            under(v2_tree::NameRules::WINDOWS) == under(v2_tree::NameRules::PORTABLE)
+        }),
+    }
+}
+
+// The files of `metainfo`, read as `layout`, whose names a folder that takes
+// the names `rules` says would not keep, each under the name it has there:
+// what `rename_duplicates` gives when two of them become one. None on a
+// machine whose own rules those are, as `layout` has them already.
+pub fn names_under(
+    metainfo: &[u8],
+    layout: &PieceLayout,
+    rules: NameRules,
+) -> Result<Renamed, MetainfoFault> {
+    if rules == NameRules::HOST || rules == NameRules::Portable {
+        return Ok(Renamed::new());
+    }
+    let info = torrent_from_bytes(metainfo)?
+        .info
+        .data
+        .validate_for(engine_rules(rules))?;
+    let there = layout_of(&info)?;
+    Ok((0u32..)
+        .zip(layout.files().zip(there.files()))
+        .filter(|(_, (file, there))| !file.padding && file.name != there.name)
+        .map(|(index, (_, there))| (index, there.name.clone()))
+        .collect())
+}
+
+// The names the files of `metainfo` are given in `base`, and in `then`, where
+// they go once complete: those the stricter of the two takes. Files there
+// already under the names the metainfo writes, and not under these, are the
+// torrent's, on a mount that keeps such names its own way: it goes on with
+// them. Reads the filesystem: run off the runtime.
+pub fn names_in(
+    metainfo: &[u8],
+    layout: &PieceLayout,
+    base: &Location,
+    then: Option<&Location>,
+) -> Result<Renamed, MetainfoFault> {
+    // The second folder is looked at only where it is another, and may be the
+    // stricter.
+    let rules = match (name_rules(base), then.filter(|then| *then != base)) {
+        (NameRules::Portable, Some(then)) => name_rules(then),
+        (rules, _) => rules,
+    };
+    let renamed = names_under(metainfo, layout, rules)?;
+    let there = |name: &str| Disk::local().stat_entry_blocking(&base.join(name)).is_ok();
+    let kept = renamed.iter().any(|(&file, name)| {
+        layout
+            .file(file as usize)
+            .is_some_and(|file| there(&file.name) && !there(name))
+    });
+    Ok(if kept { Renamed::new() } else { renamed })
+}
+
+// The names the files of `metainfo` take from `names`, those they go by now,
+// for a move to a folder that takes the names `rules` says: each one it
+// would not keep, by file, as `names_under` has it, or cleaned part by part
+// where the operator gave it.
+pub fn names_moved(
+    metainfo: &[u8],
+    layout: &PieceLayout,
+    names: &[Option<std::path::PathBuf>],
+    rules: NameRules,
+) -> Result<Vec<(usize, String)>, MetainfoFault> {
+    let under = names_under(metainfo, layout, rules)?;
+    let mut moved = Vec::new();
+    for (index, (file, name)) in layout.files().zip(names).enumerate() {
+        let Some(name) = name else {
+            continue;
+        };
+        let name = name
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let listed = u32::try_from(index)
+            .ok()
+            .and_then(|index| under.get(&index));
+        if name == file.name
+            && let Some(there) = listed
+        {
+            moved.push((index, there.clone()));
+        } else if !takes_name(rules, &name) {
+            let there: Vec<String> = name
+                .split('/')
+                .filter_map(|part| {
+                    v2_tree::sanitize_name_with(part.as_bytes(), engine_rules(rules))
+                })
+                .collect();
+            moved.push((index, there.join("/")));
+        }
+    }
+    Ok(moved)
 }
 
 // The metainfo a magnet's fetch gave, with the web seeds the link named
@@ -265,12 +397,12 @@ pub fn url_list(metainfo: &[u8]) -> Option<(Vec<&[u8]>, bool)> {
 }
 
 // Whether two web seed URLs name the same seed: the same text, or the same
-// URL once each is read.
+// URL once each is read as `tracker_url` reads it.
 pub fn same_web_seed_url(left: &str, right: &str) -> bool {
     left == right
-        || weaver_torrent::Url::parse(left)
+        || weaver_torrent::tracker_url(left)
             .ok()
-            .zip(weaver_torrent::Url::parse(right).ok())
+            .zip(weaver_torrent::tracker_url(right).ok())
             .is_some_and(|(left, right)| left == right)
 }
 
@@ -429,9 +561,10 @@ fn bencoded_end(buf: &[u8], mut at: usize) -> Option<usize> {
 }
 
 // A web seed URL without its user name, password, query and fragment, as
-// `without_web_seed_secrets` gives it; None for one that does not parse.
+// `without_web_seed_secrets` gives it, read as `tracker_url` reads it;
+// None for one that does not parse.
 pub fn web_seed_without_secrets(url: &str) -> Option<String> {
-    let mut url = weaver_torrent::Url::parse(url).ok()?;
+    let mut url = weaver_torrent::tracker_url(url).ok()?;
     url.set_username("").ok()?;
     url.set_password(None).ok()?;
     url.set_query(None);

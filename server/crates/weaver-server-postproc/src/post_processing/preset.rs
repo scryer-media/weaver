@@ -62,6 +62,7 @@ impl ScriptPreset {
                 ScriptKind::Scan => triggers.push(InstanceTrigger::Scan),
                 ScriptKind::Scheduler => triggers.push(InstanceTrigger::Schedule),
                 ScriptKind::Feed => triggers.push(InstanceTrigger::Feed),
+                ScriptKind::Rule => triggers.push(InstanceTrigger::Rule),
             }
         }
         let inputs = manifest

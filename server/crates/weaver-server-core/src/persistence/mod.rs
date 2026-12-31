@@ -3,4 +3,6 @@
 
 pub use weaver_server_composition::persistence::*;
 #[cfg(test)]
+mod sqlite_cache_bench;
+#[cfg(test)]
 pub(crate) mod write_guard_tests;

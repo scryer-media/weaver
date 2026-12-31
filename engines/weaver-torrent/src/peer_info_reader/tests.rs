@@ -28,7 +28,7 @@ use crate::{
         constants::CHUNK_SIZE,
         hash_id::{Id20, InfoHashes},
     },
-    dht::{DhtBuilder, DhtConfig},
+    dht::{DhtBuilder, DhtConfig, NamedDhtPorts},
     dht_utils::{MetadataPeers, ReadMetainfoResult, read_metainfo_from_peer_receiver},
     mse::EncryptionPolicy,
     network::{
@@ -36,7 +36,8 @@ use crate::{
         DatagramSocket, SocketFactory, StreamListener,
     },
     peer_connection::{
-        DEFAULT_HANDSHAKE_TIMEOUT, PeerConnectionHandler, PeerConnectionOptions, WriterRequest,
+        Answer, DEFAULT_HANDSHAKE_TIMEOUT, PeerConnection, PeerConnectionHandler,
+        PeerConnectionOptions, PeerTx, WriterRequest,
     },
     peer_protocol::{
         Handshake, Message,
@@ -47,10 +48,11 @@ use crate::{
         },
     },
     read_buf::ReadBuf,
-    session::FetchPhase,
+    session::{CheckedIncomingConnection, FetchPhase},
     sha1w::{ISha1, Sha1},
     spawn_utils::BlockingSpawner,
-    stream_connect::{StreamConnector, StreamConnectorArgs},
+    stream_connect::{ConnectionKind, StreamConnector, StreamConnectorArgs},
+    test_support::{Flood, frames_of},
     torrent_state::live::{
         peers::{PeerList, PeerStates},
         tests::{HeldUdp, dict_bytes},
@@ -66,6 +68,10 @@ const NO_TIMEOUT: Duration = Duration::MAX;
 pub(crate) struct Dialed(pub(crate) mpsc::UnboundedSender<(SocketAddr, DuplexStream)>);
 
 impl SocketFactory for Dialed {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -109,6 +115,10 @@ pub(crate) struct StalledDials {
 }
 
 impl SocketFactory for StalledDials {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -196,6 +206,10 @@ pub(crate) struct WatchedDials(
 );
 
 impl SocketFactory for WatchedDials {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: SocketAddr,
@@ -798,7 +812,7 @@ async fn a_metadata_piece_sent_again_is_ignored() {
 /// A metadata peer whose writes we read back. Its requests are taken with
 /// [`requested`]; nothing sends them.
 fn handler(fetch: &Arc<MetadataFetch>) -> (Handler, mpsc::UnboundedReceiver<WriterRequest>) {
-    let (writer_tx, writer_rx) = mpsc::unbounded_channel();
+    let (writer_tx, writer_rx) = PeerTx::channel();
     let handler = Handler {
         transport: Arc::default(),
         addr: crate::peer_handle::PeerHandle::from(addr(1)),
@@ -808,7 +822,7 @@ fn handler(fetch: &Arc<MetadataFetch>) -> (Handler, mpsc::UnboundedReceiver<Writ
         result_tx: Mutex::new(None),
         requests: Arc::new(Requests::new(DEFAULT_HANDSHAKE_TIMEOUT)),
         client_name_and_version: "test".to_owned(),
-        dht_node_named: Mutex::new(None),
+        dht_ports_named: Mutex::default(),
         incoming: false,
         peer_ut_metadata: Default::default(),
         named_size: Default::default(),
@@ -1032,9 +1046,7 @@ async fn a_metadata_fetch_offers_no_pex_and_rejects_metadata_requests() {
     peer.on_extended_handshake(&naming(40_000)).unwrap();
     while writes.try_recv().is_ok() {}
     peer.on_received_message(request()).await.unwrap();
-    let Ok(WriterRequest::Message(Message::Extended(ExtendedMessage::UtMetadata(
-        UtMetadata::Reject(piece),
-    )))) = writes.try_recv()
+    let Ok(WriterRequest::Answer(Answer::Metadata(UtMetadata::Reject(piece)))) = writes.try_recv()
     else {
         panic!("no reject");
     };
@@ -1252,7 +1264,7 @@ type Found = oneshot::Receiver<Result<TorrentAndInfoBytes, crate::bencode::Deser
 /// A reader for `info`'s metadata past the extended handshake of a peer
 /// that has it, sending requests through `Requests::send`.
 fn reader(info: &Bytes) -> (Handler, mpsc::UnboundedReceiver<WriterRequest>, Found) {
-    let (writer_tx, writer_rx) = mpsc::unbounded_channel();
+    let (writer_tx, writer_rx) = PeerTx::channel();
     let (result_tx, result_rx) = oneshot::channel();
     let requests = Arc::new(Requests::new(DEFAULT_HANDSHAKE_TIMEOUT));
     let sender = requests.clone();
@@ -1269,7 +1281,7 @@ fn reader(info: &Bytes) -> (Handler, mpsc::UnboundedReceiver<WriterRequest>, Fou
         result_tx: Mutex::new(Some(result_tx)),
         requests,
         client_name_and_version: "test".to_owned(),
-        dht_node_named: Mutex::new(None),
+        dht_ports_named: Mutex::default(),
         incoming: false,
         peer_ut_metadata: Default::default(),
         named_size: Default::default(),
@@ -1290,7 +1302,7 @@ async fn next_requests(sent: &mut mpsc::UnboundedReceiver<WriterRequest>) -> (Ve
             WriterRequest::Message(Message::Extended(ExtendedMessage::UtMetadata(
                 UtMetadata::Request(piece),
             ))) => pieces.push(piece),
-            WriterRequest::Message(Message::Unchoke | Message::Interested) => continue,
+            WriterRequest::Answer(Answer::Unchoke | Answer::Interested) => continue,
             other => panic!("sent {other:?}"),
         }
         while let Ok(request) = sent.try_recv() {
@@ -1549,7 +1561,7 @@ async fn a_metadata_fetch_offers_the_dht_only_once_it_looks_for_peers_there() {
         .on_received_message(Message::Port(6890))
         .await
         .unwrap();
-    assert_eq!(*reader.dht_node_named.lock(), None);
+    assert_eq!(*reader.dht_ports_named.lock(), NamedDhtPorts::default());
 
     phase_tx.send(FetchPhase::Discovery).unwrap();
     assert_eq!(reader.dht_port(), Some(dht.listen_addr().port()));
@@ -1557,7 +1569,7 @@ async fn a_metadata_fetch_offers_the_dht_only_once_it_looks_for_peers_there() {
         .on_received_message(Message::Port(6890))
         .await
         .unwrap();
-    assert_eq!(*reader.dht_node_named.lock(), Some(6890));
+    assert!(!reader.dht_ports_named.lock().news(6890));
     let (_, to) = node_side.sent.recv().await.unwrap();
     assert_eq!(to, addr(6890));
 
@@ -1567,7 +1579,7 @@ async fn a_metadata_fetch_offers_the_dht_only_once_it_looks_for_peers_there() {
         .on_received_message(Message::Port(6890))
         .await
         .unwrap();
-    assert_eq!(*no_dht.dht_node_named.lock(), None);
+    assert_eq!(*no_dht.dht_ports_named.lock(), NamedDhtPorts::default());
 }
 
 #[test]
@@ -2193,4 +2205,96 @@ async fn a_full_fetch_closes_a_peer_without_ut_metadata_for_a_waiting_one() {
         list.with_peer(closed.into(), |peer| peer.failcount()),
         Some(0)
     );
+}
+
+// The connection of a metadata fetch to a peer that names ut_metadata and
+// then asks for a piece `asks` times over, reading nothing.
+fn asked_for_metadata(
+    peer: Handler,
+    writes: mpsc::UnboundedReceiver<WriterRequest>,
+    connector: Arc<StreamConnector>,
+    asks: usize,
+) -> (
+    impl Future<Output = crate::Result<crate::peer_connection::HandOver>>,
+    DuplexStream,
+    Vec<u8>,
+) {
+    let hashes = metadata(10).1;
+    let (ours, theirs) = tokio::io::duplex(1 << 16);
+    let (reader, writer) = halves(ours);
+    let checked = CheckedIncomingConnection {
+        opened_by_peer: true,
+        kind: ConnectionKind::Tcp,
+        peer: peer.addr,
+        reader,
+        writer: writer.into(),
+        read_buf: ReadBuf::new(),
+        handshake: Handshake::new(hashes.v1.unwrap(), Id20::new([2; 20])),
+        encryption: crate::mse::Encryption::None,
+        meter: Default::default(),
+    };
+    let connection = PeerConnection::new(
+        peer.addr,
+        hashes,
+        Id20::new([1; 20]),
+        peer,
+        None,
+        BlockingSpawner::new(1),
+        connector,
+    );
+    let mut wire = frames_of(
+        &Message::Extended(ExtendedMessage::Handshake(naming(40_000))),
+        1,
+    );
+    wire.extend(frames_of(&metadata_request(), asks));
+    let run = async move { connection.manage_peer_resumed(writes, checked, None).await };
+    (run, theirs, wire)
+}
+
+fn metadata_request() -> Message<'static> {
+    Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(3)))
+}
+
+// Before the metadata is in, a peer that asks for it over and over is
+// rejected each time: one that reads none of the rejects stops being read,
+// and one that reads gets a reject for each.
+#[tokio::test]
+async fn a_peer_asking_a_fetch_for_metadata_waits_for_its_rejects_to_be_read() {
+    const ASKS: usize = 20_000;
+    let (connector, _dials) = connector().await;
+    tokio::time::pause();
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let (peer, writes) = handler(&fetch);
+    let tx = peer.writer_tx.clone();
+    let (connection, theirs, asks) = asked_for_metadata(peer, writes, connector, ASKS);
+    let mut flood = Flood::new(connection, tx.answers(), theirs, asks);
+    flood.until_shut(64).await;
+    let reject = frames_of(
+        &Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Reject(3))),
+        1,
+    );
+    flood
+        .read_replies(ASKS, &reject[4..], std::future::pending())
+        .await;
+}
+
+// A fetch that ends while a peer's answers pile up hands its connection
+// over all the same: the reader, stopped at the backlog, does not wait for a
+// writer that waits for it.
+#[tokio::test]
+async fn a_connection_stopped_at_its_backlog_is_handed_over() {
+    const ASKS: usize = 40_000;
+    let (connector, _dials) = connector().await;
+    tokio::time::pause();
+    let fetch = MetadataFetch::new(metadata(10).1, None);
+    let (peer, writes) = handler(&fetch);
+    let tx = peer.writer_tx.clone();
+    let (connection, theirs, asks) = asked_for_metadata(peer, writes, connector, ASKS);
+    let mut flood = Flood::new(connection, tx.answers(), theirs, asks);
+    // The hand-over is asked for behind more rejects than the stream holds,
+    // so the reader is at the limit before the writer comes to it.
+    flood.until_held(1 << 18).await;
+    assert!(tx.hand_over());
+    flood.until_shut(64).await;
+    assert!(flood.read_to_the_end().await.is_ok());
 }

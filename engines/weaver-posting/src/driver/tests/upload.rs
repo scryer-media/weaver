@@ -166,7 +166,7 @@ fn a_quota_crossed_mid_job_holds_new_articles_until_reset() {
     std::thread::scope(|scope| {
         let run = scope.spawn(|| {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,

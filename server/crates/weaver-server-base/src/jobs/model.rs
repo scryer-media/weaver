@@ -17,6 +17,8 @@ pub enum PostState {
     Finalizing,
     QueuedPostProcessing,
     PostProcessing,
+    // The delivered files are being sent to an SMB share.
+    Sending,
     Completed,
     Failed,
 }
@@ -36,6 +38,7 @@ impl PostState {
             Self::Finalizing => "finalizing",
             Self::QueuedPostProcessing => "queued_post_processing",
             Self::PostProcessing => "post_processing",
+            Self::Sending => "sending",
             Self::Completed => "completed",
             Self::Failed => "failed",
         }
@@ -55,6 +58,7 @@ impl PostState {
             "finalizing" => Some(Self::Finalizing),
             "queued_post_processing" => Some(Self::QueuedPostProcessing),
             "post_processing" => Some(Self::PostProcessing),
+            "sending" => Some(Self::Sending),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             _ => None,

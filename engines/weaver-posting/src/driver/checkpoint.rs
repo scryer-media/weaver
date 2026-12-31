@@ -14,7 +14,8 @@ use crate::resume::MAX_OWED_CHECKS;
 
 use super::ledger::{FileState, Ledger, Post, State};
 use super::{
-    FileCheckpoint, MAX_SAVE_FAILURES, PartException, PostCheckpoint, PostJobError, PostResume, Run,
+    FileCheckpoint, MAX_SAVE_FAILURES, PartException, PostCheckpoint, PostJobError, PostResume,
+    Run, SaveFault,
 };
 use crate::clock::Clock;
 
@@ -191,7 +192,7 @@ impl State {
     // The sink could not save a checkpoint: nothing it held counts as seen.
     // The marks stay, `held` waits for the next save, and what the save
     // carried is still to be saved. Too many failures in a row stop the job.
-    fn save_failed(&mut self, held: Vec<Post>, error: String) {
+    fn save_failed(&mut self, held: Vec<Post>, error: SaveFault) {
         let save = &mut self.save;
         save.saving = false;
         save.dirty = true;

@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use super::FetchHandover;
+use super::add_fault::AddFault;
 use super::options::AddTorrent;
 use super::options::AddTorrentOptions;
 use super::options::AddTorrentResponse;
@@ -60,10 +61,10 @@ use crate::{
     },
     type_aliases::{BF, PeerStream},
 };
-use anyhow::{Context, bail};
+use anyhow::Context;
 use arc_swap::ArcSwapOption;
 use bytes::Bytes;
-use futures::{FutureExt, Stream, StreamExt, future::BoxFuture, stream::BoxStream};
+use futures::{FutureExt, Stream, StreamExt, TryFutureExt, future::BoxFuture, stream::BoxStream};
 use parking_lot::RwLock;
 use serde::Serialize;
 use tokio::sync::Notify;
@@ -71,14 +72,14 @@ use tracing::{Instrument, debug_span, info, trace};
 
 use super::{
     AddEnded, FETCH_INCOMING_QUEUE, FetchRegistration, FetchingMagnet, Grown, Registered,
-    ResolveMagnetResult, Session, is_bare_info_hash, torrent_from_bytes, torrent_from_url,
+    ResolveMagnetResult, Session, decoded, is_bare_info_hash, torrent_from_url,
 };
 
 // `step`, raced against the session ending a magnet's add (`ending`).
 async fn unless_ended<T>(
     ending: Option<&FetchingMagnet>,
-    step: impl std::future::Future<Output = anyhow::Result<T>>,
-) -> anyhow::Result<T> {
+    step: impl std::future::Future<Output = Result<T, AddFault>>,
+) -> Result<T, AddFault> {
     match ending {
         Some(magnet) => magnet.end.unless_ended(step).await,
         None => step.await,
@@ -88,8 +89,8 @@ async fn unless_ended<T>(
 fn compute_only_files_regex<ByteBuf: AsRef<[u8]>>(
     torrent: &ValidatedTorrentMetaV1Info<ByteBuf>,
     filename_re: &str,
-) -> anyhow::Result<Vec<usize>> {
-    let filename_re = regex::Regex::new(filename_re).context("filename regex is incorrect")?;
+) -> Result<Vec<usize>, AddFault> {
+    let filename_re = regex::Regex::new(filename_re).map_err(AddFault::FileRegex)?;
     let mut only_files = Vec::new();
     for (idx, fd) in torrent.iter_file_details().enumerate() {
         let full_path = fd.filename.to_pathbuf();
@@ -98,7 +99,7 @@ fn compute_only_files_regex<ByteBuf: AsRef<[u8]>>(
         }
     }
     if only_files.is_empty() {
-        bail!("none of the filenames match the given regex")
+        return Err(AddFault::NoFileMatches);
     }
     Ok(only_files)
 }
@@ -108,16 +109,14 @@ fn compute_only_files(
     only_files: Option<Vec<usize>>,
     only_files_regex: Option<String>,
     list_only: bool,
-) -> anyhow::Result<Option<Vec<usize>>> {
+) -> Result<Option<Vec<usize>>, AddFault> {
     match (only_files, only_files_regex) {
-        (Some(_), Some(_)) => {
-            bail!("only_files and only_files_regex are mutually exclusive");
-        }
+        (Some(_), Some(_)) => Err(AddFault::FilesNamedTwice),
         (Some(only_files), None) => {
             let total_files = info.iter_file_lengths().count();
             for id in only_files.iter().copied() {
                 if id >= total_files {
-                    bail!("file id {} is out of range", id);
+                    return Err(AddFault::FileOutOfRange(id));
                 }
             }
             Ok(Some(only_files))
@@ -153,18 +152,15 @@ fn compute_file_priorities(
     file_infos: &FileInfos,
     given: Option<Vec<FilePriority>>,
     only_files: Option<&[usize]>,
-) -> anyhow::Result<Vec<FilePriority>> {
+) -> Result<Vec<FilePriority>, AddFault> {
     let levels = match (given, only_files) {
-        (Some(_), Some(_)) => {
-            bail!("file_priorities and only_files are mutually exclusive");
-        }
+        (Some(_), Some(_)) => return Err(AddFault::LevelsAndFiles),
         (Some(given), None) => {
             if given.len() != file_infos.len() {
-                bail!(
-                    "file_priorities has {} levels, but the torrent has {} files",
-                    given.len(),
-                    file_infos.len()
-                );
+                return Err(AddFault::LevelCount {
+                    levels: given.len(),
+                    files: file_infos.len(),
+                });
             }
             given
         }
@@ -244,7 +240,7 @@ impl Session {
         self: &'a Arc<Self>,
         add: AddTorrent<'a>,
         opts: Option<AddTorrentOptions>,
-    ) -> BoxFuture<'a, anyhow::Result<AddTorrentResponse>> {
+    ) -> BoxFuture<'a, Result<AddTorrentResponse, AddFault>> {
         async move {
             let mut opts = opts.unwrap_or_default();
             let add_res = match add {
@@ -252,7 +248,8 @@ impl Session {
                     if magnet.starts_with("magnet:") || is_bare_info_hash(&magnet) =>
                 {
                     let magnet = Magnet::parse(&magnet)
-                        .context("provided path is not a valid magnet URL")?;
+                        .context("provided path is not a valid magnet URL")
+                        .map_err(AddFault::Magnet)?;
                     // The link's peers join those the caller named
                     // (libtorrent `add_torrent_params::peers`).
                     opts.initial_peers
@@ -276,8 +273,8 @@ impl Session {
                         &magnet
                             .trackers
                             .iter()
-                            .filter_map(|t| url::Url::parse(t).ok())
-                            .map(|t| vec![Tracker::torrent(t)])
+                            .filter_map(|t| Tracker::parse(t, NamedBy::Torrent).ok())
+                            .map(|t| vec![t])
                             .collect::<Vec<_>>(),
                     );
                     InternalAddResult {
@@ -289,8 +286,8 @@ impl Session {
                                 magnet
                                     .trackers
                                     .into_iter()
-                                    .filter_map(|t| url::Url::parse(&t).ok())
-                                    .map(|t| vec![Tracker::torrent(t)])
+                                    .filter_map(|t| Tracker::parse(&t, NamedBy::Torrent).ok())
+                                    .map(|t| vec![t])
                                     .collect()
                             }),
                             std::iter::empty(),
@@ -314,14 +311,11 @@ impl Session {
                             torrent_from_url(clients.as_ref(), &url).await?
                         }
                         AddTorrent::Url(url) => {
-                            bail!(
-                                "unsupported URL {}. Supporting magnet:, http:, and https",
-                                crate::tracker::redacted_tracker_url(&url)
-                            )
+                            return Err(AddFault::UnsupportedUrl(
+                                crate::tracker::redacted_tracker_url(&url),
+                            ));
                         }
-                        AddTorrent::TorrentFileBytes(bytes) => {
-                            torrent_from_bytes(bytes).context("error decoding torrent")?
-                        }
+                        AddTorrent::TorrentFileBytes(bytes) => decoded(bytes)?,
                     };
 
                     let own_tiers = metainfo_tracker_tiers(&torrent.meta);
@@ -331,16 +325,16 @@ impl Session {
                         opts.trackers
                             .iter()
                             .flatten()
-                            .filter_map(|t| url::Url::parse(t).ok()),
+                            .filter_map(|t| Tracker::parse(t, NamedBy::Operator).ok()),
                         torrent.meta.info.data.private,
                     );
 
                     InternalAddResult {
                         info_hashes: torrent.meta.info_hashes,
-                        metadata: Some(TorrentMetadata::from_torrent(
-                            torrent.meta,
-                            torrent.torrent_bytes,
-                        )?),
+                        metadata: Some(
+                            TorrentMetadata::from_torrent(torrent.meta, torrent.torrent_bytes)
+                                .map_err(AddFault::Metadata)?,
+                        ),
                         tracker_tiers,
                         name: None,
                         own_on_i2p,
@@ -358,18 +352,18 @@ impl Session {
         &self,
         info: &ValidatedTorrentMetaV1Info<ByteBufOwned>,
         magnet_name: Option<&str>,
-    ) -> anyhow::Result<Option<PathBuf>> {
+    ) -> Result<Option<PathBuf>, AddFault> {
         let files = info
             .iter_file_details()
-            .map(|fd| Ok((fd.filename.to_pathbuf(), fd.len)))
-            .collect::<anyhow::Result<Vec<(PathBuf, u64)>>>()?;
+            .map(|fd| (fd.filename.to_pathbuf(), fd.len))
+            .collect::<Vec<(PathBuf, u64)>>();
         if files.len() < 2 || info.is_single_file() {
             return Ok(None);
         }
 
-        fn check_valid(pb: &Path) -> anyhow::Result<()> {
+        fn check_valid(pb: &Path) -> Result<(), AddFault> {
             if pb.components().any(|x| !matches!(x, Component::Normal(_))) {
-                bail!("path traversal in torrent name detected")
+                return Err(AddFault::NameLeavesFolder);
             }
             Ok(())
         }
@@ -390,18 +384,16 @@ impl Session {
         let longest = files
             .iter()
             .max_by_key(|(_, l)| l)
-            .unwrap()
-            .0
-            .file_stem()
-            .context("can't determine longest filename")?;
-        Ok::<_, anyhow::Error>(Some(PathBuf::from(longest)))
+            .and_then(|(path, _)| path.file_stem())
+            .ok_or(AddFault::NoFolderName)?;
+        Ok(Some(PathBuf::from(longest)))
     }
 
     async fn add_torrent_internal(
         self: &Arc<Self>,
         add_res: InternalAddResult,
         mut opts: AddTorrentOptions,
-    ) -> anyhow::Result<AddTorrentResponse> {
+    ) -> Result<AddTorrentResponse, AddFault> {
         let InternalAddResult {
             info_hashes,
             metadata,
@@ -436,6 +428,7 @@ impl Session {
                     dht_announce: dht_announce.subscribe(),
                     initial_peers: own_peers(&opts.initial_peers, &opts.found_peers, private),
                     i2p: None,
+                    holding: None,
                     trackers: TrackerAsk {
                         identity,
                         naming: naming.clone(),
@@ -445,6 +438,7 @@ impl Session {
                         networks: AddTorrentOptions::networks(private, on_i2p)
                             .with_rtc(rtc_enabled),
                         running,
+                        caller: weaver_tunnel::i2p::session::Caller::SHARED,
                     },
                 },
                 Discovery::added(AddTorrentOptions::networks(private, on_i2p), opts),
@@ -455,7 +449,8 @@ impl Session {
         // The add claims its ids before anything of it reaches the network:
         // a torrent of the session, or another add under way, that answers
         // to one of them ends it here, before any tracker, DHT node or peer
-        // is asked (libtorrent `session_impl::add_torrent_impl`,
+        // is asked, save a hybrid's v2 add, which first waits for its v1 add
+        // to end (libtorrent `session_impl::add_torrent_impl`,
         // `src/session_impl.cpp:5327-5336`, returns the torrent it finds
         // before it makes one). A magnet's claim is its fetch, which a peer
         // that connects for the magnet joins. A listing whose metadata is
@@ -464,7 +459,7 @@ impl Session {
         // A magnet's end signal: the session may end the add from its claim
         // until its torrent goes in, and each wait between races it.
         let mut ending = None;
-        let claimed = if metadata.is_none() {
+        let claiming = if metadata.is_none() {
             let peer_opts = self.merge_peer_opts(opts.peer_opts);
             let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
             fetch_incoming = Some(incoming_rx);
@@ -476,28 +471,48 @@ impl Session {
                 end: Default::default(),
             });
             ending = Some(magnet.clone());
-            Some(
-                self.db
-                    .write()
-                    .claim(info_hashes, peer_opts.encryption, Some(magnet)),
-            )
+            Some((peer_opts.encryption, Some(magnet)))
         } else if opts.list_only {
             None
         } else {
-            Some(self.db.write().claim(info_hashes, None, None))
+            Some((None, None))
         };
         // The add's claim, until its torrent is added in its place.
-        let mut registration = match claimed {
-            Some(Registered::Fetch(key)) => Some(FetchRegistration {
-                session: Arc::downgrade(self),
-                key: Some(key),
-            }),
-            Some(Registered::Torrent(id, handle)) => {
-                return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
+        let mut registration = None;
+        let mut waited = false;
+        while let Some((encryption, magnet)) = &claiming {
+            // Its own statement: the lock is let go before the wait below.
+            let claimed = self
+                .db
+                .write()
+                .claim(info_hashes, *encryption, magnet.clone());
+            match claimed {
+                Registered::Fetch(key) => {
+                    registration = Some(FetchRegistration {
+                        session: Arc::downgrade(self),
+                        key: Some(key),
+                    });
+                    break;
+                }
+                // The torrent of the add it waited for.
+                Registered::Torrent(..) if waited => return Err(AddEnded::Duplicate.into()),
+                Registered::Torrent(id, handle) => {
+                    return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
+                }
+                Registered::Taken => return Err(AddEnded::Taken.into()),
+                Registered::Ended(why) => return Err(why.into()),
+                // Waited for, not ended: the other add's hook may be
+                // writing what it learned. Nothing of this add has reached
+                // the network, and dropping the add drops the wait. No
+                // cycle: an add waits here only while it holds no claim,
+                // and only for an add that has one, which never waits here
+                // again.
+                Registered::Held(over) => {
+                    over.cancelled().await;
+                    waited = true;
+                }
             }
-            Some(Registered::Taken) => bail!("the torrent is being added already"),
-            None => None,
-        };
+        }
         // A magnet's fetch shows its peer list where its claim is, for the
         // WebRTC checks made before a setup for the magnet starts.
         let fetch_incoming = fetch_incoming.zip(
@@ -543,8 +558,10 @@ impl Session {
                 // The DHT and local discovery, when the session runs either
                 // and the torrent was not added without it.
                 let sources = Discovery::added(AddTorrentOptions::networks(false, on_i2p), &opts);
-                let discovery =
-                    (sources.dht && self.dht.is_some()) || (sources.lsd && self.lsd.is_some());
+                let i2p_dht = || self.connector.i2p().is_some_and(|i2p| i2p.dht().carries());
+                let discovery = (sources.dht && self.dht.is_some())
+                    || (sources.lsd && self.lsd.is_some())
+                    || (sources.i2p_dht && on_i2p && i2p_dht());
                 // A session that listens may get the metadata from a peer
                 // that connects to it (libtorrent keeps such a magnet
                 // waiting).
@@ -554,9 +571,7 @@ impl Session {
                     && self.listen_addr.is_none()
                     && (!rtc_enabled || on_i2p)
                 {
-                    bail!(
-                        "no known way to resolve peers (no DHT, no trackers, no initial_peers, no listener)"
-                    );
+                    return Err(AddFault::NoPeerSource);
                 }
                 // Whether the torrent is private is known only once its
                 // metadata arrives: until then it is taken to be, and asks
@@ -570,6 +585,7 @@ impl Session {
                         peer_limit: opts.peer_limit,
                         networks: AddTorrentOptions::networks(true, on_i2p).with_rtc(rtc_enabled),
                         running: None,
+                        caller: weaver_tunnel::i2p::session::Caller::SHARED,
                     };
                     self.start_trackers(info_hashes, &mut trackers, None, &self.announce_port)
                         .map(TrackerHandover::new)
@@ -605,6 +621,7 @@ impl Session {
                     let session = self.clone();
                     let dht_announce = dht_announce.subscribe();
                     let identity = identity.clone();
+                    let fetched_on_i2p = on_i2p;
                     async move {
                         follow_fetch(
                             table.map(|t| t.subscribe()),
@@ -623,6 +640,7 @@ impl Session {
                             &identity,
                             dht_announce,
                             sources,
+                            fetched_on_i2p,
                         )
                         .unwrap_or_else(|| futures::stream::empty().boxed())
                     }
@@ -762,7 +780,7 @@ impl Session {
                             resolved_magnet.late,
                             resolved_magnet.opening,
                         );
-                        unless_ended(ending.as_deref(), hook(learned))
+                        unless_ended(ending.as_deref(), hook(learned).map_err(AddFault::of_hook))
                             .await?
                             .apply(&mut opts, &mut tracker_tiers);
                         // Trackers on I2P the hook gave put the torrent on
@@ -852,6 +870,7 @@ impl Session {
                                 networks: AddTorrentOptions::networks(private, on_i2p)
                                     .with_rtc(rtc_enabled),
                                 running: None,
+                                caller: weaver_tunnel::i2p::session::Caller::SHARED,
                             },
                             None,
                             &self.told_port(None),
@@ -881,9 +900,11 @@ impl Session {
                     },
                 );
                 let ssl = SslTorrent::new(ca.as_ref(), info_hashes, &name)
-                    .context("the torrent's SSL certificate")?;
+                    .context("the torrent's SSL certificate")
+                    .map_err(AddFault::SslCertificate)?;
                 ssl.set_identity(opts.ssl_identity.take())
-                    .context("the torrent's SSL identity")?;
+                    .context("the torrent's SSL identity")
+                    .map_err(AddFault::SslIdentity)?;
                 Some(Arc::new(ssl))
             }
             None => None,
@@ -908,7 +929,8 @@ impl Session {
             .checkpoint
             .take()
             .map(|checkpoint| normalize_checkpoint(checkpoint, metadata.info.lengths()))
-            .transpose()?;
+            .transpose()
+            .map_err(AddFault::Checkpoint)?;
 
         let file_priorities = compute_file_priorities(
             &metadata.file_infos,
@@ -925,7 +947,8 @@ impl Session {
             opts.first_last_piece_first,
         );
         for (index, priority) in
-            validate_piece_priorities(lengths, &opts.piece_priorities.take().unwrap_or_default())?
+            validate_piece_priorities(lengths, &opts.piece_priorities.take().unwrap_or_default())
+                .map_err(AddFault::PiecePriorities)?
         {
             piece_priorities[index.get_usize()] = priority;
         }
@@ -938,9 +961,7 @@ impl Session {
                     .unwrap_or_default(),
             ),
             (Some(o), None) => PathBuf::from(o),
-            (Some(_), Some(_)) => {
-                bail!("you can't provide both output_folder and sub_folder")
-            }
+            (Some(_), Some(_)) => return Err(AddFault::FolderNamedTwice),
             (None, Some(s)) => self.output_folder.join(s),
         };
 
@@ -967,13 +988,17 @@ impl Session {
         let id = if let Some(id) = opts.preferred_id {
             id
         } else if let Some(p) = self.persistence.as_ref() {
-            p.next_id().await?
+            p.next_id().await.map_err(AddFault::Persistence)?
         } else {
             self.next_id
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         };
 
-        let _permit = self.spawner.owned_permit().await?;
+        let _permit = self
+            .spawner
+            .owned_permit()
+            .await
+            .map_err(AddFault::SessionClosed)?;
 
         let (managed_torrent, metadata) = {
             let mut g = self.db.write();
@@ -1004,14 +1029,14 @@ impl Session {
             let span = debug_span!(parent: self.rs(), "torrent", id);
             let peer_opts = self.merge_peer_opts(opts.peer_opts);
             let metadata = Arc::new(metadata);
-            // Where the announces of the session a route move took the
-            // torrent from stood: its first run goes on from there. One
+            // Where the announces of the session the torrent was handed over
+            // from stood: its first run goes on from there. One
             // that joins paused starts when it is resumed.
             let handed_from = if opts.paused || opts.list_only {
                 identity.announcing.forget();
                 None
             } else {
-                identity.announcing.take_from()
+                identity.announcing.take_from(identity.peer_id)
             };
             let minfo = Arc::new(ManagedTorrentShared {
                 id,
@@ -1054,7 +1079,8 @@ impl Session {
                         )
                     } else {
                         SeedMode::default()
-                    },
+                    }
+                    .beside(opts.rewritten.clone()),
                 },
                 connector: self.connector.clone(),
                 session: Arc::downgrade(self),
@@ -1069,6 +1095,7 @@ impl Session {
                 ending_run: Default::default(),
                 moved: parking_lot::Mutex::new(opts.totals),
                 announced_from: parking_lot::Mutex::new(handed_from.unwrap_or(opts.totals)),
+                presence: Default::default(),
                 handed_over: handed_from.is_some().into(),
                 web_seeds: Arc::new(WebSeeds::of_torrent(&metadata, &opts.web_seeds)),
                 naming: naming.clone(),
@@ -1095,7 +1122,8 @@ impl Session {
                 metadata.clone(),
                 only_files,
                 self.spawner
-                    .block_in_place(|| minfo.storage_factory.create_and_init(&minfo, &metadata))?,
+                    .block_in_place(|| minfo.storage_factory.create_and_init(&minfo, &metadata))
+                    .map_err(AddFault::Storage)?,
                 InitialCheck::From(checkpoint),
                 Some(piece_priorities.clone()),
                 peer_list,
@@ -1175,14 +1203,14 @@ impl Session {
         {
             self.db.write().remove_torrent(id);
             drop(managed_torrent.shared.held_trackers.lock().take());
-            return Err(e);
+            return Err(AddFault::Persistence(e));
         }
 
         let _e = managed_torrent.shared.span.clone().entered();
 
         managed_torrent
             .start(opts.paused)
-            .context("error starting torrent")?;
+            .map_err(AddFault::Start)?;
 
         info!(id, "added torrent");
 
@@ -1265,7 +1293,7 @@ impl Session {
         peers: MetadataPeers<PeerStream>,
         tracker_tiers: &[Vec<Tracker>],
         peer_opts: Option<PeerConnectionOptions>,
-    ) -> anyhow::Result<ResolveMagnetResult> {
+    ) -> Result<ResolveMagnetResult, AddFault> {
         let peer_opts = self.merge_peer_opts(peer_opts);
         let late_fetch = fetch.clone();
         match read_metainfo_from_peer_receiver(
@@ -1290,13 +1318,13 @@ impl Session {
                 incoming,
             } => {
                 trace!("received torrent metadata");
-                let info = info.validate()?;
-                let metadata = TorrentMetadata::new(
-                    info,
-                    torrent_file_from_info_bytes(info_bytes.as_ref(), tracker_tiers)?,
-                    info_bytes.0,
-                    Vec::new(),
-                )?;
+                let info = info
+                    .validate()
+                    .map_err(|error| AddFault::Metadata(error.into()))?;
+                let file = torrent_file_from_info_bytes(info_bytes.as_ref(), tracker_tiers)
+                    .map_err(AddFault::Metadata)?;
+                let metadata = TorrentMetadata::new(info, file, info_bytes.0, Vec::new())
+                    .map_err(AddFault::Metadata)?;
                 let info_hashes = metadata.info_hashes;
                 Ok(ResolveMagnetResult {
                     metadata,
@@ -1318,9 +1346,7 @@ impl Session {
                     peer_opts,
                 })
             }
-            ReadMetainfoResult::ChannelClosed { .. } => {
-                bail!("input address stream exhausted, no way to discover torrent metainfo")
-            }
+            ReadMetainfoResult::ChannelClosed { .. } => Err(AddFault::PeersEnded),
         }
     }
 }

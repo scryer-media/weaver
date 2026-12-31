@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_core::auth::OidcProviderQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_core::categories::queries::CategoriesQueries;
@@ -17,6 +18,7 @@ use weaver_server_core::rss::RssQueries;
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 use weaver_server_core::servers::queries::ServersQueries;
 use weaver_server_core::settings::SettingsSchedulesQueries;
+use weaver_server_core::shares::SharesPersistenceQueries;
 
 #[tokio::test]
 async fn config_collection_redacts_and_refuses_unparseable_files() {
@@ -69,20 +71,68 @@ async fn file_tail_reads_only_the_last_whole_lines() {
     let log = b"first line\nSome.Secret.Name.mkv\nlast\n";
     tokio::fs::write(&path, log).await.expect("write log");
 
-    let whole = read_file_tail(&path, 64).await.expect("whole file");
+    let whole = read_file_tail(&Location::local(path.as_path()), 64)
+        .await
+        .expect("whole file");
     assert_eq!(whole, log);
 
     // The last 15 bytes start inside the name; the tail starts after it, so
     // no fragment of it is left for the table to miss.
-    let tail = read_file_tail(&path, 15).await.expect("tail");
+    let tail = read_file_tail(&Location::local(path.as_path()), 15)
+        .await
+        .expect("tail");
     assert_eq!(tail, b"last\n");
 
     let single = dir.path().join("single.log");
     tokio::fs::write(&single, b"Some.Secret.Name.mkv")
         .await
         .expect("write log");
-    let tail = read_file_tail(&single, 8).await.expect("tail");
+    let tail = read_file_tail(&Location::local(single.as_path()), 8)
+        .await
+        .expect("tail");
     assert!(tail.is_empty(), "{tail:?}");
+}
+
+#[test]
+fn router_events_join_the_package_oldest_first() {
+    use weaver_server_core::proxies::network_metrics::i2p::events::{
+        Event, Events, LookupKind, NetDb, Role,
+    };
+    let events = Arc::new(Events::new());
+    for (at, kind) in [(5, LookupKind::Router), (9, LookupKind::Exploratory)] {
+        events.record(&Event::NetDb(NetDb::LookupSent { kind }), at);
+    }
+    let component = router_events(&[(Role::Serving, events)]);
+    assert_eq!(component.name, "i2p-router-events.txt");
+    assert_eq!(
+        String::from_utf8(component.outcome.clone().unwrap()).unwrap(),
+        "# Serving\n5 NetDb(LookupSent { kind: Router })\n9 NetDb(LookupSent { kind: Exploratory })\n"
+    );
+}
+
+#[test]
+fn router_diagnostics_include_only_the_aggregate_status_query() {
+    let group = GRAPHQL_COMPONENTS
+        .iter()
+        .find(|c| c.file == "i2p-router.json")
+        .unwrap();
+    assert!(group.redact);
+    assert_eq!(group.fields, &[("i2pRouterStatus", None)]);
+    let shape = SchemaShape::current().unwrap();
+    let query = graphql::root_query(shape, "i2pRouterStatus", None).unwrap();
+    for field in ["state", "reason", "knownRouters", "outboundOnly"] {
+        assert!(query.contains(field));
+    }
+    for private in [
+        "publicEndpoint",
+        "listenPort",
+        "location",
+        "trackerNames",
+        "host",
+        "identity",
+    ] {
+        assert!(!query.contains(private));
+    }
 }
 
 #[test]
@@ -127,11 +177,11 @@ fn every_collected_root_field_is_selectable_within_the_schema_limits() {
 
 #[test]
 fn service_log_payload_flattens_to_plain_lines() {
-    let payload = serde_json::json!({
+    let payload = weaver_json::json!({
         "serviceLogs": { "lines": ["first line", "second line"], "count": 2 }
     });
     assert_eq!(service_log_text(&payload), "first line\nsecond line\n");
-    assert_eq!(service_log_text(&serde_json::json!({})), "");
+    assert_eq!(service_log_text(&weaver_json::json!({})), "");
 }
 
 // Unpacks a package into its members, with every gzip member decompressed, so
@@ -215,14 +265,14 @@ fn seeded_job(
         nzb_hash: [u8::try_from(id % 256).expect("byte"); 32],
         nzb_path: PathBuf::from(path),
         nzb_zstd,
-        output_dir: PathBuf::from(output_dir),
+        output_dir: Location::local(PathBuf::from(output_dir)),
         created_at: 1,
         category: category.map(str::to_string),
         metadata,
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Queued,
+        download_state: weaver_server_core::jobs::model::DownloadState::Queued,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -236,11 +286,14 @@ fn archive_seeded(db: &Database, id: u64, name: &str, metadata: Option<Vec<(Stri
     db.archive_job(
         weaver_server_core::jobs::JobId(id),
         &weaver_server_core::JobHistoryRow {
+            output_share: None,
+            failure: None,
             job_id: id,
             protocol: Default::default(),
             job_hash: Some(vec![u8::try_from(id % 256).expect("byte"); 32]),
             name: name.to_string(),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 10,
             downloaded_bytes: 10,
@@ -342,6 +395,9 @@ async fn a_package_takes_its_names_from_one_read() {
         Some(vec![("request".to_string(), HISTORY_ATTRIBUTE.to_string())]),
     );
     db.insert_category(&CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         id: 5,
         name: CATEGORY.to_string(),
         dest_dir: Some("/mnt/olaf-films".to_string()),
@@ -709,6 +765,9 @@ async fn a_database_that_never_answers_still_ships_every_file_and_no_name() {
                 "username": null, "password": null, "connections": 8
             }))],
             categories: vec![weaver_server_core::categories::CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 id: 5,
                 name: "olaf-films".to_string(),
                 dest_dir: None,
@@ -818,6 +877,43 @@ async fn file_identity_and_graph_member_names_go_through_the_filter() {
     );
 }
 
+// The sign-in provider's names, address and client secret stay out of a package.
+#[tokio::test]
+async fn the_sign_in_provider_goes_through_the_filter() {
+    use weaver_server_core::auth::{Secret, StoredOidcProvider};
+
+    let mut db = Database::open_in_memory().expect("database");
+    db.set_encryption_key(weaver_server_core::persistence::encryption::EncryptionKey::generate());
+    db.save_oidc_provider(&StoredOidcProvider {
+        display_name: "Olafs Login".into(),
+        issuer: "https://login.olaf.example.test/app/".into(),
+        client_id: "olaf-client".into(),
+        client_secret: Secret::new("olaf-client-secret"),
+        extra_scopes: String::new(),
+        groups_claim: "groups".into(),
+        required_group: Some("olaf-group".into()),
+        allowed_subject: Some("olaf-subject".into()),
+        ca_pem: None,
+        enabled: true,
+        password_login_disabled: false,
+    })
+    .expect("provider");
+    let names = stored_names(&db).await;
+    let shown = format!("{:?}", names.stored.sign_in_provider);
+    assert!(!shown.contains("olaf-client-secret"), "{shown}");
+    let components = vec![Component::bytes(
+        "weaver.log",
+        b"WARN Olafs Login at login.olaf.example.test refused olaf-subject of olaf-group for olaf-client\n"
+            .to_vec(),
+    )];
+    let (components, _) = sanitize_components(components, names, plain_local()).await;
+    let log = String::from_utf8(components[0].outcome.clone().expect("sanitized")).expect("utf-8");
+    assert_eq!(
+        log,
+        "WARN <sign-in-provider> at sign-in-host refused <sign-in-account> of <sign-in-group> for <sign-in-client>\n"
+    );
+}
+
 // A queued job as the queue's shared rows hold it.
 fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_core::JobInfo {
     use weaver_server_core::{DownloadState, JobId, JobStatus, PostState, RunState};
@@ -841,10 +937,14 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
         _ => (DownloadState::Queued, PostState::Idle, RunState::Active),
     };
     weaver_server_core::JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         job_id: JobId(id),
         protocol: weaver_server_core::Protocol::Nzb,
         job_hash: None,
         name: format!("Synthetic.Job.{id}"),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -862,6 +962,8 @@ fn queued_info(id: u64, status: weaver_server_core::JobStatus) -> weaver_server_
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 1,
         completed_files: 0,
@@ -1300,8 +1402,15 @@ fn synthetic_database_sizes() -> weaver_server_core::persistence::connection::Sq
     SqliteFileSizes {
         database_file: SqliteFileSize::Present(8_192_000),
         wal_file: SqliteFileSize::Absent,
-        shm_file: SqliteFileSize::Unreadable("permission denied".to_string()),
+        shm_file: SqliteFileSize::Unreadable(unread("permission denied")),
     }
+}
+
+// A file whose size the system would not say, in `words`.
+fn unread(words: &str) -> weaver_server_core::persistence::connection::FileSizeUnread {
+    weaver_server_core::persistence::connection::FileSizeUnread::Disk(
+        std::io::Error::new(std::io::ErrorKind::PermissionDenied, words).into(),
+    )
 }
 
 // The database's storage facts are written as fields. A value that could not
@@ -1310,11 +1419,11 @@ fn synthetic_database_sizes() -> weaver_server_core::persistence::connection::Sq
 // package through the stand-in pass.
 #[tokio::test]
 async fn database_facts_keep_what_was_read_and_name_what_was_not() {
-    use weaver_server_core::persistence::connection::SqlitePageFacts;
+    use weaver_server_core::persistence::connection::{PragmaUnread, SqlitePageFacts};
 
     let pages = database_facts::PageOutcome::Read(SqlitePageFacts {
         page_size: Ok(4096),
-        page_count: Err("database is locked".to_string()),
+        page_count: Err(PragmaUnread::NoRows("PRAGMA page_count")),
         freelist_count: Ok(12),
         journal_mode: Ok("wal".to_string()),
     });
@@ -1452,7 +1561,7 @@ async fn graphql_fields_that_do_not_answer_in_time_are_recorded_as_timed_out() {
             if field == "stalls" {
                 std::future::pending::<()>().await;
             }
-            Ok((serde_json::json!({ "count": 7 }), Vec::new()))
+            Ok((weaver_json::json!({ "count": 7 }), Vec::new()))
         },
     )
     .await;
@@ -1541,14 +1650,14 @@ async fn a_posting_route_ships_in_the_servers_file_with_no_host_or_credential() 
             },
         })
         .expect("proxy");
-    let leg = serde_json::json!({
+    let leg = weaver_json::json!({
         "egressId": 0, "weight": 100,
         "path": { "kind": "LADDER", "directFallback": false,
                   "rungs": [ { "kind": "PROXY", "proxyId": proxy.id, "poolId": null, "chainIds": [] } ] }
     });
     // The `servers` answer as the schema shapes it, the posting route one
     // through the proxy.
-    let servers = serde_json::json!([{
+    let servers = weaver_json::json!([{
         "id": 3, "host": "news.olaf-provider.example", "port": 563, "postingAllowed": true,
         "postingRoute": { "legs": [leg], "failover": "HOLD", "dnsProfileId": 0 },
         "postingRouting": { "proxyIds": [proxy.id], "allowDirect": false },
@@ -1578,7 +1687,7 @@ async fn a_posting_route_ships_in_the_servers_file_with_no_host_or_credential() 
             let answer = if field == "servers" {
                 servers.clone()
             } else {
-                serde_json::json!({})
+                weaver_json::json!({})
             };
             async move { Ok((answer, Vec::new())) }
         },
@@ -1689,19 +1798,23 @@ fn assert_shipped_under_the_guard(
 #[tokio::test]
 async fn database_facts_ship_without_the_table_and_drop_error_text() {
     use weaver_server_core::persistence::connection::{
-        SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
+        PragmaUnread, SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
     };
 
     let sizes = SqliteFileSizes {
         database_file: SqliteFileSize::Present(8_192_000),
         wal_file: SqliteFileSize::Present(4_096),
-        shm_file: SqliteFileSize::Unreadable(format!(
+        shm_file: SqliteFileSize::Unreadable(unread(&format!(
             "/srv/{PLANTED_NAME}/weaver.db-shm: permission denied"
-        )),
+        ))),
     };
     let pages = database_facts::PageOutcome::Read(SqlitePageFacts {
         page_size: Ok(4096),
-        page_count: Err(format!("unable to open /srv/{PLANTED_NAME}/weaver.db")),
+        page_count: Err(PragmaUnread::Store(Arc::new(
+            weaver_server_core::persistence::sql_runtime::db_err(std::io::Error::other(format!(
+                "unable to open /srv/{PLANTED_NAME}/weaver.db"
+            ))),
+        ))),
         freelist_count: Ok(12),
         journal_mode: Ok("wal".to_string()),
     });
@@ -1821,12 +1934,12 @@ async fn the_unanswered_pipeline_fallback_ships_without_the_table() {
 // nothing: it leaves the pass byte for byte as it did unmarked.
 #[tokio::test]
 async fn a_healthy_table_leaves_database_facts_unchanged() {
-    use weaver_server_core::persistence::connection::SqlitePageFacts;
+    use weaver_server_core::persistence::connection::{PragmaUnread, SqlitePageFacts};
 
     let pages = || {
         database_facts::PageOutcome::Read(SqlitePageFacts {
             page_size: Ok(4096),
-            page_count: Err("database is locked".to_string()),
+            page_count: Err(PragmaUnread::NoRows("PRAGMA page_count")),
             freelist_count: Ok(12),
             journal_mode: Ok("wal".to_string()),
         })
@@ -1897,16 +2010,25 @@ fn old_stored_names(db: &Database) -> sanitize::StoredNames {
             .map(|credentials| credentials.username)
             .into_iter()
             .collect(),
+        sign_in_provider: db.oidc_provider_names().expect("sign-in provider"),
         servers: db.list_servers().expect("servers"),
         schedules: db.list_schedules().expect("schedules"),
         proxies: db.list_proxy_profiles().expect("proxies"),
+        shares: db.list_shares().expect("shares"),
         egress: db.list_egress_interfaces().expect("egress"),
         pools: db.list_proxy_pools().expect("pools"),
         dns_lists: db.list_dns_server_lists().expect("lists"),
         dns_profiles: db.list_dns_profiles().expect("profiles"),
         feeds: db.list_rss_feeds().expect("feeds"),
+        webhooks: weaver_server_core::webhooks::webhook_identities(db).expect("webhooks"),
         script_dirs: script_dir.into_iter().collect(),
         scripts,
+        rules: weaver_server_rules_store::RulesStore::new(db.clone())
+            .rules()
+            .expect("rules")
+            .into_iter()
+            .map(|rule| (rule.id, rule.name))
+            .collect(),
     }
 }
 
@@ -1953,6 +2075,9 @@ fn seeded_instance(active: u64, history: u64, files: u64) -> Database {
     })))
     .expect("server");
     db.insert_category(&weaver_server_core::categories::CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         id: 5,
         name: "seedcat".to_string(),
         dest_dir: Some("/mnt/seed-films".to_string()),
@@ -2830,4 +2955,78 @@ async fn a_whole_read_keeps_panic_config_and_host_lines() {
         .find(|file| file.name == "weaver.log")
         .expect("the log ships");
     assert!(entry.partial.is_none(), "{entry:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_kernels_send_buffer_limits_are_shown_or_told_unreadable() {
+    let shown = |sizes| serde_json::to_value(sizes).unwrap();
+    assert_eq!(
+        shown(KernelSizes::parse("4194304\n")),
+        serde_json::json!({ "state": "read", "bytes": [4_194_304] })
+    );
+    assert_eq!(
+        shown(KernelSizes::parse("4096\t16384\t4194304\n")),
+        serde_json::json!({ "state": "read", "bytes": [4_096, 16_384, 4_194_304] })
+    );
+    let unreadable = serde_json::json!({ "state": "not_readable" });
+    assert_eq!(shown(KernelSizes::parse("")), unreadable);
+    assert_eq!(shown(KernelSizes::parse("many")), unreadable);
+    let absent = tempfile::tempdir().unwrap().path().join("wmem_max");
+    assert_eq!(
+        shown(KernelSizes::read(absent.to_str().unwrap())),
+        unreadable
+    );
+}
+
+// A rule goes into the package by its number: its name stays on the host,
+// and its text is not read.
+#[tokio::test]
+async fn a_rule_ships_under_a_stand_in_without_its_text() {
+    let db = Database::open_in_memory().expect("database");
+    let rule = weaver_server_rules_store::RulesStore::new(db.clone())
+        .create_rule(
+            "Olaf's harbour rule",
+            weaver_server_rules_store::RuleFamily::Job,
+            "package rule\n".to_owned(),
+            [0; 32],
+            None,
+            1,
+            0,
+            1,
+        )
+        .expect("rule");
+    let names = stored_names(&db).await;
+    let (members, _) = package_of(
+        vec![
+            Component::json(
+                "rules.json",
+                &serde_json::json!({ "rules": [{ "id": rule.id.0, "name": rule.name }] }),
+            ),
+            Component::text("weaver.log", "INFO Olaf's harbour rule is put back\n"),
+        ],
+        names,
+    )
+    .await;
+    let stand_in = format!("rule-{}", rule.id.0);
+    assert_eq!(
+        package_member_json(&members, "rules.json")["rules"][0]["name"],
+        stand_in
+    );
+    assert_eq!(
+        member_text(&members, "weaver.log"),
+        format!("INFO {stand_in} is put back\n")
+    );
+
+    let shape = SchemaShape::current().expect("the shipped schema parses");
+    let query = graphql::root_query(shape, "rules", None).expect("query");
+    let selected: Vec<&str> = query.split_whitespace().collect();
+    for field in [
+        "id", "name", "mode", "position", "revision", "health", "matches",
+    ] {
+        assert!(selected.contains(&field), "{field}: {query}");
+    }
+    for field in ["rego", "form", "model"] {
+        assert!(!selected.contains(&field), "{field}: {query}");
+    }
 }

@@ -2,14 +2,16 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Tags: free labels on a job, queued or in history, Usenet or torrent.
-//! Nothing in Weaver reads a tag to decide anything. A tag is trimmed, and
-//! one that is empty or holds a comma is left out (qBittorrent's rules).
+//! The operator's rules may judge a job by its tags, and a torrent with a tag
+//! left out of cross-seeding is no source of one; nothing else in Weaver
+//! decides anything by one. A tag is trimmed, and one that is empty or holds
+//! a comma is left out (qBittorrent's rules).
 
 use crate::observability::{spawn_blocking_with, state_error};
 use std::sync::Arc;
 use weaver_server_core::tags::TagsQueries;
 
-use async_graphql::{Context, Object, Result, SimpleObject};
+use graphql_turbo::{Context, Object, Result, SimpleObject};
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::tags::TagSnapshot;

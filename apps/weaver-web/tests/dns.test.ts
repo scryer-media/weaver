@@ -24,11 +24,12 @@ import {
   profileInput,
   profileProblem,
   profileSummary,
+  refusedRow,
+  refusedServer,
   routeCaption,
   serverRows,
   serverRowsKey,
   serversProblem,
-  testRefusalRow,
   trustChoices,
   whoChoices,
   withWho,
@@ -1152,7 +1153,56 @@ test("any change to the rows clears the results", () => {
   assert.equal(capabilityTable(null, form), null);
 });
 
-test("a refused test names the form row of the server sent, and is dropped once the rows change", () => {
+test("a DNS over HTTPS URL names a secret in its path alone", () => {
+  for (const good of [
+    "https://192.0.2.53/{secret:DNS token}/dns-query",
+    "https://192.0.2.53/dns-query/{secret:a?b#c/d}",
+    "https://192.0.2.53/{secret:one}{secret:two}?ct=1",
+  ])
+    assert.equal(dohProblem(good), null, good);
+  assert.equal(
+    dohProblem("https://dns.example/{secret:DNS token}"),
+    "hostname",
+  );
+  for (const misplaced of [
+    "https://{secret:host}/dns-query",
+    "https://192.0.2.53:{secret:port}/dns-query",
+    "https://192.0.2.53/dns-query?key={secret:key}",
+    "https://192.0.2.53/dns-query#{secret:key}",
+  ]) {
+    assert.equal(dohProblem(misplaced), "secret", misplaced);
+    assert.deepEqual(
+      serversProblem(rows({ wire: "HTTPS", address: misplaced })),
+      {
+        key: "next.refusal.PROXY_DNS_URL_SECRET_MISPLACED",
+      },
+    );
+  }
+  // Braces that name no secret are characters a URL cannot hold.
+  for (const bad of ["{secret:}", "{secret:a", "{other:a}"])
+    assert.equal(dohProblem(`https://192.0.2.53/${bad}`), "url", bad);
+});
+
+test("the server a refusal is of is read from its place among those sent", () => {
+  const error = (params: unknown) => ({
+    message: "refused",
+    graphQLErrors: [
+      {
+        message: "refused",
+        extensions: { code: "PROXY_DNS_URL_SECRET_UNKNOWN", params },
+      },
+    ],
+  });
+  assert.equal(refusedServer(error({ index: 0, name: "Nobody" })), 0);
+  for (const params of [undefined, null, "1", {}, { index: "1" }])
+    assert.equal(refusedServer(error(params)), undefined);
+  assert.equal(
+    refusedServer({ message: "network", graphQLErrors: [] }),
+    undefined,
+  );
+});
+
+test("a refused request names the form row of the server sent, and is dropped once the rows change", () => {
   const form = rows(
     { address: "" },
     { address: "192.0.2.99" },
@@ -1160,31 +1210,31 @@ test("a refused test names the form row of the server sent, and is dropped once 
   );
   const request = probeRequest(form);
   const sent = { key: serverRowsKey(form), rows: request.rows };
-  assert.deepEqual(testRefusalRow(sent, 0, form), { row: 1 });
-  assert.deepEqual(testRefusalRow(sent, 1, form), { row: 2 });
-  assert.deepEqual(testRefusalRow(sent, undefined, form), { row: null });
-  assert.deepEqual(testRefusalRow(sent, 7, form), { row: null });
+  assert.deepEqual(refusedRow(sent, 0, form), { row: 1 });
+  assert.deepEqual(refusedRow(sent, 1, form), { row: 2 });
+  assert.deepEqual(refusedRow(sent, undefined, form), { row: null });
+  assert.deepEqual(refusedRow(sent, 7, form), { row: null });
   // Filling the blank row moves the refused server's place among those sent onto another row.
   assert.equal(
-    testRefusalRow(sent, 0, [
+    refusedRow(sent, 0, [
       { ...form[0]!, address: "192.0.2.1" },
       form[1]!,
       form[2]!,
     ]),
     null,
   );
-  assert.equal(testRefusalRow(sent, 0, [form[0]!, form[2]!, form[1]!]), null);
-  assert.equal(testRefusalRow(sent, 0, form.slice(0, 2)), null);
+  assert.equal(refusedRow(sent, 0, [form[0]!, form[2]!, form[1]!]), null);
+  assert.equal(refusedRow(sent, 0, form.slice(0, 2)), null);
   // A refusal that names no server, such as one of the route, stands whatever the rows became.
   assert.deepEqual(
-    testRefusalRow(sent, undefined, [
+    refusedRow(sent, undefined, [
       ...form,
       { wire: "PLAIN", address: "", tlsName: "", dohAddress: "" },
     ]),
     { row: null },
   );
   assert.deepEqual(
-    testRefusalRow(sent, undefined, [form[0]!, form[2]!, form[1]!]),
+    refusedRow(sent, undefined, [form[0]!, form[2]!, form[1]!]),
     { row: null },
   );
 });

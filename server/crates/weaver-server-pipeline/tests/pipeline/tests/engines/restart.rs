@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::{BTreeMap, BTreeSet};
+use weaver_server_disk::store::Location;
 
 use super::harness::{ARTICLE, Post, Scenario, par2_set, payload, run};
 use super::rar::posts as volumes;
@@ -9,7 +10,6 @@ use super::sfv::{crc, listing};
 use super::streams::xz;
 use super::streams::{brotli, bzip2, gzip, members, tar, zstd};
 use super::zip;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::scenarios::sevenz_store::{
     Entry, build_7z_shaped, split_volumes,
 };
@@ -21,6 +21,8 @@ use crate::pipeline::tests::direct_store::{
     protected_store_set, single_member_store_set,
 };
 use sevenz_turbo::EncoderMethod;
+use weaver_server_pipeline::jobs::job_failure::JobFailureCode;
+use weaver_server_pipeline::jobs::model::{ActiveStatus, JobStatus, StoredStatus};
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::{
     CheckpointView, LateAtStop, SECRET, member_check_bytes, repairs_and_end,
     run_folder_gone_while_repairing, run_frozen_after_lend, run_restarted_once_done,
@@ -937,7 +939,9 @@ async fn a_repair_that_finds_the_working_folder_gone_fails_the_job_once() {
         panic!("the job did not fail: {status:?}");
     };
     assert!(
-        error.contains(weaver_graph::names::INTERNAL_DIR),
+        error
+            .to_string()
+            .contains(weaver_graph::names::INTERNAL_DIR),
         "the failure names the internal folder: {error}"
     );
     assert_eq!(lent, 1, "the repair was lent again");
@@ -1273,7 +1277,7 @@ async fn a_job_with_no_checkpoint_is_admitted_afresh_at_restore() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await;
@@ -1353,7 +1357,7 @@ async fn a_restart_resumes_the_downloaded_bytes_the_run_counted_not_the_posts_en
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -1544,7 +1548,7 @@ fn request_for(
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
-        working_dir,
+        working_dir: Location::local(working_dir),
         restart: None,
     }
 }
@@ -1806,7 +1810,7 @@ impl Reopened {
             .unwrap()
             .remove(&JOB)
             .unwrap();
-        assert_eq!(row.status, "paused");
+        assert_eq!(row.status, StoredStatus::Known(ActiveStatus::Paused));
         assert!(resume_restored_job(pipeline, JOB).await.is_err());
         assert!(restore_blocked(pipeline, JOB));
     }
@@ -1853,6 +1857,7 @@ impl Reopened {
             info.error.as_deref(),
             Some("crashed the daemon: inverted byte range 20..10")
         );
+        assert_eq!(info.failure_cause, Some(JobFailureCode::Internal));
         assert!(installed_job(pipeline, JOB).articles.active().is_none());
         dispatch(pipeline);
         assert_eq!(in_flight(pipeline), 0);
@@ -1862,7 +1867,7 @@ impl Reopened {
             .unwrap()
             .remove(&JOB)
             .unwrap();
-        assert_eq!(row.status, "paused");
+        assert_eq!(row.status, StoredStatus::Known(ActiveStatus::Paused));
         assert_eq!(
             row.error.as_deref(),
             Some("crashed the daemon: inverted byte range 20..10")
@@ -2542,8 +2547,8 @@ async fn a_job_blocked_on_its_checkpoint_resumes_into_the_status_its_lanes_name(
             .remove(&JOB)
             .unwrap();
         assert_eq!(
-            row.paused_resume_status.as_deref(),
-            Some(persisted),
+            row.paused_resume_status,
+            Some(StoredStatus::read(persisted.to_owned())),
             "{status:?}"
         );
         retire_pipeline_database(pipeline).await;

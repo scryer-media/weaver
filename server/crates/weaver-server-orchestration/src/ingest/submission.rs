@@ -11,6 +11,7 @@ use tracing::{info, warn};
 
 use crate::Database;
 use crate::jobs::JobSpec;
+use crate::persistence::StoreTask;
 use crate::settings::SharedConfig;
 use crate::{SchedulerError, SchedulerHandle};
 use weaver_nzb::Nzb;
@@ -19,8 +20,8 @@ use weaver_server_base::security::RuntimeSecurityConfig;
 
 use super::persisted_nzb;
 use crate::ingest::{
-    SubmissionOptions, SubmitNzbError, append_original_title_metadata, derive_release_name,
-    nzb_password_candidates, strip_nzb_source_suffix,
+    NzbFetchFault, SubmissionOptions, SubmitNzbError, append_original_title_metadata,
+    derive_release_name, nzb_password_candidates, strip_nzb_source_suffix,
 };
 use crate::jobs::{
     DuplicateAction, DuplicateAdmission, DuplicateAdmissionRequest, DuplicateBackfillEntry,
@@ -226,9 +227,7 @@ async fn submit_prepared_nzb(
             })
             .await
             .map_err(|error| {
-                SubmitNzbError::State(crate::StateError::Database(format!(
-                    "fingerprint worker panicked: {error}"
-                )))
+                SubmitNzbError::State(crate::StateError::task_ended(StoreTask::Fingerprint, error))
             })?
         };
         (spec, evidence)
@@ -261,9 +260,10 @@ async fn submit_prepared_nzb(
         tokio::task::spawn_blocking(move || db.admit_duplicate_submission(&request))
             .await
             .map_err(|error| {
-                SubmitNzbError::State(crate::StateError::Database(format!(
-                    "duplicate admission worker panicked: {error}"
-                )))
+                SubmitNzbError::State(crate::StateError::task_ended(
+                    StoreTask::DuplicateAdmission,
+                    error,
+                ))
             })??
     };
     let (
@@ -359,9 +359,7 @@ async fn submit_prepared_nzb(
         })
         .await
         .map_err(|error| {
-            SubmitNzbError::State(crate::StateError::Database(format!(
-                "tag worker panicked: {error}"
-            )))
+            SubmitNzbError::State(crate::StateError::task_ended(StoreTask::Tags, error))
         })
         .and_then(|tagged| tagged.map_err(SubmitNzbError::from));
         if let Err(error) = tagged {
@@ -482,9 +480,10 @@ pub async fn materialize_semantic_promotion(
         })
         .await
         .map_err(|error| {
-            SubmitNzbError::State(crate::StateError::Database(format!(
-                "promotion completion worker panicked: {error}"
-            )))
+            SubmitNzbError::State(crate::StateError::task_ended(
+                StoreTask::PromotionCompletion,
+                error,
+            ))
         })??;
         if !completed {
             return Err(crate::SchedulerError::SemanticSuperseded.into());
@@ -595,9 +594,10 @@ pub async fn materialize_semantic_promotion(
     })
     .await
     .map_err(|error| {
-        SubmitNzbError::State(crate::StateError::Database(format!(
-            "promotion completion worker panicked: {error}"
-        )))
+        SubmitNzbError::State(crate::StateError::task_ended(
+            StoreTask::PromotionCompletion,
+            error,
+        ))
     })??;
     if !completed {
         return Err(crate::SchedulerError::SemanticSuperseded.into());
@@ -617,9 +617,10 @@ pub async fn reconcile_semantic_promotions(
         tokio::task::spawn_blocking(move || db_for_claims.reconcile_semantic_promotion_claims(64))
             .await
             .map_err(|error| {
-                SubmitNzbError::State(crate::StateError::Database(format!(
-                    "promotion recovery worker panicked: {error}"
-                )))
+                SubmitNzbError::State(crate::StateError::task_ended(
+                    StoreTask::PromotionRecovery,
+                    error,
+                ))
             })??;
     let mut materialized = 0;
     for claim in claims {
@@ -645,9 +646,10 @@ pub async fn run_duplicate_fingerprint_backfill_batch(
     let state = tokio::task::spawn_blocking(move || db_for_state.duplicate_backfill_state())
         .await
         .map_err(|error| {
-            SubmitNzbError::State(crate::StateError::Database(format!(
-                "duplicate backfill state worker panicked: {error}"
-            )))
+            SubmitNzbError::State(crate::StateError::task_ended(
+                StoreTask::BackfillState,
+                error,
+            ))
         })??;
     if state
         .as_ref()
@@ -665,9 +667,10 @@ pub async fn run_duplicate_fingerprint_backfill_batch(
     })
     .await
     .map_err(|error| {
-        SubmitNzbError::State(crate::StateError::Database(format!(
-            "duplicate backfill source worker panicked: {error}"
-        )))
+        SubmitNzbError::State(crate::StateError::task_ended(
+            StoreTask::BackfillSource,
+            error,
+        ))
     })??;
     let scanned = sources.len();
     let next_cursor = sources.last().map(|source| source.job_id);
@@ -707,9 +710,10 @@ pub async fn run_duplicate_fingerprint_backfill_batch(
     })
     .await
     .map_err(|error| {
-        SubmitNzbError::State(crate::StateError::Database(format!(
-            "duplicate backfill parser worker panicked: {error}"
-        )))
+        SubmitNzbError::State(crate::StateError::task_ended(
+            StoreTask::BackfillParser,
+            error,
+        ))
     })?;
     for _ in 0..parsed {
         db.nzb_parsed();
@@ -721,9 +725,10 @@ pub async fn run_duplicate_fingerprint_backfill_batch(
     })
     .await
     .map_err(|error| {
-        SubmitNzbError::State(crate::StateError::Database(format!(
-            "duplicate backfill commit worker panicked: {error}"
-        )))
+        SubmitNzbError::State(crate::StateError::task_ended(
+            StoreTask::BackfillCommit,
+            error,
+        ))
     })??;
     Ok(DuplicateBackfillReport {
         scanned,
@@ -862,7 +867,7 @@ pub async fn fetch_nzb_from_url(
     url: &str,
 ) -> Result<FetchedNzb, SubmitNzbError> {
     let limits = RuntimeSecurityConfig::from_env_or_default_for_tests();
-    let url = reqwest::Url::parse(url).map_err(|error| SubmitNzbError::Fetch(error.to_string()))?;
+    let url = reqwest::Url::parse(url).map_err(NzbFetchFault::Url)?;
     let options = crate::proxies::FetchOptions {
         label: "NZB",
         timeout: std::time::Duration::from_secs(60),
@@ -879,9 +884,9 @@ pub async fn fetch_nzb_from_url(
         |request, _, _| request,
     )
     .await
-    .map_err(|failure| SubmitNzbError::Fetch(failure.message))?;
+    .map_err(|failure| NzbFetchFault::Transport(Box::new(failure)))?;
     if !response.status().is_success() {
-        return Err(SubmitNzbError::Fetch(format!("HTTP {}", response.status())));
+        return Err(NzbFetchFault::Status(response.status()).into());
     }
     let filename = extract_filename_from_response(&response, response.url().as_str());
     // Only the response that carries the NZB speaks for its passwords; a
@@ -889,9 +894,9 @@ pub async fn fetch_nzb_from_url(
     let header_passwords = crate::ingest::dnzb_header_passwords(response.headers());
     let bytes = crate::proxies::read_body(response, limits.nzb_decompressed_limit_bytes)
         .await
-        .map_err(SubmitNzbError::Fetch)?;
+        .map_err(|error| NzbFetchFault::Body(Box::new(error)))?;
     if bytes.is_empty() {
-        return Err(SubmitNzbError::Fetch("empty response body".into()));
+        return Err(NzbFetchFault::Empty.into());
     }
     // Submission runs Scan scripts before parsing these fetched bytes.
     Ok(FetchedNzb {
@@ -964,7 +969,7 @@ where
         super::persisted_nzb::persist_decoded_nzb_reader_to_zstd(&mut source)
     })
     .await
-    .map_err(|error| SubmitNzbError::Upload(std::io::Error::other(error.to_string())))?;
+    .map_err(|error| SubmitNzbError::Upload(std::io::Error::other(error)))?;
     let prepared = match persist_result {
         Ok(values) => values,
         Err(super::persisted_nzb::PersistedNzbError::Io(error)) => {
@@ -1600,7 +1605,7 @@ mod tests {
         assert!(!format!("{fetched:?}").contains("first-key"));
     }
 
-    // An indexer's protection flag in the header is not a password: it takes
+    // A protection flag in the header is not a password: it takes
     // no header slot, and a response carrying only flags fills none.
     #[tokio::test]
     async fn fetch_nzb_drops_protection_flags_from_dnzb_password_headers() {

@@ -1,0 +1,20 @@
+# What rules did, newest first, up to 200 a page.
+# ruleId or jobId, not both; neither for every rule. before: nextBefore of
+# the page before. Scope: ADMIN.
+# Variables: {"ruleId": 1, "before": null, "limit": 50}
+query RuleActionLog($ruleId: Int, $jobId: Int, $before: String, $limit: Int) {
+  ruleActions(ruleId: $ruleId, jobId: $jobId, before: $before, limit: $limit) {
+    items {
+      id
+      ruleId
+      revision
+      jobId
+      kind
+      text
+      bytesPerSecond
+      result
+      at
+    }
+    nextBefore
+  }
+}

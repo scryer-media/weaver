@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use serde::{Deserialize, Serialize};
-use weaver_graph::{ByteRange, Durable, Facts, Give, Kind, MemberId, Segment, SliceVerdict, Take};
+use weaver_graph::{
+    ByteRange, Durable, Facts, Give, Kind, MemberId, PartsFault, Segment, SliceVerdict, Take,
+};
 
 use super::*;
 use crate::testing::{payload, segments};
@@ -291,11 +293,11 @@ struct Kept(Grid);
 impl Durable for Kept {
     const VERSION: u16 = 1;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.0.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.0.restore_parts(give)
     }
 }

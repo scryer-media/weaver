@@ -49,6 +49,8 @@ export const networkIds = {
 
   // The route flow: the diagram, and each box's state keyed by what it stands for.
   flowDiagram: "flow-diagram",
+  /** The box of a way out, by its id, or of a consumer, by its key, that opens its editor. */
+  flowBox: (kind: "egress" | "endpoint", key: number | string) => `flow-box-${kind}-${key}`,
   flowEgress: (egressId: number, state: string) => `flow-egress-${egressId}-${state}`,
   flowLeg: (position: number, state: string) => `flow-leg-${position}-${state}`,
   flowRung: (leg: number, rung: number, state: string) => `flow-rung-${leg}-${rung}-${state}`,
@@ -56,6 +58,9 @@ export const networkIds = {
   /** A leg's public address line, and its button that asks for it, by consumer key and position. */
   flowPublicAddress: (consumer: string, position: number) => `flow-public-${consumer}-${position}`,
   flowPublicCheck: (consumer: string, position: number) => `flow-public-check-${consumer}-${position}`,
+  /** At touch width: the section of proxies the drawn routes share, and one proxy's card, by what it stands for (PROXY:<id>, POOL:<id>, CHAIN:<id>><id>, KILL_SWITCH). Its rows are flowRung. */
+  flowProxies: "flow-proxies",
+  flowProxy: (key: string) => `flow-proxy-${key}`,
   /** Any egress or rung box drawn down. */
   flowBoxDown: /^flow-(egress|rung)-.+-DOWN$/,
 

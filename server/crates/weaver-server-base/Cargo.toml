@@ -27,7 +27,7 @@ tokio = { workspace = true }
 rayon = { workspace = true, default-features = false }
 libc = { workspace = true }
 chrono = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 ipnet = { workspace = true }
@@ -42,4 +42,3 @@ weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-sup
 # `test-util` for the paused clock.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
-serde_json = { workspace = true }

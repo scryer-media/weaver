@@ -10,6 +10,27 @@ use super::*;
 // day-boundary crossings without recomputing per lease.
 const JOB_RETENTION_EXCLUDES_TTL: Duration = Duration::from_secs(60);
 
+// The servers, as `host:port`, whose refused login left articles of a job
+// unasked for: at least one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::pipeline) struct LoginRefused {
+    servers: Vec<String>,
+}
+
+impl std::fmt::Display for LoginRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.servers.as_slice() {
+            [name] => write!(formatter, "server {name} refuses the login and was ")?,
+            names => write!(
+                formatter,
+                "servers {} refuse the login and were ",
+                names.join(", ")
+            )?,
+        }
+        formatter.write_str("never asked for the articles no other server had")
+    }
+}
+
 impl Pipeline {
     // Newest known post date across the job's files. `None` when the NZB
     // carried no usable dates — such jobs are never retention-skipped.
@@ -655,9 +676,9 @@ impl Pipeline {
     // refusing the login left articles of it unasked for, naming each such
     // server still in the server list, in the list's order. A server since
     // removed is not named, and with none left there are no words.
-    pub(in crate::pipeline) fn login_refusal_words(&self, job_id: JobId) -> Option<String> {
+    pub(in crate::pipeline) fn login_refusal(&self, job_id: JobId) -> Option<LoginRefused> {
         let refused_by = self.login_refusals.get(&job_id)?;
-        let names = self
+        let servers = self
             .nntp
             .pool()
             .server_identities()
@@ -665,15 +686,7 @@ impl Pipeline {
             .filter(|server| refused_by.contains(server))
             .map(|server| format!("{}:{}", server.host, server.port))
             .collect::<Vec<_>>();
-        let rest = "never asked for the articles no other server had";
-        match names.as_slice() {
-            [] => None,
-            [name] => Some(format!("server {name} refuses the login and was {rest}")),
-            names => Some(format!(
-                "servers {} refuse the login and were {rest}",
-                names.join(", ")
-            )),
-        }
+        (!servers.is_empty()).then_some(LoginRefused { servers })
     }
 
     // Book as missing every queued article of `job_id` that no server may

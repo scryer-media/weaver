@@ -11,13 +11,16 @@ pub mod events;
 pub mod jobs {
     pub mod graph_checkpoint;
     pub mod ids;
+    pub mod job_failure;
     pub mod model;
 }
 pub mod operations {
     pub mod instrumentation;
     pub mod metrics;
+    pub mod speed_test;
     pub mod usage_history;
 }
+pub mod random_text;
 pub mod runtime;
 pub mod security;
 

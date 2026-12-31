@@ -7,7 +7,7 @@ use weaver_server_core::settings::SettingsSchedulesQueries;
 
 #[test]
 fn schedule_conversion_refuses_missing_action_parameters_without_fallbacks() {
-    use async_graphql::{InputType, value};
+    use graphql_turbo::{InputType, value};
     use weaver_server_api::settings::types::ScheduleInput;
 
     for action in [
@@ -42,7 +42,7 @@ async fn deleting_a_provider_takes_its_limit_out_of_a_speed_rule() {
         .as_u64()
         .unwrap();
     let request = |query: String| {
-        async_graphql::Request::new(query)
+        graphql_turbo::Request::new(query)
             .data(weaver_server_core::auth::CallerScope::Local)
             .data(schedules.clone())
     };
@@ -92,7 +92,7 @@ async fn concurrent_schedule_creates_preserve_every_rule_and_runtime_publication
         tasks.spawn(async move {
             schema
                 .execute(
-                    async_graphql::Request::new(format!(
+                    graphql_turbo::Request::new(format!(
                         r#"mutation {{ createSchedule(input: {{ enabled: false, label: "rule-{number}", time: "08:00", actionType: "pause" }}) {{ id }} }}"#
                     ))
                     .data(weaver_server_core::auth::CallerScope::Local)
@@ -124,7 +124,7 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
         .as_u64()
         .unwrap();
     let request = |query: String| {
-        async_graphql::Request::new(query)
+        graphql_turbo::Request::new(query)
             .data(weaver_server_core::auth::CallerScope::Local)
             .data(schedules.clone())
     };
@@ -206,7 +206,7 @@ async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
 use crate::common::{TestHarness, assert_no_errors, response_data};
 use weaver_server_core::auth::CallerScope;
 
-fn assert_forbidden(resp: &async_graphql::Response) {
+fn assert_forbidden(resp: &graphql_turbo::Response) {
     assert!(
         format!("{:?}", resp.errors).contains("FORBIDDEN"),
         "expected FORBIDDEN error, got {:?}",

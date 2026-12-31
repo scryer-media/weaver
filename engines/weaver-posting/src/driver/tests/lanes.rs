@@ -928,7 +928,7 @@ fn a_resumed_job_asks_each_owed_check_of_the_server_that_took_the_article() {
     let stopped = std::thread::scope(|scope| {
         let running = scope.spawn(|| {
             let result = post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,
@@ -989,7 +989,7 @@ fn a_resumed_job_asks_each_owed_check_of_the_server_that_took_the_article() {
         threads(&job),
         || {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &clock,
                 &harness.buffer,
@@ -1086,7 +1086,7 @@ fn a_resumed_check_owed_to_a_server_no_longer_used_is_delivered_unchecked() {
         threads(&job),
         || {
             post_files_resumable(
-                &job,
+                on_disk(&job),
                 &lanes,
                 &harness.clock,
                 &harness.buffer,

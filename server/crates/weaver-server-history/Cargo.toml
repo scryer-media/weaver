@@ -12,14 +12,18 @@ test-support = []
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 sqlx = { workspace = true }
 unicode-normalization = { workspace = true }
 weaver-log-throttle = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }
+weaver-server-cross-seed = { path = "../weaver-server-cross-seed" }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }
+weaver-server-disk = { path = "../weaver-server-disk", features = ["test-support"] }

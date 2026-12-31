@@ -7,6 +7,7 @@ mod cohorts;
 mod columns;
 mod elimination;
 mod facts;
+mod fronts;
 mod grant;
 mod hashing;
 mod indexes;
@@ -17,6 +18,7 @@ mod raise;
 mod readback;
 mod rebuild_absent;
 mod recovery_contracts;
+mod refused;
 mod scans;
 
 #[test]

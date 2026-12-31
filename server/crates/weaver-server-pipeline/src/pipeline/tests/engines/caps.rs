@@ -11,7 +11,7 @@
 // beside the clock and the namespace instead.
 
 pub use super::actor_drive::limits;
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 
 pub const FLOOR: u64 = 256 * 1024;
 
@@ -41,7 +41,12 @@ pub fn assert_refused(outcome: &super::harness::Outcome, reason: &str) {
         "{:?}",
         outcome.status
     );
-    assert_eq!(outcome.failure_kind, Some(HistoryFailureKind::Unpack));
+    let cause = if reason == "memory" {
+        JobFailureCode::MemoryLimit
+    } else {
+        JobFailureCode::ExtractionLimit
+    };
+    assert_eq!(outcome.failure_cause, Some(cause));
     assert!(outcome.files.is_empty(), "{:?}", outcome.files.keys());
 }
 

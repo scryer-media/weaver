@@ -62,6 +62,33 @@ use tracing_subscriber::{EnvFilter, Layer, Registry};
 
 use crate::args::{Cli, Command};
 use crate::logging::{JsonRecord, JsonSpanFields, LogColor, LogFormat};
+use weaver_server_core::settings::model::{CrossSeeding, I2pBrowsing, RssFeeds, SearchSources};
+use weaver_server_disk::store::Location;
+
+// Whether this build has cross-seeding: the one place the feature is read. It
+// is handed to the database before the settings first load.
+const CROSS_SEEDING: CrossSeeding = if cfg!(feature = "cross-seed") {
+    CrossSeeding::Built
+} else {
+    CrossSeeding::LeftOut
+};
+
+// The same of RSS feeds, of search sources and of browsing I2P sites.
+const RSS_FEEDS: RssFeeds = if cfg!(feature = "rss") {
+    RssFeeds::Built
+} else {
+    RssFeeds::LeftOut
+};
+const SEARCH_SOURCES: SearchSources = if cfg!(feature = "search") {
+    SearchSources::Built
+} else {
+    SearchSources::LeftOut
+};
+const I2P_BROWSING: I2pBrowsing = if cfg!(feature = "i2p-browsing") {
+    I2pBrowsing::Built
+} else {
+    I2pBrowsing::LeftOut
+};
 
 const LOG_FILE_ENV: &str = "WEAVER_LOG_FILE";
 const DOTENV_FILE: &str = ".env";
@@ -406,15 +433,28 @@ async fn async_main() {
                 std::process::exit(1);
             }
         };
-    let (mut db, restore_outcome) =
-        match weaver_server_core::operations::apply_pending_restore(db, &restore_locator_dir) {
-            Ok(result) => result,
-            Err(error) => {
-                error!("failed to apply staged restore: {error}");
-                drop(log_guards.take());
-                std::process::exit(1);
-            }
-        };
+    // Its files and its database checks wait on a thread kept for waiting,
+    // not on one the runtime runs tasks on.
+    let applied = {
+        let locator = restore_locator_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            weaver_server_core::operations::apply_pending_restore(db, &locator)
+        })
+        .await
+    };
+    let (mut db, restore_outcome) = match applied {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
+            error!("failed to apply staged restore: {error}");
+            drop(log_guards.take());
+            std::process::exit(1);
+        }
+        Err(error) => {
+            error!("failed to apply staged restore: {error}");
+            drop(log_guards.take());
+            std::process::exit(1);
+        }
+    };
     // Every command that opens the database may have migrated it, so each one
     // records the version it ran; the next start then backs up only a real upgrade.
     if command.opens_database()
@@ -443,6 +483,13 @@ async fn async_main() {
             std::process::exit(1);
         }
     }
+    db.set_cross_seeding(CROSS_SEEDING);
+    db.set_rss_feeds(RSS_FEEDS);
+    db.set_search_sources(SEARCH_SOURCES);
+    db.set_i2p_browsing(I2P_BROWSING);
+    db.set_deployment(
+        weaver_server_core::runtime::environment::detect_runtime_environment().deployment,
+    );
     let (mut db, mut config) = if let Some(outcome) = restore_outcome {
         tracing::info!(
             restore_id = %outcome.restore_id,
@@ -519,15 +566,24 @@ async fn async_main() {
         std::process::exit(1);
     }
 
-    let intermediate_dir = PathBuf::from(config.intermediate_dir());
-    let complete_dir = PathBuf::from(config.complete_dir());
+    let intermediate_dir = Location::from_text(&config.intermediate_dir());
+    let complete_dir = Location::from_text(&config.complete_dir());
     // Only the data folder is required to serve: a saved download folder on a
     // drive that is gone must not stop Weaver from starting, or it could never
     // be pointed at another one. A one-shot download needs them up front.
     let mut required_directories = vec![("data_dir", data_dir.as_path())];
     if matches!(command, Command::Download { .. }) {
-        required_directories.push(("intermediate_dir", intermediate_dir.as_path()));
-        required_directories.push(("complete_dir", complete_dir.as_path()));
+        // A folder on a share is made and written by the job itself, off
+        // this thread.
+        let on_this_machine = [
+            ("intermediate_dir", intermediate_dir.local_path()),
+            ("complete_dir", complete_dir.local_path()),
+        ];
+        required_directories.extend(
+            on_this_machine
+                .into_iter()
+                .filter_map(|(label, dir)| Some((label, dir?))),
+        );
     }
     if let Err(error) = bootstrap::ensure_runtime_directories(&required_directories) {
         error!("{error}");
@@ -537,7 +593,7 @@ async fn async_main() {
     // From here a panic leaves its marker in the data folder, which the
     // next start reads before it restores any job.
     weaver_server_core::runtime::panic_trap::arm(&data_dir, env!("CARGO_PKG_VERSION"));
-    let canonical_data_dir = match std::fs::canonicalize(&data_dir) {
+    let canonical_data_dir = match bootstrap::canonical(&data_dir) {
         Ok(path) => path,
         Err(error) => {
             error!("failed to canonicalize data directory: {error}");
@@ -557,6 +613,11 @@ async fn async_main() {
         drop(log_guards.take());
         std::process::exit(1);
     }
+
+    // Kept out of every script's reach, with the data directory.
+    db.script_confinement().set_config_dir(
+        bootstrap::canonical(&restore_locator_dir).unwrap_or_else(|_| restore_locator_dir.clone()),
+    );
 
     match command {
         Command::Download {

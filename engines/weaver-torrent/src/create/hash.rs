@@ -20,10 +20,10 @@ use bytes::Bytes;
 use futures::future::{Either, select};
 use parking_lot::Mutex;
 
-use super::CreateError;
 use super::listing::{Listing, modified_ms};
 use super::plan::Plan;
 use super::write::{self, Hashes, TorrentMeta};
+use super::{CreateError, HashingFault, UnloadableFault};
 use crate::clone_to_owned::CloneToOwned;
 use crate::core::Id32;
 use crate::core::merkle::{self, BLOCK_SIZE};
@@ -707,7 +707,7 @@ pub(super) fn in_order(
         .map_err(|e| match run.stop.is_set() {
             // The wait for a turn the stop ended.
             true => CreateError::Stopped,
-            false => CreateError::Hashing(format!("{e:#}")),
+            false => CreateError::Hashing(HashingFault::Check(e)),
         })?;
     if let CheckOutcome::Paused(_) = outcome {
         return Err(CreateError::Stopped);
@@ -740,10 +740,10 @@ fn stand_in(plan: &Plan) -> Result<TorrentMetadata, CreateError> {
 /// The metadata a session holds for the torrent file `bytes`.
 pub(super) fn load(bytes: &Bytes) -> Result<TorrentMetadata, CreateError> {
     let meta = torrent_from_bytes(bytes)
-        .map_err(|e| CreateError::Unloadable(format!("{e:#}")))?
+        .map_err(|e| CreateError::Unloadable(UnloadableFault::Metainfo(e)))?
         .clone_to_owned(Some(bytes));
     TorrentMetadata::from_torrent(meta, bytes.clone())
-        .map_err(|e| CreateError::Unloadable(format!("{e:#}")))
+        .map_err(|e| CreateError::Unloadable(UnloadableFault::Metadata(e)))
 }
 
 /// The source's files, read in place and never written. One file is open
@@ -772,14 +772,14 @@ impl SourceFiles {
             let entry = files
                 .next()
                 .filter(|e| e.length == info.len)
-                .ok_or_else(|| CreateError::Unloadable("the layout loads otherwise".into()))?;
+                .ok_or_else(|| CreateError::Unloadable(UnloadableFault::Layout))?;
             let source = entry
                 .source
-                .ok_or_else(|| CreateError::Unloadable("a file has no source".into()))?;
+                .ok_or_else(|| CreateError::Unloadable(UnloadableFault::NoSource))?;
             paths.push(Some(listing.files[source].disk.clone()));
         }
         if files.next().is_some() {
-            return Err(CreateError::Unloadable("the layout loads otherwise".into()));
+            return Err(CreateError::Unloadable(UnloadableFault::Layout));
         }
         Ok(Self {
             paths,

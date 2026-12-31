@@ -112,13 +112,23 @@
       "oracle": "browser"
     },
     {
-      "path": "/settings/scripts/secrets",
+      "path": "/settings/secrets",
       "owner": "ui-post-processing",
       "oracle": "browser"
     },
     {
       "path": "/settings/scripts/runs",
       "owner": "ui-post-processing",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/webhooks/configuration",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/webhooks/deliveries",
+      "owner": "ui-ingress-automation",
       "oracle": "browser"
     },
     {
@@ -137,8 +147,33 @@
       "oracle": "browser"
     },
     {
-      "path": "/settings/torrents",
+      "path": "/settings/torrents/general",
       "owner": "ui-torrents",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/torrents/cross-seeds",
+      "owner": "ui-runtime-observability",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/torrents/i2p",
+      "owner": "ui-runtime-observability",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/torrents/import",
+      "owner": "ui-runtime-observability",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/rules",
+      "owner": "ui-runtime-observability",
+      "oracle": "browser"
+    },
+    {
+      "path": "/settings/shares",
+      "owner": "ui-runtime-observability",
       "oracle": "browser"
     }
   ],
@@ -469,6 +504,31 @@
     },
     {
       "name": "updateRssRule",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "addWebhook",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "updateWebhook",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "setWebhookEnabled",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "testWebhook",
+      "owner": "ui-ingress-automation",
+      "oracle": "browser"
+    },
+    {
+      "name": "removeWebhook",
       "owner": "ui-ingress-automation",
       "oracle": "browser"
     },
@@ -1168,6 +1228,400 @@
       "owner": "posting",
       "oracle": "unit-only",
       "rationale": "The posting gate allows its servers through updateServer; the server API tests turn this flag on and off and refuse an unknown server."
+    },
+    {
+      "name": "saveRule",
+      "owner": "tracker-unit3d",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "deleteRule",
+      "owner": "tracker-unit3d",
+      "oracle": "api-metrics"
+    },
+    {
+      "name": "createRule",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "renameRule",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "moveRule",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "checkRule",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "tryRule",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "setRuleMode",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "setRuleLimits",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "confirmEnableRule",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for rules exercise it."
+    },
+    {
+      "name": "addCrossSeedSearchSource",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for cross-seed search sources exercise it."
+    },
+    {
+      "name": "updateCrossSeedSearchSource",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for cross-seed search sources exercise it."
+    },
+    {
+      "name": "deleteCrossSeedSearchSource",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for cross-seed search sources exercise it."
+    },
+    {
+      "name": "testCrossSeedSearchSource",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for cross-seed search sources exercise it."
+    },
+    {
+      "name": "searchCrossSeedsNow",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for cross-seed search sources exercise it."
+    },
+    {
+      "name": "setCrossSeedExclusions",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for cross-seed search sources exercise it."
+    },
+    {
+      "name": "submitCrossSeed",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for cross-seeds exercise it."
+    },
+    {
+      "name": "addTorrentPeers",
+      "owner": "torrents",
+      "oracle": "unit-only",
+      "rationale": "No release flow hands a torrent peers by address; the torrent facade tests cover torrents/addPeers and the engine tests cover peers an operator adds."
+    },
+    {
+      "name": "addSmbShare",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for SMB shares exercise it."
+    },
+    {
+      "name": "updateSmbShare",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for SMB shares exercise it."
+    },
+    {
+      "name": "deleteSmbShare",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for SMB shares exercise it."
+    },
+    {
+      "name": "testSmbShare",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for SMB shares exercise it."
+    },
+    {
+      "name": "findSmbServers",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for SMB discovery exercise it."
+    },
+    {
+      "name": "smbHostShares",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for SMB discovery exercise it."
+    },
+    {
+      "name": "previewClientConfig",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for client import exercise it."
+    },
+    {
+      "name": "applyClientConfig",
+      "owner": "ui-settings-crud",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for client import exercise it."
+    },
+    {
+      "name": "checkScriptRuntimes",
+      "owner": "post-processing-scripts",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for script runtimes exercise it."
+    },
+    {
+      "name": "installScriptRuntime",
+      "owner": "post-processing-scripts",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for script runtimes exercise it."
+    },
+    {
+      "name": "upgradeScriptRuntime",
+      "owner": "post-processing-scripts",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for script runtimes exercise it."
+    },
+    {
+      "name": "removeScriptRuntime",
+      "owner": "post-processing-scripts",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for script runtimes exercise it."
+    },
+    {
+      "name": "setScriptRuntimeAutoUpdate",
+      "owner": "post-processing-scripts",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for script runtimes exercise it."
+    },
+    {
+      "name": "startOneTimeCodes",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "confirmOneTimeCodes",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "turnOffOneTimeCodes",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "regenerateRecoveryCodes",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "startPasskeyRegistration",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "finishPasskeyRegistration",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "renamePasskey",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "removePasskey",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for sign-in methods exercise it."
+    },
+    {
+      "name": "saveOidcProvider",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for the sign-in provider exercise it."
+    },
+    {
+      "name": "testOidcProvider",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for the sign-in provider exercise it."
+    },
+    {
+      "name": "deleteOidcProvider",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for the sign-in provider exercise it."
+    },
+    {
+      "name": "startOidcSubjectLink",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for the sign-in provider exercise it."
+    },
+    {
+      "name": "openPairing",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for other devices exercise it."
+    },
+    {
+      "name": "closePairing",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for other devices exercise it."
+    },
+    {
+      "name": "removePairedDevice",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for other devices exercise it."
+    },
+    {
+      "name": "setOtherDevices",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for other devices exercise it."
+    },
+    {
+      "name": "revokeOauthApp",
+      "owner": "ui-security",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for linked apps exercise it."
+    },
+    {
+      "name": "saveI2pRouterSettings",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "saveI2pListSettings",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "setI2pOwnList",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "removeI2pOwnList",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "setI2pName",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "removeI2pName",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "clearI2pHistory",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "clearI2pRouters",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "resetI2pIdentity",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "saveI2pBrowsing",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "newI2pBrowsingPassword",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "updateI2pAddressBook",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "openI2pSite",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "revisitI2pSitePage",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "setI2pSiteFavorite",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "setI2pSiteScripts",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server API tests for I2P exercise it."
+    },
+    {
+      "name": "addI2pSiteHeld",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for I2P sites exercise it."
+    },
+    {
+      "name": "dropI2pSiteHeld",
+      "owner": "swarm-i2p",
+      "oracle": "unit-only",
+      "rationale": "No release flow calls it; the server's HTTP tests for I2P sites exercise it."
     }
   ],
   "behaviors": [

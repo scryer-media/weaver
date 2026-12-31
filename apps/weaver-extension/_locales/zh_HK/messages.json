@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "使用中"
+  },
+  "addPaused": {
+    "message": "加入時暫停"
+  },
+  "added": {
+    "message": "已新增"
+  },
+  "address": {
+    "message": "Weaver 地址"
+  },
+  "addressMismatch": {
+    "message": "Weaver 使用其他地址"
+  },
+  "alreadyAdded": {
+    "message": "之前已新增"
+  },
+  "ask": {
+    "message": "詢問…"
+  },
+  "askFirst": {
+    "message": "傳送前詢問"
+  },
+  "back": {
+    "message": "返回"
+  },
+  "browsing": {
+    "message": "I2P 瀏覽"
+  },
+  "browsingOff": {
+    "message": "已在 Weaver 中關閉"
+  },
+  "cancel": {
+    "message": "取消"
+  },
+  "cancelled": {
+    "message": "已取消"
+  },
+  "catchClicks": {
+    "message": "將 .i2p 網站上的點擊傳送到 Weaver"
+  },
+  "catching": {
+    "message": "點擊擷取"
+  },
+  "catchingNotLinked": {
+    "message": "未連結"
+  },
+  "catchingSwitchedOff": {
+    "message": "已停用"
+  },
+  "category": {
+    "message": "分類"
+  },
+  "controlledElsewhere": {
+    "message": "代理由其他程式控制"
+  },
+  "duplicateBlocked": {
+    "message": "已封鎖重複項目"
+  },
+  "edit": {
+    "message": "編輯"
+  },
+  "extDescription": {
+    "message": "透過你的 Weaver 瀏覽 I2P 網站和下載"
+  },
+  "failed": {
+    "message": "失敗"
+  },
+  "fetchFailed": {
+    "message": "無法取得"
+  },
+  "fetching": {
+    "message": "正在取得"
+  },
+  "finished": {
+    "message": "已完成"
+  },
+  "forbidden": {
+    "message": "Weaver 不允許"
+  },
+  "host": {
+    "message": "主機"
+  },
+  "interrupted": {
+    "message": "已中斷"
+  },
+  "invalid": {
+    "message": "無效"
+  },
+  "limit": {
+    "message": "限速"
+  },
+  "link": {
+    "message": "連結"
+  },
+  "linkEnded": {
+    "message": "Weaver 已終止連結"
+  },
+  "linked": {
+    "message": "已連結"
+  },
+  "linksOnPage": {
+    "message": "此頁面上的連結"
+  },
+  "loading": {
+    "message": "載入中"
+  },
+  "loginRefused": {
+    "message": "登入被拒"
+  },
+  "newPassword": {
+    "message": "新密碼"
+  },
+  "newPasswordConfirm": {
+    "message": "目前的密碼將會失效。"
+  },
+  "noAnswer": {
+    "message": "無法連線"
+  },
+  "noLimit": {
+    "message": "不限速"
+  },
+  "noLinks": {
+    "message": "沒有連結"
+  },
+  "noRecent": {
+    "message": "未有傳送"
+  },
+  "none": {
+    "message": "無"
+  },
+  "notADownload": {
+    "message": "不是種子或 NZB"
+  },
+  "notALink": {
+    "message": "不是下載連結"
+  },
+  "notConfigured": {
+    "message": "未設定"
+  },
+  "notLinked": {
+    "message": "未連結 Weaver"
+  },
+  "notListening": {
+    "message": "未監聽"
+  },
+  "notPausable": {
+    "message": "NZB 無法以暫停狀態加入"
+  },
+  "notWeaver": {
+    "message": "此地址沒有 Weaver"
+  },
+  "notifyEnds": {
+    "message": "下載完成或失敗時通知"
+  },
+  "off": {
+    "message": "關"
+  },
+  "on": {
+    "message": "開"
+  },
+  "options": {
+    "message": "設定"
+  },
+  "otherDevicesOff": {
+    "message": "其他裝置已在 Weaver 中關閉"
+  },
+  "pageUnreadable": {
+    "message": "無法讀取此頁面"
+  },
+  "password": {
+    "message": "密碼"
+  },
+  "pauseAll": {
+    "message": "暫停 Weaver"
+  },
+  "pauseFor": {
+    "message": "暫停時間"
+  },
+  "paused": {
+    "message": "已暫停"
+  },
+  "permissionDenied": {
+    "message": "未允許存取該網站"
+  },
+  "port": {
+    "message": "連接埠"
+  },
+  "queued": {
+    "message": "已排隊"
+  },
+  "recent": {
+    "message": "最近"
+  },
+  "redirectedAway": {
+    "message": "被重新導向至其他網站"
+  },
+  "refused": {
+    "message": "已拒絕"
+  },
+  "required": {
+    "message": "必填"
+  },
+  "resumeAll": {
+    "message": "全部繼續"
+  },
+  "resumesAt": {
+    "message": "恢復時間"
+  },
+  "save": {
+    "message": "儲存"
+  },
+  "saved": {
+    "message": "已儲存"
+  },
+  "send": {
+    "message": "傳送"
+  },
+  "sendAll": {
+    "message": "全部傳送"
+  },
+  "sendPaused": {
+    "message": "傳送並暫停"
+  },
+  "sendTab": {
+    "message": "傳送此分頁"
+  },
+  "sendToWeaver": {
+    "message": "傳送到 Weaver"
+  },
+  "sending": {
+    "message": "正在傳送"
+  },
+  "siteRefused": {
+    "message": "被網站拒絕"
+  },
+  "speed": {
+    "message": "速度"
+  },
+  "timedOut": {
+    "message": "逾時"
+  },
+  "tooLarge": {
+    "message": "過大"
+  },
+  "tooMany": {
+    "message": "一次太多"
+  },
+  "torrentsOff": {
+    "message": "Torrent 已在 Weaver 中關閉"
+  },
+  "unlink": {
+    "message": "取消連結"
+  },
+  "unlinkedHereOnly": {
+    "message": "只在此處取消連結"
+  },
+  "username": {
+    "message": "用戶名稱"
+  }
+}

@@ -15,9 +15,9 @@ use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_volumes, payload, run};
 use super::sfv::{crc, listing};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::protected_store_set;
-use weaver_server_base::events::model::PipelineEvent;
+use weaver_server_base::events::model::{NotRepairable, PipelineEvent};
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "fixture.release.mkv";
 
@@ -54,12 +54,12 @@ fn scene(blocks: u32, volumes_of_par2: u32) -> (Scenario, Vec<u8>) {
     (Scenario::new(posts).lost(1, 2).lost(1, 40), body)
 }
 
-fn repair_failures(outcome: &Outcome) -> Vec<&str> {
+fn repair_failures(outcome: &Outcome) -> Vec<NotRepairable> {
     outcome
         .events
         .iter()
         .filter_map(|event| match event {
-            PipelineEvent::RepairFailed { error, .. } => Some(error.as_str()),
+            PipelineEvent::RepairFailed { fault, .. } => Some(*fault),
             _ => None,
         })
         .collect()

@@ -9,29 +9,31 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-pub(crate) struct Staging {
-    dir: PathBuf,
-    // Files the job made. Nothing reads their order.
+use crate::files::StagingFiles;
+
+pub(crate) struct Staging<'a> {
+    files: &'a dyn StagingFiles,
+    // Files the job made, by name. Nothing reads their order.
     made: HashSet<PathBuf>,
 }
 
-impl Staging {
-    // The folder `dir`, made if it is not there.
-    pub(crate) fn open(dir: &Path) -> std::io::Result<Self> {
-        std::fs::create_dir_all(dir)?;
+impl<'a> Staging<'a> {
+    // The folder, made if it is not there.
+    pub(crate) fn open(files: &'a dyn StagingFiles) -> std::io::Result<Self> {
+        files.create_dir_all(Path::new(""))?;
         Ok(Self {
-            dir: dir.to_path_buf(),
+            files,
             made: HashSet::new(),
         })
     }
 
-    pub(crate) fn dir(&self) -> &Path {
-        &self.dir
+    pub(crate) fn files(&self) -> &'a dyn StagingFiles {
+        self.files
     }
 
-    // Count `path` as the job's own, to be deleted when the job settles.
-    pub(crate) fn made(&mut self, path: PathBuf) {
-        self.made.insert(path);
+    // Count `name` as the job's own, to be deleted when the job settles.
+    pub(crate) fn made(&mut self, name: PathBuf) {
+        self.made.insert(name);
     }
 
     // Leave every file the job made where it is, for a resumed run.
@@ -42,25 +44,28 @@ impl Staging {
     // Delete every file the job made. A file already gone is not an error;
     // the first other failure is returned after every file has been tried.
     pub(crate) fn delete_made(&mut self) -> std::io::Result<()> {
-        remove_all(self.made.drain())
+        remove_all(self.files, self.made.drain())
     }
 
-    // Delete those of `paths` the job made, and keep the rest of its list,
+    // Delete those of `names` the job made, and keep the rest of its list,
     // as `delete_made` does for every file.
-    pub(crate) fn delete_some(&mut self, paths: &[PathBuf]) -> std::io::Result<()> {
-        let made: Vec<PathBuf> = paths
+    pub(crate) fn delete_some(&mut self, names: &[PathBuf]) -> std::io::Result<()> {
+        let made: Vec<PathBuf> = names
             .iter()
-            .filter(|path| self.made.remove(*path))
+            .filter(|name| self.made.remove(*name))
             .cloned()
             .collect();
-        remove_all(made.into_iter())
+        remove_all(self.files, made.into_iter())
     }
 }
 
-fn remove_all(paths: impl Iterator<Item = PathBuf>) -> std::io::Result<()> {
+fn remove_all(
+    files: &dyn StagingFiles,
+    names: impl Iterator<Item = PathBuf>,
+) -> std::io::Result<()> {
     let mut first = None;
-    for path in paths {
-        match std::fs::remove_file(&path) {
+    for name in names {
+        match files.remove_file(&name) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => {
@@ -73,7 +78,7 @@ fn remove_all(paths: impl Iterator<Item = PathBuf>) -> std::io::Result<()> {
 
 // A job that ends any other way than through `delete_made` (an error, a
 // cancel, a panic) still deletes what it made.
-impl Drop for Staging {
+impl Drop for Staging<'_> {
     fn drop(&mut self) {
         let _ = self.delete_made();
     }

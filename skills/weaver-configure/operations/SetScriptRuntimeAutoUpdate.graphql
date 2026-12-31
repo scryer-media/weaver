@@ -1,0 +1,14 @@
+# Write. Chooses whether Weaver installs safe updates of a toolchain by itself.
+# Safe is a later patch of the installed line (3.13.17 to 3.13.18). A later
+# line is only reported. Off unless switched on. Needs the operator's yes.
+# Scope: ADMIN.
+# Variables: {"runtime": "PYTHON", "enabled": true}
+mutation SetScriptRuntimeAutoUpdate(
+  $runtime: ScriptRuntimeName!
+  $enabled: Boolean!
+) {
+  setScriptRuntimeAutoUpdate(runtime: $runtime, enabled: $enabled) {
+    runtime
+    autoUpdate
+  }
+}

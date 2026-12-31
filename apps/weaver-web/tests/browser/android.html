@@ -7,15 +7,31 @@
     <script>
       // The Android app's message listener object, as the WebView injects it:
       // what the page posts is kept, and the test delivers the app's messages.
+      // With `lan` set it answers for the device's address, as the app does.
       if (!new URLSearchParams(location.search).has("browser")) {
         const sent = [];
         const listeners = [];
         window.weaverAndroid = {
-          postMessage: (message) => sent.push(JSON.parse(message)),
+          postMessage: (message) => {
+            const request = JSON.parse(message);
+            sent.push(request);
+            const { lan, deliver } = window.androidHost;
+            if (request.type === "lanAddress" && lan !== undefined)
+              queueMicrotask(() =>
+                deliver(
+                  JSON.stringify({
+                    type: "lanAddress",
+                    id: request.id,
+                    address: lan === "" ? null : lan,
+                  }),
+                ),
+              );
+          },
           addEventListener: (type, listener) => listeners.push(listener),
         };
         window.androidHost = {
           sent,
+          lan: new URLSearchParams(location.search).get("lan") ?? undefined,
           deliver: (data) =>
             listeners.forEach((listener) => listener({ data })),
         };

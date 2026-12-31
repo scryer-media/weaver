@@ -93,6 +93,7 @@ fn tracker(index: usize) -> TorrentTracker {
         next_announce_ms: None,
         min_announce_ms: None,
         message: index.is_multiple_of(2).then(|| "slow down".to_owned()),
+        i2p_cause: None,
         seeders: Some(index as u32 % 40),
         leechers: Some(index as u32 % 7),
         downloaded: None,
@@ -247,7 +248,7 @@ fn a_row_reads_from_its_totals_what_its_files_give() {
             ),
             (
                 wanted_and_left(&bare, totals),
-                root_path(&bare, totals),
+                root_path(&bare.paths_as(totals.one_file).1, totals).to_owned(),
                 bare.paths_as(totals.one_file)
             ),
             "{index}"
@@ -316,7 +317,7 @@ async fn torrents_info_answers_the_same_without_the_files() {
         AT,
     ))
     .await;
-    let listed: Vec<Value> = serde_json::from_slice(&listed.1).unwrap();
+    let listed: Vec<Value> = weaver_json::from_slice(&listed.1).unwrap();
     assert!(listed.iter().any(|row| {
         row["files"]
             .as_array()
@@ -366,7 +367,7 @@ impl Client {
         self.rid = start.id();
         self.built += built.get();
         self.read += read.get();
-        serde_json::to_string(&body).unwrap()
+        weaver_json::to_string(&body).unwrap()
     }
 }
 
@@ -544,6 +545,7 @@ fn stored_torrents(db: &Database, count: u64) {
             content_layout: None,
             files_dir: None,
             seed_mode: false,
+            cross_seed: None,
             move_to: None,
             queue_position: job_id as i64,
             pool_member: None,
@@ -950,7 +952,7 @@ async fn torrents_info_polls_build_no_view_and_read_nothing() {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(POLLER),
         id: 1_186,
-        scope: "admin".to_owned(),
+        scope: CallerScope::Admin,
     });
     let get = |path: String| {
         let rig = &rig;

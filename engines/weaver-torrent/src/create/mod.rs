@@ -101,9 +101,80 @@ pub enum CreateError {
     #[error("hashing was stopped")]
     Stopped,
     #[error("hashing failed: {0}")]
-    Hashing(String),
+    Hashing(HashingFault),
     #[error("the torrent cannot be loaded: {0}")]
-    Unloadable(String),
+    Unloadable(UnloadableFault),
+}
+
+/// Why the source could not be hashed.
+#[derive(Debug, thiserror::Error)]
+pub enum HashingFault {
+    /// The check that makes the hashes failed.
+    #[error("{0:#}")]
+    Check(anyhow::Error),
+    /// The task that ran it did not finish.
+    #[error("{0}")]
+    Ended(tokio::task::JoinError),
+}
+
+/// Why a torrent file cannot be loaded as a client loads it.
+#[derive(Debug, thiserror::Error)]
+pub enum UnloadableFault {
+    #[error("{0:#}")]
+    Metainfo(crate::core::Error),
+    /// What a session holds of it could not be made.
+    #[error("{0:#}")]
+    Metadata(anyhow::Error),
+    /// Its files are not the ones laid out.
+    #[error("the layout loads otherwise")]
+    Layout,
+    #[error("a file has no source")]
+    NoSource,
+}
+
+/// What a caller decides on of a [`CreateError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CreateErrorCode {
+    SourceUnreadable,
+    SourceNotAFile,
+    NameNotUtf8,
+    LinkOutsideSource,
+    LinkLoop,
+    NoFiles,
+    AllFilesFiltered,
+    ZeroSize,
+    InvalidPieceSize,
+    NameClash,
+    TooManyPieces,
+    TooLarge,
+    SourceChanged,
+    Stopped,
+    HashingFailed,
+    Unloadable,
+}
+
+impl CreateErrorCode {
+    /// The code as it is written, stable.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SourceUnreadable => "SOURCE_UNREADABLE",
+            Self::SourceNotAFile => "SOURCE_NOT_A_FILE",
+            Self::NameNotUtf8 => "NAME_NOT_UTF8",
+            Self::LinkOutsideSource => "LINK_OUTSIDE_SOURCE",
+            Self::LinkLoop => "LINK_LOOP",
+            Self::NoFiles => "NO_FILES",
+            Self::AllFilesFiltered => "ALL_FILES_FILTERED",
+            Self::ZeroSize => "ZERO_SIZE",
+            Self::InvalidPieceSize => "INVALID_PIECE_SIZE",
+            Self::NameClash => "NAME_CLASH",
+            Self::TooManyPieces => "TOO_MANY_PIECES",
+            Self::TooLarge => "TORRENT_TOO_LARGE",
+            Self::SourceChanged => "SOURCE_CHANGED",
+            Self::Stopped => "STOPPED",
+            Self::HashingFailed => "HASHING_FAILED",
+            Self::Unloadable => "UNLOADABLE",
+        }
+    }
 }
 
 fn fits_text(fits: Option<u32>) -> String {
@@ -122,24 +193,24 @@ impl CreateError {
     }
 
     /// A stable code for the refusal.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> CreateErrorCode {
         match self {
-            Self::Io { .. } => "SOURCE_UNREADABLE",
-            Self::NotAFile(_) => "SOURCE_NOT_A_FILE",
-            Self::NotUtf8(_) => "NAME_NOT_UTF8",
-            Self::LinkOutside(_) => "LINK_OUTSIDE_SOURCE",
-            Self::LinkLoop(_) => "LINK_LOOP",
-            Self::NoFiles => "NO_FILES",
-            Self::AllFiltered => "ALL_FILES_FILTERED",
-            Self::ZeroSize => "ZERO_SIZE",
-            Self::InvalidPieceLength(_) => "INVALID_PIECE_SIZE",
-            Self::NameClash(_) => "NAME_CLASH",
-            Self::TooManyPieces { .. } => "TOO_MANY_PIECES",
-            Self::TooLarge { .. } => "TORRENT_TOO_LARGE",
-            Self::SourceChanged => "SOURCE_CHANGED",
-            Self::Stopped => "STOPPED",
-            Self::Hashing(_) => "HASHING_FAILED",
-            Self::Unloadable(_) => "UNLOADABLE",
+            Self::Io { .. } => CreateErrorCode::SourceUnreadable,
+            Self::NotAFile(_) => CreateErrorCode::SourceNotAFile,
+            Self::NotUtf8(_) => CreateErrorCode::NameNotUtf8,
+            Self::LinkOutside(_) => CreateErrorCode::LinkOutsideSource,
+            Self::LinkLoop(_) => CreateErrorCode::LinkLoop,
+            Self::NoFiles => CreateErrorCode::NoFiles,
+            Self::AllFiltered => CreateErrorCode::AllFilesFiltered,
+            Self::ZeroSize => CreateErrorCode::ZeroSize,
+            Self::InvalidPieceLength(_) => CreateErrorCode::InvalidPieceSize,
+            Self::NameClash(_) => CreateErrorCode::NameClash,
+            Self::TooManyPieces { .. } => CreateErrorCode::TooManyPieces,
+            Self::TooLarge { .. } => CreateErrorCode::TooLarge,
+            Self::SourceChanged => CreateErrorCode::SourceChanged,
+            Self::Stopped => CreateErrorCode::Stopped,
+            Self::Hashing(_) => CreateErrorCode::HashingFailed,
+            Self::Unloadable(_) => CreateErrorCode::Unloadable,
         }
     }
 

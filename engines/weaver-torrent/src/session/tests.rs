@@ -341,7 +341,7 @@ async fn a_pcp_port_is_announced_over_ipv6_only() -> anyhow::Result<()> {
 /// `session`'s clients.
 fn natpmp_over(
     session: &Session,
-    route: Result<crate::natpmp::GatewayRoute, String>,
+    route: Result<crate::natpmp::GatewayRoute, crate::route_interface::RouteFault>,
     requests: Vec<crate::upnp::PortMapRequest>,
 ) -> crate::natpmp::NatPmpMapper {
     crate::natpmp::NatPmpMapper::new(route, requests, None, session.http_clients.clone())
@@ -404,7 +404,7 @@ async fn each_ipv6_address_is_mapped_and_the_first_one_announced() -> anyhow::Re
         local_port,
         external_port: local_port,
     }];
-    let routes: Vec<Result<GatewayRoute, String>> = routes;
+    let routes: Vec<Result<GatewayRoute, crate::route_interface::RouteFault>> = routes;
     session.run_port_mappers(
         routes
             .into_iter()
@@ -906,6 +906,10 @@ impl NotingAsks {
 }
 
 impl crate::network::SocketFactory for NotingAsks {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        self.kernel.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         addr: std::net::SocketAddr,
@@ -1212,7 +1216,7 @@ async fn a_session_reports_utp_stats_from_plain_and_ssl_listeners() {
     let stats = session.stats_snapshot();
     assert_eq!(stats.utp.packets_lost, 3);
     assert_eq!(stats.utp.max_congestion_window_bytes, 3000);
-    let serialized = serde_json::to_value(stats).unwrap();
+    let serialized = weaver_json::to_value(&stats).unwrap();
     assert_eq!(serialized["utp"]["packets_lost"], 3);
     assert_eq!(serialized["utp"]["max_congestion_window_bytes"], 3000);
     session.stop().await;
@@ -1432,7 +1436,11 @@ async fn a_torrent_url_past_the_byte_limit_is_refused() {
         .await
         .err()
         .unwrap();
-    assert!(format!("{error:#}").contains("larger than"), "{error:#}");
+    assert!(
+        matches!(error, super::AddFault::DownloadTooLarge { limit: past, .. } if past == limit),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("larger than"), "{error}");
     // Found as it is read, with no length given.
     let url = serve_once(
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(),
@@ -1443,7 +1451,11 @@ async fn a_torrent_url_past_the_byte_limit_is_refused() {
         .await
         .err()
         .unwrap();
-    assert!(format!("{error:#}").contains("larger than"), "{error:#}");
+    assert!(
+        matches!(error, super::AddFault::DownloadTooLarge { limit: past, .. } if past == limit),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("larger than"), "{error}");
     // A torrent within it loads.
     let torrent = torrent_bytes("x", false);
     let url = serve_once(
@@ -1474,7 +1486,7 @@ async fn a_torrent_url_error_names_only_scheme_host_and_port() {
             format!("{scheme}://{host}/…"),
         )
     };
-    let check = |error: anyhow::Error, shown: &str| {
+    let check = |error: super::AddFault, shown: &str| {
         let text = format!("{error:#} {error:?}");
         assert!(text.contains(shown), "{text}");
         for part in ["u5er", "pa55word", "0123passkey", "s3cret", "a.torrent"] {
@@ -1543,6 +1555,30 @@ async fn a_torrent_url_error_names_only_scheme_host_and_port() {
     }
 }
 
+// What an add's hook refuses it with comes back whole, and typed: its own
+// error, or the end of the add for another's.
+#[test]
+fn a_hooks_refusal_keeps_its_own_error() {
+    use super::{AddEnded, AddFault};
+    let own = AddFault::of_hook(
+        anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            .context("the layout was not made"),
+    );
+    assert!(matches!(own, AddFault::Hook(_)), "{own:?}");
+    assert!(own.to_string().starts_with("the layout was not made: "));
+    let kind = own.cause().and_then(|error| {
+        let io = error.chain().find_map(|cause| cause.downcast_ref())?;
+        Some(std::io::Error::kind(io))
+    });
+    assert_eq!(kind, Some(std::io::ErrorKind::StorageFull));
+
+    let ended = AddFault::of_hook(AddEnded::Duplicate.into());
+    assert!(
+        matches!(ended, AddFault::Ended(AddEnded::Duplicate)),
+        "{ended:?}"
+    );
+}
+
 // A link of a scheme the session does not fetch is refused by scheme, host
 // and port, not by its user, password, path or query.
 #[tokio::test]
@@ -1564,8 +1600,11 @@ async fn an_unsupported_torrent_url_is_refused_without_its_secrets() {
         .await
         .err()
         .unwrap();
-    let text = format!("{error:#}");
-    assert!(text.contains("ftp://files.test:21/…"), "{text}");
+    let super::AddFault::UnsupportedUrl(shown) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(shown, "ftp://files.test:21/…");
+    let text = format!("{error} {error:?}");
     for part in ["u5er", "pa55word", "0123passkey", "s3cret", "a.torrent"] {
         assert!(!text.contains(part), "{part} in {text}");
     }
@@ -1584,7 +1623,8 @@ fn test_merge_tracker_tiers() {
         url("http://extra.test/announce"),
         // Already one of the torrent's own trackers: keeps its own place.
         url("http://b1.test/announce"),
-    ];
+    ]
+    .map(Tracker::operator);
 
     // The extra trackers are the operator's.
     let mut merged = own_tiers();
@@ -1654,7 +1694,9 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(private.is_private());
     assert_eq!(private.shared().tracker_tiers(), own_tiers());
     assert_eq!(
-        session.announce_tiers(private.shared().tracker_tiers(), super::Networks::PRIVATE),
+        session
+            .announce_tiers(private.shared().tracker_tiers(), super::Networks::PRIVATE)
+            .tiers,
         own_tiers()
     );
 
@@ -1666,7 +1708,9 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     let mut with_session = with_added.clone();
     with_session.push(operator("http://session.test/announce"));
     assert_eq!(
-        session.announce_tiers(public.shared().tracker_tiers(), public.networks()),
+        session
+            .announce_tiers(public.shared().tracker_tiers(), public.networks())
+            .tiers,
         with_session
     );
 
@@ -1679,7 +1723,9 @@ async fn test_private_torrent_announces_only_to_its_own_tiers() {
     assert!(!all_off.is_private());
     assert_eq!(all_off.shared().tracker_tiers(), with_added);
     assert_eq!(
-        session.announce_tiers(all_off.shared().tracker_tiers(), all_off.networks()),
+        session
+            .announce_tiers(all_off.shared().tracker_tiers(), all_off.networks())
+            .tiers,
         with_session
     );
 
@@ -1739,6 +1785,7 @@ async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
     assert_eq!(
         session
             .announce_tiers(public.shared().tracker_tiers(), public.networks())
+            .tiers
             .concat(),
         announced
     );
@@ -1760,6 +1807,7 @@ async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
     assert_eq!(
         session
             .announce_tiers(private.shared().tracker_tiers(), private.networks())
+            .tiers
             .concat(),
         vec![Tracker::torrent(url(own))]
     );
@@ -1769,7 +1817,9 @@ async fn a_torrent_with_a_tracker_on_i2p_is_on_i2p_from_its_add() {
     let mut announced = own_tiers();
     announced.push(operator("http://session.test/announce"));
     assert_eq!(
-        session.announce_tiers(off.shared().tracker_tiers(), off.networks()),
+        session
+            .announce_tiers(off.shared().tracker_tiers(), off.networks())
+            .tiers,
         announced
     );
 
@@ -1904,10 +1954,12 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
     let everywhere = Discovery {
         dht: true,
         lsd: true,
+        i2p_dht: true,
     };
     let nowhere = Discovery {
         dht: false,
         lsd: false,
+        i2p_dht: false,
     };
 
     let public = add("public", false, AddTorrentOptions::default()).await;
@@ -1926,7 +1978,8 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
         no_dht.discovery(),
         Discovery {
             dht: false,
-            lsd: true
+            lsd: true,
+            i2p_dht: false,
         }
     );
     assert!(no_dht.speaks_pex());
@@ -1943,7 +1996,8 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
         no_lsd.discovery(),
         Discovery {
             dht: true,
-            lsd: false
+            lsd: false,
+            i2p_dht: true,
         }
     );
     assert!(no_lsd.speaks_pex());
@@ -1996,6 +2050,7 @@ async fn test_a_torrent_looks_for_peers_only_where_it_was_added_to() {
             &identity,
             tokio::sync::watch::channel(()).1,
             t.discovery(),
+            false,
         )
     };
     assert!(peers(&public).is_some());
@@ -2511,7 +2566,7 @@ async fn a_torrent_on_i2p_announces_to_its_i2p_trackers_alone() {
         &["http://c.I2P./announce"],
     ]);
     assert_eq!(
-        session.announce_tiers(own, super::Networks::I2P),
+        session.announce_tiers(own, super::Networks::I2P).tiers,
         tiers(&[&["http://a.i2p/announce"], &["http://c.I2P./announce"]])
     );
 }

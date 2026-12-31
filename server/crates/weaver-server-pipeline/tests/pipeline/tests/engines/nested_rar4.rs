@@ -17,9 +17,9 @@ use weaver_graph::Why;
 use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{Outcome, Post, Scenario, par2_volumes_sliced, run};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const OBFUSCATED: &str = "KIdiFABqmVMSlXYyMl3bpV04bduBST4d.rar";
@@ -35,7 +35,7 @@ fn fixture(name: &str) -> Vec<u8> {
 // The size and SHA-256 the RAR 7.23 reader gives `member` of `archive`.
 fn expected(archive: &str, member: &str) -> (u64, String) {
     let text = String::from_utf8(fixture("expected.json")).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&text).unwrap();
     let entry = &json["archives"][archive][member];
     (
         entry["size"].as_u64().unwrap(),

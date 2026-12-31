@@ -75,6 +75,8 @@ pub enum Error {
     MaxSynAckRetransmissionsReached,
     #[error("the remote stopped acknowledging")]
     TimedOut,
+    #[error("the remote did not acknowledge the end of the stream")]
+    FinUnacknowledged,
     #[error("the remote did not answer the connect")]
     ConnectTimedOut,
     #[error("the remote closed the connection in answer to the connect")]

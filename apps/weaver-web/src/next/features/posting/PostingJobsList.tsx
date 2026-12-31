@@ -300,7 +300,7 @@ function PostingJobsPage({
   }
   if (!data) {
     return after === null ? (
-      <EmptyState loading={fetching} title={t("next.common.loading")} body="" />
+      <EmptyState loading={fetching} title={t("next.common.loading")} />
     ) : null;
   }
   if (items.length === 0 && after === null) {
@@ -308,7 +308,6 @@ function PostingJobsPage({
       <EmptyState
         centered
         title={t("next.posting.emptyTitle")}
-        body=""
         action={emptyAction}
       />
     );

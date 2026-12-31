@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, InputObject, SimpleObject};
+use graphql_turbo::{Enum, InputObject, SimpleObject};
+
+use weaver_server_core::rss::FeedFetchFault;
+use weaver_server_core::rss::feed_secrets::FeedLinks;
 
 use crate::jobs::types::{MetadataEntry, MetadataInput};
+use crate::post_processing::types::SecretRefGql;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum RssRuleActionGql {
     Accept,
     Reject,
+    Match,
 }
 
 impl From<weaver_server_core::RssRuleAction> for RssRuleActionGql {
@@ -16,6 +21,7 @@ impl From<weaver_server_core::RssRuleAction> for RssRuleActionGql {
         match value {
             weaver_server_core::RssRuleAction::Accept => Self::Accept,
             weaver_server_core::RssRuleAction::Reject => Self::Reject,
+            weaver_server_core::RssRuleAction::Match => Self::Match,
         }
     }
 }
@@ -25,6 +31,7 @@ impl From<RssRuleActionGql> for weaver_server_core::RssRuleAction {
         match value {
             RssRuleActionGql::Accept => Self::Accept,
             RssRuleActionGql::Reject => Self::Reject,
+            RssRuleActionGql::Match => Self::Match,
         }
     }
 }
@@ -83,6 +90,75 @@ pub struct RssRuleInput {
     pub metadata: Option<Vec<MetadataInput>>,
 }
 
+/// Why no answer came to a feed's poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "RssFeedFault")]
+pub enum RssFeedFaultGql {
+    /// The feed's route is closed or down.
+    NoRoute,
+    /// The routes were being changed.
+    RoutesChanging,
+    /// Its name does not resolve.
+    NameUnresolved,
+    /// Its address is not one Weaver may ask.
+    AddressRefused,
+    TlsFailed,
+    TimedOut,
+    ConnectionFailed,
+    /// Its URL, or one it redirects to, cannot be asked.
+    BadUrl,
+    /// It, or an address it redirects to, is an I2P host, and the route does not
+    /// end at an I2P proxy.
+    #[graphql(name = "I2P_HOST_OFF_I2P")]
+    I2pHostOffI2p,
+    /// The route ends at an I2P proxy, and it, or an address it redirects to, is
+    /// no I2P host.
+    #[graphql(name = "OTHER_HOST_ON_I2P")]
+    OtherHostOnI2p,
+    /// It, or an address it redirects to, is an I2P host asked over https.
+    #[graphql(name = "HTTPS_ON_I2P")]
+    HttpsOnI2p,
+    /// What it answered is no feed.
+    NotAFeed,
+    /// It answered with a status that is no success.
+    HttpStatus,
+    /// Its answer was not read to its end, or is too large.
+    Unread,
+    /// A secret its URL or password names cannot be used.
+    SecretUnavailable,
+    /// One of its feed scripts failed.
+    ScriptFailed,
+    /// Weaver's own store did not answer.
+    StorageFailed,
+    /// A cause with no code of its own, or one this build does not know.
+    Unknown,
+}
+
+impl From<FeedFetchFault> for RssFeedFaultGql {
+    fn from(fault: FeedFetchFault) -> Self {
+        match fault {
+            FeedFetchFault::NoRoute => Self::NoRoute,
+            FeedFetchFault::RoutesChanging => Self::RoutesChanging,
+            FeedFetchFault::Resolve => Self::NameUnresolved,
+            FeedFetchFault::AddressRefused => Self::AddressRefused,
+            FeedFetchFault::Tls => Self::TlsFailed,
+            FeedFetchFault::TimedOut => Self::TimedOut,
+            FeedFetchFault::Connection => Self::ConnectionFailed,
+            FeedFetchFault::Url => Self::BadUrl,
+            FeedFetchFault::I2pHostOffI2p => Self::I2pHostOffI2p,
+            FeedFetchFault::OtherHostOnI2p => Self::OtherHostOnI2p,
+            FeedFetchFault::HttpsOnI2p => Self::HttpsOnI2p,
+            FeedFetchFault::NotAFeed => Self::NotAFeed,
+            FeedFetchFault::HttpStatus => Self::HttpStatus,
+            FeedFetchFault::Unread => Self::Unread,
+            FeedFetchFault::Secret => Self::SecretUnavailable,
+            FeedFetchFault::Script => Self::ScriptFailed,
+            FeedFetchFault::Storage => Self::StorageFailed,
+            FeedFetchFault::Unknown => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 #[graphql(complex)]
 pub struct RssFeed {
@@ -91,11 +167,16 @@ pub struct RssFeed {
     pub scripts: Vec<String>,
     pub id: u32,
     pub name: String,
+    /// `{secret:NAME}` stands for a named secret, by the name it has now.
     pub url: String,
     pub enabled: bool,
     pub poll_interval_secs: u32,
     pub username: Option<String>,
+    /// Whether it has a password, typed or a named secret.
     pub has_password: bool,
+    /// The named secret that is its password. Null when it has none, or one
+    /// that was typed.
+    pub password_secret: Option<SecretRefGql>,
     pub default_category: Option<String>,
     pub default_metadata: Vec<MetadataEntry>,
     pub etag: Option<String>,
@@ -103,21 +184,29 @@ pub struct RssFeed {
     pub last_polled_at: Option<f64>,
     pub last_success_at: Option<f64>,
     pub last_error: Option<String>,
+    /// Why the last poll failed, by its cause; null when it did not.
+    pub last_fault: Option<RssFeedFaultGql>,
     pub consecutive_failures: u32,
     pub rules: Vec<RssRule>,
 }
 
 impl RssFeed {
-    pub fn from_row(feed: &weaver_server_core::RssFeedRow, rules: Vec<RssRule>) -> Self {
+    pub fn from_row(
+        feed: &weaver_server_core::RssFeedRow,
+        links: &FeedLinks,
+        rules: Vec<RssRule>,
+    ) -> Self {
+        let password_secret = links.password().cloned().map(SecretRefGql::from);
         Self {
             id: feed.id,
             scripts: feed.scripts.clone(),
             name: feed.name.clone(),
-            url: feed.url.clone(),
+            url: links.shown_url(&feed.url),
             enabled: feed.enabled,
             poll_interval_secs: feed.poll_interval_secs,
             username: feed.username.clone(),
-            has_password: feed.password.is_some(),
+            has_password: feed.password.is_some() || password_secret.is_some(),
+            password_secret,
             default_category: feed.default_category.clone(),
             default_metadata: feed
                 .default_metadata
@@ -132,6 +221,7 @@ impl RssFeed {
             last_polled_at: feed.last_polled_at.map(|value| value as f64 * 1000.0),
             last_success_at: feed.last_success_at.map(|value| value as f64 * 1000.0),
             last_error: feed.last_error.clone(),
+            last_fault: feed.last_fault.map(RssFeedFaultGql::from),
             consecutive_failures: feed.consecutive_failures,
             rules,
         }
@@ -147,12 +237,20 @@ pub struct RssFeedInput {
     pub routing: Option<crate::proxies::RoutingPolicyInput>,
     pub route: Option<crate::networking::RouteInput>,
     pub name: String,
+    /// Its path and its query may hold `{secret:NAME}`, which stands for the
+    /// named secret and is sent escaped.
     pub url: String,
     #[graphql(default = true)]
     pub enabled: bool,
     pub poll_interval_secs: Option<u32>,
     pub username: Option<String>,
+    /// On an update, the password is kept when neither this nor
+    /// `passwordSecretId` is given. An empty one leaves the feed none, typed
+    /// or linked.
     pub password: Option<String>,
+    /// The named secret that is the password, in place of one that was typed.
+    /// It goes before `password`.
+    pub password_secret_id: Option<String>,
     pub default_category: Option<String>,
     pub default_metadata: Option<Vec<MetadataInput>>,
 }
@@ -167,6 +265,8 @@ pub struct RssFeedSyncResult {
     pub items_submitted: u32,
     pub items_ignored: u32,
     pub errors: Vec<String>,
+    /// Why the feed was not read; null when it was.
+    pub fault: Option<RssFeedFaultGql>,
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -190,7 +290,7 @@ impl RssSyncReport {
             items_accepted: report.items_accepted,
             items_submitted: report.items_submitted,
             items_ignored: report.items_ignored,
-            errors: report.errors.clone(),
+            errors: report.errors.iter().map(ToString::to_string).collect(),
             feed_results: report
                 .feed_results
                 .iter()
@@ -202,7 +302,8 @@ impl RssSyncReport {
                     items_accepted: feed.items_accepted,
                     items_submitted: feed.items_submitted,
                     items_ignored: feed.items_ignored,
-                    errors: feed.errors.clone(),
+                    errors: feed.errors.iter().map(ToString::to_string).collect(),
+                    fault: feed.fault().map(RssFeedFaultGql::from),
                 })
                 .collect(),
         }

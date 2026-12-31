@@ -59,6 +59,8 @@
     <string name="address">Address</string>
     <string name="server_log">Server log</string>
     <string name="storage_note">Folder for downloads</string>
+    <string name="first_run_downloads">Downloads go to</string>
+    <string name="first_run_free">%1$s free</string>
     <string name="storage_reading">Reading storage</string>
     <string name="storage_none">No storage available</string>
     <string name="storage_free">%1$s free of %2$s</string>

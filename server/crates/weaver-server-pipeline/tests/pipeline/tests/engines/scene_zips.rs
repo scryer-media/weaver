@@ -11,10 +11,10 @@ use std::io::{Cursor, Write};
 use ::zip::ZipWriter;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, payload, run};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::{multi_member_store_set, single_member_store_set};
 use crate::pipeline::tests::single_member_rar4_old_numbering_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const BOOK: &str = "ember.pdf";

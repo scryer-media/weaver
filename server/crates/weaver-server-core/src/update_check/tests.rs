@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::settings::persistence::SettingsPersistenceQueries;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,14 +16,14 @@ const ANCIENT_VERSION: &str = "0.0.1";
 // the last one once the script is exhausted, and records what it was called
 // with. No socket is ever opened.
 struct ScriptedFetcher {
-    outcomes: Mutex<VecDeque<Result<FetchOutcome, String>>>,
-    last: Mutex<Result<FetchOutcome, String>>,
+    outcomes: Mutex<VecDeque<Result<FetchOutcome, UpdateCheckFault>>>,
+    last: Mutex<Result<FetchOutcome, UpdateCheckFault>>,
     calls: AtomicUsize,
     observed_etags: Mutex<Vec<Option<String>>>,
 }
 
 impl ScriptedFetcher {
-    fn new(outcomes: Vec<Result<FetchOutcome, String>>) -> Arc<Self> {
+    fn new(outcomes: Vec<Result<FetchOutcome, UpdateCheckFault>>) -> Arc<Self> {
         let last = outcomes
             .last()
             .cloned()
@@ -50,7 +49,7 @@ impl ReleaseFetcher for ScriptedFetcher {
     fn fetch_latest<'a>(
         &'a self,
         etag: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<FetchOutcome, String>> {
+    ) -> BoxFuture<'a, Result<FetchOutcome, UpdateCheckFault>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.observed_etags
             .lock()
@@ -68,7 +67,7 @@ impl ReleaseFetcher for ScriptedFetcher {
     }
 }
 
-fn fetched(version: &str) -> Result<FetchOutcome, String> {
+fn fetched(version: &str) -> Result<FetchOutcome, UpdateCheckFault> {
     Ok(FetchOutcome::Fetched {
         release: Some(ReleaseInfo {
             version: version.to_string(),
@@ -82,7 +81,7 @@ fn fetched(version: &str) -> Result<FetchOutcome, String> {
 }
 
 fn service_with(
-    outcomes: Vec<Result<FetchOutcome, String>>,
+    outcomes: Vec<Result<FetchOutcome, UpdateCheckFault>>,
 ) -> (UpdateCheckService, Arc<ScriptedFetcher>) {
     let db = Database::open_in_memory().expect("in-memory database");
     let fetcher = ScriptedFetcher::new(outcomes);
@@ -229,7 +228,7 @@ async fn subscriber_sees_initial_snapshot_before_any_change() {
     assert!(!initial.update_available);
     assert_eq!(initial.latest_version, None);
     assert!(!initial.checking);
-    assert_eq!(initial, service.status());
+    assert_eq!(format!("{initial:?}"), format!("{:?}", service.status()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -278,7 +277,7 @@ async fn older_release_does_not_set_update_available() {
 async fn fetch_error_preserves_the_last_good_result() {
     let (service, _fetcher) = service_with(vec![
         fetched(FUTURE_VERSION),
-        Err("connection reset".to_string()),
+        Err(UpdateCheckFault::Body(BodyError::Broken)),
     ]);
 
     service.run_check().await.expect("first check succeeds");
@@ -289,8 +288,12 @@ async fn fetch_error_preserves_the_last_good_result() {
 
     let after_failure = service.status();
     assert_eq!(
-        after_failure.last_error.as_deref(),
-        Some("connection reset")
+        after_failure
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
+        Some("release API body read failed")
     );
     // Everything discovered by the good check is untouched.
     assert_eq!(after_failure.latest_version, good.latest_version);
@@ -387,15 +390,16 @@ async fn a_release_no_longer_newer_than_the_build_clears_update_available() {
     let db = Database::open_in_memory().expect("in-memory database");
     // Persist a state whose recorded release is older than the running build,
     // as it would be after the user upgrades into that release.
-    let stale = serde_json::json!({
-        "latest_version": ANCIENT_VERSION,
-        "release_url": "https://github.com/scryer-media/weaver/releases/tag/weaver-v0.0.1",
-        "published_at_epoch_ms": 1_700_000_000_000i64,
-        "last_successful_check_at_epoch_ms": 1_700_000_000_000i64,
-        "etag": "\"stale\""
-    });
-    db.set_setting(UPDATE_CHECK_SETTING_KEY, &stale.to_string())
-        .expect("seed persisted state");
+    let stale = store::Found {
+        latest_version: Some(ANCIENT_VERSION.into()),
+        release_url: Some(
+            "https://github.com/scryer-media/weaver/releases/tag/weaver-v0.0.1".into(),
+        ),
+        published_at_epoch_ms: Some(1_700_000_000_000),
+        last_successful_check_at_epoch_ms: Some(1_700_000_000_000),
+        etag: Some("\"stale\"".into()),
+    };
+    store::save(&db, stale).expect("seed persisted state");
 
     let service = UpdateCheckService::with_fetcher(
         db,
@@ -434,7 +438,7 @@ async fn background_loop_waits_out_the_startup_delay_then_repeats_on_the_interva
     let (service, fetcher) = service_with(vec![Ok(FetchOutcome::NotModified)]);
 
     let origin = tokio::time::Instant::now();
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(None);
 
     // Nothing fires before the startup delay elapses.
     let (first_earliest, first_latest) = check_window(1, CHECK_INTERVAL);
@@ -468,12 +472,83 @@ async fn background_loop_waits_out_the_startup_delay_then_repeats_on_the_interva
     task.abort();
 }
 
+// Counts what the toolchains' publishers are asked, and answers nothing.
+#[derive(Default)]
+struct CountedListings(AtomicUsize);
+
+#[async_trait::async_trait]
+impl crate::script_runtimes::Source for CountedListings {
+    async fn listing(
+        &self,
+        _: &str,
+        _: u64,
+    ) -> Result<Vec<u8>, crate::script_runtimes::FetchError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(crate::script_runtimes::FetchError::Status(503))
+    }
+    async fn archive(
+        &self,
+        _: &str,
+    ) -> Result<Box<dyn crate::script_runtimes::Archive>, crate::script_runtimes::FetchError> {
+        unreachable!("nothing is listed")
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_failing_check_still_waits_a_full_interval() {
-    let (service, fetcher) = service_with(vec![Err("dns failure".to_string())]);
+async fn each_scheduled_check_looks_for_updates_of_the_installed_toolchains() {
+    use crate::script_runtimes::{Arch, Libc, Platform, RUNTIMES_DIR, Runtime, ScriptRuntimes};
+
+    let data = tempfile::tempdir().unwrap();
+    let go = data.path().join(RUNTIMES_DIR).join("go");
+    std::fs::create_dir_all(go.join("1.27.4/bin")).unwrap();
+    std::fs::write(go.join("1.27.4/bin/go"), "").unwrap();
+    std::fs::write(go.join("current"), "1.27.4\n").unwrap();
+
+    let (service, _) = service_with(vec![Err(UpdateCheckFault::Body(BodyError::Broken))]);
+    let listings = Arc::new(CountedListings::default());
+    let db = Database::open_in_memory().unwrap();
+    let platform = Platform::Linux(Arch::X86_64, Libc::Musl);
+    let runtimes = ScriptRuntimes::open(
+        data.path(),
+        platform,
+        listings.clone(),
+        Arc::new(weaver_server_db::persistence::connection::Database::clone(
+            &db,
+        )),
+    )
+    .unwrap();
+    runtimes.set_auto_update(Runtime::Go, true).await.unwrap();
 
     let origin = tokio::time::Instant::now();
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(Some(runtimes));
+    for n in 1..=3 {
+        let (earliest, latest) = check_window(n, CHECK_INTERVAL);
+        tokio::time::sleep_until(origin + earliest - MARGIN).await;
+        assert_eq!(listings.0.load(Ordering::SeqCst), n as usize - 1);
+        tokio::time::sleep_until(origin + latest + MARGIN).await;
+        assert_eq!(listings.0.load(Ordering::SeqCst), n as usize);
+    }
+    task.abort();
+
+    // What the operator chose is kept.
+    let reopened = ScriptRuntimes::open(
+        data.path(),
+        platform,
+        listings,
+        Arc::new(weaver_server_db::persistence::connection::Database::clone(
+            &db,
+        )),
+    )
+    .unwrap();
+    assert!(reopened.states()[1].auto_update);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failing_check_still_waits_a_full_interval() {
+    let (service, fetcher) = service_with(vec![Err(UpdateCheckFault::Body(BodyError::Broken))]);
+
+    let origin = tokio::time::Instant::now();
+    let task = service.start_background_loop(None);
 
     let (_, first_latest) = check_window(1, CHECK_INTERVAL);
     tokio::time::sleep_until(origin + first_latest + MARGIN).await;
@@ -497,7 +572,7 @@ async fn a_short_retry_after_is_floored_to_the_minimum_interval() {
     })]);
 
     let origin = tokio::time::Instant::now();
-    let task = service.start_background_loop();
+    let task = service.start_background_loop(None);
 
     let (_, first_latest) = check_window(1, MIN_CHECK_INTERVAL);
     tokio::time::sleep_until(origin + first_latest + MARGIN).await;
@@ -531,24 +606,54 @@ async fn a_disabled_check_never_polls_and_says_so() {
     let service = UpdateCheckService::with_fetcher_enabled(db, fetcher.clone(), false);
 
     assert_eq!(
-        service.status().last_error.as_deref(),
-        Some(DISABLED_NOTICE)
+        service
+            .status()
+            .last_error
+            .map(|fault| fault.to_string())
+            .as_deref(),
+        Some(ChecksOffReason::TurnedOffByEnvironment.notice())
     );
     assert!(!service.status().checking);
 
-    let task = service.start_background_loop();
+    let ticks = service.ticks();
+    let task = service.start_background_loop(None);
     tokio::time::advance(CHECK_INTERVAL * 4).await;
     assert!(service.run_check().await.unwrap().is_none());
 
     assert_eq!(fetcher.calls(), 0, "a disabled check opens no request");
+    assert!(
+        !ticks.has_changed().unwrap(),
+        "a disabled check never ticks"
+    );
     assert!(!service.status().update_available);
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_background_pass_ticks_whatever_it_found() {
+    let (service, fetcher) = enabled_service_with(vec![
+        Err(UpdateCheckFault::Body(BodyError::Broken)),
+        Ok(FetchOutcome::RateLimited { retry_after: None }),
+        Ok(FetchOutcome::NotModified),
+    ]);
+    let mut ticks = service.ticks();
+    // An operator's check is not a pass of the loop.
+    service.check_now().await;
+    assert!(!ticks.has_changed().unwrap());
+
+    let task = service.start_background_loop(None);
+    for pass in 1..=2 {
+        ticks.changed().await.unwrap();
+        assert_eq!(*ticks.borrow_and_update(), pass);
+        assert_eq!(fetcher.calls() as u64, pass + 1);
+    }
     task.abort();
 }
 
 // --- operator-requested checks ------------------------------------------
 
 fn enabled_service_with(
-    outcomes: Vec<Result<FetchOutcome, String>>,
+    outcomes: Vec<Result<FetchOutcome, UpdateCheckFault>>,
 ) -> (UpdateCheckService, Arc<ScriptedFetcher>) {
     let db = Database::open_in_memory().expect("in-memory database");
     let fetcher = ScriptedFetcher::new(outcomes);
@@ -566,7 +671,7 @@ async fn check_now_fetches_and_returns_what_it_found() {
     assert_eq!(status.latest_version.as_deref(), Some(FUTURE_VERSION));
     assert!(status.update_available);
     assert!(!status.checking);
-    assert_eq!(status, service.status());
+    assert_eq!(format!("{status:?}"), format!("{:?}", service.status()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -585,7 +690,11 @@ async fn check_now_waits_out_a_rate_limit_backoff() {
     let during = service.check_now().await;
     assert_eq!(fetcher.calls(), 1, "no fetch inside the backoff window");
     assert_eq!(
-        during.last_error.as_deref(),
+        during
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
         Some("release API rate limit reached")
     );
 
@@ -593,7 +702,7 @@ async fn check_now_waits_out_a_rate_limit_backoff() {
     let after = service.check_now().await;
     assert_eq!(fetcher.calls(), 2);
     assert_eq!(after.latest_version.as_deref(), Some(FUTURE_VERSION));
-    assert_eq!(after.last_error, None);
+    assert!(after.last_error.is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -634,7 +743,137 @@ async fn check_now_never_polls_when_checks_are_off() {
     let status = service.check_now().await;
 
     assert_eq!(fetcher.calls(), 0);
-    assert_eq!(status.last_error.as_deref(), Some(DISABLED_NOTICE));
+    assert_eq!(
+        status
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
+        Some(ChecksOffReason::TurnedOffByEnvironment.notice())
+    );
+}
+
+// --- where checks are off -----------------------------------------------
+
+#[test]
+fn checks_run_unless_the_environment_or_the_platform_turns_them_off() {
+    assert_eq!(release_checks_off(false, None), None);
+    assert_eq!(release_checks_off(false, Some("1")), None);
+    assert_eq!(release_checks_off(false, Some("true")), None);
+    for value in ["0", "false", "FALSE"] {
+        assert_eq!(
+            release_checks_off(false, Some(value)),
+            Some(ChecksOffReason::TurnedOffByEnvironment)
+        );
+    }
+    for value in [None, Some("1"), Some("0")] {
+        assert_eq!(
+            release_checks_off(true, value),
+            Some(ChecksOffReason::NotOfferedOnPlatform),
+            "Android never checks, whatever the environment says"
+        );
+    }
+}
+
+#[test]
+fn each_reason_has_its_own_notice() {
+    assert_eq!(
+        ChecksOffReason::TurnedOffByEnvironment.notice(),
+        "release checks are turned off by WEAVER_UPDATE_CHECK=0"
+    );
+    assert_ne!(
+        ChecksOffReason::NotOfferedOnPlatform.notice(),
+        ChecksOffReason::TurnedOffByEnvironment.notice()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn where_checks_are_not_offered_nothing_polls_and_no_stored_release_shows() {
+    let db = Database::open_in_memory().expect("in-memory database");
+    // A release an earlier version's check recorded.
+    let recorded = store::Found {
+        latest_version: Some(FUTURE_VERSION.into()),
+        release_url: Some(
+            "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0".into(),
+        ),
+        published_at_epoch_ms: Some(1_700_000_000_000),
+        last_successful_check_at_epoch_ms: Some(1_700_000_000_000),
+        etag: Some("\"recorded\"".into()),
+    };
+    store::save(&db, recorded).expect("seed persisted state");
+    let fetcher = ScriptedFetcher::new(vec![fetched(FUTURE_VERSION)]);
+    let service = UpdateCheckService::with_fetcher_off(
+        db,
+        fetcher.clone(),
+        Some(ChecksOffReason::NotOfferedOnPlatform),
+    );
+
+    let status = service.status();
+    assert!(!service.enabled());
+    assert!(!status.update_available);
+    assert!(status.latest_version.is_none());
+    assert!(status.release_url.is_none());
+    assert_eq!(
+        status
+            .last_error
+            .as_ref()
+            .map(|fault| fault.to_string())
+            .as_deref(),
+        Some(ChecksOffReason::NotOfferedOnPlatform.notice())
+    );
+
+    let task = service.start_background_loop(None);
+    tokio::time::advance(CHECK_INTERVAL * 4).await;
+    assert!(service.run_check().await.unwrap().is_none());
+    let checked = service.check_now().await;
+
+    assert_eq!(
+        fetcher.calls(),
+        0,
+        "no request at start-up, on the loop or on request"
+    );
+    assert!(!checked.update_available);
+    assert!(checked.release_url.is_none());
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn turned_off_by_the_environment_still_shows_the_stored_release() {
+    let db = Database::open_in_memory().expect("in-memory database");
+    let recorded = store::Found {
+        latest_version: Some(FUTURE_VERSION.into()),
+        release_url: Some(
+            "https://github.com/scryer-media/weaver/releases/tag/weaver-v99.0.0".into(),
+        ),
+        ..Default::default()
+    };
+    store::save(&db, recorded).expect("seed persisted state");
+    let service = UpdateCheckService::with_fetcher_off(
+        db,
+        ScriptedFetcher::new(vec![fetched(FUTURE_VERSION)]),
+        Some(ChecksOffReason::TurnedOffByEnvironment),
+    );
+
+    let status = service.status();
+    assert!(status.update_available);
+    assert!(status.release_url.is_some());
+}
+
+#[tokio::test]
+async fn a_text_past_its_bound_is_not_kept_and_costs_the_rest_nothing() {
+    let db = Database::open_in_memory().expect("in-memory database");
+    assert!(store::load(&db).is_none());
+    let found = store::Found {
+        latest_version: Some(FUTURE_VERSION.into()),
+        etag: Some("e".repeat(4096)),
+        published_at_epoch_ms: Some(5),
+        ..Default::default()
+    };
+    store::save(&db, found).expect("the rest is saved");
+    let kept = store::load(&db).expect("a row");
+    assert_eq!(kept.latest_version.as_deref(), Some(FUTURE_VERSION));
+    assert_eq!(kept.published_at_epoch_ms, Some(5));
+    assert_eq!(kept.etag, None);
 }
 
 // --- the fetch over Default outbound -------------------------------------
@@ -729,7 +968,7 @@ async fn the_release_check_fails_closed_when_the_outbound_proxy_fails() {
     };
     let error = fetcher.fetch_latest(None).await.unwrap_err();
     assert_eq!(
-        error,
+        error.to_string(),
         "Release check request failed on all permitted routes"
     );
     assert_eq!(

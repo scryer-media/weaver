@@ -9,37 +9,69 @@
 // else grows them. A route names its profile in `proxy_routes.dns_profile_id`,
 // indexed, and a profile its list in `dns_profiles.server_list_id`, indexed.
 use std::collections::{HashMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::network_persistence::{lock_network, stored_route};
 use super::{
     Consumer, DnsProfile, DnsProfileKind, DnsServerList, DnsTrust, DnsWho, LegPath, NetworkRefusal,
-    ProxyKind, ProxyPool, ProxyProfile, Route, Rung, SYSTEM_DNS_PROFILE_ID,
+    ProxyKind, ProxyPool, ProxyProfile, Route, Rung, SYSTEM_DNS_PROFILE_ID, StoredServersFault,
 };
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{
-    SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine,
+    SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_engine, max_rows_for_tx,
 };
-use weaver_tunnel::pipe::DnsChoice;
+use weaver_server_db::persistence::{NetworkStoreFault, RoutingStoreFault, StateError};
+use weaver_server_secrets::store::secrets_exist_tx;
+use weaver_server_secrets::{PostProcessingSecretsQueries, SecretId, SecretValues};
+use weaver_tunnel::pipe::{DnsChoice, NamesRefused, StoredFault};
 
-fn error(value: impl std::fmt::Display) -> StateError {
-    StateError::Database(value.to_string())
+fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
+    fault.into().into()
 }
 
 /// A stored server list whose servers cannot be read: its id, and why.
-pub type UnreadableDnsList = (u32, String);
+pub type UnreadableDnsList = (u32, StoredServersFault);
 
 /// Every saved list and profile as the routing configuration loads them.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct StoredDns {
     pub lists: HashMap<u32, DnsServerList>,
-    // Lists whose stored servers cannot be read. A profile that names one
+    // Lists whose stored servers cannot be read, or link a secret that cannot
+    // be put in its place. A profile that names one
     // resolves nothing, and the routes using it say why.
-    pub unreadable: HashMap<u32, String>,
+    pub unreadable: HashMap<u32, StoredServersFault>,
     pub profiles: HashMap<u32, DnsProfile>,
 }
 
+// What a list's servers are asked with is not printed: a path may hold a
+// secret.
+impl std::fmt::Debug for StoredDns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredDns")
+            .field("lists", &self.lists.keys())
+            .field("unreadable", &self.unreadable)
+            .field("profiles", &self.profiles)
+            .finish()
+    }
+}
+
 impl StoredDns {
+    // Its lists as they are asked, with what `values` holds in their places. A
+    // list that links a secret that cannot be put in is one that cannot be
+    // read: nothing of it is asked.
+    fn filled(mut self, values: &SecretValues) -> Self {
+        for list in self.lists.values_mut() {
+            match list.filled(values) {
+                Ok(filled) => *list = filled,
+                Err(fault) => {
+                    list.servers.clear();
+                    self.unreadable
+                        .insert(list.id, StoredServersFault::Secret(fault));
+                }
+            }
+        }
+        self
+    }
     // The profile with `id`, the built-in System profile included.
     pub fn profile(&self, id: u32) -> Option<DnsProfile> {
         if id == SYSTEM_DNS_PROFILE_ID {
@@ -56,9 +88,10 @@ impl StoredDns {
             && let Some(list) = profile.server_list_id
             && let Some(fault) = self.unreadable.get(&list)
         {
-            return Some(DnsChoice::Refused(format!(
-                "the stored servers of DNS server list {list} cannot be read ({fault})"
-            )));
+            return Some(DnsChoice::Refused(NamesRefused::ListUnreadable {
+                list,
+                fault: StoredFault::new(fault.clone()),
+            }));
         }
         Some(profile.choice(&self.lists))
     }
@@ -120,7 +153,7 @@ impl Touched<'_> {
     }
 }
 
-fn list_row(row: &SqlRow) -> Result<(DnsServerList, Option<String>), StateError> {
+fn list_row(row: &SqlRow) -> Result<(DnsServerList, Option<StoredServersFault>), StateError> {
     let id = u32::try_from(row.i64("id")?).map_err(error)?;
     let name = row.text("name")?;
     let (servers, fault) = match super::read_servers(&row.text("servers")?) {
@@ -133,15 +166,16 @@ fn list_row(row: &SqlRow) -> Result<(DnsServerList, Option<String>), StateError>
 fn profile_row(row: &SqlRow) -> Result<DnsProfile, StateError> {
     let id = u32::try_from(row.i64("id")?).map_err(error)?;
     let text = |column: &str| row.text(column);
-    let kind =
-        super::kind_of(&text("kind")?).ok_or_else(|| error("unknown stored DNS profile kind"))?;
-    let who = super::who_of(&text("who")?).ok_or_else(|| error("unknown stored DNS answerer"))?;
-    let trust =
-        super::trust_of(&text("trust")?).ok_or_else(|| error("unknown stored DNS trust"))?;
+    let kind = super::kind_of(&text("kind")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownDnsProfileKind))?;
+    let who =
+        super::who_of(&text("who")?).ok_or_else(|| error(RoutingStoreFault::UnknownDnsAnswerer))?;
+    let trust = super::trust_of(&text("trust")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownDnsTrust))?;
     let transit = row
         .opt_text("transit")?
         .map(|transit| {
-            super::transit_of(&transit).ok_or_else(|| error("unknown stored DNS transit"))
+            super::transit_of(&transit).ok_or_else(|| error(RoutingStoreFault::UnknownDnsTransit))
         })
         .transpose()?;
     let server_list_id = row
@@ -162,7 +196,7 @@ fn profile_row(row: &SqlRow) -> Result<DnsProfile, StateError> {
 
 // A stored proxy row's profile, with the DNS profile from its own column.
 pub(super) fn stored_proxy(row: &SqlRow) -> Result<ProxyProfile, StateError> {
-    let mut profile: ProxyProfile = serde_json::from_str(&row.text("config")?).map_err(error)?;
+    let mut profile: ProxyProfile = weaver_json::from_str(&row.text("config")?).map_err(error)?;
     profile.id = u32::try_from(row.i64("id")?).map_err(error)?;
     profile.dns_profile_id = u32::try_from(row.i64("dns_profile_id")?).map_err(error)?;
     Ok(profile)
@@ -343,15 +377,13 @@ pub(super) async fn validate_route_dns(
     touched: Touched<'_>,
 ) -> Result<(), StateError> {
     let stored = load(tx).await?;
-    if let Some(list) = stored
+    if stored
         .profiles
         .values()
         .filter_map(|profile| profile.server_list_id)
-        .find(|list| !stored.lists.contains_key(list))
+        .any(|list| !stored.lists.contains_key(&list))
     {
-        return Err(StateError::Database(format!(
-            "a DNS profile names server list {list}, which does not exist"
-        )));
+        return Err(NetworkStoreFault::MissingServerList.into());
     }
     for proxy in profiles.values() {
         if !touched.saves_proxy(proxy.id) {
@@ -502,7 +534,7 @@ async fn next_id(tx: &mut SqlTx<'_>, table: &str) -> Result<u32, StateError> {
             &[],
         )
         .await?
-        .ok_or_else(|| error("cannot allocate an id"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoDnsId))?;
     u32::try_from(row.i64("next_id")?).map_err(error)
 }
 
@@ -510,7 +542,7 @@ async fn count(tx: &mut SqlTx<'_>, table: &str) -> Result<usize, StateError> {
     let row = tx
         .fetch_optional(&format!("SELECT COUNT(*) AS n FROM {table}"), &[])
         .await?
-        .ok_or_else(|| error("cannot count rows"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoDnsCount))?;
     usize::try_from(row.i64("n")?).map_err(error)
 }
 
@@ -538,6 +570,7 @@ async fn profiles_using_list(tx: &mut SqlTx<'_>, id: u32) -> Result<Vec<String>,
 
 pub trait ProxiesDnsPersistenceQueries {
     fn list_dns_server_lists(&self) -> Result<Vec<DnsServerList>, StateError>;
+    fn dns_server_list(&self, id: u32) -> Result<Option<DnsServerList>, StateError>;
     fn list_dns_profiles(&self) -> Result<Vec<DnsProfile>, StateError>;
     fn list_dns_profiles_of(
         &self,
@@ -574,6 +607,22 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
             .iter()
             .map(|row| list_row(row).map(|(list, _)| list))
             .collect()
+        })
+    }
+
+    /// List `id`, or `None` when no list has it.
+    fn dns_server_list(&self, id: u32) -> Result<Option<DnsServerList>, StateError> {
+        let store = self.datastore();
+        self.run_sql_blocking_read(async move {
+            SqlRuntime::fetch_all(
+                store.read_exec(),
+                "SELECT id, name, servers FROM dns_server_lists WHERE id = {}",
+                &[SqlArg::I64(i64::from(id))],
+            )
+            .await?
+            .first()
+            .map(|row| list_row(row).map(|(list, _)| list))
+            .transpose()
         })
     }
 
@@ -630,10 +679,11 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         })
     }
 
-    /// The lists and profiles as the routing configuration loads them.
+    /// The lists and profiles as the routing configuration loads them, each
+    /// secret a list links in its place.
     fn load_dns(&self) -> Result<StoredDns, StateError> {
         let store = self.datastore();
-        self.run_sql_blocking_read(async move {
+        let stored = self.run_sql_blocking_read(async move {
             let mut stored = StoredDns::default();
             for row in SqlRuntime::fetch_all(
                 store.read_exec(),
@@ -659,7 +709,16 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
                 stored.profiles.insert(profile.id, profile);
             }
             Ok(stored)
-        })
+        })?;
+        let secrets: Vec<_> = stored
+            .lists
+            .values()
+            .flat_map(DnsServerList::secrets)
+            .collect();
+        if secrets.is_empty() {
+            return Ok(stored);
+        }
+        Ok(stored.filled(&self.secret_values(&secrets)?))
     }
 
     /// The names of the profiles using each list in `ids`.
@@ -745,11 +804,11 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         list.validate()?;
         let stored = super::stored_servers(&list.servers).map_err(error)?;
         if stored.len() > super::MAX_STORED_SERVERS_BYTES {
-            return Err(error("DNS server list is too large to store"));
+            return Err(error(RoutingStoreFault::DnsServersTooLarge));
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_dns_server_list", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveDnsServerList, |tx| {
                 let mut list = list.clone();
                 let stored = stored.clone();
                 Box::pin(async move {
@@ -771,6 +830,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
                         ],
                     )
                     .await?;
+                    set_links_tx(tx, &list).await?;
                     // A list edit changes what the routes on its profiles
                     // ask.
                     super::network_persistence::validate_stored_network(
@@ -789,7 +849,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
     fn delete_dns_server_list(&self, id: u32) -> Result<(), StateError> {
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_dns_server_list", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteDnsServerList, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if !exists(tx, "dns_server_lists", id).await? {
@@ -825,7 +885,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         profile.validate()?;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_dns_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveDnsProfile, |tx| {
                 let mut profile = profile.clone();
                 Box::pin(async move {
                     super::lock_network(tx).await?;
@@ -887,7 +947,7 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_dns_profile", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteDnsProfile, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if !exists(tx, "dns_profiles", id).await? {
@@ -913,7 +973,10 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
                         .iter()
                         .map(|row| u32::try_from(row.i64("id")?).map_err(error))
                         .collect::<Result<_, _>>()?;
-                    if !routes.is_empty() || !proxies.is_empty() {
+                    if !routes.is_empty() || !proxies.is_empty() || tx.fetch_optional(
+                        "SELECT 1 FROM i2p_router_settings WHERE id = 1 AND dns_profile_id = {}",
+                        &[SqlArg::I64(i64::from(id))],
+                    ).await?.is_some() {
                         return Err(NetworkRefusal::DnsProfileInUse { routes, proxies }.into());
                     }
                     tx.execute(
@@ -929,6 +992,40 @@ impl ProxiesDnsPersistenceQueries for SqlDatabase {
     }
 }
 
+// Has the list link the secrets its servers do and nothing else.
+async fn set_links_tx(tx: &mut SqlTx<'_>, list: &DnsServerList) -> Result<(), StateError> {
+    let id = SqlArg::I64(i64::from(list.id));
+    let secrets: Vec<_> = list
+        .secrets()
+        .into_iter()
+        .map(SecretId::into_string)
+        .collect();
+    // One deleted since its name was read.
+    if !secrets_exist_tx(tx, &secrets).await? {
+        return Err(NetworkRefusal::ProxyDnsUrlSecretUnknown { name: None }.into());
+    }
+    tx.execute(
+        "DELETE FROM dns_server_list_secrets WHERE server_list_id = {}",
+        std::slice::from_ref(&id),
+    )
+    .await?;
+    for chunk in secrets.chunks(max_rows_for_tx(tx, 2)) {
+        let rows = vec!["({}, {})"; chunk.len()].join(", ");
+        let args: Vec<_> = chunk
+            .iter()
+            .flat_map(|secret| [id.clone(), SqlArg::Text(secret.clone())])
+            .collect();
+        tx.execute(
+            &format!(
+                "INSERT INTO dns_server_list_secrets (server_list_id, secret_id) VALUES {rows}"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 // A restore checks the network it brings as saves would have: every list can
 // be read and every profile is one a save would take, and the routes are
 // checked as a save checks them, proxies, pools and DNS together.
@@ -938,10 +1035,16 @@ pub async fn validate_restored_dns(conn: &mut SqlConn<'_>) -> Result<(), StateEr
         .await?
     {
         let (list, fault) = list_row(&row)?;
-        if let Some(fault) = fault {
-            return Err(StateError::Database(format!(
-                "a restored DNS server list cannot be read: {fault}"
-            )));
+        match fault {
+            None => {}
+            // Servers no save would take are refused as that save is.
+            Some(StoredServersFault::Refused(refusal)) => return Err(refusal.into()),
+            Some(
+                StoredServersFault::TooLarge { .. }
+                | StoredServersFault::Malformed
+                | StoredServersFault::UnknownVersion(_)
+                | StoredServersFault::Secret(_),
+            ) => return Err(NetworkStoreFault::UnreadableServerList.into()),
         }
         list.validate()?;
     }
@@ -954,9 +1057,7 @@ pub async fn validate_restored_dns(conn: &mut SqlConn<'_>) -> Result<(), StateEr
     {
         let profile = profile_row(&row)?;
         if profile.clone().normal() != profile {
-            return Err(StateError::Database(
-                "a restored DNS profile is not in the form a save stores".into(),
-            ));
+            return Err(NetworkStoreFault::UnsavedProfileForm.into());
         }
         profile.validate()?;
     }

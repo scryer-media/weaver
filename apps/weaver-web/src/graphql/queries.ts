@@ -11,6 +11,8 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    deliveryStage
+    waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
     progressPercent
@@ -33,7 +35,7 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     metadata: attributes {
       key
@@ -50,6 +52,13 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    deliveryStage
+    error
+    failure {
+      code
+      file
+    }
+    waitReason
     downloadWaitReason
     downloadRetryAtEpochMs
     diskNeedBytes
@@ -79,7 +88,7 @@ const QUEUE_TABLE_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     metadata: attributes {
       key
@@ -104,9 +113,15 @@ export const FACADE_HISTORY_ITEM_FIELDS = `
     failedBytes
     health
     hasPassword
-    category
+    category: storedCategory
     tags
     outputDir
+    outputShare {
+      host
+      port
+      share
+      path
+    }
     createdAt
     completedAt
     deleteOperation {
@@ -131,9 +146,14 @@ export const HISTORY_TABLE_ITEM_FIELDS = `
     displayTitle
     originalTitle
     status: state
+    error
+    failure {
+      code
+      file
+    }
     totalBytes
     health
-    category
+    category: storedCategory
     completedAt
     deleteOperation {
       operationId
@@ -314,6 +334,16 @@ export const VERSION_QUERY = gql`
   query Version {
     version
     dismissedConfirmations
+    scriptOffer
+    settings {
+      torrent {
+        crossSeedInBuild
+        crossSeedEnabled
+        searchInBuild
+        rssInBuild
+        i2pBrowsingInBuild
+      }
+    }
   }
 `;
 
@@ -493,6 +523,7 @@ export const JOB_OUTPUT_FILES_QUERY = gql`
       totalBytes
       totalCount
       archived
+      onShare
       nextCursor
     }
   }
@@ -710,6 +741,10 @@ const RSS_FEED_FIELDS = `
     scriptInstanceIds
     username
     hasPassword
+    passwordSecret {
+      id
+      name
+    }
     defaultCategory
     defaultMetadata {
       key
@@ -719,7 +754,7 @@ const RSS_FEED_FIELDS = `
     lastModified
     lastPolledAt
     lastSuccessAt
-    lastError
+    lastFault
     consecutiveFailures
     rules {
       ...RssRuleFields
@@ -875,13 +910,27 @@ export const JOB_QUERY = gql`
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
+        outputShare {
+          host
+          port
+          share
+          path
+        }
         createdAt
       }
       historyItem {
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {
@@ -975,13 +1024,27 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
         ...FacadeQueueItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         outputDir
+        outputShare {
+          host
+          port
+          share
+          path
+        }
         createdAt
       }
       historyItem {
         ...FacadeHistoryItemFields
         outcome
         error
+        failure {
+          code
+          file
+        }
         failedForMemory
         archivedAt
         deleteOperation {
@@ -1014,6 +1077,74 @@ export const JOB_DETAIL_UPDATES_SUBSCRIPTION = gql`
   }
   ${JOB_TIMELINE_FIELDS}
   ${DOWNLOAD_SUMMARY_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
+/** What the TV app's page of a job shows of it: no event log, no providers, and of the summary its counts. */
+const TV_JOB_FIELDS = `
+      queueItem {
+        ...FacadeQueueItemFields
+        outcome
+        error
+        failure {
+          code
+          file
+        }
+        outputDir
+        outputShare {
+          host
+          port
+          share
+          path
+        }
+        createdAt
+      }
+      historyItem {
+        ...FacadeHistoryItemFields
+        outcome
+        error
+        failure {
+          code
+          file
+        }
+        failedForMemory
+        archivedAt
+        deleteOperation {
+          action
+          archiveOutcome
+        }
+      }
+      jobTimeline {
+        ...JobTimelineFields
+      }
+      downloadSummary {
+        recovery {
+          sets {
+            blocksReachable
+            damagedSlices
+          }
+        }
+        post {
+          missingArticles
+        }
+      }
+`;
+
+export const TV_JOB_QUERY = gql`
+  query TvJob($id: Int!) {
+    jobDetailSnapshot(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
+  ${FACADE_QUEUE_ITEM_FIELDS}
+  ${FACADE_HISTORY_ITEM_FIELDS}
+`;
+
+export const TV_JOB_UPDATES_SUBSCRIPTION = gql`
+  subscription TvJobUpdates($id: Int!) {
+    jobDetailUpdates(jobId: $id) {${TV_JOB_FIELDS}}
+  }
+  ${JOB_TIMELINE_FIELDS}
   ${FACADE_QUEUE_ITEM_FIELDS}
   ${FACADE_HISTORY_ITEM_FIELDS}
 `;
@@ -1458,6 +1589,12 @@ export const RESUME_CLASS_MUTATION = gql`
   }
 `;
 
+export const MOVE_JOB_TO_TOP_MUTATION = gql`
+  mutation MoveJobToTop($id: Int!) {
+    reorderQueueItem(id: $id, kind: TOP)
+  }
+`;
+
 export const UPDATE_JOBS_MUTATION = gql`
   mutation UpdateJobs($ids: [Int!]!, $category: String, $priority: String) {
     updateJobs(ids: $ids, category: $category, priority: $priority)
@@ -1746,6 +1883,23 @@ export const CATEGORIES_QUERY = gql`
   ${CATEGORY_FIELDS}
 `;
 
+// The category editor's list: every category with where its torrents are placed.
+export const CATEGORY_EDITOR_QUERY = gql`
+  query CategoryEditor {
+    categories {
+      ...CategoryFields
+      contentLayout
+      incompleteDir
+      incompleteOff
+      shareDest {
+        shareId
+        folder
+      }
+    }
+  }
+  ${CATEGORY_FIELDS}
+`;
+
 export const ADD_CATEGORY_MUTATION = gql`
   mutation AddCategory($input: CategoryInput!) {
     addCategory(input: $input) {
@@ -1839,6 +1993,7 @@ const TORRENT_SETTINGS_FIELDS = `
       connectionsLimit
       unchokeSlotsLimit
       connectionSpeed
+      tcpSendBufferBytes
       allowMultipleConnectionsPerIp
       peerTcp
       peerUtp
@@ -1858,6 +2013,11 @@ const TORRENT_SETTINGS_FIELDS = `
       filterTrackers
       sslEnabled
       sslPort
+      contentLayout
+      incompleteDir
+      dontCountSlowTorrents
+      slowDownloadRateKib
+      slowInactiveSecs
     }
   }
   ${SEEDING_POLICY_FIELDS}
@@ -1974,6 +2134,19 @@ export const TORRENT_ROUTES_QUERY = gql`
   }
 `;
 
+/** Every torrent route's key and the scopes that name it. */
+export const TORRENT_ROUTE_NAMES_QUERY = gql`
+  query TorrentRouteNames {
+    torrentRoutes {
+      key
+      scopes {
+        scope
+        name
+      }
+    }
+  }
+`;
+
 export const SAVE_TRACKER_RULE_MUTATION = gql`
   mutation SaveTrackerRule($id: Int, $input: TrackerRuleInput!) {
     saveTrackerRule(id: $id, input: $input) {
@@ -2085,6 +2258,18 @@ export const TORRENT_SUMMARY_UPDATES_SUBSCRIPTION = gql`
   }
 `;
 
+/** Why a torrent is in its state, and nothing else of it. */
+export const TORRENT_REASON_SUBSCRIPTION = gql`
+  subscription TorrentReason($id: Int!) {
+    torrentUpdates(id: $id) {
+      id
+      stateReason
+      stateDetail
+      routeReason
+    }
+  }
+`;
+
 /** A torrent, pushed as it is and again each time it moves; null once it is gone. */
 export const TORRENT_UPDATES_SUBSCRIPTION = gql`
   subscription TorrentUpdates($id: Int!) {
@@ -2169,6 +2354,11 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
       routeConsumer
       sequential
       firstLastPieceFirst
+      crossSeedOf
+      crossSeedUsenetJobId
+      crossSeedOrigin
+      crossSeedSourceKind
+      crossSeedLink
       trackers {
         tier
         url
@@ -2177,6 +2367,7 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
         status
         updating
         message
+        i2pCause
         seeders
         leechers
         announcedPeers
@@ -2186,6 +2377,211 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
     }
   }
   ${SEEDING_POLICY_FIELDS}
+`;
+
+/** The name of the torrent a cross-seed was made from. */
+export const CROSS_SEED_SOURCE_QUERY = gql`
+  query CrossSeedSource($id: Int!) {
+    torrent(id: $id) {
+      id
+      name
+    }
+  }
+`;
+
+/** The cross-seeds made from a torrent, a page of them. */
+export const TORRENT_CROSS_SEEDS_QUERY = gql`
+  query TorrentCrossSeeds($id: Int!, $first: Int, $after: String) {
+    torrent(id: $id) {
+      id
+      crossSeeds(first: $first, after: $after) {
+        items {
+          id
+          name
+          state
+          trackers {
+            url
+          }
+        }
+        nextCursor
+        totalCount
+      }
+    }
+  }
+`;
+
+/** The items cross-seeds were asked for, the newest first. */
+export const CROSS_SEED_SNATCHES_QUERY = gql`
+  query CrossSeedSnatches($first: Int, $after: String) {
+    crossSeedSnatches(first: $first, after: $after) {
+      items {
+        state
+        decision
+        at
+        origin
+        attempts
+        nextAttemptAt
+        madeJobId
+        sourceKind
+        sourceJobId
+      }
+      nextCursor
+    }
+  }
+`;
+
+/** The sources searched for cross-seeds. */
+export const CROSS_SEED_SEARCH_SOURCES_QUERY = gql`
+  query CrossSeedSearchSources {
+    crossSeedSearchSources {
+      id
+      name
+      enabled
+      method
+      url
+      hasSecret
+      snoozedUntil
+      lastSweepAt
+      lastFault {
+        status
+        httpStatus
+        at
+      }
+    }
+  }
+`;
+
+/** What of a source's request only its editor reads. */
+export const CROSS_SEED_SEARCH_PARTS_QUERY = gql`
+  query CrossSeedSearchParts($id: Int!) {
+    crossSeedSearchSource(id: $id) {
+      id
+      headers {
+        name
+        value
+      }
+      body
+    }
+  }
+`;
+
+export const ADD_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation AddCrossSeedSearchSource($input: CrossSeedSearchSourceInput!) {
+    addCrossSeedSearchSource(input: $input) {
+      id
+    }
+  }
+`;
+
+export const UPDATE_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation UpdateCrossSeedSearchSource(
+    $id: Int!
+    $input: CrossSeedSearchSourceInput!
+  ) {
+    updateCrossSeedSearchSource(id: $id, input: $input) {
+      id
+    }
+  }
+`;
+
+export const DELETE_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation DeleteCrossSeedSearchSource($id: Int!) {
+    deleteCrossSeedSearchSource(id: $id)
+  }
+`;
+
+/** Searches a source for one fixed word, on the route its searches take. */
+export const TEST_CROSS_SEED_SEARCH_SOURCE_MUTATION = gql`
+  mutation TestCrossSeedSearchSource($id: Int!) {
+    testCrossSeedSearchSource(id: $id) {
+      status
+      items
+      httpStatus
+      snoozedUntil
+    }
+  }
+`;
+
+/** Starts a sweep of the search sources, one job of it first when it is named. */
+export const SEARCH_CROSS_SEEDS_NOW_MUTATION = gql`
+  mutation SearchCrossSeedsNow($jobId: Int) {
+    searchCrossSeedsNow(jobId: $jobId)
+  }
+`;
+
+/** Sets what is no source of a cross-seed and is not searched for, whole. */
+export const SET_CROSS_SEED_EXCLUSIONS_MUTATION = gql`
+  mutation SetCrossSeedExclusions($input: CrossSeedExclusionsInput!) {
+    setCrossSeedExclusions(input: $input) {
+      categoryIds
+      tags
+    }
+  }
+`;
+
+/** How closely a cross-seed is matched unless its add says otherwise. */
+export const CROSS_SEED_MATCH_QUERY = gql`
+  query CrossSeedMatch {
+    settings {
+      torrent {
+        crossSeedMatch
+      }
+    }
+  }
+`;
+
+/** The cross-seed settings their own panel shows, and what may be left out. */
+export const CROSS_SEED_SETTINGS_QUERY = gql`
+  query CrossSeedSettings {
+    crossSeedExclusions {
+      categoryIds
+      tags
+    }
+    categories {
+      id
+      name
+    }
+    jobTags {
+      name
+    }
+    settings {
+      torrent {
+        crossSeedEnabled
+        crossSeedMatch
+        crossSeedPartialMaxMissingPercent
+        crossSeedPartialMaxMissingBytes
+        crossSeedDryRun
+        crossSeedFullCheck
+        crossSeedUsenetJobs
+        crossSeedSearch
+        crossSeedSearchRoute
+        crossSeedSearchTimings {
+          spacingSeconds
+          sweepSearchCount
+          sweepPeriodSeconds
+          searchAgainAfterDays
+          searchedForDays
+        }
+      }
+    }
+  }
+`;
+
+export const UPDATE_CROSS_SEED_SETTINGS_MUTATION = gql`
+  mutation UpdateCrossSeedSettings($input: GeneralSettingsInput!) {
+    updateSettings(input: $input) {
+      torrent {
+        crossSeedEnabled
+        crossSeedMatch
+        crossSeedPartialMaxMissingPercent
+        crossSeedPartialMaxMissingBytes
+        crossSeedDryRun
+        crossSeedFullCheck
+        crossSeedUsenetJobs
+        crossSeedSearch
+      }
+    }
+  }
 `;
 
 /** The files a torrent's detail shows: one page of them, sent at once and again when they move. */
@@ -2293,6 +2689,13 @@ export const BAN_TORRENT_PEER_MUTATION = gql`
     banTorrentPeer(id: $id, address: $address) {
       id
     }
+  }
+`;
+
+/** Peers the operator names, each an IP address and port, handed to a running torrent. */
+export const ADD_TORRENT_PEERS_MUTATION = gql`
+  mutation AddTorrentPeers($id: Int!, $peers: [String!]!) {
+    addTorrentPeers(id: $id, peers: $peers)
   }
 `;
 
@@ -2527,6 +2930,36 @@ export const FINISH_FIRST_RUN_SETUP_MUTATION = gql`
   }
 `;
 
+/** Turns torrents on or off as the setup's interests say. */
+export const SAVE_FIRST_RUN_TORRENTS_MUTATION = gql`
+  mutation SaveFirstRunTorrents($enabled: Boolean!) {
+    updateSettings(input: { torrent: { enabled: $enabled } }) {
+      torrent {
+        enabled
+      }
+    }
+  }
+`;
+
+/** The tracker rules there are, and what the setup offers for a new one. */
+export const FIRST_RUN_TRACKERS_QUERY = gql`
+  query FirstRunTrackers {
+    trackerRules {
+      id
+      name
+      hostPatterns
+    }
+    trackerHosts
+    proxyProfiles {
+      id
+      name
+      kind
+      i2pMode
+      enabled
+    }
+  }
+`;
+
 // --- Access-model notice ---
 
 export const SECURITY_UPGRADE_NOTICE_QUERY = gql`
@@ -2644,6 +3077,225 @@ export const SET_MCP_ENABLED_MUTATION = gql`
       enabled
       storedEnabled
       editable
+    }
+  }
+`;
+
+export const OIDC_SETTINGS_QUERY = gql`
+  query OidcSettings {
+    oidcSettings {
+      provider {
+        displayName
+        issuer
+        clientId
+        hasClientSecret
+        extraScopes
+        groupsClaim
+        requiredGroup
+        allowedSubject
+        hasCaCertificate
+        enabled
+        passwordLoginDisabled
+      }
+    }
+  }
+`;
+
+export const SAVE_OIDC_PROVIDER_MUTATION = gql`
+  mutation SaveOidcProvider($input: OidcProviderInput!) {
+    saveOidcProvider(input: $input) {
+      provider {
+        displayName
+        issuer
+        clientId
+        hasClientSecret
+        extraScopes
+        groupsClaim
+        requiredGroup
+        allowedSubject
+        hasCaCertificate
+        enabled
+        passwordLoginDisabled
+      }
+    }
+  }
+`;
+
+export const TEST_OIDC_PROVIDER_MUTATION = gql`
+  mutation TestOidcProvider($input: OidcProviderInput!) {
+    testOidcProvider(input: $input) {
+      ok
+      code
+    }
+  }
+`;
+
+export const DELETE_OIDC_PROVIDER_MUTATION = gql`
+  mutation DeleteOidcProvider {
+    deleteOidcProvider
+  }
+`;
+
+export const START_OIDC_SUBJECT_LINK_MUTATION = gql`
+  mutation StartOidcSubjectLink {
+    startOidcSubjectLink
+  }
+`;
+
+export const ONE_TIME_CODE_STATUS_QUERY = gql`
+  query OneTimeCodeStatus {
+    oneTimeCodeStatus {
+      enabledAt
+      recoveryCodesLeft
+    }
+  }
+`;
+
+export const START_ONE_TIME_CODES_MUTATION = gql`
+  mutation StartOneTimeCodes {
+    startOneTimeCodes {
+      authenticatorUrl
+      secret
+    }
+  }
+`;
+
+export const CONFIRM_ONE_TIME_CODES_MUTATION = gql`
+  mutation ConfirmOneTimeCodes($code: String!) {
+    confirmOneTimeCodes(code: $code)
+  }
+`;
+
+export const REGENERATE_RECOVERY_CODES_MUTATION = gql`
+  mutation RegenerateRecoveryCodes {
+    regenerateRecoveryCodes
+  }
+`;
+
+export const TURN_OFF_ONE_TIME_CODES_MUTATION = gql`
+  mutation TurnOffOneTimeCodes {
+    turnOffOneTimeCodes
+  }
+`;
+
+export const PASSKEYS_QUERY = gql`
+  query Passkeys($limit: Int!, $offset: Int!) {
+    passkeysAvailable
+    passkeys(limit: $limit, offset: $offset) {
+      id
+      name
+      host
+      addedAt
+      lastUsedAt
+    }
+  }
+`;
+
+export const START_PASSKEY_REGISTRATION_MUTATION = gql`
+  mutation StartPasskeyRegistration {
+    startPasskeyRegistration {
+      ceremony
+      options
+    }
+  }
+`;
+
+export const FINISH_PASSKEY_REGISTRATION_MUTATION = gql`
+  mutation FinishPasskeyRegistration(
+    $ceremony: String!
+    $credential: JSON!
+    $name: String!
+  ) {
+    finishPasskeyRegistration(
+      ceremony: $ceremony
+      credential: $credential
+      name: $name
+    ) {
+      id
+    }
+  }
+`;
+
+export const RENAME_PASSKEY_MUTATION = gql`
+  mutation RenamePasskey($id: Int!, $name: String!) {
+    renamePasskey(id: $id, name: $name) {
+      id
+    }
+  }
+`;
+
+export const REMOVE_PASSKEY_MUTATION = gql`
+  mutation RemovePasskey($id: Int!) {
+    removePasskey(id: $id)
+  }
+`;
+
+export const OAUTH_CONNECTED_APPS_QUERY = gql`
+  query OauthConnectedApps($limit: Int!, $offset: Int!) {
+    oauthConnectedApps(limit: $limit, offset: $offset) {
+      grantId
+      clientName
+      redirectHost
+      scope
+      linkedAt
+      lastUsedAt
+    }
+  }
+`;
+
+export const REVOKE_OAUTH_APP_MUTATION = gql`
+  mutation RevokeOauthApp($grantId: Int!) {
+    revokeOauthApp(grantId: $grantId)
+  }
+`;
+
+export const OTHER_DEVICES_QUERY = gql`
+  query OtherDevices {
+    otherDevices {
+      enabled
+      devices {
+        id
+        platform
+        lastSeenAt
+      }
+    }
+  }
+`;
+
+export const SET_OTHER_DEVICES_MUTATION = gql`
+  mutation SetOtherDevices($enabled: Boolean!) {
+    setOtherDevices(enabled: $enabled) {
+      enabled
+    }
+  }
+`;
+
+export const REMOVE_PAIRED_DEVICE_MUTATION = gql`
+  mutation RemovePairedDevice($id: Int!) {
+    removePairedDevice(id: $id)
+  }
+`;
+
+export const OPEN_PAIRING_MUTATION = gql`
+  mutation OpenPairing {
+    openPairing {
+      code
+      expiresAt
+      pausedUntil
+    }
+  }
+`;
+
+export const CLOSE_PAIRING_MUTATION = gql`
+  mutation ClosePairing {
+    closePairing
+  }
+`;
+
+export const OAUTH_CLIENT_QUERY = gql`
+  query OauthClient($clientId: String!, $redirectUri: String!) {
+    oauthClient(clientId: $clientId, redirectUri: $redirectUri) {
+      name
     }
   }
 `;
@@ -3118,6 +3770,9 @@ const POST_PROCESSING_SETTINGS_FIELDS = gql`
     unacceptableExtensions
     strictSecurityRefusesExecution
     globalScriptsRun
+    confineScripts
+    requireConfinement
+    confinementPaths
   }
 `;
 
@@ -3180,6 +3835,15 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
   }
 `;
 
+/** The operating system the server runs on, as it names it: "linux", "macos", "windows". */
+export const SERVER_PLATFORM_QUERY = gql`
+  query ServerPlatform {
+    platformNetworking {
+      platform
+    }
+  }
+`;
+
 export const POST_PROCESSING_SETTINGS_QUERY = gql`
   query PostProcessingSettings {
     postProcessingSettings {
@@ -3187,6 +3851,120 @@ export const POST_PROCESSING_SETTINGS_QUERY = gql`
     }
   }
   ${POST_PROCESSING_SETTINGS_FIELDS}
+`;
+
+const SCRIPT_RUNTIME_FIELDS = gql`
+  fragment ScriptRuntimeFields on ScriptRuntime {
+    runtime
+    state
+    version
+    lineState
+    received
+    total
+    error {
+      code
+      message
+    }
+    autoUpdate
+    availableSafe
+    availableUnsafe
+    offered {
+      line {
+        major
+        minor
+      }
+      version
+    }
+    checking
+    checkError {
+      code
+      message
+    }
+  }
+`;
+
+/** What the first-run setup's scripts step shows, and the limits its save has to repeat. */
+export const FIRST_RUN_SCRIPTS_QUERY = gql`
+  query FirstRunScripts {
+    postProcessingSettings {
+      scriptDirectory
+      executionEnabled
+      concurrency
+      terminationGraceSeconds
+      pythonInterpreter
+      powershellInterpreter
+      batchInterpreter
+      goInterpreter
+    }
+    scriptRuntimes {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+/** The toolchains the daemon installs for scripts. */
+export const SCRIPT_RUNTIMES_QUERY = gql`
+  query ScriptRuntimes {
+    scriptRuntimes {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const INSTALL_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation InstallScriptRuntime(
+    $runtime: ScriptRuntimeName!
+    $line: ScriptRuntimeLineInput
+  ) {
+    installScriptRuntime(runtime: $runtime, line: $line) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const UPGRADE_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation UpgradeScriptRuntime(
+    $runtime: ScriptRuntimeName!
+    $version: String!
+  ) {
+    upgradeScriptRuntime(runtime: $runtime, version: $version) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const SET_SCRIPT_RUNTIME_AUTO_UPDATE_MUTATION = gql`
+  mutation SetScriptRuntimeAutoUpdate(
+    $runtime: ScriptRuntimeName!
+    $enabled: Boolean!
+  ) {
+    setScriptRuntimeAutoUpdate(runtime: $runtime, enabled: $enabled) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const CHECK_SCRIPT_RUNTIMES_MUTATION = gql`
+  mutation CheckScriptRuntimes($runtime: ScriptRuntimeName) {
+    checkScriptRuntimes(runtime: $runtime) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
+`;
+
+export const REMOVE_SCRIPT_RUNTIME_MUTATION = gql`
+  mutation RemoveScriptRuntime($runtime: ScriptRuntimeName!) {
+    removeScriptRuntime(runtime: $runtime) {
+      ...ScriptRuntimeFields
+    }
+  }
+  ${SCRIPT_RUNTIME_FIELDS}
 `;
 
 /** What runs, and the categories an instance can be narrowed to. */
@@ -3296,14 +4074,15 @@ const SECRET_FIELDS = gql`
     name
     createdAt
     updatedAt
-    usedBy {
+    uses {
+      kind
       id
       name
     }
   }
 `;
 
-/** Every named secret, with the instances that link it. Values never come back. */
+/** Every named secret, with all that links it. Values never come back. */
 export const SECRETS_QUERY = gql`
   query Secrets {
     secrets {
@@ -3311,6 +4090,16 @@ export const SECRETS_QUERY = gql`
     }
   }
   ${SECRET_FIELDS}
+`;
+
+/** Every named secret, for a field that links one. */
+export const SECRET_NAMES_QUERY = gql`
+  query SecretNames {
+    secrets {
+      id
+      name
+    }
+  }
 `;
 
 export const CREATE_SECRET_MUTATION = gql`
@@ -3412,6 +4201,7 @@ export const POST_PROCESSING_RESULTS_QUERY = gql`
       errorMessage
       finishedAtEpochMs
       background
+      unconfinedCause
     }
   }
 `;
@@ -3452,6 +4242,7 @@ export const SCRIPT_RUNS_QUERY = gql`
         outputRetained
         errorMessage
         finishedAtEpochMs
+        unconfinedCause
       }
       nextBefore
       total
@@ -3615,6 +4406,78 @@ export const SET_UNACCEPTABLE_EXTENSIONS_MUTATION = gql`
 export const SET_UNWANTED_EXTENSION_ACTION_MUTATION = gql`
   mutation SetUnwantedExtensionAction($action: UnwantedExtensionAction!) {
     setUnwantedExtensionAction(action: $action)
+  }
+`;
+
+/** What another client's config file holds. Passwords and script option values are never sent back. */
+export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
+  mutation PreviewClientConfig($input: ClientConfigInput!) {
+    previewClientConfig(input: $input) {
+      client
+      servers {
+        host
+        port
+        alreadySaved
+      }
+      folders {
+        kind
+        path
+        mappedPath
+        state
+      }
+      categories {
+        name
+        folder
+        mappedFolder
+        folderState
+        alreadySaved
+      }
+      limits {
+        downloadBytesPerSecond
+        uploadBytesPerSecond
+      }
+      schedules {
+        days
+        time
+        enabled
+        action
+        detail
+        state
+      }
+      scripts {
+        fileName
+        state
+      }
+      torrentSettings {
+        setting
+        value
+        mappedPath
+      }
+      skipped {
+        reason
+        count
+      }
+    }
+  }
+`;
+
+export const APPLY_CLIENT_CONFIG_MUTATION = gql`
+  mutation ApplyClientConfig(
+    $input: ClientConfigInput!
+    $sections: [ImportSection!]!
+  ) {
+    applyClientConfig(input: $input, sections: $sections) {
+      sections {
+        section
+        applied
+        alreadySaved
+        refused {
+          name
+          code
+          candidates
+        }
+      }
+    }
   }
 `;
 

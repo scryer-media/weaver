@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use serde_json::json;
+use weaver_json::json;
 
 use super::*;
 
@@ -186,7 +186,7 @@ fn ids_cycle_from_one_to_a_million() {
     assert_eq!(changed["rid"], 2);
     assert_eq!(
         changed["torrents"],
-        json!({ format!("{:040x}", 0): { "name": "y" } })
+        json!({ (format!("{:040x}", 0)): { "name": "y" } })
     );
 }
 
@@ -222,11 +222,11 @@ fn the_response_answered_last_is_kept() {
     let late = rig.answer(client.clone(), 1, &[thing(0, "late")]);
     assert_eq!(
         early["torrents"],
-        json!({ format!("{:040x}", 0): { "name": "early" } })
+        json!({ (format!("{:040x}", 0)): { "name": "early" } })
     );
     assert_eq!(
         late["torrents"],
-        json!({ format!("{:040x}", 0): { "name": "late" } })
+        json!({ (format!("{:040x}", 0)): { "name": "late" } })
     );
     let next = rig.answer(client, late["rid"].as_u64().unwrap(), &[thing(0, "late")]);
     assert!(next.get("full_update").is_none(), "{next}");
@@ -276,7 +276,7 @@ fn a_poll_builds_only_the_rows_whose_view_moved() {
     let row = CLOCK.map(|name| (name.to_owned(), json!(9)));
     assert_eq!(
         ticked["torrents"],
-        json!({ things[3].hash.clone(): Map::from_iter(row) })
+        json!({ (things[3].hash.clone()): Map::from_iter(row) })
     );
 
     // One view moved: that row alone built, and only its changed key sent.
@@ -285,7 +285,7 @@ fn a_poll_builds_only_the_rows_whose_view_moved() {
     assert_eq!(rig.builds.get(), 51);
     assert_eq!(
         moved["torrents"],
-        json!({ things[7].hash.clone(): { "name": "y" } })
+        json!({ (things[7].hash.clone()): { "name": "y" } })
     );
 
     // A gone torrent by its hash.

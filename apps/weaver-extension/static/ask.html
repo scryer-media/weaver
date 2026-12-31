@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Weaver</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="ask-page.js" defer></script>
+  </head>
+  <body class="ask">
+    <main>
+      <header>
+        <img src="mark.svg" alt="" width="20" height="20" />
+        <h1 data-text="sendToWeaver"></h1>
+      </header>
+      <ul id="names" class="names"></ul>
+      <form id="ask-form">
+        <div class="field">
+          <label for="category" data-text="category"></label>
+          <select id="category" aria-describedby="category-state"></select>
+          <span id="category-state" class="said line" role="status"></span>
+        </div>
+        <label id="paused-row" class="row" for="paused">
+          <span data-text="addPaused"></span>
+          <input id="paused" type="checkbox" role="switch" />
+        </label>
+        <div class="actions">
+          <button class="primary" type="submit" data-text="send"></button>
+          <button
+            id="cancel"
+            class="quiet"
+            type="button"
+            data-text="cancel"
+          ></button>
+        </div>
+      </form>
+    </main>
+  </body>
+</html>

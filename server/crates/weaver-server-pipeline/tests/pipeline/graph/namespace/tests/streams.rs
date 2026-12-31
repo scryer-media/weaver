@@ -576,12 +576,15 @@ fn what_waits_in_the_working_folder_is_held_to_the_reserve_of_its_device() {
     std::fs::create_dir_all(&output).unwrap();
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::from_fn(move || reading(RESERVE + ROOM)),
     )
     .capped(caps(|limits| limits.min_free_bytes = RESERVE))
-    .delivering_to(output, CapacityReader::from_fn(move || reading(u64::MAX)));
+    .delivering_to(
+        weaver_server_disk::store::Location::local(output),
+        CapacityReader::from_fn(move || reading(u64::MAX)),
+    );
     let node = stream(&mut job);
     let child = job.nested(node, XZ);
     let rest = vec![7u8; ROOM as usize - XZ.len()];

@@ -2,7 +2,7 @@ name: ClusterFuzzLite PR fuzzing
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop]
     paths:
       - ".clusterfuzzlite/**"
       - ".github/workflows/clusterfuzzlite.yml"
@@ -10,6 +10,8 @@ on:
       - "Cargo.toml"
       - "rust-toolchain.toml"
       - "engines/weaver-nzb/**"
+      - "engines/weaver-i2p-proto/**"
+      - "engines/weaver-i2p-router/**"
       - "engines/weaver-yenc/**"
       - "fuzz/**"
       - "shared/crates/weaver-model/**"

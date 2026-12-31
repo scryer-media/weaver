@@ -221,7 +221,7 @@ pub fn generate_peer_id(fingerprint: &[u8]) -> Id20 {
 pub fn url_random(dest: &mut [u8]) {
     const PRINTABLE: &[u8] =
         b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_.!~*()";
-    let mut rng = rand::rng();
+    let mut rng = crate::random::system();
     for byte in dest {
         *byte = PRINTABLE[rng.random_range(0..PRINTABLE.len())];
     }

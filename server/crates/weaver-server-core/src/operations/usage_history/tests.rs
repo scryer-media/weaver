@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::servers::persistence::ServersPersistenceQueries;
 use chrono::NaiveDate;
 
@@ -17,14 +17,14 @@ fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 
 fn healthy() -> Option<ServerStateReading> {
     Some(ServerStateReading {
-        state: "healthy",
+        state: RecordedServerState::Healthy,
         down: false,
     })
 }
 
 fn disabled() -> Option<ServerStateReading> {
     Some(ServerStateReading {
-        state: "disabled",
+        state: RecordedServerState::Disabled,
         down: true,
     })
 }
@@ -70,10 +70,130 @@ fn torrent(job_id: u64, trackers: &[&str], down: u64, up: u64, seeded: u64) -> T
     TorrentUsageReading {
         job_id,
         trackers: trackers.iter().map(|host| (*host).to_string()).collect(),
+        start: LedgerTotals::default(),
+        now: ledger(down, up, seeded),
+    }
+}
+
+fn ledger(down: u64, up: u64, seeded: u64) -> LedgerTotals {
+    LedgerTotals {
         downloaded_bytes: down,
         uploaded_bytes: up,
         seeding_seconds: seeded,
     }
+}
+
+// `torrent`, whose ledger held `start` when the run took it.
+fn started(start: LedgerTotals, torrent: TorrentUsageReading) -> TorrentUsageReading {
+    TorrentUsageReading { start, ..torrent }
+}
+
+// What a recorder primed with nothing counts of each reading in turn, for
+// all torrents.
+fn all_torrents(readings: Vec<Vec<TorrentUsageReading>>) -> Vec<UsageCounts> {
+    let today = date(2026, 3, 4);
+    let recorder = UsageRecorder::new();
+    recorder.prime(&UsageReading::default(), 0);
+    readings
+        .into_iter()
+        .map(|list| {
+            recorder.observe(&torrents(list), today, 5);
+            recorder
+                .take(today)
+                .rows
+                .into_iter()
+                .find(|row| row.kind == UsageConsumerKind::Torrent.as_str())
+                .map_or_else(UsageCounts::default, |row| row.counts)
+        })
+        .collect()
+}
+
+fn moved(bytes: u64, bytes_uploaded: u64, seeded: u64) -> UsageCounts {
+    UsageCounts {
+        bytes,
+        bytes_uploaded,
+        duration_ms: seeded * 1000,
+        ..UsageCounts::default()
+    }
+}
+
+// A torrent added while running counts what it moved before the first
+// reading that shows it, under each tracker and in the total.
+#[test]
+fn a_torrent_first_seen_with_bytes_counts_them() {
+    let today = date(2026, 3, 4);
+    let recorder = UsageRecorder::new();
+    recorder.prime(&UsageReading::default(), 0);
+    recorder.observe(
+        &torrents(vec![torrent(1, &["a.test"], 300_000_000, 40, 3)]),
+        today,
+        5,
+    );
+    let counts = moved(300_000_000, 40, 3);
+    assert_eq!(
+        sorted(recorder.take(today).rows),
+        sorted(vec![
+            counted(UsageConsumerKind::Torrent, "", counts, today),
+            counted(UsageConsumerKind::Tracker, "a.test", counts, today),
+        ])
+    );
+}
+
+// What an import brought with it was not moved here, and a torrent restored
+// after priming counts from the ledger it was restored with.
+#[test]
+fn a_torrent_counts_from_the_ledger_the_run_took_it_with() {
+    let kept = ledger(9_000, 8_000, 700);
+    assert_eq!(
+        all_torrents(vec![
+            vec![started(kept, torrent(1, &[], 9_000, 8_000, 700))],
+            vec![started(kept, torrent(1, &[], 9_010, 8_000, 700))],
+        ]),
+        [UsageCounts::default(), moved(10, 0, 0)]
+    );
+    assert_eq!(
+        all_torrents(vec![vec![started(
+            kept,
+            torrent(1, &[], 9_500, 8_100, 702)
+        )]]),
+        [moved(500, 100, 2)]
+    );
+}
+
+// What a torrent moved between the start of the run and priming is counted
+// by the first reading, not taken for its kept lifetime.
+#[test]
+fn a_torrent_that_moved_before_priming_counts_it() {
+    let today = date(2026, 3, 4);
+    let recorder = UsageRecorder::new();
+    let list = vec![started(ledger(1_000, 0, 0), torrent(1, &[], 1_200, 0, 0))];
+    recorder.prime(&torrents(list.clone()), 0);
+    recorder.observe(&torrents(list), today, 5);
+    assert_eq!(
+        sorted(recorder.take(today).rows),
+        sorted(vec![
+            counted(UsageConsumerKind::Torrent, "", moved(200, 0, 0), today),
+            counted(UsageConsumerKind::Tracker, "", moved(200, 0, 0), today),
+        ])
+    );
+}
+
+// A reading of older figures landing after a newer one counts nothing, and
+// nothing is counted again when the newer ones come back.
+#[test]
+fn an_older_ledger_seen_late_is_not_counted_again() {
+    assert_eq!(
+        all_torrents(vec![
+            vec![torrent(1, &[], 1_000, 100, 10)],
+            vec![torrent(1, &[], 400, 40, 4)],
+            vec![torrent(1, &[], 1_005, 100, 10)],
+        ]),
+        [
+            moved(1_000, 100, 10),
+            UsageCounts::default(),
+            moved(5, 0, 0)
+        ]
+    );
 }
 
 fn torrents(list: Vec<TorrentUsageReading>) -> UsageReading {
@@ -256,9 +376,15 @@ fn time_down_counts_between_two_down_readings_and_state_keeps_its_start() {
     recorder.observe(&reading(vec![down], &[]), today, 105);
     recorder.observe(&reading(vec![down], &[]), today, 110);
     recorder.observe(&reading(vec![down], &[]), today, 117);
-    assert_eq!(recorder.server_state_since(1), Some(("disabled", 105)));
+    assert_eq!(
+        recorder.server_state_since(1),
+        Some((RecordedServerState::Disabled, 105))
+    );
     recorder.observe(&reading(vec![server(1, 0, 0, 0)], &[]), today, 120);
-    assert_eq!(recorder.server_state_since(1), Some(("healthy", 120)));
+    assert_eq!(
+        recorder.server_state_since(1),
+        Some((RecordedServerState::Healthy, 120))
+    );
     let rows = recorder.take(today).rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].counts.down_seconds, 12);
@@ -627,22 +753,23 @@ fn retention_folds_old_days_into_one_row_per_consumer() {
 
 fn assert_finished_counts(db: &Database) {
     for (id, status, at) in [
-        (1, "complete", 1_000),
-        (2, "complete", 1_500),
-        (3, "partial", 1_600),
-        (4, "failed", 1_700),
-        (5, "cancelled", 1_800),
-        (8, "paused", 1_900),
-        (6, "complete", 500),
-        (7, "failed", 3_000),
+        (1, HistoryStatus::Complete, 1_000),
+        (2, HistoryStatus::Complete, 1_500),
+        (3, HistoryStatus::Partial, 1_600),
+        (4, HistoryStatus::Failed, 1_700),
+        (5, HistoryStatus::Cancelled, 1_800),
+        (6, HistoryStatus::Complete, 500),
+        (7, HistoryStatus::Failed, 3_000),
     ] {
-        // As stored: no writer uses `paused`.
-        db.insert_stored_job_history(&crate::JobHistoryRow {
+        db.insert_job_history(&crate::JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: id,
             job_hash: None,
             name: format!("job-{id}"),
-            status: status.to_string(),
+            status,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,
@@ -808,14 +935,20 @@ fn a_torrent_counts_from_now_under_each_tracker_and_once_in_the_total() {
     let recorder = UsageRecorder::new();
     // The kept lifetime at priming is not today's.
     recorder.prime(
-        &torrents(vec![torrent(1, &["a.test", "b.test"], 1_000, 500, 60)]),
+        &torrents(vec![started(
+            ledger(1_000, 500, 60),
+            torrent(1, &["a.test", "b.test"], 1_000, 500, 60),
+        )]),
         0,
     );
     recorder.observe(
         &torrents(vec![
             torrent(1, &["a.test", "b.test"], 1_100, 800, 70),
-            // First seen after priming, with a kept lifetime: from now.
-            torrent(2, &[], 9_000, 9_000, 9_000),
+            // First seen after priming, with a kept lifetime: from there.
+            started(
+                ledger(9_000, 9_000, 9_000),
+                torrent(2, &[], 9_000, 9_000, 9_000),
+            ),
         ]),
         today,
         5,
@@ -849,9 +982,16 @@ fn a_torrent_counts_from_now_under_each_tracker_and_once_in_the_total() {
             counted(UsageConsumerKind::Tracker, "", two, today),
         ])
     );
-    // A torrent removed and its id seen again starts from its new totals.
+    // A torrent removed and its id seen again starts from its new start.
     recorder.observe(&torrents(Vec::new()), today, 15);
-    recorder.observe(&torrents(vec![torrent(1, &["a.test"], 5, 5, 5)]), today, 20);
+    recorder.observe(
+        &torrents(vec![started(
+            ledger(5, 5, 5),
+            torrent(1, &["a.test"], 5, 5, 5),
+        )]),
+        today,
+        20,
+    );
     assert!(recorder.take(today).rows.is_empty());
 }
 
@@ -942,13 +1082,13 @@ fn new_columns_survive_a_flush_and_a_fold() {
 }
 
 fn assert_recovery_and_failure_causes(db: &Database) {
-    use crate::history::HistoryFailureKind;
+    use crate::jobs::job_failure::JobFailureCode;
     // Apart from the other history tests' times, which share a Postgres
     // schema with this one.
     for (id, status, protocol, at, available, fetched, cause) in [
         (
             11,
-            "complete",
+            HistoryStatus::Complete,
             crate::jobs::Protocol::Nzb,
             101_000,
             100,
@@ -957,7 +1097,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             12,
-            "partial",
+            HistoryStatus::Partial,
             crate::jobs::Protocol::Nzb,
             101_100,
             50,
@@ -966,25 +1106,25 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             13,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_200,
             10,
             10,
-            Some(HistoryFailureKind::Repair),
+            Some(JobFailureCode::RepairFailed),
         ),
         (
             14,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_300,
             0,
             0,
-            Some(HistoryFailureKind::Repair),
+            Some(JobFailureCode::RepairFailed),
         ),
         (
             15,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             101_400,
             0,
@@ -993,7 +1133,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             16,
-            "cancelled",
+            HistoryStatus::Cancelled,
             crate::jobs::Protocol::Nzb,
             101_500,
             70,
@@ -1002,7 +1142,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             17,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Torrent,
             101_600,
             0,
@@ -1011,7 +1151,7 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
         (
             18,
-            "failed",
+            HistoryStatus::Failed,
             crate::jobs::Protocol::Nzb,
             105_000,
             1,
@@ -1020,11 +1160,14 @@ fn assert_recovery_and_failure_causes(db: &Database) {
         ),
     ] {
         db.insert_job_history(&crate::JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol,
             job_id: id,
             job_hash: None,
             name: format!("job-{id}"),
-            status: status.to_string(),
+            status,
+            failure_cause: cause.map(Into::into),
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,
@@ -1042,9 +1185,6 @@ fn assert_recovery_and_failure_causes(db: &Database) {
             archived_at: None,
         })
         .unwrap();
-        if cause.is_some() {
-            assert!(db.set_history_failure_kind(id, cause).unwrap());
-        }
     }
     assert_eq!(
         db.sum_recovery_bytes(Some(101_000), 102_000).unwrap(),
@@ -1055,12 +1195,66 @@ fn assert_recovery_and_failure_causes(db: &Database) {
     );
     assert_eq!(
         db.count_failures_by_cause(Some(101_000), 102_000).unwrap(),
-        vec![(String::new(), 1), ("repair".to_string(), 2)]
+        vec![(None, 1), (Some(FailureGroup::Repair), 2)]
     );
     assert_eq!(
         db.count_failures_by_cause(Some(100_000), 110_000).unwrap(),
-        vec![(String::new(), 2), ("repair".to_string(), 2)]
+        vec![(None, 2), (Some(FailureGroup::Repair), 2)]
     );
+}
+
+// The figures an operator reads group the causes a job can end with; one
+// that is no failure of an NZB has no group.
+#[test]
+fn every_failure_cause_has_its_group() {
+    use crate::jobs::job_failure::JobFailureCode;
+    let expected = |cause| match cause {
+        JobFailureCode::OperatorCancelled
+        | JobFailureCode::Cancelled
+        | JobFailureCode::TorrentFailed
+        | JobFailureCode::TorrentMetadataMissing
+        | JobFailureCode::TorrentInvalid
+        | JobFailureCode::TorrentConflict
+        | JobFailureCode::TorrentFolderUnusable
+        | JobFailureCode::TorrentTrackerFailed
+        | JobFailureCode::TorrentNoRoute
+        | JobFailureCode::TorrentSessionFailed
+        | JobFailureCode::SecretUnreadable => None,
+        JobFailureCode::RemovedAsDuplicate => Some("duplicate"),
+        JobFailureCode::RepairFailed => Some("repair"),
+        JobFailureCode::PasswordRequired => Some("password"),
+        JobFailureCode::DiskFull => Some("disk_full"),
+        JobFailureCode::ArchiveUnreadable
+        | JobFailureCode::FilesDamaged
+        | JobFailureCode::ExtractionLimit
+        | JobFailureCode::ExtractionDeadline
+        | JobFailureCode::MemoryLimit
+        | JobFailureCode::UnwantedContent
+        | JobFailureCode::DiskError
+        | JobFailureCode::Internal => Some("unpack"),
+        JobFailureCode::MoveFailed
+        | JobFailureCode::NameRefused
+        | JobFailureCode::UnsafeDelivery
+        | JobFailureCode::ShareSendFailed => Some("move"),
+        JobFailureCode::MissingArticles
+        | JobFailureCode::CorruptArticles
+        | JobFailureCode::ServersUnavailable
+        | JobFailureCode::OutOfMemory
+        | JobFailureCode::Shutdown
+        | JobFailureCode::NzbUnreadable
+        | JobFailureCode::ScriptsFailed
+        | JobFailureCode::ScriptMarkedBad
+        | JobFailureCode::StoreUnavailable
+        | JobFailureCode::Unrecorded
+        | JobFailureCode::Unclassified => Some("health"),
+    };
+    for code in JobFailureCode::ALL {
+        assert_eq!(
+            FailureGroup::of(*code).map(FailureGroup::as_str),
+            expected(*code),
+            "{code:?}"
+        );
+    }
 }
 
 #[test]

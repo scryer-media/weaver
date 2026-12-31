@@ -194,7 +194,7 @@ pub(crate) async fn read_metainfo_from_peer_receiver<
         };
         // The fetch writes to its peers through its own channels; the
         // list only needs to know the peer is connected.
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = crate::peer_connection::PeerTx::channel();
         match peers.add_for_fetch(&checked, tx, our_port) {
             Ok(counters) => {
                 if checked.opened_by_peer {
@@ -383,7 +383,7 @@ pub(crate) async fn keep_late_incoming(
                     stats.incoming.ended(kind, IncomingEnd::TorrentLimit);
                     continue;
                 }
-                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let (tx, _rx) = crate::peer_connection::PeerTx::channel();
                 match peers.add_for_fetch(&checked, tx, our_port) {
                     Ok(counters) => {
                         if checked.opened_by_peer { crate::torrent_state::utils::atomic_inc(&counters.incoming_connections); }
@@ -618,12 +618,12 @@ where
 }
 
 // A connection that ended with `e`, counted against its peer as the
-// torrent's own connections are (`crate::Error::is_failure`).
+// torrent's own connections are (`crate::Error::fails`).
 fn failed(peers: &PeerStates, addr: PeerHandle, e: &anyhow::Error, unable: &impl Unable) {
     debug!("{e:#}");
     let failed = e
         .downcast_ref::<crate::Error>()
-        .is_none_or(crate::Error::is_failure);
+        .is_none_or(|e| e.fails(addr));
     peers.close(addr, Instant::now(), failed);
     unable.failed(addr);
 }

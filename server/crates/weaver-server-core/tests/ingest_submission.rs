@@ -205,7 +205,7 @@ fn nzb_password_candidates_keep_real_explicit_then_nzb_meta() {
     let candidates = nzb_password_candidates(
         &nzb,
         std::path::Path::new("Release.nzb"),
-        Some("indexer-secret"),
+        Some("header-secret"),
     );
 
     assert_eq!(
@@ -220,7 +220,7 @@ fn nzb_password_candidates_keep_real_explicit_then_nzb_meta() {
             .iter()
             .map(|candidate| candidate.value())
             .collect::<Vec<_>>(),
-        vec!["indexer-secret", "nzb-secret"]
+        vec!["header-secret", "nzb-secret"]
     );
 }
 

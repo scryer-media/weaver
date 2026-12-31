@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import media.scryer.weaver.server.AppSettings
 import media.scryer.weaver.server.Notifications
 import media.scryer.weaver.server.ServerModel
+import media.scryer.weaver.ui.DeviceCookie
 
 class WeaverApplication : Application() {
     lateinit var model: ServerModel
@@ -27,6 +28,7 @@ class WeaverApplication : Application() {
         isTv = detectTv(this)
         settings = AppSettings(this, isTv)
         model = ServerModel()
+        model.observe { DeviceCookie.follow(it.deviceToken) }
         Notifications.createChannels(this)
     }
 

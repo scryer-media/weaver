@@ -3,7 +3,9 @@
 
 use crate::jobs::queries::JobsQueries;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
+use weaver_server_db::persistence::store_fault::{BackupStoreFault, CopyDirection, MigrationFault};
 
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
@@ -19,6 +21,7 @@ use crate::schema_migrations::history_attributes_v159;
 use crate::schema_migrations::history_search_key_v88::{
     HistoryAttributesAt, fill_history_search_columns,
 };
+use crate::schema_migrations::stored_forms_v200;
 
 pub mod archive;
 pub mod automatic;
@@ -78,6 +81,7 @@ const LEGACY_V1_CLEAR_IMPORT_TABLES: &[&str] = &[
     "categories",
     "server_download_usage",
     "servers",
+    "smb_shares",
     "settings",
 ];
 
@@ -97,8 +101,8 @@ pub struct StableStateExport {
     pub max_job_id: u64,
 }
 
-fn db_err(e: impl std::fmt::Display) -> StateError {
-    StateError::Database(e.to_string())
+fn db_err(e: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(e.into())
 }
 
 async fn table_has_column(
@@ -310,10 +314,12 @@ async fn copy_postgres_stable_tables_to_backup(
                             );
                         }
                         kind => {
-                            return Err(StateError::Database(format!(
-                                "unsupported PostgreSQL backup column type {kind} for {table}.{}",
-                                column.name()
-                            )));
+                            return Err(StateError::from(BackupStoreFault::ColumnType {
+                                direction: CopyDirection::Backup,
+                                kind: kind.to_owned(),
+                                table: table.to_string(),
+                                column: column.name().to_owned(),
+                            }));
                         }
                     }
                 }
@@ -420,8 +426,8 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
             columns.retain(|column| column.name != "posting_allowed");
         }
         if columns.is_empty() {
-            return Err(StateError::Database(format!(
-                "restore target is missing table {table}"
+            return Err(StateError::from(BackupStoreFault::TargetTableMissing(
+                table.to_string(),
             )));
         }
         let column_names = columns
@@ -499,6 +505,10 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
                             );
                         }
                         "json" | "jsonb" => {
+                            #[cfg_attr(
+                                dylint_lib = "direct_json",
+                                allow(direct_json, reason = "a negative zero is kept")
+                            )]
                             let value = row
                                 .try_get::<Option<String>, _>(column.name.as_str())
                                 .map_err(db_err)?
@@ -514,10 +524,12 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
                             );
                         }
                         kind => {
-                            return Err(StateError::Database(format!(
-                                "unsupported PostgreSQL restore column type {kind} for {table}.{}",
-                                column.name
-                            )));
+                            return Err(StateError::from(BackupStoreFault::ColumnType {
+                                direction: CopyDirection::Restore,
+                                kind: kind.to_owned(),
+                                table: table.to_string(),
+                                column: column.name.clone(),
+                            }));
                         }
                     }
                 }
@@ -530,6 +542,12 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
     fill_history_search_columns(
         &mut SqlConn::Postgres(&mut tx),
         HistoryAttributesAt::AttributeRows,
+    )
+    .await?;
+    // Such an archive can carry the values migration 200 rewrites.
+    stored_forms_v200::store_one_form(
+        &mut SqlConn::Postgres(&mut tx),
+        chrono::Utc::now().timestamp(),
     )
     .await?;
 
@@ -616,7 +634,7 @@ async fn create_backup_table_schema(conn: &mut SqliteConnection) -> Result<(), S
         .fetch_optional(&mut *conn)
         .await
         .map_err(db_err)?
-        .ok_or_else(|| StateError::Database(format!("source database is missing {table}")))?;
+        .ok_or_else(|| StateError::from(BackupStoreFault::SourceTableMissing(table.to_string())))?;
         sqlx::raw_sql(AssertSqlSafe(create_sql.as_str()))
             .execute(&mut *conn)
             .await
@@ -675,7 +693,7 @@ impl OperationsBackupQueries for SqlDatabase {
                 &[],
             )
             .await?
-            .ok_or_else(|| StateError::Database("schema_version table is empty".to_string()))?
+            .ok_or_else(|| StateError::from(MigrationFault::NoSchemaVersion))?
             .i64("version")
         })
     }
@@ -729,7 +747,7 @@ impl OperationsBackupQueries for SqlDatabase {
                     move || async move {
                         SqlRuntime::run_serialized_sqlite_connection(
                             &datastore,
-                            "export_stable_state_vacuum_into",
+                            WriteLabel::ExportStableStateVacuumInto,
                             move |mut conn| {
                                 let snapshot_path_str = snapshot_path_str.clone();
                                 async move {
@@ -783,7 +801,7 @@ impl OperationsBackupQueries for SqlDatabase {
         self.run_sql_blocking_local(move || async move {
             SqlRuntime::run_serialized_sqlite_connection(
                 &datastore,
-                "import_stable_state",
+                WriteLabel::ImportStableState,
                 move |mut conn| {
                     let src_path = src_path.clone();
                     async move {
@@ -1074,8 +1092,8 @@ impl OperationsBackupQueries for SqlDatabase {
                                  INSERT INTO bandwidth_usage_minute_buckets (bucket_epoch_minute, metered, payload_bytes)
                                      SELECT bucket_epoch_minute, {src_bandwidth_metered}, payload_bytes FROM src.bandwidth_usage_minute_buckets;
                                  INSERT INTO rss_feeds
-                                     (id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures)
-                                     SELECT id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, consecutive_failures
+                                     (id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, last_fault, consecutive_failures)
+                                     SELECT id, name, url, enabled, poll_interval_secs, username, password, default_category, etag, last_modified, last_polled_at, last_success_at, last_error, last_fault, consecutive_failures
                                      FROM src.rss_feeds;
                                  INSERT INTO rss_rules
                                      (id, feed_id, sort_order, enabled, action, title_regex, item_categories, min_size_bytes, max_size_bytes, category_override)
@@ -1099,6 +1117,12 @@ impl OperationsBackupQueries for SqlDatabase {
                             fill_history_search_columns(
                                 &mut SqlConn::Sqlite(&mut tx),
                                 HistoryAttributesAt::AttributeRows,
+                            )
+                            .await?;
+                            // Such an archive can carry the values migration 200 rewrites.
+                            stored_forms_v200::store_one_form(
+                                &mut SqlConn::Sqlite(&mut tx),
+                                chrono::Utc::now().timestamp(),
                             )
                             .await?;
 

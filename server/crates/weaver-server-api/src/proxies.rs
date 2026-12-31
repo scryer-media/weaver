@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::networking::LegState;
+use crate::refusal_code::RefusalCode;
 use crate::{
     auth::AdminGuard,
     observability::{refusal_error, spawn_blocking_db},
 };
-use async_graphql::{
+use graphql_turbo::{
     ComplexObject, Context, Enum, InputObject, MaybeUndefined, Object, Result, SimpleObject,
 };
 use std::{sync::Arc, time::Duration};
@@ -96,7 +98,7 @@ pub struct RoutingFailure {
     pub message: String,
     pub code: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
 }
 impl RoutingFailure {
     fn new(proxy_id: u32, fault: &proxies::ProxyFault) -> Self {
@@ -104,7 +106,7 @@ impl RoutingFailure {
             proxy_id,
             message: fault.to_string(),
             code: fault.code().into(),
-            params: async_graphql::Json(proxies::fault_params(fault)),
+            params: graphql_turbo::Json(proxies::fault_params(fault)),
         }
     }
 }
@@ -122,8 +124,7 @@ pub struct RoutingStatus {
 pub enum I2pMode {
     /// A router the operator runs, at the proxy's host and port.
     External,
-    /// Weaver's own router, with no host or port. Refused with
-    /// I2P_BUILTIN_UNAVAILABLE until Weaver has one.
+    /// Weaver's own router. Leave the host empty and set port to zero.
     BuiltIn,
 }
 impl From<I2pMode> for proxies::I2pMode {
@@ -296,9 +297,8 @@ pub struct ProxyProfileInput {
     /// ones; a new proxy starts with the defaults.
     #[graphql(name = "i2p")]
     pub i2p: Option<I2pTunnelsInput>,
-    /// I2P only: which router the proxy uses. Omitted keeps the saved mode;
-    /// a new proxy is EXTERNAL. BUILT_IN is refused with
-    /// I2P_BUILTIN_UNAVAILABLE.
+    /// Which router the I2P proxy uses. Omit to keep the saved mode.
+    /// A new proxy defaults to EXTERNAL.
     #[graphql(name = "i2pMode")]
     pub i2p_mode: Option<I2pMode>,
     pub username: MaybeUndefined<String>,
@@ -390,9 +390,9 @@ impl ProxyProfileInput {
                 .unwrap_or(proxies::SYSTEM_DNS_PROFILE_ID),
             secrets,
         };
-        profile.revision = profile
-            .saved_revision(existing)
-            .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy revision exhausted"))?;
+        profile.revision = profile.saved_revision(existing).ok_or_else(|| {
+            crate::auth::graphql_error(RefusalCode::Internal, "proxy revision exhausted")
+        })?;
         profile.validate().map_err(refusal_error)?;
         Ok(profile)
     }
@@ -401,7 +401,9 @@ impl ProxyProfileInput {
 pub(crate) fn runtime(ctx: &Context<'_>) -> Result<Arc<ProxyRuntime>> {
     ctx.data::<SchedulerHandle>()?
         .proxy_runtime()
-        .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy runtime unavailable"))
+        .ok_or_else(|| {
+            crate::auth::graphql_error(RefusalCode::Internal, "proxy runtime unavailable")
+        })
 }
 pub(crate) fn draft_route(
     ctx: &Context<'_>,
@@ -440,19 +442,24 @@ pub(crate) fn validate_posting_route(
 
 // A route that could not be built, worded as it stands, under the code of
 // its kind.
-pub(crate) fn route_error(error: proxies::RouteError) -> async_graphql::Error {
+pub(crate) fn route_error(error: proxies::RouteError) -> graphql_turbo::Error {
     use proxies::RouteError;
     let message = error.to_string();
     match error {
         RouteError::Refused(refusal) => refusal_error(refusal),
         RouteError::Missing(_) | RouteError::ConsumerGone => {
-            crate::auth::graphql_error("NOT_FOUND", message)
+            crate::auth::graphql_error(RefusalCode::NotFound, message)
         }
-        RouteError::Invalid(_) => crate::auth::graphql_error("INVALID_INPUT", message),
-        RouteError::Changing | RouteError::Stopped | RouteError::Full => {
-            crate::auth::graphql_error("CONFLICT", message)
+        RouteError::Invalid(_) | RouteError::NoFetches(_) => {
+            crate::auth::graphql_error(RefusalCode::InvalidInput, message)
         }
-        RouteError::Fault(_) => crate::auth::graphql_error("INTERNAL", message),
+        RouteError::Changing
+        | RouteError::Stopped
+        | RouteError::Full
+        | RouteError::Allocation(_)
+        | RouteError::MemberUnusable { .. }
+        | RouteError::LegDown(_) => crate::auth::graphql_error(RefusalCode::Conflict, message),
+        RouteError::Fault(_) => crate::auth::graphql_error(RefusalCode::Internal, message),
     }
 }
 
@@ -468,23 +475,43 @@ mod route_error_tests {
         let refused = route_error(RouteError::Refused(refusal.clone()));
         let direct = refusal_error(refusal);
         assert_eq!(refused.message, direct.message);
-        assert_eq!(refused.extensions, direct.extensions);
+        assert_eq!(refused.extensions(), direct.extensions());
         let cases = [
-            (RouteError::Missing("proxy does not exist"), "NOT_FOUND"),
+            (
+                RouteError::Missing(proxies::MissingPart::Proxy),
+                "NOT_FOUND",
+            ),
             (RouteError::ConsumerGone, "NOT_FOUND"),
-            (RouteError::Invalid("bad hop".into()), "INVALID_INPUT"),
+            (
+                RouteError::Invalid(proxies::HopInvalid::Http3NotFirst),
+                "INVALID_INPUT",
+            ),
             (RouteError::Changing, "CONFLICT"),
             (RouteError::Stopped, "CONFLICT"),
             (RouteError::Full, "CONFLICT"),
-            (RouteError::Fault("boom".into()), "INTERNAL"),
+            (RouteError::MemberUnusable { proxy: 4, pool: 2 }, "CONFLICT"),
+            (
+                RouteError::LegDown(proxies::LegDown::QuotaReached),
+                "CONFLICT",
+            ),
+            (
+                RouteError::NoFetches(proxies::FetchlessRoute::Share),
+                "INVALID_INPUT",
+            ),
+            (
+                RouteError::Fault(proxies::RouteFault::Bridge(
+                    proxies::BridgeFault::Credentials,
+                )),
+                "INTERNAL",
+            ),
         ];
         for (error, code) in cases {
             let message = error.to_string();
             let refused = route_error(error);
             assert_eq!(refused.message, message);
             assert_eq!(
-                refused.extensions.as_ref().and_then(|ext| ext.get("code")),
-                Some(&async_graphql::Value::from(code))
+                refused.extensions().get("code"),
+                Some(&graphql_turbo::Value::from(code))
             );
         }
     }
@@ -498,10 +525,9 @@ pub(crate) fn refresh<'a>(
 // Reload the routes from what is saved, when the server runs them.
 pub(crate) async fn reload_routes(handle: &SchedulerHandle) -> Result<()> {
     if let Some(runtime) = handle.proxy_runtime() {
-        runtime
-            .reload()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+        runtime.reload().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
     }
     Ok(())
 }
@@ -527,10 +553,22 @@ fn refresh_profile<'a>(
     })
 }
 
+pub(crate) mod i2p;
+pub use i2p::I2pSubscription;
+pub use i2p::page_look::{I2pColorScheme, I2pSiteColors, PageColors, PageLook};
+pub use i2p::site_pass::{
+    I2pSitePage, I2pSitePasses, KeptPage, MAX_HOLDER_PASSES, MAX_KEPT_BYTES, MAX_KEPT_PAGE_BYTES,
+    MAX_KEPT_PAGES, MAX_SITE_HELD, MAX_SITE_HELD_BYTES, MAX_SITE_PASSES, PageIcon, PassHolder,
+    SITE_HELD_FOR, SITE_PASS_IDLE, SiteTab,
+};
+
+#[derive(Default, graphql_turbo::MergedObject)]
+pub(crate) struct ProxiesQuery(ProfilesQuery, i2p::I2pQuery);
+
 #[derive(Default)]
-pub(crate) struct ProxiesQuery;
+struct ProfilesQuery;
 #[Object]
-impl ProxiesQuery {
+impl ProfilesQuery {
     #[graphql(guard = "AdminGuard")]
     async fn proxy_profiles(&self, ctx: &Context<'_>) -> Result<Vec<ProxyProfileGql>> {
         let db = ctx.data::<Database>()?.clone();
@@ -551,19 +589,49 @@ pub struct ProxyTestResult {
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
+}
+
+#[derive(Default, graphql_turbo::MergedObject)]
+pub(crate) struct ProxiesMutation(ProfilesMutation, i2p::I2pMutation);
+
+/// The route and the DNS profile the operator confirms when the built-in I2P
+/// router is enabled for the first time.
+#[derive(InputObject)]
+pub struct I2pFirstEnableInput {
+    /// The egress the router leaves on.
+    pub egress_id: u32,
+    /// The proxies the router is reached through, outermost first. Empty is
+    /// the egress itself.
+    pub proxy_ids: Vec<u32>,
+    /// Who answers the router's own lookups. 0 is System.
+    pub dns_profile_id: u32,
+}
+
+impl From<I2pFirstEnableInput> for proxies::I2pFirstEnable {
+    fn from(input: I2pFirstEnableInput) -> Self {
+        Self {
+            egress_id: input.egress_id,
+            proxy_ids: input.proxy_ids,
+            dns_profile_id: input.dns_profile_id,
+        }
+    }
 }
 
 #[derive(Default)]
-pub(crate) struct ProxiesMutation;
+struct ProfilesMutation;
 #[Object]
-impl ProxiesMutation {
+impl ProfilesMutation {
+    /// Save a proxy. The first built-in I2P router enabled needs
+    /// `i2pFirstEnable`, and is refused with I2P_ROUTE_AND_DNS_UNCONFIRMED
+    /// without it.
     #[graphql(guard = "AdminGuard")]
     async fn save_proxy_profile(
         &self,
         ctx: &Context<'_>,
         id: Option<u32>,
         input: ProxyProfileInput,
+        i2p_first_enable: Option<I2pFirstEnableInput>,
     ) -> Result<ProxyProfileGql> {
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
@@ -589,7 +657,9 @@ impl ProxiesMutation {
                 .max()
                 .unwrap_or(0)
                 .checked_add(1)
-                .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy IDs exhausted"))?,
+                .ok_or_else(|| {
+                    crate::auth::graphql_error(RefusalCode::Internal, "proxy IDs exhausted")
+                })?,
         );
         let profile = input.profile(id, existing)?;
         // A save that changes nothing keeps the revision, and everything
@@ -598,19 +668,31 @@ impl ProxiesMutation {
         // it alone reloads the names, and every session and connection
         // stays.
         let unchanged = existing.is_some_and(|existing| existing.revision == profile.revision);
+        let first_enable = i2p_first_enable.map(proxies::I2pFirstEnable::from);
+        if first_enable.is_some()
+            && !(profile.enabled && profile.i2p_mode == proxies::I2pMode::BuiltIn)
+        {
+            return Err(crate::auth::graphql_error(
+                RefusalCode::InvalidInput,
+                "i2pFirstEnable is for an enabled built-in I2P router",
+            ));
+        }
+        let routed = first_enable.is_some();
+        let profile = spawn_blocking_db("proxies.save", move || match &first_enable {
+            Some(confirmed) => db.save_first_i2p_router(&profile, confirmed),
+            None => db.save_proxy_profile(&profile),
+        })
+        .await?;
         let renamed =
             existing.is_some_and(|existing| existing.dns_profile_id != profile.dns_profile_id);
-        let saved = profile.clone();
-        let profile =
-            spawn_blocking_db("proxies.save", move || db.save_proxy_profile(&saved)).await?;
         if !unchanged {
             refresh_profile(ctx, id).await?;
-        } else if renamed {
+        } else if renamed || routed {
             refresh(ctx).await?;
         }
         // Turning I2P on for the first time adds a tracker rule, which the
         // torrents take once its route is loaded.
-        if !unchanged && profile.kind == proxies::ProxyKind::I2p && profile.enabled {
+        if (!unchanged || routed) && profile.kind == proxies::ProxyKind::I2p && profile.enabled {
             crate::torrents::reload_tracker_rules(ctx).await?;
         }
         Ok(profile.into())
@@ -639,10 +721,9 @@ impl ProxiesMutation {
             return Err(refusal_error(NetworkRefusal::ProxyHostKeyNotSsh));
         }
         profile.host_key_fingerprint = None;
-        profile.revision = profile
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| crate::auth::graphql_error("INTERNAL", "proxy revision exhausted"))?;
+        profile.revision = profile.revision.checked_add(1).ok_or_else(|| {
+            crate::auth::graphql_error(RefusalCode::Internal, "proxy revision exhausted")
+        })?;
         let saved = profile.clone();
         let profile = spawn_blocking_db("proxies.reset_trust", move || {
             db.reset_proxy_host_key(&saved)
@@ -671,7 +752,7 @@ async fn policy_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingPoli
             .into(),
     )
 }
-fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
+pub(crate) fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
     let legs = ctx
         .data::<SchedulerHandle>()?
         .proxy_runtime()
@@ -689,7 +770,7 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
             .status(),
         None => proxies::RoutingStatus::default(),
     };
-    let active = legs.iter().find(|leg| leg.state == "UP");
+    let active = legs.iter().find(|leg| leg.state == LegState::Up);
     let selected_proxy_id = active.map_or(status.selected_proxy_id, |leg| leg.selected_proxy_id);
     let state = if let Some(leg) = active {
         if leg.selected_proxy_id.is_some() {
@@ -700,7 +781,7 @@ fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus> {
     } else if !legs.is_empty()
         && legs
             .iter()
-            .all(|leg| matches!(leg.state.as_str(), "DOWN" | "BLOCKED"))
+            .all(|leg| matches!(leg.state, LegState::Down | LegState::Blocked))
     {
         RoutingState::Blocked
     } else {

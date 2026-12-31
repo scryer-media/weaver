@@ -6,7 +6,7 @@ accounts: the key acts as itself.
 | Scope | Web label | May |
 |---|---|---|
 | `READ` | Read only | Read the queue, history, job events, torrents, server health, disk and system status |
-| `CONTROL` | Control the queue | Read, plus add, pause, resume, reorder, recategorise and remove jobs and torrents |
+| `CONTROL` | Control the queue | Read, plus add, pause, resume, reorder, recategorise and remove jobs and torrents, and list the categories |
 | `ADMIN` | Full administration | Everything: settings, news servers, categories, RSS, schedules, service logs, the diagnostics bundle, backups, system actions, API keys |
 
 Pick the lowest scope the task needs. Diagnosis needs `READ`; service logs,

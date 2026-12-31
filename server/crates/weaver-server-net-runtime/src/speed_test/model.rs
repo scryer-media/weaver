@@ -4,10 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::AskedUrl;
 use super::failure::SpeedTestFailure;
-use super::http::{NZB_LIMIT, TestArticle, parse_test_nzb};
+use super::http::{NZB_LIMIT, TestArticle, TestNzbFault, parse_test_nzb};
 use super::torrent::TestTorrentSource;
-use crate::proxies::{Consumer, Failover, LegPath, Route};
+use crate::proxies::UrlFault;
+use crate::proxies::{Consumer, Failover, LegDown, LegPath, Route};
 
 // What a run measures.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +82,7 @@ pub enum BandwidthProvider {
     Builtin { id: String, server: Option<String> },
     // Any HTTPS URL. The egress block rules apply to it. It is pulled from,
     // never posted to.
-    Custom { url: reqwest::Url },
+    Custom { url: AskedUrl },
 }
 
 impl BandwidthProvider {
@@ -90,7 +92,10 @@ impl BandwidthProvider {
         match self {
             Self::Builtin { id, .. } => super::providers::provider(id)
                 .map_or_else(|| id.clone(), |provider| provider.name.to_owned()),
-            Self::Custom { url } => url.host_str().unwrap_or(url.as_str()).to_owned(),
+            Self::Custom { url } => url
+                .url()
+                .host_str()
+                .map_or_else(|| url.to_string(), str::to_owned),
         }
     }
 }
@@ -130,18 +135,18 @@ impl SabTestSize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TestNzbSource {
     SabnzbdTest { size: SabTestSize },
-    Url(reqwest::Url),
+    Url(AskedUrl),
     // An uploaded NZB; `run` is the held run it was taken from, when it was.
     Upload { nzb: UploadedNzb, run: Option<u32> },
 }
 
 impl TestNzbSource {
     // Where the NZB is fetched from; `None` for an upload.
-    pub fn url(&self) -> Result<Option<reqwest::Url>, String> {
+    pub fn url(&self) -> Result<Option<AskedUrl>, UrlFault> {
         match self {
-            Self::SabnzbdTest { size } => reqwest::Url::parse(size.url())
-                .map(Some)
-                .map_err(|e| e.to_string()),
+            Self::SabnzbdTest { size } => {
+                reqwest::Url::parse(size.url()).map(|url| Some(url.into()))
+            }
             Self::Url(url) => Ok(Some(url.clone())),
             Self::Upload { .. } => Ok(None),
         }
@@ -159,9 +164,9 @@ pub struct UploadedNzb {
 impl UploadedNzb {
     // Refused past the size a fetched test NZB may have, and when it does not
     // read as a fetched one would.
-    pub fn read(filename: String, bytes: &[u8]) -> Result<Self, String> {
+    pub fn read(filename: String, bytes: &[u8]) -> Result<Self, TestNzbFault> {
         if bytes.len() > NZB_LIMIT {
-            return Err(format!("the test NZB is larger than {NZB_LIMIT} bytes"));
+            return Err(TestNzbFault::TooLarge);
         }
         parse_test_nzb(bytes)?;
         Ok(Self {
@@ -174,7 +179,7 @@ impl UploadedNzb {
         &self.filename
     }
 
-    pub fn articles(&self) -> Result<Vec<TestArticle>, String> {
+    pub fn articles(&self) -> Result<Vec<TestArticle>, TestNzbFault> {
         parse_test_nzb(&self.bytes)
     }
 }
@@ -288,7 +293,7 @@ pub struct TestedLegSnapshot {
     pub egress_id: u32,
     pub weight: u8,
     pub down: bool,
-    pub down_reason: Option<String>,
+    pub down_reason: Option<LegDown>,
     // The leg's path as the route has it; the run's overrides say which of
     // its rungs, members and hops were down.
     pub path: LegPath,
@@ -325,7 +330,7 @@ pub struct ConnectionResult {
     pub bytes: u64,
     // The connection's rate over the newest sample bin.
     pub bytes_per_second: u64,
-    pub error: Option<String>,
+    pub error: Option<SpeedTestFailure>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use weaver_server_composition::{JobId, JobStatus, NzbFileId, RestoreJobRequest, SegmentId};
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::Pipeline;
 use weaver_server_pipeline::pipeline::tests::{
     activate_job,
@@ -332,7 +333,7 @@ async fn cancellation_does_not_allow_a_late_retry_to_write() {
     fail_job(
         &mut pipeline,
         file_id.job_id,
-        "cancelled fixture".to_string(),
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("cancelled fixture"),
     );
     settle_failed_releases(&mut pipeline).await;
     // Whatever the failed job left on disk is all there ever is.
@@ -733,7 +734,7 @@ async fn a_crossed_neighbour_is_refused_after_a_restart() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -866,7 +867,7 @@ async fn an_article_held_across_a_restart_is_placed_without_being_fetched_again(
             paused_resume_status: Some(JobStatus::Downloading),
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -926,7 +927,7 @@ async fn an_article_held_across_two_restarts_keeps_its_checkpoint_row() {
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
-        working_dir,
+        working_dir: Location::local(working_dir),
         restart: None,
     };
     insert_active_job(&mut pipeline, job_id, spec()).await;

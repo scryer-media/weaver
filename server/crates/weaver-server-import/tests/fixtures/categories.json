@@ -1,0 +1,10 @@
+{
+    "linux": {
+        "save_path": "/downloads/linux"
+    },
+    "books/audio": {
+        "download_path": null,
+        "ratio_limit": -2,
+        "save_path": ""
+    }
+}

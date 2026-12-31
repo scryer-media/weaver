@@ -150,6 +150,21 @@ impl TrustRoots {
         built_in().clone()
     }
 
+    // The built-in trust without the host's store: a test's own, so its
+    // lookups never wait on the process-wide build from another runtime.
+    #[cfg(test)]
+    pub(crate) fn own() -> Arc<Self> {
+        Arc::new(
+            Self::new(
+                tls_roots(Vec::new(), &[]),
+                TrustAnchor::iana_root(),
+                Policy::default(),
+                Clock::Host,
+            )
+            .expect("the IANA root anchors"),
+        )
+    }
+
     // Trusts `tls_roots` for the encrypted wires, and `anchors` under
     // `policy` at `clock`. The anchors are checked here, so a validator
     // built from them later cannot fail.

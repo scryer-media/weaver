@@ -1,0 +1,21 @@
+# Read. The webhooks, a page at a time, and how each last went.
+# after: nextAfter of the page before; it is null on the last page.
+# destination is the scheme, host and port only. Scope: ADMIN.
+# Variables: {"after": null}
+query Webhooks($after: Int) {
+  webhooks(limit: 50, after: $after) {
+    webhooks {
+      id
+      name
+      enabled
+      destination
+      events
+      lastDelivery {
+        outcome
+        httpStatus
+        at
+      }
+    }
+    nextAfter
+  }
+}

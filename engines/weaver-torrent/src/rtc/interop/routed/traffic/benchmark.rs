@@ -72,7 +72,7 @@ async fn file_peer() {
     let sdp = answer
         .encode()
         .replace("11.0.0.1 5001", &format!("127.0.0.1 {port}"));
-    println!("ANSWER {}", serde_json::to_string(&sdp).unwrap());
+    println!("ANSWER {}", weaver_json::to_string(&sdp).unwrap());
     if !seed {
         handle.wait_until_completed().await.unwrap();
         println!("COMPLETE");
@@ -93,7 +93,7 @@ async fn file_peer() {
     assert!(moved >= 64 << 20);
     eprintln!(
         "METRICS {}",
-        serde_json::to_string(&session.webrtc_metrics()).unwrap()
+        weaver_json::to_string(&session.webrtc_metrics()).unwrap()
     );
     session.stop().await;
 }

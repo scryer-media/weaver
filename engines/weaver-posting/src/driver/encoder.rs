@@ -25,7 +25,7 @@ pub(crate) struct ArticleInput<'a> {
     pub(crate) post: Post,
     // The file's yEnc name.
     pub(crate) name: &'a str,
-    pub(crate) parts: FileParts,
+    pub(crate) parts: &'a FileParts,
     // The part's bytes, exactly its range of the file.
     pub(crate) raw: &'a [u8],
     // The whole file's CRC32, on a file's last part of several.

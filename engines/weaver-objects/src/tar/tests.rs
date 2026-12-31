@@ -201,6 +201,11 @@ struct Owner {
     // Every emit but members and their bytes.
     said: Vec<Emit>,
     held: Vec<(ByteRange, Provenance, Vec<u8>)>,
+    // The envelope bytes put away as they were placed, and which.
+    shelf: Vec<u8>,
+    shelved: Coverage,
+    // How often the tar asked for bytes again.
+    asked: usize,
     next: u32,
 }
 
@@ -213,6 +218,9 @@ impl Owner {
             coverage: BTreeMap::new(),
             said: Vec::new(),
             held: Vec::new(),
+            shelf: Vec::new(),
+            shelved: Coverage::new(),
+            asked: 0,
             next: 0,
         };
         let mut out = Vec::new();
@@ -247,7 +255,31 @@ impl Owner {
             &mut |_, _| false,
             &mut out,
         );
+        let again: Vec<ByteRange> = out
+            .iter()
+            .filter_map(|emit| match emit {
+                Emit::Again { range, .. } => Some(*range),
+                _ => None,
+            })
+            .collect();
+        out.retain(|emit| !matches!(emit, Emit::Again { .. }));
         self.apply(out);
+        self.place(range, provenance, &bytes);
+        for range in again {
+            self.again(range);
+        }
+    }
+
+    // Bytes the tar asks for again, as the tree says them: read back from
+    // where they went, forgotten, then delivered.
+    fn again(&mut self, range: ByteRange) {
+        self.asked += 1;
+        let bytes = self.read_back(range).expect("what arrived reads back");
+        self.tar.unposted(VolumeIndex(0), range);
+        self.push(range, Provenance::Fresh, bytes);
+    }
+
+    fn place(&mut self, range: ByteRange, provenance: Provenance, bytes: &[u8]) {
         let mut placements = Vec::new();
         self.tar.locate(VolumeIndex(0), range, &mut placements);
         let mut at = range.start;
@@ -258,6 +290,15 @@ impl Owner {
                 let from = (held.start - range.start) as usize;
                 let piece = bytes[from..from + held.len() as usize].to_vec();
                 self.held.push((*held, provenance, piece));
+            }
+            if let Placement::Envelope { range: part, .. } = placement {
+                assert_eq!(part.start, at, "envelope pieces are in volume order");
+                let from = (part.start - range.start) as usize;
+                let end = part.end as usize;
+                self.shelf.resize(self.shelf.len().max(end), 0);
+                self.shelf[part.start as usize..end]
+                    .copy_from_slice(&bytes[from..from + part.len() as usize]);
+                self.shelved.write(*part, provenance);
             }
             at += placement.len();
         }
@@ -378,8 +419,12 @@ impl Owner {
             .collect()
     }
 
-    // The volume rebuilt from the members and the tar's envelope.
+    // The volume rebuilt from the members and the envelope put away.
     fn posted(&self) -> Option<Vec<u8>> {
+        self.read_back(ByteRange::new(0, self.volume.len() as u64))
+    }
+
+    fn read_back(&self, range: ByteRange) -> Option<Vec<u8>> {
         let mut read = |placement: &Placement, into: &mut Vec<u8>| -> bool {
             match placement {
                 Placement::Member { member, range } => {
@@ -389,26 +434,24 @@ impl Owner {
                     into.extend_from_slice(&got.bytes[range.start as usize..range.end as usize]);
                     true
                 }
-                Placement::Envelope { envelope, range } => {
-                    match self.tar.envelope(*envelope, *range) {
-                        Some(bytes) => {
-                            into.extend_from_slice(&bytes);
-                            true
-                        }
-                        None => false,
+                Placement::Envelope { range, .. } => {
+                    if !self.shelved.covered(*range) {
+                        return false;
                     }
+                    let shelved = &self.shelf[range.start as usize..range.end as usize];
+                    // What the tar kept of it is the same.
+                    if let Some(kept) = self.tar.envelope(0, *range) {
+                        assert_eq!(kept, shelved);
+                    }
+                    into.extend_from_slice(shelved);
+                    true
                 }
                 Placement::Held { .. } => false,
             }
         };
         let mut into = Vec::new();
         self.tar
-            .posted(
-                VolumeIndex(0),
-                ByteRange::new(0, self.volume.len() as u64),
-                &mut read,
-                &mut into,
-            )
+            .posted(VolumeIndex(0), range, &mut read, &mut into)
             .then_some(into)
     }
 }
@@ -793,10 +836,10 @@ fn a_stated_length_far_past_the_end_blocks_holds_only_the_bytes_that_arrived() {
 }
 
 // Zeros far past the record GNU tar pads to, and bytes that are not zero
-// after the end blocks, are envelope the tar keeps whole and hands back,
-// holding one byte for each that arrived.
+// after the end blocks, are envelope the owner puts away: the volume reads
+// back whole, and the tar holds the header, the padding and the end blocks.
 #[test]
-fn long_zero_padding_and_bytes_after_the_end_blocks_are_kept_as_they_arrive() {
+fn long_zero_padding_and_bytes_after_the_end_blocks_are_not_kept() {
     let mut zeros = Writer::default();
     zeros.file("alpha.bin", &payload(1, 1_000));
     let mut zeros = zeros.finish();
@@ -816,10 +859,130 @@ fn long_zero_padding_and_bytes_after_the_end_blocks_are_kept_as_they_arrive() {
             );
             assert_eq!(owner.posted().as_deref(), Some(archive.as_slice()));
             let (held, allocated) = owner.tar.kept.held();
-            assert_eq!(held, archive.len() - 1_000, "frames of {frame}");
+            assert_eq!(held, BLOCK + 24 + 2 * BLOCK, "frames of {frame}");
             assert!(allocated <= 2 * held, "{allocated} frames of {frame}");
         }
     }
+}
+
+// The end blocks in the first article, a volume said to be 8 GiB, and an
+// article near its end: the tar holds what the walk read, and not the
+// distance between, whether the length is said before the bytes or after.
+#[test]
+fn an_article_far_past_the_end_blocks_costs_nothing_to_hold() {
+    const LENGTH: u64 = 8 << 30;
+    let mut writer = Writer::default();
+    writer.file("alpha.bin", &payload(1, 1_000));
+    let archive = writer.finish().bytes;
+    for before in [true, false] {
+        let mut tar = Tar::new();
+        let mut out = Vec::new();
+        if before {
+            tar.sized(VolumeIndex(0), LENGTH, &mut out);
+        }
+        let far = payload(8, 1_024);
+        for (offset, bytes) in [(0, &archive), (LENGTH - 2_048, &far)] {
+            if offset > 0 && !before {
+                tar.sized(VolumeIndex(0), LENGTH, &mut out);
+            }
+            tar.deliver(
+                Delivery {
+                    volume: VolumeIndex(0),
+                    offset,
+                    bytes: &weaver_graph::Evidenced::from(bytes.clone()),
+                    provenance: Provenance::Fresh,
+                },
+                &mut |_, _| false,
+                &mut out,
+            );
+        }
+        assert!(
+            matches!(out.last(), Some(Emit::MemberClosed(MemberId(0)))),
+            "{out:?}"
+        );
+        assert!(tar.end.is_some());
+        let mut placements = Vec::new();
+        let range = ByteRange::at(LENGTH - 2_048, 1_024);
+        tar.locate(VolumeIndex(0), range, &mut placements);
+        assert_eq!(placements, [Placement::Envelope { envelope: 0, range }]);
+        let (held, allocated) = tar.kept.held();
+        assert_eq!(held, BLOCK + 24 + 2 * BLOCK);
+        assert!(allocated < 1 << 20, "{allocated}");
+        tar.quiet(&Quiet(Vec::new()), &mut Vec::new());
+        assert!(!tar.gone);
+    }
+}
+
+// Two zero blocks where an entry's header should be end the walk there. When
+// a repair brings the header back, the bytes past it come again, and every
+// entry behind it streams: also when the tar was checkpointed in between.
+#[test]
+fn a_repair_that_undoes_the_end_blocks_reads_the_entries_behind_them() {
+    let mut writer = Writer::default();
+    writer.file("alpha.bin", &payload(1, 1_000));
+    let mut beta = vec![0u8; 700];
+    beta.extend(payload(2, 3_000));
+    writer.file("beta.bin", &beta);
+    writer.file("gamma.bin", &payload(3, 900));
+    let at = writer.headers[1];
+    let writer = writer.finish();
+    let mut damaged = writer.bytes.clone();
+    damaged[at..at + BLOCK].fill(0);
+    let mut owner = Owner::new(damaged);
+    owner.whole(4_096);
+    clean(&owner);
+    assert_eq!(owner.members.len(), 1);
+    assert_eq!(owner.asked, 0);
+
+    let repaired = writer.bytes[at..at + BLOCK].to_vec();
+    // What the tar says of the repair before the bytes past the end come.
+    {
+        let mut tar: Tar = owner.tar.facts().read(weaver_graph::Kind::Tar).unwrap();
+        let mut out = Vec::new();
+        tar.deliver(
+            Delivery {
+                volume: VolumeIndex(0),
+                offset: at as u64,
+                bytes: &weaver_graph::Evidenced::from(repaired.clone()),
+                provenance: Provenance::Repaired,
+            },
+            &mut |_, _| false,
+            &mut out,
+        );
+        let past = ByteRange::new((at + BLOCK) as u64, writer.bytes.len() as u64);
+        assert_eq!(
+            out,
+            [Emit::Again {
+                volume: VolumeIndex(0),
+                range: past
+            }]
+        );
+        let mut restored: Tar = tar.facts().read(weaver_graph::Kind::Tar).unwrap();
+        let mut again = Vec::new();
+        restored.restored(&mut again);
+        assert_eq!(again, out);
+        // Unanswered, the archive is not taken for whole.
+        let mut quiet = Vec::new();
+        restored.quiet(&Quiet(Vec::new()), &mut quiet);
+        assert_eq!(quiet, [Emit::Refuse(Why::Unrepairable)]);
+    }
+
+    let header = ByteRange::at(at as u64, BLOCK as u64);
+    owner.deliver_as(header, Provenance::Repaired, Some(&repaired));
+    clean(&owner);
+    assert_eq!(owner.asked, 1);
+    assert_eq!(
+        owner.files(),
+        [
+            ("alpha.bin".to_string(), payload(1, 1_000)),
+            ("beta.bin".to_string(), beta),
+            ("gamma.bin".to_string(), payload(3, 900)),
+        ]
+    );
+    assert_eq!(owner.posted().as_deref(), Some(writer.bytes.as_slice()));
+    let mut out = Vec::new();
+    owner.tar.quiet(&Quiet(Vec::new()), &mut out);
+    assert!(out.is_empty(), "{out:?}");
 }
 
 // A GNU sparse entry whose packed data is just over the 1 MiB an
@@ -847,5 +1010,71 @@ fn a_sparse_entry_just_past_the_envelope_limit_refuses_once() {
             );
             assert_eq!(owner.posted().as_deref(), Some(archive.as_slice()));
         }
+    }
+}
+
+// A size in the base-256 form, which says any `u64`.
+fn sized_wide(name: &str, size: u64, typeflag: u8) -> Vec<u8> {
+    let mut wide = header(name, "", 0, typeflag, Dialect::Gnu);
+    wide[124..136].fill(0);
+    wide[124] = 0x80;
+    wide[128..136].copy_from_slice(&size.to_be_bytes());
+    seal(&mut wide);
+    wide
+}
+
+// An entry whose size, or whose padding, or whose next header lies past what
+// a position can say is refused as an unreadable size is.
+#[test]
+fn an_entry_sized_past_any_position_is_refused() {
+    for (size, typeflag, announced) in [
+        (u64::MAX, b'0', false),
+        // The data ends in reach, and its padding does not.
+        (u64::MAX - 512, b'0', false),
+        // Data and padding end in reach, and no header fits after them.
+        (u64::MAX - 1_023, b'0', true),
+        (u64::MAX, b'S', false),
+        (u64::MAX, b'x', false),
+        (u64::MAX, b'5', false),
+    ] {
+        let mut writer = Writer::default();
+        writer.raw(sized_wide("vast.bin", size, typeflag), &payload(1, 600));
+        let mut owner = Owner::new(writer.finish().bytes);
+        owner.whole(4096);
+        assert_eq!(
+            owner.said,
+            [Emit::Refuse(Why::Unsupported)],
+            "{size} {typeflag}"
+        );
+        assert_eq!(owner.members.is_empty(), !announced, "{size} {typeflag}");
+    }
+}
+
+// Headers read at the last positions there are: one that does not fit there,
+// and each kind whose next block does not.
+#[test]
+fn a_header_whose_next_block_lies_past_any_position_is_unsupported() {
+    let last = u64::MAX - 1_023;
+    let mut sparse = header("holes.bin", "", 0, b'S', Dialect::Gnu);
+    sparse[482] = 1;
+    seal(&mut sparse);
+    for block in [
+        vec![0; BLOCK],
+        header("PaxHeaders/x", "", 10, b'x', Dialect::Ustar),
+        sparse,
+    ] {
+        let mut kept = crate::kept::Kept::default();
+        let range = ByteRange::at(last, BLOCK as u64);
+        kept.want(range);
+        kept.absorb(range, &block, Provenance::Fresh);
+        assert!(matches!(
+            super::header::read(&kept, last),
+            super::header::Read::Unsupported
+        ));
+        assert!(matches!(
+            super::header::read(&kept, last + BLOCK as u64),
+            super::header::Read::Unsupported
+        ));
+        assert!(!super::header::is_zero_block(&kept, last + BLOCK as u64));
     }
 }

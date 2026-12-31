@@ -18,11 +18,16 @@ getrandom = { workspace = true, default-features = false }
 hmac = { workspace = true, default-features = false }
 sha2 = { workspace = true }
 chrono = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
+zeroize = { workspace = true }
+weaver-i2p-router = { path = "../../../engines/weaver-i2p-router" }
 weaver-log-throttle = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-disk = { path = "../weaver-server-disk" }
@@ -35,3 +40,6 @@ security-framework-sys = { workspace = true }
 keyring = { workspace = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security"] }
 
+# The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }

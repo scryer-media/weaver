@@ -58,6 +58,7 @@ const it: LocaleDictionary = {
   "status.postProcessing": "Post-elaborazione",
   "status.awaitingQueueScripts": "In attesa degli script di coda",
   "status.moving": "Spostamento in corso",
+  "status.sending": "Invio alla condivisione in corso",
   "status.complete": "Completato",
   "status.failed": "Fallito",
   "status.paused": "In pausa",
@@ -67,6 +68,7 @@ const it: LocaleDictionary = {
   "phase.repairing": "Riparazione in corso",
   "phase.extracting": "Estrazione in corso",
   "phase.moving": "Spostamento in corso",
+  "phase.sending": "Invio alla condivisione in corso",
 
   // Actions
   "action.pause": "Pausa",
@@ -90,7 +92,8 @@ const it: LocaleDictionary = {
   "upload.priorityHigh": "Alta",
   "upload.removeFile": "Rimuovi File",
   "upload.rejected": "Il caricamento è stato rifiutato dal server.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "Il caricamento preparato è scaduto. Aggiungi di nuovo il file.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "Quota di uscita",
@@ -98,7 +101,7 @@ const it: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Quota server",
   "jobs.serverQuotaEta": "In attesa della quota server",
   "jobs.speedTestBadge": "Test",
-  "jobs.wifiBadge": "No Wi-Fi",
+  "jobs.wifiBadge": "Senza Wi-Fi",
 
   // Table headers
   "table.name": "Nome",

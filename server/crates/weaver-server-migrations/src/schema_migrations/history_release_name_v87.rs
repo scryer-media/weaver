@@ -25,7 +25,7 @@ pub const PAGE_ROWS: i64 = 1_000;
 // a list that does not read is none.
 pub fn stored_attributes(metadata: Option<&str>) -> Vec<(String, String)> {
     metadata
-        .and_then(|value| serde_json::from_str::<Vec<(String, String)>>(value).ok())
+        .and_then(|value| weaver_json::from_str::<Vec<(String, String)>>(value).ok())
         .unwrap_or_default()
 }
 

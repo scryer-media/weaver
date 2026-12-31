@@ -7,6 +7,8 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { networkIds } from "@/next/testids";
 import {
+  blockedRoute,
+  closedPath,
   isTorrentConsumer,
   noOverrides,
   routeInput,
@@ -696,11 +698,15 @@ export function SpeedPage({
   const t = useTranslate();
   const location = useLocation();
   const requested = new URLSearchParams(location.search).get("consumer");
+  // Unasked, the page opens on the first route something can leave by.
+  const first =
+    consumers.find(({ route }) => !blockedRoute(route ?? defaultRoute())) ??
+    consumers[0];
   const [selected, setSelected] = useState<string>(
-    requested ?? consumers[0]?.key ?? "",
+    requested ?? first?.key ?? "",
   );
   const consumer =
-    consumers.find((candidate) => candidate.key === selected) ?? consumers[0];
+    consumers.find((candidate) => candidate.key === selected) ?? first;
   const [overrides, setOverrides] = useState<PathOverride>(noOverrides());
   const [form, setForm] = useState<TestForm>(() =>
     defaultForm(consumer ?? { kind: "SERVER", cap: 1 }),
@@ -773,9 +779,11 @@ export function SpeedPage({
     }
   };
   const route = consumer.route ?? defaultRoute();
+  // The legs that take no connections: those down, and those closed.
+  const { legDown } = testedPlan(route, overrides, data.proxyPools);
   const down = new Set(
-    testedPlan(route, overrides, data.proxyPools).legDown.flatMap(
-      (isDown, position) => (isDown ? [position] : []),
+    route.legs.flatMap((leg, position) =>
+      legDown[position] || closedPath(leg.path) ? [position] : [],
     ),
   );
   // A bandwidth test opens one connection on each leg still up and adds more while the rate keeps rising;
@@ -923,9 +931,13 @@ export function SpeedPage({
           </div>
           <TestControls
             form={form}
-            onChange={setForm}
+            onChange={(next) => {
+              speedTest.edited();
+              setForm(next);
+            }}
             consumer={consumer}
             providers={providers}
+            refused={speedTest.refusal?.url ?? null}
           />
           <SpeedTestRunner
             consumer={consumer}
@@ -941,9 +953,8 @@ export function SpeedPage({
       kind: "table",
       id: "speed-runs",
       title: t("next.networking.speed.runs"),
+      wide: true,
       columns:
-        "20px 84px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 48px 88px 88px 80px 80px 104px",
-      columnsSm:
         "20px 72px minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 36px minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 0.8fr) minmax(0, 0.8fr) 80px",
       headers: [
         "",

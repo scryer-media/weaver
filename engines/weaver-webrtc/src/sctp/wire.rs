@@ -299,6 +299,8 @@ pub(super) struct Sack<'a> {
     pub cumulative: Tsn,
     pub window: usize,
     pub gaps: &'a [u8],
+    /// TSNs received more than once since the last SACK.
+    pub duplicates: &'a [u8],
 }
 
 impl<'a> Sack<'a> {
@@ -325,6 +327,7 @@ impl<'a> Sack<'a> {
             cumulative: Tsn(u32_at(b, 0)),
             window: u32_at(b, 4) as usize,
             gaps: ranges,
+            duplicates: &b[12 + 4 * gaps..],
         })
     }
 }

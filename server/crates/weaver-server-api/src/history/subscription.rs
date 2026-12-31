@@ -189,8 +189,8 @@ impl JobDetailReloadGate {
 // This job's queue row, serialized, or `None` when the queue holds no row
 // for it. Read from the queue's shared rows; copies this one row alone.
 fn live_fingerprint(handle: &SchedulerHandle, job_id: u64) -> Option<Vec<u8>> {
-    let info = handle.get_job(JobId(job_id)).ok()?;
-    serde_json::to_vec(&info).ok()
+    let info = crate::jobs::paging::read_row(handle.state(), JobId(job_id))?;
+    weaver_json::to_vec(&info).ok()
 }
 
 // What a terminal job's snapshot can still change by: its history row, or
@@ -218,7 +218,7 @@ async fn terminal_mark(
         })
     })
     .await
-    .map_err(|error| weaver_server_core::StateError::Database(error.to_string()))?
+    .map_err(weaver_server_core::StateError::TaskEnded)?
 }
 
 fn raw_pipeline_event_stream(handle: SchedulerHandle) -> impl Stream<Item = PipelineEventGql> {
@@ -287,10 +287,13 @@ mod tests {
 
     fn history_row(job_id: u64) -> weaver_server_core::JobHistoryRow {
         weaver_server_core::JobHistoryRow {
+            output_share: None,
+            failure: None,
             job_id,
             job_hash: None,
             name: format!("job-{job_id}"),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 1_000,
             downloaded_bytes: 1_000,

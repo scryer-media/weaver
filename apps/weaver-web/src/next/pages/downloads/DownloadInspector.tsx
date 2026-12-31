@@ -13,6 +13,7 @@ import {
   RESUME_JOB_MUTATION,
   SET_TORRENT_FORCED_MUTATION,
   SET_TORRENT_SUPER_SEEDING_MUTATION,
+  MOVE_JOB_TO_TOP_MUTATION,
   UPDATE_JOBS_MUTATION,
 } from "@/graphql/queries";
 import { useBackDismiss } from "@/lib/android-back";
@@ -29,6 +30,7 @@ import {
   torrentStateLabelKey,
   type TorrentSummaryData,
 } from "@/lib/torrents";
+import { pathBelow } from "@/lib/path-below";
 import { Eyebrow } from "@/next/components/chrome";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
 import { anyDialogOpen } from "@/next/components/Dialog";
@@ -40,6 +42,7 @@ import {
   Toggle,
 } from "@/next/components/controls";
 import { Icon } from "@/next/components/icons";
+import { PathText } from "@/next/components/PathText";
 import { PhaseBars, useJobProgress } from "@/next/components/PhaseBars";
 import {
   EM_DASH,
@@ -51,6 +54,7 @@ import {
 import { CONFIRM_ONCE } from "@/next/data/confirm-once";
 import { LIST_PAGE_SIZE } from "@/next/data/list-pages";
 import { useNextData } from "@/next/data/next-data";
+import { useScriptsOffered } from "@/next/data/use-scripts-offered";
 import { statusDetail, useStatusLabel } from "@/next/data/status";
 import { SupportReportActions } from "@/next/features/SupportReportActions";
 import {
@@ -304,6 +308,7 @@ export function DownloadInspector({
   // In the Android app Back closes it too.
   useBackDismiss(true, () => onCloseRef.current());
   const isTorrent = job.protocol === "TORRENT";
+  const scripts = useScriptsOffered();
   const t = useTranslate();
   const statusLabel = useStatusLabel();
   // One page: the job's own screen pages through the rest.
@@ -315,6 +320,7 @@ export function DownloadInspector({
   const [, resumeJob] = useMutation(RESUME_JOB_MUTATION);
   const [cancelState, cancelJob] = useMutation(CANCEL_JOB_MUTATION);
   const [, updateJobs] = useMutation(UPDATE_JOBS_MUTATION);
+  const [, moveToTop] = useMutation(MOVE_JOB_TO_TOP_MUTATION);
   const [stopState, cancelPostProcessing] = useMutation(
     CANCEL_JOB_POST_PROCESSING_MUTATION,
   );
@@ -572,7 +578,12 @@ export function DownloadInspector({
                     title={file.path}
                     className="min-w-0 flex-1 text-[12.5px] leading-[1.35] text-wv-secondary [overflow-wrap:anywhere]"
                   >
-                    {file.name}
+                    <PathText
+                      path={pathBelow(
+                        data?.jobOutputFiles?.outputDir ?? null,
+                        file,
+                      )}
+                    />
                   </span>
                   <span className="flex-none font-wv-mono text-[11.5px] text-wv-muted">
                     {formatSize(file.sizeBytes)}
@@ -634,7 +645,7 @@ export function DownloadInspector({
             className="flex-auto justify-center"
             onClick={() => {
               setFailure(null);
-              void updateJobs({ ids: [job.id], priority: "HIGH" }).then(settle);
+              void moveToTop({ id: job.id }).then(settle);
             }}
           >
             {t("next.inspector.topOfQueue")}
@@ -661,7 +672,7 @@ export function DownloadInspector({
           </SecondaryButton>
         ) : null}
         {/* Only while scripts run: a job waiting for a script slot reports itself as queued. */}
-        {job.status === "POST_PROCESSING" ? (
+        {scripts && job.status === "POST_PROCESSING" ? (
           <SecondaryButton
             icon="stopScripts"
             className="w-full justify-center"

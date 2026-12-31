@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, InputObject, InputType, MaybeUndefined, OutputType, SimpleObject};
+use graphql_turbo::{Enum, InputObject, InputType, MaybeUndefined, OutputType, SimpleObject};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
+use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
+use weaver_server_core::settings::model::{I2pBrowsing, RssFeeds, SearchSources};
 use weaver_server_core::settings::{Leaf, Level};
 
 use crate::jobs::types::{DuplicateActionGql, ProtocolGql};
+use crate::torrents::search_sources::{CrossSeedSearchRouteGql, CrossSeedSearchTimingsGql};
 
 #[derive(SimpleObject)]
 pub struct ArchivePasswordSettings {
@@ -69,8 +72,12 @@ pub struct HardwareProfileOption {
 }
 
 impl HardwareProfileOption {
-    fn resolve(profile: HardwareProfile, probe: &SystemProfile, webrtc: bool) -> Self {
-        let tuning = profile.tuning(probe, webrtc);
+    fn resolve(
+        profile: HardwareProfile,
+        probe: &SystemProfile,
+        reservations: Reservations,
+    ) -> Self {
+        let tuning = profile.tuning(probe, reservations);
         Self {
             profile: profile.into(),
             sevenz_decode_memory_bytes: tuning.sevenz_decode_memory_bytes,
@@ -111,10 +118,25 @@ impl HardwareProfileSettings {
     pub(crate) fn resolve(
         selected: Option<HardwareProfile>,
         probe: &SystemProfile,
-        in_force: Option<weaver_server_core::HardwareProfileInForce>,
+        handle: &weaver_server_core::SchedulerHandle,
+        include_options: bool,
     ) -> Self {
-        let webrtc = in_force.is_some_and(|in_force| in_force.webrtc);
         let available = HardwareProfile::available(probe);
+        let in_force = handle.hardware_profile_in_force();
+        let options = if include_options {
+            let memory = handle
+                .proxy_runtime()
+                .map(|r| r.network.i2p_memory())
+                .unwrap_or_default();
+            let reservations =
+                Reservations::webrtc(in_force.is_some_and(|p| p.webrtc)).with_i2p(memory);
+            available
+                .iter()
+                .map(|profile| HardwareProfileOption::resolve(*profile, probe, reservations))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             // A saved choice the machine can no longer honour is not what
             // runs: the pipeline falls back to the recommendation at startup.
@@ -122,35 +144,17 @@ impl HardwareProfileSettings {
                 .filter(|chosen| available.contains(chosen))
                 .map(Into::into),
             recommended: HardwareProfile::recommended(probe).into(),
-            options: available
-                .iter()
-                .map(|profile| HardwareProfileOption::resolve(*profile, probe, webrtc))
-                .collect(),
+            options,
             available: available.into_iter().map(Into::into).collect(),
             detected: DetectedHardware {
                 memory_bytes: HardwareProfile::effective_memory_bytes(probe),
                 cores: HardwareProfile::effective_cores(probe) as u32,
             },
-            active: selected
-                .filter(|profile| profile.unmet_requirement(probe).is_none())
-                .unwrap_or_else(|| HardwareProfile::recommended(probe))
+            active: in_force
+                .map_or_else(|| HardwareProfile::resolve(selected, probe), |p| p.active)
                 .into(),
-            scheduled: None,
+            scheduled: in_force.and_then(|p| p.scheduled).map(Into::into),
         }
-        .with_in_force(in_force)
-    }
-
-    // The same answer with the profile the pipeline reports in force. Without
-    // a report, the choice or the recommendation is what is in force.
-    fn with_in_force(
-        mut self,
-        in_force: Option<weaver_server_core::HardwareProfileInForce>,
-    ) -> Self {
-        if let Some(in_force) = in_force {
-            self.active = in_force.active.into();
-            self.scheduled = in_force.scheduled.map(Into::into);
-        }
-        self
     }
 }
 
@@ -195,7 +199,7 @@ pub struct PostingSettingsInput {
     pub enabled: Option<bool>,
 }
 
-#[derive(Debug, InputObject)]
+#[derive(Debug, Default, InputObject)]
 pub struct GeneralSettingsInput {
     pub intermediate_dir: MaybeUndefined<String>,
     pub complete_dir: MaybeUndefined<String>,
@@ -277,7 +281,7 @@ impl From<&weaver_server_core::watch_folder::WatchFolderConfig> for WatchFolderS
     }
 }
 
-#[derive(Debug, Clone, InputObject)]
+#[derive(Debug, Clone, Default, InputObject)]
 pub struct WatchFolderSettingsInput {
     pub mode: Option<String>,
     pub path: MaybeUndefined<String>,
@@ -347,7 +351,7 @@ impl From<weaver_server_core::watch_folder::ScanIssue> for WatchFolderScanIssue 
     fn from(value: weaver_server_core::watch_folder::ScanIssue) -> Self {
         Self {
             path: value.path,
-            reason: value.reason,
+            reason: value.reason.to_string(),
         }
     }
 }
@@ -357,7 +361,7 @@ impl From<weaver_server_core::watch_folder::MarkerRename> for WatchFolderMarkerR
         Self {
             from: value.from,
             to: value.to,
-            marker: value.marker,
+            marker: value.marker.to_string(),
         }
     }
 }
@@ -439,15 +443,15 @@ impl From<weaver_server_core::bandwidth::SpeedLimitChange> for ScheduleSpeedLimi
 }
 
 impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitChange {
-    type Error = String;
+    type Error = ScheduleRefused;
 
-    fn try_from(limit: ScheduleSpeedLimit) -> Result<Self, String> {
+    fn try_from(limit: ScheduleSpeedLimit) -> Result<Self, ScheduleRefused> {
         use weaver_server_core::bandwidth::SpeedTarget;
         let target = match (limit.kind, limit.id) {
             (ScheduleTargetKind::Global, _) => SpeedTarget::Global,
             (ScheduleTargetKind::Egress, Some(id)) => SpeedTarget::Egress(id),
             (ScheduleTargetKind::Server, Some(id)) => SpeedTarget::Server(id),
-            (_, None) => return Err("an egress or provider speed limit needs its id".into()),
+            (_, None) => return Err(ScheduleRefused::SpeedTargetMissing),
         };
         let change = Self {
             target,
@@ -455,7 +459,7 @@ impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitCh
             upload_bytes_per_sec: limit.upload,
         };
         match change.fault() {
-            Some(fault) => Err(fault.into()),
+            Some(fault) => Err(ScheduleRefused::Speed(fault)),
             None => Ok(change),
         }
     }
@@ -565,35 +569,35 @@ impl From<weaver_server_core::bandwidth::ScheduleEntry> for Schedule {
         let mut speed_limits = Vec::new();
         let mut speed_limit_bytes = None;
         let action_type = match &e.action {
-            ScheduleAction::Pause => "pause",
-            ScheduleAction::Resume => "resume",
-            ScheduleAction::PauseAll => "pause_all",
-            ScheduleAction::PauseClass { .. } => "pause_class",
-            ScheduleAction::ResumeClass { .. } => "resume_class",
-            ScheduleAction::PausePostProcessing => "pause_post_processing",
-            ScheduleAction::ResumePostProcessing => "resume_post_processing",
-            ScheduleAction::PauseWatchFolderScanning => "pause_watch_folder_scanning",
-            ScheduleAction::ResumeWatchFolderScanning => "resume_watch_folder_scanning",
-            ScheduleAction::PauseRss => "pause_rss",
-            ScheduleAction::ResumeRss => "resume_rss",
-            ScheduleAction::SetServerActive { .. } => "set_server_active",
-            ScheduleAction::SetQuotaMetering { .. } => "set_quota_metering",
-            ScheduleAction::PruneHistory { .. } => "prune_history",
+            ScheduleAction::Pause => ActionWord::Pause,
+            ScheduleAction::Resume => ActionWord::Resume,
+            ScheduleAction::PauseAll => ActionWord::PauseAll,
+            ScheduleAction::PauseClass { .. } => ActionWord::PauseClass,
+            ScheduleAction::ResumeClass { .. } => ActionWord::ResumeClass,
+            ScheduleAction::PausePostProcessing => ActionWord::PausePostProcessing,
+            ScheduleAction::ResumePostProcessing => ActionWord::ResumePostProcessing,
+            ScheduleAction::PauseWatchFolderScanning => ActionWord::PauseWatchFolderScanning,
+            ScheduleAction::ResumeWatchFolderScanning => ActionWord::ResumeWatchFolderScanning,
+            ScheduleAction::PauseRss => ActionWord::PauseRss,
+            ScheduleAction::ResumeRss => ActionWord::ResumeRss,
+            ScheduleAction::SetServerActive { .. } => ActionWord::SetServerActive,
+            ScheduleAction::SetQuotaMetering { .. } => ActionWord::SetQuotaMetering,
+            ScheduleAction::PruneHistory { .. } => ActionWord::PruneHistory,
             ScheduleAction::SpeedLimit { limits } => {
                 speed_limit_bytes = limits
                     .iter()
                     .find(|change| change.target == SpeedTarget::Global)
                     .and_then(|change| change.bytes_per_sec);
                 speed_limits = limits.iter().copied().map(Into::into).collect();
-                "speed_limit"
+                ActionWord::SpeedLimit
             }
             ScheduleAction::HardwareProfile { profile } => {
                 hardware_profile = Some((*profile).into());
-                "hardware_profile"
+                ActionWord::HardwareProfile
             }
             ScheduleAction::BandwidthSplit { usenet_pct } => {
                 split_usenet_pct = *usenet_pct;
-                "bandwidth_split"
+                ActionWord::BandwidthSplit
             }
         };
         Self {
@@ -612,7 +616,7 @@ impl From<weaver_server_core::bandwidth::ScheduleEntry> for Schedule {
             prune_failed,
             prune_completed,
             prune_cancelled,
-            action_type: action_type.to_string(),
+            action_type: action_type.as_str().to_string(),
             held_class,
             speed_limit_bytes,
             speed_limits,
@@ -659,12 +663,137 @@ pub struct ScheduleInput {
     pub split_usenet_pct: Option<u8>,
 }
 
+/// What a schedule rule does, as `actionType` spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionWord {
+    Pause,
+    Resume,
+    PauseAll,
+    PauseClass,
+    ResumeClass,
+    PausePostProcessing,
+    ResumePostProcessing,
+    PauseWatchFolderScanning,
+    ResumeWatchFolderScanning,
+    PauseRss,
+    ResumeRss,
+    SetServerActive,
+    SetQuotaMetering,
+    PruneHistory,
+    SpeedLimit,
+    HardwareProfile,
+    BandwidthSplit,
+}
+
+impl ActionWord {
+    const ALL: [Self; 17] = [
+        Self::Pause,
+        Self::Resume,
+        Self::PauseAll,
+        Self::PauseClass,
+        Self::ResumeClass,
+        Self::PausePostProcessing,
+        Self::ResumePostProcessing,
+        Self::PauseWatchFolderScanning,
+        Self::ResumeWatchFolderScanning,
+        Self::PauseRss,
+        Self::ResumeRss,
+        Self::SetServerActive,
+        Self::SetQuotaMetering,
+        Self::PruneHistory,
+        Self::SpeedLimit,
+        Self::HardwareProfile,
+        Self::BandwidthSplit,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::PauseAll => "pause_all",
+            Self::PauseClass => "pause_class",
+            Self::ResumeClass => "resume_class",
+            Self::PausePostProcessing => "pause_post_processing",
+            Self::ResumePostProcessing => "resume_post_processing",
+            Self::PauseWatchFolderScanning => "pause_watch_folder_scanning",
+            Self::ResumeWatchFolderScanning => "resume_watch_folder_scanning",
+            Self::PauseRss => "pause_rss",
+            Self::ResumeRss => "resume_rss",
+            Self::SetServerActive => "set_server_active",
+            Self::SetQuotaMetering => "set_quota_metering",
+            Self::PruneHistory => "prune_history",
+            Self::SpeedLimit => "speed_limit",
+            Self::HardwareProfile => "hardware_profile",
+            Self::BandwidthSplit => "bandwidth_split",
+        }
+    }
+
+    fn from_wire(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.as_str() == word)
+    }
+}
+
+/// Why a schedule rule was not taken as entered.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScheduleRefused {
+    #[error("unknown schedule actionType: {0}")]
+    UnknownAction(String),
+    #[error("unknown schedule day: {0}")]
+    UnknownDay(String),
+    #[error("hourly schedules are only supported for pruning history")]
+    HourlyOnlyForPruning,
+    #[error("hourly minute must be between 0 and 59")]
+    HourlyMinute,
+    #[error("choose multiple times or hourly, not both")]
+    TimesAndHourly,
+    #[error("schedule times must be HH:MM, with at most 24 times per rule")]
+    Times,
+    #[error("a speed_limit schedule takes one time of day")]
+    SpeedTimes,
+    #[error("a speed_limit schedule needs at least one limit")]
+    NoSpeedLimit,
+    #[error("speed limit is too large")]
+    SpeedTooLarge,
+    #[error("an egress or provider speed limit needs its id")]
+    SpeedTargetMissing,
+    #[error("{0}")]
+    Speed(weaver_server_core::bandwidth::model::SpeedLimitFault),
+    #[error("{0}")]
+    Split(weaver_server_core::bandwidth::limits::SplitOutOfRange),
+    #[error("set_server_active requires serverId and serverActive")]
+    ServerAndActive,
+    #[error("set_server_active requires serverId")]
+    ServerMissing,
+    #[error("set_server_active requires serverActive")]
+    ActiveMissing,
+    #[error("set_quota_metering requires quotaMeteringEnabled")]
+    QuotaMetering,
+    #[error("prune_history requires at least one status")]
+    NothingToPrune,
+    #[error("a hardware_profile schedule needs a hardwareProfile")]
+    NoProfile,
+    /// This machine cannot offer the profile.
+    #[error("{0}")]
+    Profile(weaver_server_core::runtime::hardware_profile::ProfileUnmet),
+    #[error("a {0} schedule takes no class")]
+    TakesNoClass(String),
+    #[error("a {} schedule needs a class", .0.as_str())]
+    NeedsClass(ActionWord),
+    #[error("the {} class has no pause of its own", .0.as_str())]
+    ClassHasNoHold(Protocol),
+}
+
 impl ScheduleInput {
+    fn action(&self) -> Result<ActionWord, ScheduleRefused> {
+        ActionWord::from_wire(&self.action_type)
+            .ok_or_else(|| ScheduleRefused::UnknownAction(self.action_type.clone()))
+    }
+
     // The changes a `speed_limit` rule makes, global first, then each egress,
     // then each provider. A target named twice keeps its last value.
     fn speed_limit_changes(
         &self,
-    ) -> Result<Vec<weaver_server_core::bandwidth::SpeedLimitChange>, String> {
+    ) -> Result<Vec<weaver_server_core::bandwidth::SpeedLimitChange>, ScheduleRefused> {
         use weaver_server_core::bandwidth::{SpeedLimitChange, SpeedTarget};
         let mut changes: Vec<SpeedLimitChange> = match &self.speed_limits {
             Some(limits) => limits
@@ -689,7 +818,7 @@ impl ScheduleInput {
                 .flatten()
                 .any(|rate| i64::try_from(rate).is_err())
         }) {
-            return Err("speed limit is too large".into());
+            return Err(ScheduleRefused::SpeedTooLarge);
         }
         let mut seen = std::collections::HashSet::new();
         changes.reverse();
@@ -706,45 +835,25 @@ impl ScheduleInput {
     // `hardware_profile` rule needs a profile, and one this machine can
     // honour: a rule that could never apply is refused by name here rather
     // than saved and skipped every time it fires.
-    pub fn validate(&self, probe: &SystemProfile) -> Result<(), String> {
-        if self.class_action()?.is_none()
-            && !matches!(
-                self.action_type.as_str(),
-                "pause"
-                    | "resume"
-                    | "pause_all"
-                    | "pause_post_processing"
-                    | "resume_post_processing"
-                    | "pause_watch_folder_scanning"
-                    | "resume_watch_folder_scanning"
-                    | "pause_rss"
-                    | "resume_rss"
-                    | "speed_limit"
-                    | "bandwidth_split"
-                    | "hardware_profile"
-                    | "set_server_active"
-                    | "set_quota_metering"
-                    | "prune_history"
-            )
-        {
-            return Err(format!("unknown schedule actionType: {}", self.action_type));
-        }
-        let one_shot = self.action_type == "prune_history";
+    pub fn validate(&self, probe: &SystemProfile) -> Result<(), ScheduleRefused> {
+        self.class_action()?;
+        let action = self.action()?;
+        let one_shot = action == ActionWord::PruneHistory;
         if let Some(minute) = self.every_hour_at_minute {
             if !one_shot {
-                return Err("hourly schedules are only supported for pruning history".into());
+                return Err(ScheduleRefused::HourlyOnlyForPruning);
             }
             if minute > 59 {
-                return Err("hourly minute must be between 0 and 59".into());
+                return Err(ScheduleRefused::HourlyMinute);
             }
             if self.times.as_ref().is_some_and(|times| !times.is_empty()) {
-                return Err("choose multiple times or hourly, not both".into());
+                return Err(ScheduleRefused::TimesAndHourly);
             }
         }
-        if self.action_type == "speed_limit"
+        if action == ActionWord::SpeedLimit
             && self.times.as_ref().is_some_and(|times| times.len() > 1)
         {
-            return Err("a speed_limit schedule takes one time of day".into());
+            return Err(ScheduleRefused::SpeedTimes);
         }
         if weaver_server_core::bandwidth::schedule::parse_time(&self.time).is_none()
             || self.times.as_ref().is_some_and(|times| {
@@ -754,39 +863,40 @@ impl ScheduleInput {
                     })
             })
         {
-            return Err("schedule times must be HH:MM, with at most 24 times per rule".into());
+            return Err(ScheduleRefused::Times);
         }
-        if self.action_type == "speed_limit" && self.speed_limit_changes()?.is_empty() {
-            return Err("a speed_limit schedule needs at least one limit".into());
+        if action == ActionWord::SpeedLimit && self.speed_limit_changes()?.is_empty() {
+            return Err(ScheduleRefused::NoSpeedLimit);
         }
-        if self.action_type == "bandwidth_split"
+        if action == ActionWord::BandwidthSplit
             && let Some(usenet_pct) = self.split_usenet_pct
         {
-            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)?;
+            weaver_server_core::bandwidth::BandwidthSplit::new(usenet_pct)
+                .map_err(ScheduleRefused::Split)?;
         }
-        if self.action_type == "set_server_active"
+        if action == ActionWord::SetServerActive
             && (self.server_id.is_none() || self.server_active.is_none())
         {
-            return Err("set_server_active requires serverId and serverActive".into());
+            return Err(ScheduleRefused::ServerAndActive);
         }
-        if self.action_type == "set_quota_metering" && self.quota_metering_enabled.is_none() {
-            return Err("set_quota_metering requires quotaMeteringEnabled".into());
+        if action == ActionWord::SetQuotaMetering && self.quota_metering_enabled.is_none() {
+            return Err(ScheduleRefused::QuotaMetering);
         }
-        if self.action_type == "prune_history"
+        if action == ActionWord::PruneHistory
             && self.prune_failed.is_none()
             && self.prune_completed.is_none()
             && self.prune_cancelled.is_none()
         {
-            return Err("prune_history requires at least one status".into());
+            return Err(ScheduleRefused::NothingToPrune);
         }
-        if self.action_type != "hardware_profile" {
+        if action != ActionWord::HardwareProfile {
             return Ok(());
         }
         let Some(profile) = self.hardware_profile else {
-            return Err("a hardware_profile schedule needs a hardwareProfile".to_string());
+            return Err(ScheduleRefused::NoProfile);
         };
         match HardwareProfile::from(profile).unmet_requirement(probe) {
-            Some(requirement) => Err(requirement),
+            Some(requirement) => Err(ScheduleRefused::Profile(requirement)),
             None => Ok(()),
         }
     }
@@ -796,86 +906,82 @@ impl ScheduleInput {
     // its own. A class named on any other action is refused.
     fn class_action(
         &self,
-    ) -> Result<Option<weaver_server_core::bandwidth::ScheduleAction>, String> {
+    ) -> Result<Option<weaver_server_core::bandwidth::ScheduleAction>, ScheduleRefused> {
         use weaver_server_core::bandwidth::ScheduleAction;
-        let pause = match self.action_type.as_str() {
-            "pause_class" => true,
-            "resume_class" => false,
-            other => {
+        let word = match ActionWord::from_wire(&self.action_type) {
+            Some(word @ (ActionWord::PauseClass | ActionWord::ResumeClass)) => word,
+            _ => {
                 return match self.held_class {
-                    Some(_) => Err(format!("a {other} schedule takes no class")),
+                    Some(_) => Err(ScheduleRefused::TakesNoClass(self.action_type.clone())),
                     None => Ok(None),
                 };
             }
         };
-        let protocol = Protocol::from(
-            self.held_class
-                .ok_or_else(|| format!("a {} schedule needs a class", self.action_type))?,
-        );
-        let class = HeldClass::of(protocol)
-            .ok_or_else(|| format!("the {} class has no pause of its own", protocol.as_str()))?;
-        Ok(Some(if pause {
+        let protocol = Protocol::from(self.held_class.ok_or(ScheduleRefused::NeedsClass(word))?);
+        let class = HeldClass::of(protocol).ok_or(ScheduleRefused::ClassHasNoHold(protocol))?;
+        Ok(Some(if word == ActionWord::PauseClass {
             ScheduleAction::PauseClass { class }
         } else {
             ScheduleAction::ResumeClass { class }
         }))
     }
 
-    pub fn into_entry(self) -> Result<weaver_server_core::bandwidth::ScheduleEntry, String> {
+    pub fn into_entry(
+        self,
+    ) -> Result<weaver_server_core::bandwidth::ScheduleEntry, ScheduleRefused> {
         use weaver_server_core::bandwidth::{QuotaTarget, ScheduleAction, Weekday};
 
         let action = match self.class_action()? {
             Some(action) => action,
-            None => match self.action_type.as_str() {
-                "pause" => ScheduleAction::Pause,
-                "resume" => ScheduleAction::Resume,
-                "pause_all" => ScheduleAction::PauseAll,
-                "pause_post_processing" => ScheduleAction::PausePostProcessing,
-                "resume_post_processing" => ScheduleAction::ResumePostProcessing,
-                "pause_watch_folder_scanning" => ScheduleAction::PauseWatchFolderScanning,
-                "resume_watch_folder_scanning" => ScheduleAction::ResumeWatchFolderScanning,
-                "pause_rss" => ScheduleAction::PauseRss,
-                "resume_rss" => ScheduleAction::ResumeRss,
-                "set_server_active" => ScheduleAction::SetServerActive {
-                    server_id: self
-                        .server_id
-                        .ok_or("set_server_active requires serverId")?,
-                    active: self
-                        .server_active
-                        .ok_or("set_server_active requires serverActive")?,
+            None => match self.action()? {
+                ActionWord::Pause => ScheduleAction::Pause,
+                ActionWord::Resume => ScheduleAction::Resume,
+                ActionWord::PauseAll => ScheduleAction::PauseAll,
+                ActionWord::PausePostProcessing => ScheduleAction::PausePostProcessing,
+                ActionWord::ResumePostProcessing => ScheduleAction::ResumePostProcessing,
+                ActionWord::PauseWatchFolderScanning => ScheduleAction::PauseWatchFolderScanning,
+                ActionWord::ResumeWatchFolderScanning => ScheduleAction::ResumeWatchFolderScanning,
+                ActionWord::PauseRss => ScheduleAction::PauseRss,
+                ActionWord::ResumeRss => ScheduleAction::ResumeRss,
+                ActionWord::SetServerActive => ScheduleAction::SetServerActive {
+                    server_id: self.server_id.ok_or(ScheduleRefused::ServerMissing)?,
+                    active: self.server_active.ok_or(ScheduleRefused::ActiveMissing)?,
                 },
-                "set_quota_metering" => ScheduleAction::SetQuotaMetering {
+                ActionWord::SetQuotaMetering => ScheduleAction::SetQuotaMetering {
                     enabled: self
                         .quota_metering_enabled
-                        .ok_or("set_quota_metering requires quotaMeteringEnabled")?,
+                        .ok_or(ScheduleRefused::QuotaMetering)?,
                     target: self
                         .quota_egress_id
                         .map_or(QuotaTarget::AllEgresses, QuotaTarget::Egress),
                 },
-                "prune_history" => ScheduleAction::PruneHistory {
+                ActionWord::PruneHistory => ScheduleAction::PruneHistory {
                     failed: self.prune_failed.map(Into::into),
                     completed: self.prune_completed.map(Into::into),
                     cancelled: self.prune_cancelled.map(Into::into),
                 },
-                "speed_limit" => {
+                ActionWord::SpeedLimit => {
                     let limits = self.speed_limit_changes()?;
                     if limits.is_empty() {
-                        return Err("a speed_limit schedule needs at least one limit".into());
+                        return Err(ScheduleRefused::NoSpeedLimit);
                     }
                     ScheduleAction::SpeedLimit { limits }
                 }
-                "bandwidth_split" => ScheduleAction::BandwidthSplit {
+                ActionWord::BandwidthSplit => ScheduleAction::BandwidthSplit {
                     usenet_pct: self.split_usenet_pct,
                 },
-                "hardware_profile" => match self.hardware_profile {
+                ActionWord::HardwareProfile => match self.hardware_profile {
                     Some(profile) => ScheduleAction::HardwareProfile {
                         profile: profile.into(),
                     },
                     None => {
-                        return Err("a hardware_profile schedule needs a hardwareProfile".into());
+                        return Err(ScheduleRefused::NoProfile);
                     }
                 },
-                _ => return Err(format!("unknown schedule actionType: {}", self.action_type)),
+                // `class_action` answered for these two.
+                word @ (ActionWord::PauseClass | ActionWord::ResumeClass) => {
+                    return Err(ScheduleRefused::NeedsClass(word));
+                }
             },
         };
         // A day the rule names must be a weekday; dropping an unknown one
@@ -886,9 +992,9 @@ impl ScheduleInput {
             .iter()
             .map(|day| {
                 Weekday::parse(&day.to_lowercase())
-                    .ok_or_else(|| format!("unknown schedule day: {day}"))
+                    .ok_or_else(|| ScheduleRefused::UnknownDay(day.clone()))
             })
-            .collect::<Result<Vec<Weekday>, String>>()?;
+            .collect::<Result<Vec<Weekday>, ScheduleRefused>>()?;
         Ok(weaver_server_core::bandwidth::ScheduleEntry {
             id: format!(
                 "sched-{:x}",
@@ -1111,7 +1217,7 @@ mod schedule_input_tests {
             rule.speed_limits = Some(vec![limit(kind, id, largest + 1)]);
             assert_eq!(
                 rule.validate(&probe()).unwrap_err(),
-                "speed limit is too large"
+                ScheduleRefused::SpeedTooLarge
             );
             rule.speed_limits = Some(vec![limit(kind, id, largest)]);
             assert!(rule.validate(&probe()).is_ok());
@@ -1356,7 +1462,7 @@ pub struct LeafInput<T: InputType> {
 }
 
 impl<T: InputType> LeafInput<T> {
-    pub fn into_leaf<U: From<T>>(self) -> async_graphql::Result<Leaf<U>> {
+    pub fn into_leaf<U: From<T>>(self) -> graphql_turbo::Result<Leaf<U>> {
         match (self.state, self.value) {
             (LeafStateGql::Inherit, None) => Ok(Leaf::Inherit),
             (LeafStateGql::Off, None) => Ok(Leaf::Off),
@@ -1374,7 +1480,7 @@ impl<T: InputType> LeafInput<T> {
 /// A leaf left out inherits.
 pub fn leaf_of<T: InputType, U: From<T>>(
     input: Option<LeafInput<T>>,
-) -> async_graphql::Result<Leaf<U>> {
+) -> graphql_turbo::Result<Leaf<U>> {
     input.map_or(Ok(Leaf::Inherit), LeafInput::into_leaf)
 }
 
@@ -1435,7 +1541,7 @@ pub struct SeedingPolicyInput {
 }
 
 impl SeedingPolicyInput {
-    pub fn into_policy(self) -> async_graphql::Result<weaver_server_core::settings::SeedingPolicy> {
+    pub fn into_policy(self) -> graphql_turbo::Result<weaver_server_core::settings::SeedingPolicy> {
         let policy = weaver_server_core::settings::SeedingPolicy {
             ratio_goal: leaf_of(self.ratio_goal)?,
             seed_time_goal_minutes: leaf_of(self.seed_time_goal_minutes)?,
@@ -1444,7 +1550,9 @@ impl SeedingPolicyInput {
             action: leaf_of(self.action)?,
             seed_time_counting: leaf_of(self.seed_time_counting)?,
         };
-        policy.validate().map_err(crate::auth::invalid_input)?;
+        policy
+            .validate()
+            .map_err(|fault| crate::auth::invalid_input(fault.to_string()))?;
         Ok(policy)
     }
 }
@@ -1530,7 +1638,11 @@ impl From<weaver_server_core::settings::tracker_file::Binding> for TrackerBindin
             name: bound.name,
             revision: bound.revision,
             imported_at: bound.imported_at_ms,
-            locked: bound.locked,
+            locked: bound
+                .locked
+                .into_iter()
+                .map(|field| field.as_str().to_owned())
+                .collect(),
             host_patterns: bound.host_patterns,
         }
     }
@@ -1684,7 +1796,7 @@ impl TrackerRuleInput {
     pub fn into_rule(
         self,
         id: u32,
-    ) -> async_graphql::Result<weaver_server_core::settings::model::TrackerRule> {
+    ) -> graphql_turbo::Result<weaver_server_core::settings::model::TrackerRule> {
         use weaver_server_core::settings::model::{TrackerCertificate, TrackerRule};
         TrackerRule {
             archive_passwords: Default::default(),
@@ -1719,7 +1831,7 @@ impl TrackerRuleInput {
             }),
         }
         .checked()
-        .map_err(crate::auth::invalid_input)
+        .map_err(|fault| crate::auth::invalid_input(fault.to_string()))
     }
 }
 
@@ -1817,7 +1929,76 @@ impl From<PeerTransportGql> for weaver_server_core::settings::PeerTransport {
     }
 }
 
+/// How a torrent's files are laid out in the folder they go to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentContentLayout")]
+pub enum TorrentContentLayoutGql {
+    /// As the torrent lists them: a single file sits alone, several sit in
+    /// the torrent's folder.
+    Original,
+    /// In a folder of the torrent's own, however it lists them.
+    Subfolder,
+    /// Without the torrent's folder.
+    NoSubfolder,
+}
+
+impl From<weaver_server_core::settings::model::ContentLayout> for TorrentContentLayoutGql {
+    fn from(value: weaver_server_core::settings::model::ContentLayout) -> Self {
+        use weaver_server_core::settings::model::ContentLayout;
+        match value {
+            ContentLayout::Original => Self::Original,
+            ContentLayout::Subfolder => Self::Subfolder,
+            ContentLayout::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
+impl From<TorrentContentLayoutGql> for weaver_server_core::settings::model::ContentLayout {
+    fn from(value: TorrentContentLayoutGql) -> Self {
+        match value {
+            TorrentContentLayoutGql::Original => Self::Original,
+            TorrentContentLayoutGql::Subfolder => Self::Subfolder,
+            TorrentContentLayoutGql::NoSubfolder => Self::NoSubfolder,
+        }
+    }
+}
+
+/// How the files of a torrent are matched to those of one held here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "TorrentCrossSeedMatch")]
+pub enum TorrentCrossSeedMatchGql {
+    /// Every file has a partner of its size at its own path.
+    Strict,
+    /// Files may be named and laid out otherwise.
+    Flexible,
+    /// As `FLEXIBLE`, and as much of the content may be missing as
+    /// `crossSeedPartialMaxMissingPercent` says: it is downloaded.
+    Partial,
+}
+
+impl From<weaver_server_core::settings::model::CrossSeedMatch> for TorrentCrossSeedMatchGql {
+    fn from(value: weaver_server_core::settings::model::CrossSeedMatch) -> Self {
+        use weaver_server_core::settings::model::CrossSeedMatch;
+        match value {
+            CrossSeedMatch::Strict => Self::Strict,
+            CrossSeedMatch::Flexible => Self::Flexible,
+            CrossSeedMatch::Partial => Self::Partial,
+        }
+    }
+}
+
+impl From<TorrentCrossSeedMatchGql> for weaver_server_core::settings::model::CrossSeedMatch {
+    fn from(value: TorrentCrossSeedMatchGql) -> Self {
+        match value {
+            TorrentCrossSeedMatchGql::Strict => Self::Strict,
+            TorrentCrossSeedMatchGql::Flexible => Self::Flexible,
+            TorrentCrossSeedMatchGql::Partial => Self::Partial,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
+#[graphql(complex)]
 pub struct TorrentSettings {
     pub enabled: bool,
     /// The first route's listen port: the one `WEAVER_TORRENT_PORT` pins
@@ -1839,6 +2020,9 @@ pub struct TorrentSettings {
     /// Null for no limit.
     pub unchoke_slots_limit: Option<std::num::NonZeroU32>,
     pub connection_speed: std::num::NonZeroU32,
+    /// The send buffer each peer's TCP socket asks its host for, in bytes;
+    /// 0 leaves the socket as the host makes it.
+    pub tcp_send_buffer_bytes: u32,
     pub allow_multiple_connections_per_ip: bool,
     /// Whether peers are reached and taken over TCP: listened on and
     /// dialed.
@@ -1867,7 +2051,8 @@ pub struct TorrentSettings {
     /// whatever its tracker rule says.
     pub pex: bool,
     pub blocklist_enabled: bool,
-    /// An http, https or file URL, or a path.
+    // As it is stored, a secret it links by its id.
+    #[graphql(skip)]
     pub blocklist: Option<String>,
     pub stop_tracker_timeout_secs: u32,
     /// Each one address or `first - last`.
@@ -1879,6 +2064,119 @@ pub struct TorrentSettings {
     /// The first route's SSL port; each further route takes the next.
     /// Absent, one is chosen at random and kept.
     pub ssl_port: Option<u16>,
+    /// How an added torrent's files are laid out when neither the add nor
+    /// its category says. Null puts each torrent in a folder Weaver makes
+    /// for it.
+    pub content_layout: Option<TorrentContentLayoutGql>,
+    /// The folder an added torrent downloads in when neither the add nor
+    /// its category names one, each in a folder of its own, moved where it
+    /// goes once complete. Null downloads where it goes.
+    pub incomplete_dir: Option<String>,
+    /// Whether a torrent left slow takes no download slot: it runs on, and
+    /// the next queued one starts.
+    pub dont_count_slow_torrents: bool,
+    /// The download rate, in KiB/s, a running torrent stays under to be
+    /// slow.
+    pub slow_download_rate_kib: u32,
+    /// How long, in seconds, it stays under that rate before it is slow.
+    pub slow_inactive_secs: u32,
+    /// Whether cross-seeds are made and searched for at all. Off, those there
+    /// are run on, `crossSeedSearch` and `crossSeedUsenetJobs` are off, and a
+    /// save that turns either on is refused (`CROSS_SEEDING_OFF`). Turned on
+    /// again, both are as they were.
+    pub cross_seed_enabled: bool,
+    /// How the files of a torrent made from one held here are matched to
+    /// that one's, when what asks for it does not say.
+    pub cross_seed_match: TorrentCrossSeedMatchGql,
+    /// Whether the search sources are searched for cross-seeds of what is
+    /// held here.
+    pub cross_seed_search: bool,
+    /// Whether every piece of a torrent made from one held here is checked
+    /// before it seeds. Off, one that lacks nothing seeds at once, on the
+    /// proof it was added by.
+    pub cross_seed_full_check: bool,
+    /// Whether a torrent may be made from the files of a finished Usenet job
+    /// too. A job's files are listed as it finishes, and only while this is
+    /// on; every piece of such a torrent is checked before it seeds.
+    pub cross_seed_usenet_jobs: bool,
+    /// The most of a torrent's content, in percent, that may be missing from
+    /// a partial match.
+    pub cross_seed_partial_max_missing_percent: u8,
+    /// The most bytes a torrent matched so downloads by itself: one that
+    /// lacks more waits to be resumed.
+    pub cross_seed_partial_max_missing_bytes: u32,
+    /// Whether cross-seeds are only told of: each is matched and proven, and
+    /// nothing is placed on the disk or added.
+    pub cross_seed_dry_run: bool,
+    /// Whether this build has cross-seeding. One without it makes no
+    /// cross-seed and searches for none: `crossSeedEnabled`,
+    /// `crossSeedSearch` and `crossSeedUsenetJobs` are off, and a save that
+    /// turns any of them on is refused (`NOT_IN_BUILD`).
+    pub cross_seed_in_build: bool,
+    /// Whether this build has search sources. One without them changes and
+    /// asks none: `crossSeedSearch` is off, and a save that turns it on is
+    /// refused (`NOT_IN_BUILD`). The rest of cross-seeding is as
+    /// `crossSeedInBuild` says.
+    pub search_in_build: bool,
+}
+
+#[graphql_turbo::ComplexObject]
+impl TorrentSettings {
+    /// Whether this build has RSS feeds. One without them polls none and
+    /// refuses every change to a feed or its rules (`NOT_IN_BUILD`); those
+    /// stored are still listed.
+    async fn rss_in_build(&self, ctx: &graphql_turbo::Context<'_>) -> graphql_turbo::Result<bool> {
+        Ok(
+            match ctx.data::<weaver_server_core::Database>()?.rss_feeds() {
+                RssFeeds::Built => true,
+                RssFeeds::LeftOut => false,
+            },
+        )
+    }
+
+    /// Whether this build can browse I2P sites. One without it runs no
+    /// browser proxy, fetches no address book and refuses every change to
+    /// either (`NOT_IN_BUILD`).
+    #[graphql(name = "i2pBrowsingInBuild")]
+    async fn i2p_browsing_in_build(
+        &self,
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<bool> {
+        Ok(
+            match ctx.data::<weaver_server_core::Database>()?.i2p_browsing() {
+                I2pBrowsing::Built => true,
+                I2pBrowsing::LeftOut => false,
+            },
+        )
+    }
+
+    /// An http, https or file URL, or a path. A named secret that an http or
+    /// https URL links is shown as `{secret:NAME}`, never as its value.
+    async fn blocklist(
+        &self,
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<Option<String>> {
+        let Some(blocklist) = &self.blocklist else {
+            return Ok(None);
+        };
+        crate::secret_text::shown_blocklist(ctx, blocklist)
+            .await
+            .map(Some)
+    }
+
+    /// Whether the search sources can be asked on the cross-seed search
+    /// route.
+    async fn cross_seed_search_route(
+        &self,
+        ctx: &graphql_turbo::Context<'_>,
+    ) -> graphql_turbo::Result<CrossSeedSearchRouteGql> {
+        CrossSeedSearchRouteGql::read(ctx).await
+    }
+
+    /// How often each search source is searched, and for what.
+    async fn cross_seed_search_timings(&self) -> CrossSeedSearchTimingsGql {
+        weaver_server_core::rss::SEARCH_TIMINGS.into()
+    }
 }
 
 impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
@@ -1903,6 +2201,7 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             connections_limit: value.connections_limit.count(),
             unchoke_slots_limit: value.unchoke_slots_limit.count(),
             connection_speed: value.connection_speed,
+            tcp_send_buffer_bytes: value.tcp_send_buffer_bytes,
             allow_multiple_connections_per_ip: value.allow_multiple_connections_per_ip,
             peer_tcp: value.transports.tcp,
             peer_utp: value.transports.utp,
@@ -1922,11 +2221,32 @@ impl From<&weaver_server_core::settings::TorrentConfig> for TorrentSettings {
             filter_trackers: value.filter_trackers,
             ssl_enabled: value.ssl_enabled,
             ssl_port: value.ssl_port,
+            content_layout: value.content_layout.map(Into::into),
+            incomplete_dir: value
+                .incomplete_dir
+                .as_ref()
+                .map(|dir| dir.display().to_string()),
+            dont_count_slow_torrents: value.dont_count_slow_torrents,
+            slow_download_rate_kib: value.slow_download_rate_kib,
+            slow_inactive_secs: value.slow_inactive_secs,
+            cross_seed_enabled: value.cross_seed_enabled,
+            cross_seed_match: value.cross_seed_match.into(),
+            cross_seed_search: value.cross_seed_search,
+            cross_seed_full_check: value.cross_seed_full_check,
+            cross_seed_usenet_jobs: value.cross_seed_usenet_jobs,
+            cross_seed_partial_max_missing_percent: value.cross_seed_partial_max_missing_percent,
+            cross_seed_partial_max_missing_bytes: value.cross_seed_partial_max_missing_bytes,
+            cross_seed_dry_run: value.cross_seed_dry_run,
+            cross_seed_in_build: value.cross_seeding.in_build(),
+            search_in_build: match value.search_sources {
+                SearchSources::Built => true,
+                SearchSources::LeftOut => false,
+            },
         }
     }
 }
 
-#[derive(Debug, Clone, InputObject)]
+#[derive(Debug, Clone, Default, InputObject)]
 pub struct TorrentSettingsInput {
     pub enabled: Option<bool>,
     pub base_port: Option<u16>,
@@ -1943,6 +2263,9 @@ pub struct TorrentSettingsInput {
     /// Null for no limit.
     pub unchoke_slots_limit: MaybeUndefined<std::num::NonZeroU32>,
     pub connection_speed: Option<std::num::NonZeroU32>,
+    /// The send buffer each peer's TCP socket asks its host for, in bytes;
+    /// 0 leaves the socket as the host makes it.
+    pub tcp_send_buffer_bytes: Option<u32>,
     pub allow_multiple_connections_per_ip: Option<bool>,
     /// TCP and uTP may not both be off. The preferences are kept as set
     /// either way.
@@ -1957,7 +2280,11 @@ pub struct TorrentSettingsInput {
     pub lsd: Option<bool>,
     pub pex: Option<bool>,
     pub blocklist_enabled: Option<bool>,
-    /// An http, https or file URL, or a path.
+    /// An http, https or file URL, or a path. An http or https URL may link
+    /// named secrets in its path and its query, as `{secret:NAME}`; that needs
+    /// the recent password check. One that cannot be linked is refused with
+    /// `INVALID_INPUT` and a `reason`: `URL_INVALID`, `SECRET_MISPLACED`,
+    /// `SECRET_UNKNOWN` or `SECRET_INVALID`.
     pub blocklist: MaybeUndefined<String>,
     pub stop_tracker_timeout_secs: Option<u32>,
     /// Each an address, `first - last` or a subnet; the whole list.
@@ -1967,6 +2294,27 @@ pub struct TorrentSettingsInput {
     pub ssl_enabled: Option<bool>,
     /// Null leaves the port to be chosen at random and kept.
     pub ssl_port: MaybeUndefined<u16>,
+    /// Null puts each torrent in a folder Weaver makes for it.
+    pub content_layout: MaybeUndefined<TorrentContentLayoutGql>,
+    /// An absolute path; null or empty for none.
+    pub incomplete_dir: MaybeUndefined<String>,
+    pub dont_count_slow_torrents: Option<bool>,
+    /// KiB/s.
+    pub slow_download_rate_kib: Option<u32>,
+    /// Seconds.
+    pub slow_inactive_secs: Option<u32>,
+    /// Turned on, `crossSeedSearch` and `crossSeedUsenetJobs` are as they
+    /// were when it was turned off, unless given too.
+    pub cross_seed_enabled: Option<bool>,
+    pub cross_seed_match: Option<TorrentCrossSeedMatchGql>,
+    pub cross_seed_search: Option<bool>,
+    pub cross_seed_full_check: Option<bool>,
+    pub cross_seed_usenet_jobs: Option<bool>,
+    /// From 0 to 10.
+    pub cross_seed_partial_max_missing_percent: Option<u8>,
+    /// From 0 to 1073741824, 1 GiB.
+    pub cross_seed_partial_max_missing_bytes: Option<u32>,
+    pub cross_seed_dry_run: Option<bool>,
     /// With `enabled: false`: how the torrents still running end. Left
     /// out, they stop at once.
     pub when_disabled: Option<TorrentDisableModeGql>,
@@ -2059,6 +2407,9 @@ impl TorrentSettingsInput {
         if let Some(speed) = self.connection_speed {
             torrent.connection_speed = speed;
         }
+        if let Some(bytes) = self.tcp_send_buffer_bytes {
+            torrent.tcp_send_buffer_bytes = bytes;
+        }
         if let Some(allow) = self.allow_multiple_connections_per_ip {
             torrent.allow_multiple_connections_per_ip = allow;
         }
@@ -2116,6 +2467,48 @@ impl TorrentSettingsInput {
         }
         if !self.ssl_port.is_undefined() {
             torrent.ssl_port = self.ssl_port.value().copied();
+        }
+        if !self.content_layout.is_undefined() {
+            torrent.content_layout = self.content_layout.value().copied().map(Into::into);
+        }
+        match &self.incomplete_dir {
+            MaybeUndefined::Undefined => {}
+            MaybeUndefined::Null => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) if dir.trim().is_empty() => torrent.incomplete_dir = None,
+            MaybeUndefined::Value(dir) => torrent.incomplete_dir = Some(dir.trim().into()),
+        }
+        if let Some(ignore) = self.dont_count_slow_torrents {
+            torrent.dont_count_slow_torrents = ignore;
+        }
+        if let Some(kib) = self.slow_download_rate_kib {
+            torrent.slow_download_rate_kib = kib;
+        }
+        if let Some(secs) = self.slow_inactive_secs {
+            torrent.slow_inactive_secs = secs;
+        }
+        if let Some(enabled) = self.cross_seed_enabled {
+            torrent.cross_seed_enabled = enabled;
+        }
+        if let Some(mode) = self.cross_seed_match {
+            torrent.cross_seed_match = mode.into();
+        }
+        if let Some(search) = self.cross_seed_search {
+            torrent.cross_seed_search = search;
+        }
+        if let Some(full) = self.cross_seed_full_check {
+            torrent.cross_seed_full_check = full;
+        }
+        if let Some(usenet) = self.cross_seed_usenet_jobs {
+            torrent.cross_seed_usenet_jobs = usenet;
+        }
+        if let Some(percent) = self.cross_seed_partial_max_missing_percent {
+            torrent.cross_seed_partial_max_missing_percent = percent;
+        }
+        if let Some(bytes) = self.cross_seed_partial_max_missing_bytes {
+            torrent.cross_seed_partial_max_missing_bytes = bytes;
+        }
+        if let Some(dry) = self.cross_seed_dry_run {
+            torrent.cross_seed_dry_run = dry;
         }
     }
 }

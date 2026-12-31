@@ -38,7 +38,7 @@ fn multi_file_job_spec(name: &str, files: usize, segments: u32) -> JobSpec {
 
 fn job_failed(pipeline: &DispatchFixture, job_id: JobId) -> Option<String> {
     match pipeline.status(job_id) {
-        Some(JobStatus::Failed { error, .. }) => Some(error),
+        Some(JobStatus::Failed { error }) => Some(error.to_string()),
         _ => None,
     }
 }

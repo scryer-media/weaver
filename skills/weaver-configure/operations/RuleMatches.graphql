@@ -1,0 +1,15 @@
+# The jobs a rule matches, by job id, up to 200 a page.
+# after: nextAfter of the page before. Scope: ADMIN.
+# Variables: {"ruleId": 1, "after": null, "limit": 50}
+query RuleMatches($ruleId: Int!, $after: Int, $limit: Int) {
+  ruleCandidates(ruleId: $ruleId, after: $after, limit: $limit) {
+    items {
+      jobId
+      revision
+      state
+      firstMatchAt
+      dueAt
+    }
+    nextAfter
+  }
+}

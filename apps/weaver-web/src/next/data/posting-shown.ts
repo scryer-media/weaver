@@ -57,24 +57,6 @@ export function postingAddsOffered(
 }
 
 /**
- * Whether the Upload section shows: while the server has uploads, since
- * Usenet uploads are turned on from there, and while any upload job of
- * either kind is left. Unknown until the server has said; a failed read is
- * never taken for off.
- */
-export function uploadStateFrom(
-  uploads: UploadPresence | null | undefined,
-): PostingState {
-  if (!uploads) return "unknown";
-  return uploads.available ||
-    uploads.enabled ||
-    uploads.jobs ||
-    uploads.torrentJobs
-    ? "on"
-    : "off";
-}
-
-/**
  * Whether the server can post and make torrents, turned on or not: only once
  * known to.
  */
@@ -82,14 +64,4 @@ export function uploadsAvailable(
   presence: UploadPresence | null | undefined,
 ): boolean {
   return presence?.available === true;
-}
-
-/** What a posting-only screen draws: `on` while posting things show, `off` once known not to, `pending` until then. */
-export function postingView<T>(
-  state: PostingState,
-  on: T,
-  off: T,
-  pending: T,
-): T {
-  return state === "on" ? on : state === "unknown" ? pending : off;
 }

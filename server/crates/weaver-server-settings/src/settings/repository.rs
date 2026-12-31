@@ -5,23 +5,28 @@ use crate::settings::model::{
     ArchivePasswords, Client, Leaf, PeerTransport, SeedingPolicy, TorrentEncryption,
     TrackerCertificate, TrackerRule, TransportRule,
 };
+use weaver_server_base::security::StoredSwitch;
+use weaver_server_db::persistence::ReadLabel;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::encryption::{
-    EncryptionKey, decrypt_value, encrypt_value, is_encrypted,
+    EncryptionKey, decrypt_value, is_encrypted, seal_value,
 };
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::store_fault::{
+    ConflictFault, PreferColumn, SealedSecret, TrackerRuleStoreFault,
+};
 
 use weaver_server_net::proxies::{Consumer, TorrentScope};
 
 const TRACKER_RULE_COLUMNS: &str = "id, name, seeding, never_pause, unpack, client, torrent_route, dht, webrtc, pex, lsd, encryption, upload_cap, forced, ssl_certificate, ssl_private_key, bound, archive_passwords, peer_tcp, peer_utp, prefer_downloading, prefer_seeding";
 
-fn prefer_of(row: &SqlRow, column: &str) -> Result<Option<PeerTransport>, StateError> {
-    row.opt_text(column)?
-        .map(|transport| {
-            PeerTransport::parse(&transport).ok_or_else(|| {
-                StateError::Database(format!("tracker rule {column} {transport} is not known"))
-            })
+fn prefer_of(row: &SqlRow, column: PreferColumn) -> Result<Option<PeerTransport>, StateError> {
+    row.opt_text(column.as_str())?
+        .map(|stored| {
+            PeerTransport::parse(&stored)
+                .ok_or_else(|| TrackerRuleStoreFault::Prefer { column, stored }.into())
         })
         .transpose()
 }
@@ -32,16 +37,11 @@ fn tracker_rule_from_row(
 ) -> Result<TrackerRule, StateError> {
     let seeding = row
         .opt_text("seeding")?
-        .map(|json| {
-            serde_json::from_str(&json).map_err(|error| {
-                StateError::Database(format!("tracker rule seeding policy is not valid: {error}"))
-            })
-        })
+        .map(|json| weaver_json::from_str(&json).map_err(TrackerRuleStoreFault::Seeding))
         .transpose()?;
     let id = row.i64("id")?;
     Ok(TrackerRule {
-        id: u32::try_from(id)
-            .map_err(|_| StateError::Database(format!("tracker rule id {id} is not valid")))?,
+        id: u32::try_from(id).map_err(|_| TrackerRuleStoreFault::Id(id))?,
         name: row.text("name")?,
         // Filled from `tracker_rule_hosts` by the caller.
         host_patterns: Vec::new(),
@@ -50,11 +50,7 @@ fn tracker_rule_from_row(
         unpack: row.opt_bool("unpack")?,
         client: row
             .opt_text("client")?
-            .map(|client| {
-                Client::parse(&client).ok_or_else(|| {
-                    StateError::Database(format!("tracker rule client {client} is not known"))
-                })
-            })
+            .map(|client| Client::parse(&client).ok_or(TrackerRuleStoreFault::Client(client)))
             .transpose()?,
         torrent_route: row.bool("torrent_route")?,
         dht: row.opt_bool("dht")?,
@@ -64,27 +60,20 @@ fn tracker_rule_from_row(
         encryption: row
             .opt_text("encryption")?
             .map(|encryption| {
-                TorrentEncryption::parse(&encryption).ok_or_else(|| {
-                    StateError::Database(format!(
-                        "tracker rule encryption {encryption} is not known"
-                    ))
-                })
+                TorrentEncryption::parse(&encryption)
+                    .ok_or(TrackerRuleStoreFault::Encryption(encryption))
             })
             .transpose()?,
         transports: TransportRule {
             tcp: row.opt_bool("peer_tcp")?,
             utp: row.opt_bool("peer_utp")?,
-            prefer_downloading: prefer_of(row, "prefer_downloading")?,
-            prefer_seeding: prefer_of(row, "prefer_seeding")?,
+            prefer_downloading: prefer_of(row, PreferColumn::Downloading)?,
+            prefer_seeding: prefer_of(row, PreferColumn::Seeding)?,
         },
         upload_cap: {
             let text = row.opt_text("upload_cap")?;
-            Leaf::from_text(text.as_deref()).ok_or_else(|| {
-                StateError::Database(format!(
-                    "tracker rule upload cap {} is not valid",
-                    text.unwrap_or_default()
-                ))
-            })?
+            Leaf::from_text(text.as_deref())
+                .ok_or_else(|| TrackerRuleStoreFault::UploadCap(text.unwrap_or_default()))?
         },
         forced: row.bool("forced")?,
         ssl: match (
@@ -99,11 +88,7 @@ fn tracker_rule_from_row(
         },
         bound: row
             .opt_text("bound")?
-            .map(|json| {
-                serde_json::from_str(&json).map_err(|error| {
-                    StateError::Database(format!("tracker rule binding is not valid: {error}"))
-                })
-            })
+            .map(|json| weaver_json::from_str(&json).map_err(TrackerRuleStoreFault::Binding))
             .transpose()?,
         archive_passwords: match row.opt_text("archive_passwords")? {
             Some(sealed) => open_archive_passwords(key, &sealed)?,
@@ -121,51 +106,43 @@ fn seal_archive_passwords(
     if passwords.is_empty() {
         return Ok(None);
     }
-    let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-    let json = serde_json::to_string(passwords.as_slice())
-        .map_err(|error| StateError::Database(error.to_string()))?;
-    encrypt_value(key, &json).map(Some).map_err(|_| {
-        StateError::Conflict("could not encrypt a tracker rule's archive passwords".into())
-    })
+    let key = key.ok_or(ConflictFault::NoKey)?;
+    let json = weaver_json::to_string(passwords.as_slice())
+        .map_err(|error| StateError::Database(error.into()))?;
+    seal_value(key, &json)
+        .map(Some)
+        .map_err(|_| ConflictFault::NotSealed(SealedSecret::RuleArchivePasswords).into())
 }
 
 fn open_archive_passwords(
     key: Option<&EncryptionKey>,
     sealed: &str,
 ) -> Result<ArchivePasswords, StateError> {
-    let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
+    let key = key.ok_or(ConflictFault::NoKey)?;
     if !is_encrypted(sealed) {
-        return Err(StateError::Conflict(
-            "a tracker rule's archive passwords are not encrypted".into(),
-        ));
+        return Err(ConflictFault::PasswordsPlain(SealedSecret::RuleArchivePasswords).into());
     }
-    let json = decrypt_value(key, sealed).map_err(|_| {
-        StateError::Conflict("could not decrypt a tracker rule's archive passwords".into())
-    })?;
-    let values: Vec<String> = serde_json::from_str(&json).map_err(|_| {
-        StateError::Database("a tracker rule's archive passwords are not valid".into())
-    })?;
-    ArchivePasswords::new(values).map_err(|refusal| {
-        StateError::Database(format!("a tracker rule's archive passwords {refusal}"))
-    })
+    let json = decrypt_value(key, sealed)
+        .map_err(|_| ConflictFault::NotOpened(SealedSecret::RuleArchivePasswords))?;
+    let values: Vec<String> = weaver_json::from_str(&json)
+        .map_err(|_| TrackerRuleStoreFault::ArchivePasswordsUnreadable)?;
+    ArchivePasswords::new(values)
+        .map_err(|refusal| TrackerRuleStoreFault::ArchivePasswords(refusal.into()).into())
 }
 
 // A rule's private key as it is kept: sealed with the database's key.
 fn seal_private_key(key: Option<&EncryptionKey>, pem: &str) -> Result<String, StateError> {
-    let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-    encrypt_value(key, pem)
-        .map_err(|_| StateError::Conflict("could not encrypt the SSL private key".into()))
+    let key = key.ok_or(ConflictFault::NoKey)?;
+    seal_value(key, pem).map_err(|_| ConflictFault::NotSealed(SealedSecret::PrivateKey).into())
 }
 
 fn open_private_key(key: Option<&EncryptionKey>, sealed: &str) -> Result<String, StateError> {
-    let key = key.ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
+    let key = key.ok_or(ConflictFault::NoKey)?;
     if !is_encrypted(sealed) {
-        return Err(StateError::Conflict(
-            "a tracker rule's SSL private key is not encrypted".into(),
-        ));
+        return Err(ConflictFault::SecretPlain(SealedSecret::RulePrivateKey).into());
     }
     decrypt_value(key, sealed)
-        .map_err(|_| StateError::Conflict("could not decrypt the SSL private key".into()))
+        .map_err(|_| ConflictFault::NotOpened(SealedSecret::PrivateKey).into())
 }
 
 // The rule's columns after its id, in `TRACKER_RULE_COLUMNS` order.
@@ -174,9 +151,9 @@ fn tracker_rule_args(
     key: Option<&EncryptionKey>,
 ) -> Result<Vec<SqlArg>, StateError> {
     let seeding = SeedingPolicy::kept(rule.seeding)
-        .map(|policy| serde_json::to_string(&policy))
+        .map(|policy| weaver_json::to_string(&policy))
         .transpose()
-        .map_err(|error| StateError::Database(error.to_string()))?;
+        .map_err(|error| StateError::Database(error.into()))?;
     Ok(vec![
         SqlArg::Text(rule.name.clone()),
         SqlArg::OptText(seeding),
@@ -204,9 +181,9 @@ fn tracker_rule_args(
         SqlArg::OptText(
             rule.bound
                 .as_ref()
-                .map(serde_json::to_string)
+                .map(weaver_json::to_string)
                 .transpose()
-                .map_err(|error| StateError::Database(error.to_string()))?,
+                .map_err(|error| StateError::Database(error.into()))?,
         ),
         SqlArg::OptText(seal_archive_passwords(key, &rule.archive_passwords)?),
         SqlArg::OptBool(rule.transports.tcp),
@@ -267,8 +244,7 @@ async fn insert_rule(
         .transpose()?
         .flatten()
         .unwrap_or(0);
-    let id = u32::try_from(max + 1)
-        .map_err(|_| StateError::Database("no tracker rule id is left".to_string()))?;
+    let id = u32::try_from(max + 1).map_err(|_| TrackerRuleStoreFault::IdsExhausted)?;
     let mut values = vec![SqlArg::I64(i64::from(id))];
     values.extend(args);
     values.extend([SqlArg::I64(now_ms), SqlArg::I64(now_ms)]);
@@ -302,7 +278,7 @@ pub async fn offer_i2p_tracker_rule(
             "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
             &[
                 SqlArg::Text(I2P_RULE_OFFERED_KEY.into()),
-                SqlArg::Text("true".into()),
+                SqlArg::Text(StoredSwitch::stored(true).into()),
             ],
         )
         .await?;
@@ -318,6 +294,42 @@ pub async fn offer_i2p_tracker_rule(
     if held.is_some() {
         return Ok(None);
     }
+    add_i2p_rule(tx, now_ms).await.map(Some)
+}
+
+// The rule that holds `*.i2p`, for the operator's own choice of the route
+// its torrents take: the one there, on a route of its own from now on, or a
+// new one.
+pub async fn i2p_tracker_rule(tx: &mut SqlTx<'_>, now_ms: i64) -> Result<u32, StateError> {
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO NOTHING",
+        &[
+            SqlArg::Text(I2P_RULE_OFFERED_KEY.into()),
+            SqlArg::Text(StoredSwitch::stored(true).into()),
+        ],
+    )
+    .await?;
+    let held = tx
+        .fetch_optional(
+            "SELECT rule_id FROM tracker_rule_hosts WHERE pattern = {}",
+            &[SqlArg::Text(I2P_PATTERN.into())],
+        )
+        .await?;
+    let Some(row) = held else {
+        return add_i2p_rule(tx, now_ms).await;
+    };
+    let id = row.i64("rule_id")?;
+    let rule = u32::try_from(id).map_err(|_| TrackerRuleStoreFault::Id(id))?;
+    tx.execute(
+        "UPDATE tracker_rules SET torrent_route = {}, updated_at_ms = {}
+         WHERE id = {} AND NOT torrent_route",
+        &[SqlArg::Bool(true), SqlArg::I64(now_ms), SqlArg::I64(id)],
+    )
+    .await?;
+    Ok(rule)
+}
+
+async fn add_i2p_rule(tx: &mut SqlTx<'_>, now_ms: i64) -> Result<u32, StateError> {
     let names = tx
         .fetch_all("SELECT name FROM tracker_rules", &[])
         .await?
@@ -337,17 +349,15 @@ pub async fn offer_i2p_tracker_rule(
         ..Default::default()
     };
     let args = tracker_rule_args(&rule, None)?;
-    insert_rule(tx, args, &rule.host_patterns, now_ms)
-        .await
-        .map(Some)
+    insert_rule(tx, args, &rule.host_patterns, now_ms).await
 }
 
 // Why a tracker rule was not saved, by kind. Each kind words itself as a
 // plain sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackerRuleRefusal {
-    // A field or host the rule's tracker file locked, worded by the lock.
-    Locked(String),
+    // A field or host the rule's tracker file locked.
+    Locked(super::tracker_file::LockFault),
     // Another rule has the name, whatever the case.
     NameTaken(String),
     // Another rule covers one of the rule's hosts.
@@ -359,7 +369,7 @@ pub enum TrackerRuleRefusal {
 impl std::fmt::Display for TrackerRuleRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Locked(sentence) => f.write_str(sentence),
+            Self::Locked(fault) => fault.fmt(f),
             Self::NameTaken(name) => write!(f, "a rule named {name} exists"),
             Self::Covered { pattern, by } => write!(f, "{pattern} is covered by {by}"),
             Self::NotFound(id) => write!(f, "no tracker rule {id}"),
@@ -368,6 +378,24 @@ impl std::fmt::Display for TrackerRuleRefusal {
 }
 
 impl std::error::Error for TrackerRuleRefusal {}
+
+// Why a tracker file read and previewed was not applied.
+#[derive(Debug, thiserror::Error)]
+pub enum TrackerFileNotApplied {
+    #[error("{0}")]
+    Unmatched(super::tracker_file::TrackerFileFault),
+    #[error("{0}")]
+    Refused(TrackerRuleRefusal),
+    // The rules changed since the preview.
+    #[error("stale preview")]
+    StalePreview,
+}
+
+impl From<TrackerFileNotApplied> for StateError {
+    fn from(fault: TrackerFileNotApplied) -> Self {
+        ConflictFault::TrackerFile(fault.into()).into()
+    }
+}
 
 // Why `rule` may not be saved beside `rules` as the rule `id` names (none
 // for a new rule): another rule has its name, whatever the case, or covers
@@ -425,14 +453,11 @@ fn read_rules<T: Send + 'static>(
     );
     let decode = std::sync::Arc::new(decode);
     db.run_sql_blocking_read(async move {
-        SqlRuntime::run_read_transaction(&store, "read_tracker_rules", |tx| {
+        SqlRuntime::run_read_transaction(&store, ReadLabel::ReadTrackerRules, |tx| {
             let sql = sql.clone();
             let decode = decode.clone();
             Box::pin(async move {
-                if matches!(tx, SqlTx::Postgres(_)) {
-                    tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
-                        .await?;
-                }
+                tx.one_snapshot().await?;
                 let mut after = -1;
                 let mut rules = Vec::new();
                 loop {
@@ -546,8 +571,8 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
             "id, name",
             "AND torrent_route",
             |row| {
-                let id = u32::try_from(row.i64("id")?)
-                    .map_err(|_| StateError::Database("invalid tracker rule id".into()))?;
+                let id =
+                    u32::try_from(row.i64("id")?).map_err(|_| TrackerRuleStoreFault::ListedId)?;
                 Ok((id, row.text("name")?))
             },
             None,
@@ -593,7 +618,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         let args = tracker_rule_args(rule, db.encryption_key())?;
         let rule = rule.clone();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::InsertTrackerRule, |tx| {
                 let args = args.clone();
                 let mut rule = rule.clone();
                 Box::pin(async move {
@@ -613,7 +638,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         args.extend([SqlArg::I64(now_ms), SqlArg::I64(i64::from(rule.id))]);
         let (id, patterns) = (rule.id, rule.host_patterns.clone());
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateTrackerRule, |tx| {
                 let args = args.clone();
                 let patterns = patterns.clone();
                 Box::pin(async move {
@@ -645,7 +670,7 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         let db = self.borrow();
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_tracker_rule", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteTrackerRule, |tx| {
                 Box::pin(async move {
                     let changed = tx
                         .execute(
@@ -734,19 +759,21 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
         now_ms: i64,
         rules: &mut Vec<TrackerRule>,
     ) -> Result<TrackerRule, StateError> {
-        let existing = file.rule_in(rules).map_err(StateError::Conflict)?;
+        let existing = file
+            .rule_in(rules)
+            .map_err(TrackerFileNotApplied::Unmatched)?;
         let mut rule = file.apply(existing, now_ms);
         if let Some(refusal) = collision(rules, existing.map(|rule| rule.id), &rule) {
-            return Err(StateError::Conflict(refusal.to_string()));
+            return Err(TrackerFileNotApplied::Refused(refusal).into());
         }
         rule.seeding = SeedingPolicy::kept(rule.seeding);
         if let Some(existing) = existing {
             let id = existing.id;
             let at = rules
                 .binary_search_by_key(&id, |rule| rule.id)
-                .map_err(|_| StateError::Conflict("stale preview".into()))?;
+                .map_err(|_| TrackerFileNotApplied::StalePreview)?;
             if !self.update_tracker_rule(&rule, now_ms)? {
-                return Err(StateError::Conflict("stale preview".into()));
+                return Err(TrackerFileNotApplied::StalePreview.into());
             }
             rules[at] = rule.clone();
         } else {
@@ -776,14 +803,25 @@ impl<T: std::borrow::Borrow<Database> + ?Sized> SettingsRepositoryQueries for T 
 #[cfg(test)]
 mod tracker_rule_refusal_tests {
     use super::TrackerRuleRefusal;
+    use crate::settings::tracker_file::LockFault;
 
     // Each kind words itself as the sentence it replaced.
     #[test]
     fn each_kind_words_itself_as_the_sentence_it_replaced() {
         let cases = [
             (
-                TrackerRuleRefusal::Locked("the tracker file locks the name".into()),
-                "the tracker file locks the name",
+                TrackerRuleRefusal::Locked(LockFault::Field {
+                    field: super::super::tracker_file::RuleField::Pex,
+                    tracker: "Example".into(),
+                }),
+                "pex is locked by Example's tracker file; unbind the rule to change it.",
+            ),
+            (
+                TrackerRuleRefusal::Locked(LockFault::Host {
+                    pattern: "*.example.org".into(),
+                    tracker: "Example".into(),
+                }),
+                "*.example.org is locked by Example's tracker file; unbind the rule to remove it.",
             ),
             (
                 TrackerRuleRefusal::NameTaken("Linux".into()),

@@ -18,8 +18,10 @@
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
     <!-- The Device screen offers the battery setting only where a screen for it exists,
-         and the file picker opens only where there is a real one. -->
+         and the file picker opens only where there is a real one. Scryer is named
+         so its signing certificate can be read when it asks to be linked. -->
     <queries>
+        <package android:name="media.scryer.app" />
         <intent>
             <action android:name="android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS" />
         </intent>
@@ -78,6 +80,26 @@
                 <!-- Many file managers label an .nzb this way; the content is checked on arrival. -->
                 <data android:mimeType="application/octet-stream" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Several files shared at once. NZBs and torrents together arrive as application/*, which these match. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/x-nzb" />
+                <data android:mimeType="application/x-bittorrent" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
+
+        <!-- Scryer links itself with this server; every other caller is refused. -->
+        <activity
+            android:name=".ui.LinkActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="media.scryer.weaver.action.LINK" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 

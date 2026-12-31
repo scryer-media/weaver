@@ -15,13 +15,19 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID, type FlowDnsProfile } from "@/lib/dns";
 import {
   closedPath,
+  CROSS_SEED_SEARCH_CONSUMER,
   OUTBOUND_CONSUMER,
+  SIGN_IN_CONSUMER,
+  SHARE_CONSUMER_PREFIX,
+  SHARE_DISCOVERY_CONSUMER,
   type ConsumerKind,
   type Egress,
+  type FailingHop,
   type LegFlow,
   type LegPublicAddress,
   type NetworkFlow,
   type NetworkRoute,
+  type PoolFlow,
   type PoolMemberFlow,
   type ProxyPool,
   type Rung,
@@ -30,6 +36,7 @@ import { proxyFaultSentence } from "@/lib/proxy-fault";
 import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
 import { formatRate, stateColor, stateLabel } from "./presentation";
+import { fewestCrossings, meanRows, type RungReport } from "./proxy-lane";
 import { networkIds } from "@/next/testids";
 import type { IconName } from "../../components/icons";
 import { countLabel } from "../../i18n/labels";
@@ -96,16 +103,22 @@ export const canCheck = (leg: LegFlow, publicLookup: boolean) =>
 
 /**
  * Whether a consumer's legs hold connections open to download over, as a
- * server's do. A feed or Default outbound opens one only for a moment, so its
- * legs show no count, speed or plan of connections.
+ * server's do. A feed, the sign-in provider, a share, a search or Default
+ * outbound opens one only for a moment, so its legs show no count, speed or
+ * plan of connections.
  */
 export const sustained = (consumer: string) =>
-  consumer !== OUTBOUND_CONSUMER && !consumer.startsWith("rss:");
+  consumer !== OUTBOUND_CONSUMER &&
+  consumer !== SIGN_IN_CONSUMER &&
+  consumer !== CROSS_SEED_SEARCH_CONSUMER &&
+  consumer !== SHARE_DISCOVERY_CONSUMER &&
+  !consumer.startsWith(SHARE_CONSUMER_PREFIX) &&
+  !consumer.startsWith("rss:");
 
 /**
  * The legs in their routes' order, each route's legs together and in their own order, and the
  * egresses in the order of the legs that leave on them: an egress stands at the mean row of its
- * legs. An egress no shown leg leaves on keeps its place after the ones one does.
+ * legs, unless another order of them crosses fewer lines in the whole flow. An egress no shown leg leaves on keeps its place after the ones one does.
  */
 export function routeOrder(
   consumers: FlowConsumer[],
@@ -120,27 +133,33 @@ export function routeOrder(
       (rank.get(a.consumer) ?? 0) - (rank.get(b.consumer) ?? 0) ||
       a.position - b.position,
   );
-  const reached = new Map<number, { sum: number; count: number }>();
-  for (const [index, leg] of rows.entries()) {
-    const at = reached.get(leg.egressId) ?? { sum: 0, count: 0 };
-    reached.set(leg.egressId, { sum: at.sum + index, count: at.count + 1 });
-  }
-  const middle = (egress: Egress) => {
-    const at = reached.get(egress.id);
-    return at ? at.sum / at.count : rows.length;
-  };
+  const middles = meanRows(
+    rows.map((leg, index) => [leg.egressId, index] as const),
+  );
+  const middle = (egress: Egress) => middles.get(egress.id) ?? rows.length;
+  const stood = [...egresses].sort((a, b) => middle(a) - middle(b));
+  // The ones a leg leaves on then take the order that crosses the fewest lines.
+  const used = stood.filter((egress) => middles.has(egress.id));
+  const byId = new Map(used.map((egress) => [egress.id, egress]));
+  const fewest = fewestCrossings(
+    rows,
+    used.map((egress) => egress.id),
+  ).map((id) => byId.get(id)!);
   return {
     legs: rows,
-    egresses: [...egresses].sort((a, b) => middle(a) - middle(b)),
+    egresses: [...fewest, ...stood.filter((egress) => !middles.has(egress.id))],
   };
 }
+
+export type RungStatus =
+  "ACTIVE" | "PROBING" | "DOWN" | "COOLDOWN" | "FAILING" | "STANDBY";
 
 /** What a rung is doing for its leg. `direct` is the rung with no tunnel. */
 export function rungStatus(
   leg: LegFlow,
   rungIndex: number,
   direct: boolean,
-): string {
+): RungStatus {
   if (
     leg.open > 0 &&
     (direct ? leg.selectedRung == null : leg.selectedRung === rungIndex)
@@ -161,6 +180,69 @@ export function rungStatus(
 }
 
 /**
+ * What a leg says of the rung itself: that it carries the leg, or how it
+ * failed it. A leg down for a reason of its own says nothing of its proxies.
+ */
+export function rungReport(
+  leg: LegFlow,
+  rungIndex: number,
+  failing: boolean,
+): RungReport {
+  if (rungStatus(leg, rungIndex, false) === "ACTIVE") {
+    return "ACTIVE";
+  }
+  const state = leg.rungStates?.[rungIndex];
+  if (state === "DOWN" || state === "COOLDOWN") {
+    return state;
+  }
+  return failing || state === "FAILING" ? "FAILING" : "IDLE";
+}
+
+/** The failure known at a rung of a leg, in our sentence for its code. */
+export function rungFailure(
+  t: Translate,
+  leg: LegFlow,
+  rungIndex: number,
+): FailingHop | null {
+  const hop = leg.failingHops?.find(
+    (candidate) => candidate.rung === rungIndex,
+  );
+  return hop
+    ? {
+        ...hop,
+        reason: proxyFaultSentence(t, { ...hop, message: hop.reason }),
+      }
+    : null;
+}
+
+/** What a rung's mark says for its leg: a lone proxy known to be failing says so, whatever it still holds open. */
+export function rungMark(
+  leg: LegFlow,
+  rungIndex: number,
+  kind: Rung["kind"],
+  failing: boolean,
+): RungStatus {
+  const status = rungStatus(leg, rungIndex, false);
+  return kind === "PROXY" &&
+    failing &&
+    status !== "DOWN" &&
+    status !== "COOLDOWN"
+    ? "FAILING"
+    : status;
+}
+
+export type MemberState =
+  | "DISABLED"
+  | "BLOCKED"
+  | "ACTIVE"
+  | "PINNED"
+  | "PROBING"
+  | "SUSPECT"
+  | "CHALLENGER"
+  | "FAILING"
+  | "STANDBY";
+
+/**
  * What a pool member is doing, in the one word the diagram shows for it. A
  * member holding connections is active; one held in reserve is on standby,
  * as an idle rung is, whether or not the pool has measured it yet.
@@ -169,7 +251,7 @@ export function memberState(
   member: PoolMemberFlow | undefined,
   pinned: boolean,
   enabled: boolean,
-): string {
+): MemberState {
   if (!enabled || member?.state === "DISABLED") {
     return "DISABLED";
   }
@@ -198,17 +280,77 @@ export function memberState(
   return "STANDBY";
 }
 
+const TROUBLED: ReadonlySet<MemberState> = new Set([
+  "BLOCKED",
+  "SUSPECT",
+  "FAILING",
+]);
+
+/**
+ * One pool member across every egress its pool leaves by: the connections it
+ * holds and what they carry are added up, its timings are the best taken, and
+ * it is blocked only when each egress finds it so. Where the egresses differ,
+ * it is active if it holds a connection by any of them, failing if none of
+ * them can use it well, and otherwise on standby.
+ */
+export function sharedMember(
+  flows: PoolFlow[],
+  id: number,
+  enabled: boolean,
+): { member: PoolMemberFlow | undefined; state: MemberState } {
+  const seen = flows.map((flow) => ({
+    member: flow.members.find((candidate) => candidate.id === id),
+    pinned: flow.pinnedMember === id,
+  }));
+  const states = new Set(
+    seen.map(({ member, pinned }) => memberState(member, pinned, enabled)),
+  );
+  const [only = memberState(undefined, false, enabled)] = states;
+  const state =
+    states.size <= 1
+      ? only
+      : states.has("ACTIVE")
+        ? "ACTIVE"
+        : [...states].every((candidate) => TROUBLED.has(candidate))
+          ? "FAILING"
+          : "STANDBY";
+  const members = seen.flatMap(({ member }) => (member ? [member] : []));
+  const [first] = members;
+  if (!first || members.length === 1) return { member: first, state };
+  const sum = (of: (member: PoolMemberFlow) => number) =>
+    members.reduce((total, member) => total + of(member), 0);
+  const taken = (of: (member: PoolMemberFlow) => number | null) =>
+    members.flatMap((member) => of(member) ?? []);
+  const connects = taken((member) => member.connectMs);
+  const speeds = taken((member) => member.bytesPerSecond);
+  return {
+    member: {
+      ...first,
+      open: sum((member) => member.open),
+      opening: sum((member) => member.opening),
+      warmed: members.some((member) => member.warmed),
+      blocked: members.every((member) => member.blocked) ? first.blocked : null,
+      connectMs: connects.length ? Math.min(...connects) : null,
+      bytesPerSecond: speeds.length ? Math.max(...speeds) : null,
+      liveBytesPerSecond: sum((member) => member.liveBytesPerSecond),
+      samples: sum((member) => member.samples),
+      failures: sum((member) => member.failures),
+    },
+    state,
+  };
+}
+
 /**
  * A chain hop's state. Only the first failing hop can be known: the hops
  * before it carried the attempt that far, and the hops after it were never
  * reached.
  */
-export function hopState(
+export function hopState<Status extends string>(
   position: number,
   failingAt: number,
-  status: string,
+  status: Status,
   enabled: boolean,
-): string {
+): Status | "DISABLED" | "FAILING" | "UP" | "UNREACHED" {
   if (!enabled) {
     return "DISABLED";
   }
@@ -221,8 +363,8 @@ export function hopState(
   return position < failingAt ? "UP" : "UNREACHED";
 }
 
-/** What a consumer carries: HTTP (Default outbound, the feeds), Usenet (the servers), Usenet posting (a server's posting) or torrents. */
-export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "TORRENT";
+/** What a consumer carries: HTTP (Default outbound, the feeds, the sign-in provider, the search for cross-seeds, browsing I2P sites), Usenet (the servers), Usenet posting (a server's posting), SMB (the shares, the search for them) or torrents. */
+export type ConsumerType = "HTTP" | "USENET" | "POSTING" | "SMB" | "TORRENT";
 
 export function consumerType(kind: ConsumerKind): ConsumerType {
   switch (kind) {
@@ -232,7 +374,13 @@ export function consumerType(kind: ConsumerKind): ConsumerType {
       return "POSTING";
     case "RSS":
     case "OUTBOUND":
+    case "SIGN_IN":
+    case "CROSS_SEED_SEARCH":
+    case "I2P_BROWSING":
       return "HTTP";
+    case "SHARE":
+    case "SHARE_DISCOVERY":
+      return "SMB";
     case "TORRENT_DEFAULT":
     case "TORRENT_CATEGORY":
     case "TORRENT_TRACKER":
@@ -245,6 +393,7 @@ export const TYPE_KEYS: Record<ConsumerType, string> = {
   HTTP: "next.networking.routes.typeHttp",
   USENET: "next.networking.routes.typeUsenet",
   POSTING: "next.networking.routes.typePosting",
+  SMB: "next.networking.routes.typeSmb",
   TORRENT: "next.networking.routes.typeTorrent",
 };
 
@@ -498,13 +647,7 @@ export function rungSteps(
   if (!rung) return [];
   const profile = (id: number | null) =>
     shared.profiles.find((candidate) => candidate.id === id);
-  const hop = leg.failingHops?.find(
-    (candidate) => candidate.rung === way.index,
-  );
-  const failing = hop && {
-    ...hop,
-    reason: proxyFaultSentence(t, { ...hop, message: hop.reason }),
-  };
+  const failing = rungFailure(t, leg, way.index);
   const rungTestId = (state: string) =>
     networkIds.flowRung(leg.position, way.index, state);
   if (rung.kind === "POOL") {
@@ -569,13 +712,70 @@ export function rungSteps(
   });
 }
 
-/** The icon of the box a route ends at: peers for torrents, a server, or a feed. */
+/**
+ * The steps of one rung where its boxes are drawn elsewhere: each proxy's or
+ * the pool's name, and what it is doing for this leg. What holds of the proxy
+ * itself is its own box's to say.
+ */
+export function rungReferences(
+  t: Translate,
+  leg: LegFlow,
+  way: Way,
+  name: (id: number) => string,
+  poolName: (id: number | null) => string,
+): FlowStep[] {
+  const rung = way.rung;
+  if (!rung) return [];
+  const failing = rungFailure(t, leg, way.index);
+  const mark = rungMark(leg, way.index, rung.kind, failing !== null);
+  const step = (
+    id: number,
+    state: RungStatus | "DISABLED" | "UP" | "UNREACHED",
+  ): FlowStep => ({
+    key: `proxy:${way.index}:${id}`,
+    icon: "proxies",
+    title: name(id),
+    detail: "",
+    state,
+    target: { kind: "proxy", id },
+  });
+  switch (rung.kind) {
+    case "POOL":
+      return [
+        {
+          key: `pool:${way.index}`,
+          icon: "proxies",
+          title: poolName(rung.poolId),
+          detail: "",
+          state: mark,
+          target:
+            rung.poolId != null ? { kind: "pool", id: rung.poolId } : undefined,
+        },
+      ];
+    case "CHAIN": {
+      const failingAt = failing ? rung.chainIds.indexOf(failing.proxyId) : -1;
+      return rung.chainIds.map((id, position) =>
+        step(id, hopState(position, failingAt, mark, true)),
+      );
+    }
+    case "PROXY":
+      return rung.proxyId == null ? [] : [step(rung.proxyId, mark)];
+  }
+}
+
+/** The icon of the box a route ends at: peers for torrents, a server, a share, or a feed. */
 export function endpointIcon(kind: ConsumerKind): IconName {
-  return consumerType(kind) === "TORRENT"
-    ? "downloads"
-    : kind === "SERVER" || kind === "SERVER_POSTING"
-      ? "providers"
-      : "rss";
+  switch (consumerType(kind)) {
+    case "TORRENT":
+      return "downloads";
+    case "USENET":
+    case "POSTING":
+      return "providers";
+    case "SMB":
+      return "shares";
+    case "HTTP":
+      return kind === "SIGN_IN" ? "security" : "rss";
+  }
 }
 
 /** The names a way's boxes go by: a proxy's own, or its number; a pool's, or the word for one. */

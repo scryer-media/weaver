@@ -21,13 +21,15 @@ pub const PRUNE_BATCH: usize = 500;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-// Prune jobs settled more than `days` before `now_ms`: how many went.
+// Prune jobs settled more than `days` before `now_ms`: how many went, the id
+// of each added to `gone` as it goes, also when a later batch fails.
 // `days` of 0 keeps every job, as it keeps all history. Nothing due writes
 // nothing.
 pub(crate) fn prune_settled(
     store: &PostingStore<Database>,
     days: u32,
     now_ms: i64,
+    gone: &mut Vec<u64>,
 ) -> Result<usize, StateError> {
     if days == 0 {
         return Ok(0);
@@ -44,6 +46,7 @@ pub(crate) fn prune_settled(
             files::delete_file(Path::new(path));
         }
         pruned += batch.len();
+        gone.extend(batch.iter().map(|removed| removed.id));
         if batch.len() < PRUNE_BATCH {
             return Ok(pruned);
         }

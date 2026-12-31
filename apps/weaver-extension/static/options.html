@@ -1,0 +1,138 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Weaver</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="options.js" defer></script>
+  </head>
+  <body class="options">
+    <main>
+      <header>
+        <img src="mark.svg" alt="" width="28" height="28" />
+        <h1>Weaver</h1>
+        <span id="linked-host" class="host"></span>
+      </header>
+      <section>
+        <form id="link-form" novalidate>
+          <div class="field">
+            <label for="address" data-text="address"></label>
+            <input
+              id="address"
+              type="text"
+              inputmode="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="http://localhost:9090"
+              aria-describedby="link-state"
+            />
+          </div>
+          <div class="actions">
+            <button
+              id="link"
+              class="primary"
+              type="submit"
+              data-text="link"
+              hidden
+            ></button>
+            <button
+              id="unlink"
+              type="button"
+              data-text="unlink"
+              hidden
+            ></button>
+            <span id="link-state" class="said" role="status"></span>
+          </div>
+        </form>
+      </section>
+      <section>
+        <div class="row">
+          <h2 data-text="browsing"></h2>
+          <span id="browsing-state" class="state" role="status"></span>
+        </div>
+        <form id="proxy-form" novalidate>
+          <fieldset id="proxy-fields" disabled>
+            <div class="field">
+              <label for="host" data-text="host"></label>
+              <input
+                id="host"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="host-fault"
+              />
+              <span id="host-fault" class="fault"></span>
+            </div>
+            <div class="field">
+              <label for="port" data-text="port"></label>
+              <input
+                id="port"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                inputmode="numeric"
+                aria-describedby="port-fault"
+              />
+              <span id="port-fault" class="fault"></span>
+            </div>
+            <div class="field">
+              <label for="username" data-text="username"></label>
+              <input
+                id="username"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="username-fault"
+              />
+              <span id="username-fault" class="fault"></span>
+            </div>
+            <div class="field">
+              <label for="password" data-text="password"></label>
+              <input
+                id="password"
+                type="password"
+                autocomplete="new-password"
+                spellcheck="false"
+                aria-describedby="password-fault"
+              />
+              <span id="password-fault" class="fault"></span>
+            </div>
+            <div class="actions">
+              <button
+                id="save"
+                class="primary"
+                type="submit"
+                data-text="save"
+              ></button>
+              <button
+                id="new-password"
+                type="button"
+                data-text="newPassword"
+                hidden
+              ></button>
+              <span id="proxy-state" class="said" role="status"></span>
+            </div>
+          </fieldset>
+        </form>
+      </section>
+      <section>
+        <h2 data-text="sendToWeaver"></h2>
+        <label class="row" for="ask-first">
+          <span data-text="askFirst"></span>
+          <input id="ask-first" type="checkbox" role="switch" />
+        </label>
+        <label class="row" for="catch-clicks">
+          <span data-text="catchClicks"></span>
+          <input id="catch-clicks" type="checkbox" role="switch" />
+        </label>
+        <label class="row" for="notify-ends">
+          <span data-text="notifyEnds"></span>
+          <input id="notify-ends" type="checkbox" role="switch" />
+        </label>
+      </section>
+    </main>
+  </body>
+</html>

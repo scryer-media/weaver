@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Enum, InputObject, SimpleObject};
 use base64::Engine;
 use chrono::Local;
+use graphql_turbo::{Enum, InputObject, SimpleObject};
 use sha2::{Digest, Sha256};
 
 use weaver_server_core::bandwidth::QuotaWeekday;
 use weaver_server_core::servers::{
-    ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
+    DownloadLimitsFault, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
     transfer_policy::ServerDownloadQuotaSnapshot,
 };
 
@@ -189,12 +189,14 @@ pub struct ServerDownloadQuotaInput {
 }
 
 impl TryFrom<ServerDownloadQuotaInput> for ServerDownloadQuotaConfig {
-    type Error = String;
+    type Error = DownloadLimitsFault;
 
     fn try_from(value: ServerDownloadQuotaInput) -> Result<Self, Self::Error> {
         let config = value.config();
-        config.validate()?;
-        Ok(config)
+        match config.fault() {
+            Some(fault) => Err(DownloadLimitsFault::Quota(fault)),
+            None => Ok(config),
+        }
     }
 }
 
@@ -370,10 +372,10 @@ pub struct ServerInput {
     /// The route the server's posts leave on, as `routing` gives the download
     /// route. Omitted keeps the saved posting route; null deletes it, and the
     /// server then posts on its download route.
-    pub posting_routing: async_graphql::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
+    pub posting_routing: graphql_turbo::MaybeUndefined<crate::proxies::RoutingPolicyInput>,
     /// The posting route in full, as `route` gives the download route.
     /// Omitted keeps the saved posting route; null deletes it.
-    pub posting_route: async_graphql::MaybeUndefined<crate::networking::RouteInput>,
+    pub posting_route: graphql_turbo::MaybeUndefined<crate::networking::RouteInput>,
     pub host: String,
     pub port: u16,
     pub tls: bool,
@@ -445,11 +447,13 @@ impl From<weaver_server_core::servers::ServerConnectivityResult> for TestConnect
     fn from(result: weaver_server_core::servers::ServerConnectivityResult) -> Self {
         Self {
             legs: Vec::new(),
-            success: result.success,
-            message: result.message,
+            success: result.success(),
+            message: result.message(),
             latency_ms: result.latency_ms,
             first_byte_latency_ms: result.first_byte_latency_ms,
-            first_byte_latency_band: result.first_byte_latency_band,
+            first_byte_latency_band: result
+                .first_byte_latency_band
+                .map(|band| band.label().to_owned()),
             supports_pipelining: result.supports_pipelining,
             adoptable_tls_name_mismatch_certificate: result
                 .adoptable_tls_name_mismatch_certificate_der

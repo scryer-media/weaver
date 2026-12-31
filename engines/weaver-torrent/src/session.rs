@@ -24,13 +24,14 @@ use crate::buffers::ByteBuf;
 use crate::clone_to_owned::CloneToOwned;
 use crate::core::{
     hash_id::InfoHashes,
-    net::{ClientShape, HttpClients, Resolver, TorrentNaming},
+    net::{HttpClients, Resolver, TorrentNaming},
     spawn_utils::spawn_with_cancel,
     torrent_metainfo::TorrentMetaV1Owned,
 };
 use crate::dht::{Dht, Id20};
 use crate::lsd::LocalServiceDiscovery;
 use crate::meter::Meter;
+use crate::peer_handle::Candidate;
 use crate::peer_protocol::Handshake;
 use crate::ssl::SslIdentity;
 use crate::torrent_state::live::{RateTick, choker::Choker};
@@ -50,7 +51,7 @@ use crate::{
     torrent_state::{ManagedTorrentHandle, TorrentMetadata, live::peers::PeerList},
     type_aliases::{BoxAsyncReadVectored, PeerStream},
 };
-use anyhow::{Context, bail};
+use anyhow::Context;
 use bytes::Bytes;
 use futures::{StreamExt, stream::BoxStream};
 use parking_lot::RwLock;
@@ -69,6 +70,7 @@ use crate::{
 
 mod actions;
 mod add;
+mod add_fault;
 mod construction;
 pub(crate) mod external_ip;
 mod listeners;
@@ -78,11 +80,14 @@ mod peer_sources;
 mod ports;
 mod turnover;
 pub(crate) use add::selected_files;
+pub use add_fault::AddFault;
 pub use options::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, DhtSessionConfig,
     FetchedMetadata, IpFilter, ListOnlyResponse, MetadataHook, SessionLimits, SessionOptions,
     SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
+#[cfg(test)]
+pub(crate) use peer_sources::announce_stats;
 pub use peer_sources::{Discovery, FetchPhase, MetadataFetch};
 pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 
@@ -190,12 +195,17 @@ impl SessionDatabase {
     /// whose metadata is known has none, and a peer greeting it is refused
     /// until its torrent is in. Its encryption counts in what the listener
     /// accepts.
+    ///
+    /// Two magnets that each name one hash of a hybrid meet here once the
+    /// metadata of the first gave its claim both: the one that named the v2
+    /// hash goes on, as [`Self::grow_claim`] has it, whichever came first.
     fn claim(
         &mut self,
         info_hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
         magnet: Option<Arc<FetchingMagnet>>,
     ) -> Registered {
+        let mut hybrid = None;
         for hash in info_hashes.ids20() {
             match self.index.by_hash(hash) {
                 Some(Indexed::Torrent(id)) => {
@@ -204,17 +214,37 @@ impl SessionDatabase {
                     }
                     return Registered::Taken;
                 }
-                Some(Indexed::Fetching(_)) => return Registered::Taken,
+                Some(Indexed::Fetching(key)) => match self.fetching.get(&key) {
+                    // Its metadata gave it this hash, which it did not name.
+                    Some(held)
+                        if magnet.is_some()
+                            && held.magnet.is_some()
+                            && !held.named.answers_to(hash) =>
+                    {
+                        hybrid = Some(if held.named.v2.is_some() {
+                            Registered::Ended(AddEnded::Duplicate)
+                        } else {
+                            Registered::Held(held.over.clone())
+                        });
+                    }
+                    _ => return Registered::Taken,
+                },
                 None => {}
             }
+        }
+        if let Some(hybrid) = hybrid {
+            return hybrid;
         }
         let key = self.next_fetch;
         self.next_fetch += 1;
         self.index
             .insert(Indexed::Fetching(key), info_hashes, encryption);
+        let over = CancellationToken::new();
         self.fetching.insert(
             key,
             Claim {
+                _over: over.clone().drop_guard(),
+                over,
                 info_hashes,
                 named: info_hashes,
                 encryption,
@@ -241,19 +271,13 @@ impl SessionDatabase {
     }
 
     /// Whether the fetch that `hash` names, if one does, lets a WebRTC
-    /// setup with `peer`, or a check of `addr`, go on
-    /// ([`FetchPeers::rtc_permits`]).
-    fn fetch_rtc_permits(
-        &self,
-        hash: Id20,
-        peer: Option<Id20>,
-        addr: Option<std::net::SocketAddr>,
-    ) -> bool {
+    /// setup with `candidate` go on ([`FetchPeers::rtc_permits`]).
+    fn fetch_rtc_permits(&self, hash: Id20, candidate: Candidate) -> bool {
         match self.index.by_hash(hash) {
             Some(Indexed::Fetching(key)) => self
                 .fetching
                 .get(&key)
-                .is_none_or(|claim| claim.peers.rtc_permits(peer, addr)),
+                .is_none_or(|claim| claim.peers.rtc_permits(candidate)),
             _ => true,
         }
     }
@@ -416,6 +440,11 @@ struct Claim {
     peers: Arc<FetchPeers>,
     /// The hashes another add named that ended so this one goes on.
     ended: Option<InfoHashes>,
+    /// Fires as the claim is dropped, however it ends: released, its torrent
+    /// in its place, or its add dropped or panicking
+    /// ([`FetchRegistration`]).
+    over: CancellationToken,
+    _over: DropGuard,
 }
 
 /// What a fetch's claim became once its metadata gave every hash.
@@ -424,9 +453,13 @@ enum Grown {
     Ended(AddEnded),
 }
 
-/// Why the session ended an add under way.
+/// Why the session ended an add under way, or did not begin it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AddEnded {
+    /// Another add under way answers to one of the hashes this one named,
+    /// so this one never began: it claimed nothing and announced nothing.
+    #[error("the torrent is being added already")]
+    Taken,
     /// Another torrent of the session, or another add under way, answers
     /// to one of the torrent's hashes and goes on in its place: a hybrid
     /// added once by each of its hashes.
@@ -459,8 +492,8 @@ impl EndSignal {
     /// `step` where it waits.
     pub(crate) async fn unless_ended<T>(
         &self,
-        step: impl std::future::Future<Output = anyhow::Result<T>>,
-    ) -> anyhow::Result<T> {
+        step: impl std::future::Future<Output = Result<T, AddFault>>,
+    ) -> Result<T, AddFault> {
         tokio::select! {
             biased;
             () = self.token.cancelled() => Err(self.why().into()),
@@ -476,6 +509,13 @@ enum Registered {
     Torrent(TorrentId, ManagedTorrentHandle),
     /// Another add under way answers to one of them.
     Taken,
+    /// The add named the v1 hash of a hybrid that the magnet which named
+    /// its v2 hash is adding: it ends, for this.
+    Ended(AddEnded),
+    /// The add named the v2 hash of a hybrid that the magnet which named
+    /// its v1 hash is adding: it goes on once that claim is over, which
+    /// this says.
+    Held(CancellationToken),
 }
 
 /// The most incoming connections waiting for a fetch to take them.
@@ -512,19 +552,16 @@ impl FetchPeers {
         self.0.send_replace(Arc::downgrade(peers));
     }
 
-    /// Whether a WebRTC setup with `peer`, or a check of `addr`, may go
-    /// on: no ban of the fetch covers `addr`, and the fetch holds no
-    /// connection to `peer`. Before the fetch makes its list, nothing is
-    /// refused here.
-    pub(crate) fn rtc_permits(
-        &self,
-        peer: Option<Id20>,
-        addr: Option<std::net::SocketAddr>,
-    ) -> bool {
-        self.0.borrow().upgrade().is_none_or(|peers| {
-            !addr.is_some_and(|a| peers.is_banned(a))
-                && !peer.is_some_and(|id| peers.has_peer_id(id))
-        })
+    /// Whether the fetch lets a WebRTC setup with `candidate` go on
+    /// ([`PeerStates::rtc_permits`]). Before the fetch makes its list,
+    /// nothing is refused here.
+    ///
+    /// [`PeerStates::rtc_permits`]: crate::torrent_state::live::peers::PeerStates::rtc_permits
+    pub(crate) fn rtc_permits(&self, candidate: Candidate) -> bool {
+        self.0
+            .borrow()
+            .upgrade()
+            .is_none_or(|peers| peers.rtc_permits(candidate))
     }
 
     /// The fetch's peer list, once the fetch has made it.
@@ -983,46 +1020,55 @@ fn is_bare_info_hash(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+// A torrent file an add was given or fetched, read.
+fn decoded(bytes: Bytes) -> Result<ParsedTorrentFile, AddFault> {
+    torrent_from_bytes(bytes)
+        .context("error decoding torrent")
+        .map_err(AddFault::Metainfo)
+}
+
 async fn torrent_from_url(
     clients: &dyn HttpClients,
     url: &str,
-) -> anyhow::Result<ParsedTorrentFile> {
+) -> Result<ParsedTorrentFile, AddFault> {
     // A `.torrent` link can carry a credential in its user, path or query,
     // as a private tracker's download link does: errors name it by scheme,
     // host and port, and client errors lose their URL (SECURITY.md,
     // "Credentials stay with their scope").
     let shown = crate::tracker::redacted_tracker_url(url);
-    let mut response = clients
-        .client(None, &ClientShape::FETCH)
-        .context("error building HTTP(S) client")?
-        .get(url)
-        .send()
+    let parsed = url::Url::parse(url)
+        .with_context(|| format!("{shown} is not a URL"))
+        .map_err(AddFault::Download)?;
+    let mut response = crate::reply::fetch(clients, &parsed)
         .await
-        .map_err(reqwest::Error::without_url)
-        .context("error downloading torrent metadata")?;
+        .context("error downloading torrent metadata")
+        .map_err(AddFault::Download)?;
     if !response.status().is_success() {
-        bail!("GET {shown} returned {}", response.status())
+        return Err(AddFault::DownloadStatus {
+            link: shown,
+            status: response.status(),
+        });
     }
     let limit = crate::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        bail!("torrent at {shown} is larger than {limit} bytes");
+        return Err(AddFault::DownloadTooLarge { link: shown, limit });
     }
     let mut b = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(reqwest::Error::without_url)
-        .with_context(|| format!("error reading response body from {shown}"))?
+        .with_context(|| format!("error reading response body from {shown}"))
+        .map_err(AddFault::Download)?
     {
         if b.len() + chunk.len() > limit {
-            bail!("torrent at {shown} is larger than {limit} bytes");
+            return Err(AddFault::DownloadTooLarge { link: shown, limit });
         }
         b.extend_from_slice(&chunk);
     }
-    torrent_from_bytes(Bytes::from(b)).context("error decoding torrent")
+    decoded(Bytes::from(b))
 }
 
 // The DHT is Weaver's own, whichever client the session's torrents go as:
@@ -1084,6 +1130,13 @@ impl Session {
 
     pub fn get_dht(&self) -> Option<&Dht> {
         self.dht.as_ref()
+    }
+
+    /// What the I2P DHT on the session's leg counted; none while the leg
+    /// carries no DHT.
+    pub fn i2p_dht_counted(&self) -> Option<crate::session_stats::i2p_dht::I2pDhtSnapshot> {
+        let dht = self.connector.i2p()?.dht();
+        dht.carries().then(|| dht.counted())
     }
 
     /// Whether [`Session::stop`] has begun: from then on no torrent of the
@@ -1251,6 +1304,13 @@ impl Session {
         }
     }
 
+    /// The filter changed as its writer leaves it, before any torrent has
+    /// looked at its peers again.
+    #[cfg(test)]
+    pub(crate) fn hold_ip_filter(&self, filter: IpFilter) {
+        *self.filter.held.write() = filter;
+    }
+
     /// Whether the session refuses a peer on `port`.
     pub(crate) fn refuses_port(&self, port: u16) -> bool {
         self.filter.held.read().refuses_port(port)
@@ -1319,6 +1379,27 @@ impl Session {
     /// it would go out from no longer carries this session's traffic.
     pub fn withhold_stopped(&self) {
         self.stopped_announces.withhold();
+    }
+
+    /// Once the connections of the last run of `torrent` to end have closed
+    /// and counted what they moved, so [`ManagedTorrent::totals`] has it
+    /// all: the wait its `stopped` announce makes, under the same bound,
+    /// which runs from `since`: torrents that left together are waited for
+    /// one after the other within one bound. At once when no run of it is
+    /// ending. A run that outlasts the bound
+    /// counts the rest later. The wait changes nothing, so it may be dropped
+    /// at any point.
+    ///
+    /// [`ManagedTorrent::totals`]: crate::torrent_state::ManagedTorrent::totals
+    pub async fn run_closed(&self, torrent: &ManagedTorrentHandle, since: tokio::time::Instant) {
+        let ending = torrent.shared().ending_run.lock().clone();
+        let Some(mut run) = ending else {
+            return;
+        };
+        let until = since + self.stopped_announces.run_end();
+        if tokio::time::timeout_at(until, run.closed()).await.is_err() {
+            debug!(id = torrent.id(), "a run's connections outlast its end");
+        }
     }
 
     pub(crate) fn rs(&self) -> Option<tracing::Id> {
@@ -1472,7 +1553,7 @@ impl Session {
             .context("the torrent is not an SSL torrent")?;
         ssl.set_identity(identity)?;
         if !ssl.has_identity() {
-            return handle.wait_for_certificate();
+            return Ok(handle.wait_for_certificate()?);
         }
         if handle.waits_for_certificate() {
             handle.start(false)?;

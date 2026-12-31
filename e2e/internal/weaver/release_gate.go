@@ -642,7 +642,7 @@ func assignWeaverReleaseNetworkSubnets(
 // weaverReleaseFetchableNetworkCandidates are /24s in 198.18.0.0/15, the
 // range reserved for network benchmarking. Weaver's URL fetch policy blocks
 // private, loopback and link-local destinations, not this range, so a fixture
-// on it can serve NZB URLs the way a public indexer would.
+// on it can serve NZB URLs the way a public site would.
 func weaverReleaseFetchableNetworkCandidates(phases []*weaverReleasePhase) []string {
 	hasher := fnv.New32a()
 	for _, phase := range phases {
@@ -2815,11 +2815,17 @@ func runWeaverReleasePlaywright(ctx context.Context, script string) (err error) 
 	defer endWeaverReleaseStage("playwright "+stage, weaverReleaseStagePlaywright,
 		beginWeaverReleaseStage("playwright "+stage, weaverReleaseStagePlaywright), &err)
 	err = runWeaverReleasePlaywrightOnce(ctx, script)
-	if err == nil || !isWeaverBrowserCrash(err) {
+	if err == nil {
+		return nil
+	}
+	switch playwrightFailureOf(err) {
+	case playwrightBrowserCrashed:
+		log.Printf("browser infrastructure failed for %s; retrying once: %v", script, err)
+		return runWeaverReleasePlaywrightOnce(ctx, script)
+	case playwrightTestFailed:
 		return err
 	}
-	log.Printf("browser infrastructure failed for %s; retrying once: %v", script, err)
-	return runWeaverReleasePlaywrightOnce(ctx, script)
+	return err
 }
 
 // weaverReleaseFlowDeadlineEnv carries the instant the gate kills a flow's
@@ -2873,10 +2879,20 @@ func runWeaverReleasePlaywrightOnce(ctx context.Context, script string) error {
 	return runExternalCommand(cmd, "docker compose run weaver-playwright "+script)
 }
 
-func isWeaverBrowserCrash(err error) bool {
-	if err == nil {
-		return false
-	}
+// playwrightFailure is why a Playwright run failed.
+type playwrightFailure int
+
+const (
+	// A test failed: the run's own result.
+	playwrightTestFailed playwrightFailure = iota
+	// The browser itself went down: the run is tried once more.
+	playwrightBrowserCrashed
+)
+
+// playwrightFailureOf reads the cause of a failed run from Playwright's
+// output, which says it in words alone. It is the one place those words are
+// read.
+func playwrightFailureOf(err error) playwrightFailure {
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{
 		"browser closed unexpectedly",
@@ -2885,15 +2901,18 @@ func isWeaverBrowserCrash(err error) bool {
 		"browser crashed",
 	} {
 		if strings.Contains(message, marker) {
-			return true
+			return playwrightBrowserCrashed
 		}
 	}
 	// Playwright closes a timed-out test's context, so a call still in flight
 	// reports the browser as closed. That is the test failing, not the browser.
 	if strings.Contains(message, "test timeout of") {
-		return false
+		return playwrightTestFailed
 	}
-	return strings.Contains(message, "browser has been closed")
+	if strings.Contains(message, "browser has been closed") {
+		return playwrightBrowserCrashed
+	}
+	return playwrightTestFailed
 }
 
 type weaverReleaseNntpConnections struct {
@@ -2953,8 +2972,9 @@ func runWeaverReleasePulls(pulls []func() error) error {
 	return errors.Join(errs...)
 }
 
-// Weaver's Prometheus page, when it answers. A Weaver that is down leaves
-// no metrics file and no error: the compose log says why.
+// Weaver's Prometheus page, when it answers. A Weaver that does not answer
+// fails no stage, since some stages leave it down: what was read, how the
+// read failed and how long it took go to weaver-metrics.error.txt.
 func captureWeaverReleaseMetrics(dir string) error {
 	basePath := strings.Trim(strings.TrimSpace(os.Getenv("E2E_WEAVER_BASE_URL")), "/")
 	metricsURL := strings.TrimRight(defaultWeaverURL(), "/")
@@ -2962,17 +2982,31 @@ func captureWeaverReleaseMetrics(dir string) error {
 		metricsURL += "/" + basePath
 	}
 	metricsURL += "/metrics"
-	client := &http.Client{Timeout: 5 * time.Second}
-	response, err := client.Get(metricsURL)
+	asked := time.Now()
+	body, err := readWeaverReleaseMetrics(metricsURL)
 	if err != nil {
-		return nil
+		text := fmt.Sprintf("GET %s at %s failed after %s: %v\n",
+			metricsURL, asked.Format(time.RFC3339), time.Since(asked).Round(time.Millisecond), err)
+		return os.WriteFile(filepath.Join(dir, "weaver-metrics.error.txt"), []byte(text), 0o644)
+	}
+	return os.WriteFile(filepath.Join(dir, "weaver-metrics.prom"), body, 0o644)
+}
+
+func readWeaverReleaseMetrics(url string) ([]byte, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get(url)
+	if err != nil {
+		return nil, err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return os.WriteFile(filepath.Join(dir, "weaver-metrics.prom"), body, 0o644)
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("answered %s", response.Status)
+	}
+	return body, nil
 }
 
 // The fake NNTP server's counters, asked one after another on its own

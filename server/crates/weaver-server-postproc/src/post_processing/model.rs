@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use weaver_server_db::persistence::StoreFault;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -24,6 +25,7 @@ pub enum PostProcessingValidationError {
     DuplicateScriptName,
     InvalidPolicy,
     InvalidUnacceptableExtension,
+    RequiredSandboxOff,
 }
 
 impl fmt::Display for PostProcessingValidationError {
@@ -40,12 +42,21 @@ impl fmt::Display for PostProcessingValidationError {
             Self::InvalidUnacceptableExtension => {
                 "invalid unacceptable extension pattern".to_string()
             }
+            Self::RequiredSandboxOff => {
+                "the sandbox cannot be required while it is turned off".to_string()
+            }
         };
         f.write_str(&message)
     }
 }
 
 impl std::error::Error for PostProcessingValidationError {}
+
+impl From<PostProcessingValidationError> for StoreFault {
+    fn from(error: PostProcessingValidationError) -> Self {
+        Self::Scripts(Box::new(error))
+    }
+}
 
 fn validate_member_name(
     value: &str,
@@ -212,6 +223,7 @@ impl ScriptAdapter {
 }
 
 pub use weaver_server_jobs::jobs::failure_stage::PipelineFailureStage;
+use weaver_server_jobs::jobs::job_failure::JobFailure;
 
 // Pipeline result, which stays independent of the post-processing result.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -220,8 +232,8 @@ pub enum PipelineOutcome {
     Succeeded,
     Failed {
         stage: PipelineFailureStage,
-        code: String,
-        message: String,
+        #[serde(flatten)]
+        failure: JobFailure,
     },
 }
 
@@ -238,20 +250,42 @@ pub enum ScriptOptionType {
 
 // Secret option value that is deliberately impossible to deserialize through generic serde.
 #[derive(Clone, Eq, PartialEq)]
-pub struct SecretOptionValue(String);
+pub struct SecretOptionValue {
+    text: String,
+    // The secrets within `text`; none when it is one as a whole.
+    held: Vec<String>,
+}
 
 impl SecretOptionValue {
     // Construct a secret at an authenticated administrative input boundary.
     pub fn from_admin_input(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self::for_execution(value)
     }
 
     pub fn for_execution(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self::holding(value, Vec::new())
+    }
+
+    // A text with the secrets `held` put in it.
+    pub fn holding(text: impl Into<String>, held: Vec<String>) -> Self {
+        Self {
+            text: text.into(),
+            held,
+        }
     }
 
     pub fn expose_for_execution(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    // What the run's output may not show of it.
+    pub fn redacted(&self) -> impl Iterator<Item = &str> {
+        let whole = self.held.is_empty().then_some(self.text.as_str());
+        let held = self.held.iter().map(String::as_str);
+        whole
+            .into_iter()
+            .chain(held)
+            .filter(|part| !part.is_empty())
     }
 }
 
@@ -543,7 +577,9 @@ impl<'de> Deserialize<'de> for ScriptOption {
 
 #[path = "script_events.rs"]
 mod script_events;
-pub use script_events::{QueueEvent, ScriptEventLabel, ScriptKind, ScriptTaskTime, vars};
+pub use script_events::{
+    DirectoryKind, QueueEvent, ScriptEventLabel, ScriptKind, ScriptTaskTime, vars,
+};
 
 // Validated internal representation of a discovered script manifest.
 //
@@ -920,6 +956,12 @@ pub struct PostProcessingSettings {
     pub unwanted_extension_action: UnwantedExtensionAction,
     #[serde(default)]
     pub global_scripts_run: GlobalScriptsRun,
+    // Sandbox scripts where the kernel can.
+    #[serde(default = "default_confine_scripts")]
+    pub confine_scripts: bool,
+    // Run no script that could not be sandboxed.
+    #[serde(default)]
+    pub require_confinement: bool,
 }
 
 // What a job comes to when a file it would deliver has an unwanted
@@ -933,6 +975,10 @@ pub enum UnwantedExtensionAction {
     // rest and ends partial, or failed when nothing usable is left.
     #[default]
     DeleteFiles,
+}
+
+fn default_confine_scripts() -> bool {
+    super::confinement::CONFINE_SCRIPTS_DEFAULT
 }
 
 impl Default for PostProcessingSettings {
@@ -949,6 +995,8 @@ impl Default for PostProcessingSettings {
             unacceptable_extensions: default_unacceptable_extensions(),
             unwanted_extension_action: UnwantedExtensionAction::default(),
             global_scripts_run: GlobalScriptsRun::default(),
+            confine_scripts: default_confine_scripts(),
+            require_confinement: false,
         }
     }
 }
@@ -972,6 +1020,9 @@ impl PostProcessingSettings {
 
     pub fn validate(&self) -> Result<(), PostProcessingValidationError> {
         self.event_scripts.validate()?;
+        if self.require_confinement && !self.confine_scripts {
+            return Err(PostProcessingValidationError::RequiredSandboxOff);
+        }
         if !(1..=MAX_CONCURRENCY).contains(&self.concurrency) || self.termination_grace_seconds == 0
         {
             return Err(PostProcessingValidationError::InvalidPolicy);
@@ -1221,6 +1272,9 @@ pub struct ScriptResult {
     #[serde(default)]
     pub error_message: Option<String>,
     pub finished_at_epoch_ms: i64,
+    // Whether the script ran in the sandbox.
+    #[serde(default)]
+    pub confinement: super::confinement::Confinement,
 }
 
 impl ScriptResult {
@@ -1266,8 +1320,12 @@ pub struct PostProcessingFacts {
     // moment the move begins: a restart goes on from it wherever the temp
     // folder points by then, and takes the move for finished only when it
     // is gone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<std::path::PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "location_text"
+    )]
+    pub source: Option<weaver_server_disk::store::Location>,
     // The delivery-relative path, lowercased, of the largest delivered file
     // a PAR2 or PAR3 set with readable names describes, kept from the moment
     // the final move begins: a resumed move's rename pass keeps that file's
@@ -1280,6 +1338,26 @@ pub struct PostProcessingFacts {
         deserialize_with = "recovery_named_path"
     )]
     pub recovery_named: Option<String>,
+}
+
+// A location as its text form, which a path on this machine always was.
+mod location_text {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, ser};
+    use weaver_server_disk::store::Location;
+
+    pub fn serialize<S: Serializer>(at: &Option<Location>, to: S) -> Result<S::Ok, S::Error> {
+        at.as_ref()
+            .map(|at| {
+                at.exact_text()
+                    .ok_or_else(|| ser::Error::custom("path contains invalid UTF-8 characters"))
+            })
+            .transpose()?
+            .serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Location>, D::Error> {
+        Ok(Option::<String>::deserialize(from)?.map(|text| Location::from_text(&text)))
+    }
 }
 
 // The longest `PostProcessingFacts::recovery_named` kept: PATH_MAX on Linux.
@@ -1309,17 +1387,25 @@ fn recovery_named_path<'de, D: Deserializer<'de>>(
 pub struct DeliveredVerdict {
     pub partial: bool,
     pub shortfall_stage: PipelineFailureStage,
-    pub shortfall_message: Option<String>,
+    pub shortfall: Option<JobFailure>,
     pub recovery_verified: bool,
     pub unpacked: bool,
+}
+
+impl DeliveredVerdict {
+    // Whether the final move left the delivery short. Nothing the job's
+    // graph says of it stands then: it ruled before the files moved.
+    pub fn ruled_by_the_move(&self) -> bool {
+        self.partial && self.shortfall_stage == PipelineFailureStage::Move
+    }
 }
 
 impl PostProcessingFacts {
     // The failure the job is finished with after its scripts, when its
     // download failed.
-    pub fn primary_failure(&self) -> Option<String> {
+    pub fn primary_failure(&self) -> Option<JobFailure> {
         match &self.outcome {
-            PipelineOutcome::Failed { message, .. } => Some(message.clone()),
+            PipelineOutcome::Failed { failure, .. } => Some(failure.clone()),
             PipelineOutcome::Succeeded => None,
         }
     }
@@ -1363,6 +1449,7 @@ impl PostProcessingResume {
                         output_truncated: false,
                         error_message: None,
                         finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+                        confinement: Default::default(),
                     });
                 }
                 None => {}

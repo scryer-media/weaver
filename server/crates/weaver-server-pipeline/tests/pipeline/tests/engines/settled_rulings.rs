@@ -18,7 +18,7 @@ use super::harness::{
     Outcome, Post, Scenario, par2_volumes_sliced, par3_set_sized, payload, try_run,
 };
 use super::sfv::{assert_twin, crc, listing};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // Articles larger than a read back's piece of a slice, as a real post's are.
 const FRAME: usize = 384_000;

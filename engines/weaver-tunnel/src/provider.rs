@@ -74,6 +74,23 @@ pub trait TunnelProvider: Send + Sync {
         self.dial_observed(host, port, outcome).await
     }
 
+    // As `dial_sized`, with the stream's read mark when its bytes reach a
+    // socket that takes one unchanged. A tunnel that frames or carries the
+    // stream's bytes itself has none.
+    async fn dial_marked(
+        &self,
+        host: &str,
+        port: u16,
+        outcome: std::sync::Arc<crate::bridge::ConnectionOutcome>,
+        buffers: Option<crate::wireguard::TcpBuffers>,
+        socket: &mut crate::pipe::StreamSocket,
+    ) -> Result<(Box<dyn TunnelStream>, Option<crate::ReadMark>), TunnelError> {
+        let stream = self
+            .dial_sized(host, port, outcome, buffers, socket)
+            .await?;
+        Ok((stream, None))
+    }
+
     // Short human description of where this tunnel goes, for health text and
     // tracing. Must not contain credentials.
     fn describe(&self) -> String;

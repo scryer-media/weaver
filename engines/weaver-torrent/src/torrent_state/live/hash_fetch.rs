@@ -30,8 +30,8 @@ use crate::{
         lengths::{Lengths, ValidPieceIndex},
         merkle::{self, BLOCK_SIZE},
     },
-    peer_connection::{Answer, WriterRequest},
-    peer_protocol::{HashRequest, Hashes, MAX_HASHES_IN_REPLY, Message},
+    peer_connection::Answer,
+    peer_protocol::{HashRequest, Hashes, MAX_HASHES_IN_REPLY},
     piece_tracker::Senders,
     type_aliases::PeerHandle,
     v2_hashes::V2Hashes,
@@ -715,8 +715,7 @@ impl PeerHandler {
             match pick {
                 Pick::Send(requests) => {
                     for request in requests {
-                        let msg = WriterRequest::Message(Message::HashRequest(request));
-                        if self.tx.send(msg).is_err() {
+                        if !self.tx.request_hashes(request) {
                             return Ok(());
                         }
                     }
@@ -826,7 +825,7 @@ impl PeerHandler {
             None => Answer::HashReject(request),
         };
         // A closed writer means the peer is gone.
-        let _ = self.answer(reply);
+        self.tx.answer(reply);
         Ok(())
     }
 

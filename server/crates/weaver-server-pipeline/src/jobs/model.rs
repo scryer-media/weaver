@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use weaver_server_disk::store::Location;
 
 pub use weaver_server_composition::jobs::model::*;
 
@@ -77,8 +78,8 @@ pub struct JobState {
     // Compatibility lane targets retained for v0.2.9-era persisted rows.
     pub paused_resume_download_state: Option<DownloadState>,
     pub paused_resume_post_state: Option<PostState>,
-    // Last terminal error associated with this job.
-    pub failure_error: Option<String>,
+    // What went wrong with the job, for one that failed or is held.
+    pub failure_error: Option<crate::jobs::hold::JobFault>,
     // What the graph ruled of a delivery restored after its final move
     // began, read back from the job's row; the graph itself is not restored.
     pub delivered: Option<crate::post_processing::model::DeliveredVerdict>,
@@ -88,7 +89,7 @@ pub struct JobState {
     pub delivery_left_behind: Vec<PathBuf>,
     // The working directory the final move delivers from: set when the move
     // begins, or read back from the row of a move a restart interrupted.
-    pub delivery_source: Option<PathBuf>,
+    pub delivery_source: Option<Location>,
     // The delivered path of the largest file a PAR2 or PAR3 set with
     // readable names describes, whose name the rename pass keeps: set from
     // the graph when the move begins, or read back from the row of a move a
@@ -96,7 +97,7 @@ pub struct JobState {
     pub delivery_recovery_named: Option<String>,
     // Per-job working directory (subdirectory under intermediate_dir).
     // All download/decode/verify/repair/extract I/O happens here.
-    pub working_dir: PathBuf,
+    pub working_dir: Location,
     // Bytes downloaded for this specific job.
     pub downloaded_bytes: u64,
     // What `downloaded_bytes` read as the job's last checkpoint was taken:
@@ -140,7 +141,7 @@ pub struct JobState {
     // Staging directory for extraction output (under complete_dir).
     // Extraction writes chunks and assembled files here instead of
     // working_dir, keeping local storage usage low for NFS setups.
-    pub staging_dir: Option<PathBuf>,
+    pub staging_dir: Option<Location>,
     // Shared decoded-byte counter for this job's category.
     //
     // Resolved once, when the job enters the pipeline, so the per-segment byte
@@ -357,14 +358,16 @@ impl JobState {
             self.download_state,
             self.post_state,
             self.run_state,
-            self.failure_error.as_deref(),
+            self.failure_error
+                .as_ref()
+                .map(crate::jobs::hold::JobFault::failure)
+                .as_ref(),
         );
     }
 
-    pub fn set_failure(&mut self, error: impl Into<String>) {
-        let error = error.into();
-        self.failure_error = Some(error.clone());
-        self.status = JobStatus::Failed { error };
+    pub fn set_failure(&mut self, failure: crate::jobs::job_failure::JobFailure) {
+        self.failure_error = Some(crate::jobs::hold::JobFault::Failed(failure.clone()));
+        self.status = JobStatus::Failed { error: failure };
         self.refresh_runtime_lanes_from_status();
     }
 }

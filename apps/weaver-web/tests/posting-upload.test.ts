@@ -27,6 +27,7 @@ import {
   refusedNumbers,
   type PostingSettingsLayer,
 } from "../src/next/features/posting/data.ts";
+import { postingRefusal } from "../src/next/features/posting/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { englishTranslate } from "./english-translate.ts";
 
@@ -60,18 +61,13 @@ test("a new job needs posting or torrents on and a key that may make a job", () 
   assert.deepEqual(kinds("ADMIN", true, true), ["USENET", "TORRENT"]);
 });
 
-test("Usenet is listed while posting is off, so choosing it can turn it on", () => {
-  const listed = (
-    scope: string,
-    usenet: boolean,
-    torrent: boolean,
-    available: boolean,
-  ) => listedJobKinds({ usenet, torrent }, postingAbilities(scope), available);
-  assert.deepEqual(listed("CONTROL", false, true, true), ["USENET", "TORRENT"]);
-  assert.deepEqual(listed("CONTROL", false, false, true), ["USENET"]);
-  // The Android app's server has no uploads: nothing to turn on.
-  assert.deepEqual(listed("CONTROL", false, true, false), ["TORRENT"]);
-  assert.deepEqual(listed("READ", false, true, true), []);
+test("Usenet is always listed, so choosing it can turn posting on", () => {
+  const listed = (scope: string, usenet: boolean, torrent: boolean) =>
+    listedJobKinds({ usenet, torrent }, postingAbilities(scope));
+  assert.deepEqual(listed("CONTROL", false, true), ["USENET", "TORRENT"]);
+  assert.deepEqual(listed("CONTROL", false, false), ["USENET"]);
+  assert.deepEqual(listed("CONTROL", true, false), ["USENET"]);
+  assert.deepEqual(listed("READ", false, true), []);
 });
 
 test("each kind whose switch is on is offered, Usenet first", () => {
@@ -278,6 +274,38 @@ test("cancel and remove say what goes and what stays", () => {
   assert.match(remove, /already posted stay on the servers/);
 });
 
+test("I2P creation keeps ordinary web seeds out and marks the request for server validation", () => {
+  const url = "http://" + "a".repeat(52) + ".b32.i2p/announce";
+  const trackers = "http://tracker.i2p/announce\n\n" + url;
+  assert.deepEqual(badUrlLines(trackers, true), []);
+  assert.deepEqual(
+    badUrlLines(
+      "http://tracker.i2p.example/\nhttp://tracker.i2p@example.org/\nhttp://bad.b32.i2p/\nhttps://tracker.i2p/announce",
+      true,
+    ),
+    [1, 2, 3, 4],
+  );
+  // UDP trackers on I2P, as the server takes them: a name in any case, a
+  // hash in lower case only.
+  const hash = "b".repeat(51) + "q";
+  assert.deepEqual(
+    badUrlLines(
+      `udp://tracker.i2p:6969/announce\nudp://Tracker.I2P/\nudp://${hash}.b32.i2p/\nudp://${hash.toUpperCase()}.b32.i2p/\nudp://${hash}.B32.I2P/\nudp://tracker.i2p.example/`,
+      true,
+    ),
+    [4, 5, 6],
+  );
+  const input = torrentInput({
+    ...EMPTY_TORRENT_DRAFT,
+    trackers,
+    i2pOnly: true,
+    webSeeds: "https://example.org/",
+  });
+  assert.equal(input.i2pOnly, true);
+  assert.equal(input.webSeeds, undefined);
+  assert.deepEqual(input.trackers, [["http://tracker.i2p/announce"], [url]]);
+});
+
 test("a tracker or web seed line that is not a URL is named by its line", () => {
   assert.deepEqual(badUrlLines(""), []);
   assert.deepEqual(
@@ -287,4 +315,22 @@ test("a tracker or web seed line that is not a URL is named by its line", () => 
     [3],
   );
   assert.deepEqual(badUrlLines("files\nhttps://files.example/"), [1]);
+});
+
+test("a UDP tracker the route's I2P cannot carry reads by its reason, whatever the daemon's message says", () => {
+  const refused = (message: string, reason: string) => ({
+    message: `[GraphQL] ${message}`,
+    graphQLErrors: [{ message, extensions: { code: "INVALID_INPUT", reason } }],
+  });
+  for (const message of ["needs the built-in router", "reworded later"]) {
+    assert.equal(
+      postingRefusal(englishTranslate, refused(message, "I2P_UDP_UNSUPPORTED")),
+      nextEn["next.posting.refusal.I2P_UDP_UNSUPPORTED"],
+    );
+  }
+  // A reason with no sentence here keeps the daemon's words.
+  assert.equal(
+    postingRefusal(englishTranslate, refused("no I2P", "I2P_UNAVAILABLE")),
+    "no I2P",
+  );
 });

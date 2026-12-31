@@ -21,6 +21,7 @@ import {
 
 export interface LiveConnectionState {
   status: GraphqlConnectionStatus;
+  /** The socket is down, for any reason, and data is polled instead. */
   isDisconnected: boolean;
   isPolling: boolean;
 }

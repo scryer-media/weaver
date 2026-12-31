@@ -8,8 +8,8 @@ use weaver_server_core::history::queries::HistoryQueries;
 use std::time::Duration;
 
 use crate::common::TestHarness;
-use async_graphql::Request;
-use async_graphql::futures_util::FutureExt;
+use graphql_turbo::Request;
+use graphql_turbo::futures_util::FutureExt;
 use tokio_stream::StreamExt;
 use weaver_server_api::auth::CallerScope;
 use weaver_server_api::encode_event_cursor;
@@ -19,7 +19,7 @@ async fn latest_queue_cursor(harness: &TestHarness) -> String {
         .execute_as("query { latestQueueCursor }", CallerScope::Read)
         .await;
     assert!(response.errors.is_empty());
-    response.data.into_json().unwrap()["latestQueueCursor"]
+    serde_json::to_value(&response.data).unwrap()["latestQueueCursor"]
         .as_str()
         .unwrap()
         .to_string()
@@ -78,7 +78,7 @@ async fn queue_snapshots_include_new_job() {
 
     let response = stream.next().await.expect("stream should stay open");
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     let items = data["queueSnapshots"]["items"].as_array().unwrap();
     assert!(
         !items.is_empty(),
@@ -96,7 +96,7 @@ async fn idle_queue_snapshots_client_gets_nothing_until_a_job_is_added() {
 
     let initial = stream.next().await.expect("stream should stay open");
     assert!(initial.errors.is_empty());
-    let data = initial.data.into_json().unwrap();
+    let data = serde_json::to_value(&initial.data).unwrap();
     assert!(
         data["queueSnapshots"]["items"]
             .as_array()
@@ -113,7 +113,7 @@ async fn idle_queue_snapshots_client_gets_nothing_until_a_job_is_added() {
     let job_id = h.submit_test_nzb("idle-then-added").await;
     let response = stream.next().await.expect("stream should stay open");
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     let items = data["queueSnapshots"]["items"].as_array().unwrap();
     assert!(
         items.iter().any(|item| item["id"].as_u64() == Some(job_id)),
@@ -137,7 +137,7 @@ async fn queue_page_updates_push_only_the_asked_page_once_per_burst() {
 
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
-    let first = first.data.into_json().unwrap();
+    let first = serde_json::to_value(&first.data).unwrap();
     assert_eq!(first["queuePageUpdates"]["totalCount"], 6);
     assert_eq!(
         first["queuePageUpdates"]["items"].as_array().unwrap().len(),
@@ -158,7 +158,7 @@ async fn queue_page_updates_push_only_the_asked_page_once_per_burst() {
 
     let second = stream.next().await.expect("stream should stay open");
     assert!(second.errors.is_empty(), "{:?}", second.errors);
-    let second = second.data.into_json().unwrap();
+    let second = serde_json::to_value(&second.data).unwrap();
     assert_eq!(second["queuePageUpdates"]["totalCount"], 6);
     assert_eq!(
         second["queuePageUpdates"]["items"]
@@ -193,7 +193,7 @@ async fn queue_page_updates_push_only_the_asked_page_once_per_burst() {
         .await;
     let third = stream.next().await.expect("stream should stay open");
     assert!(third.errors.is_empty(), "{:?}", third.errors);
-    let third = third.data.into_json().unwrap();
+    let third = serde_json::to_value(&third.data).unwrap();
     let paused = third["queuePageUpdates"]["stateCounts"]
         .as_array()
         .unwrap()
@@ -215,7 +215,7 @@ async fn queue_snapshots_reflect_pause_state() {
 
     let response = stream.next().await.expect("stream should stay open");
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     assert!(
         data["queueSnapshots"]["globalState"]["isPaused"]
             .as_bool()
@@ -242,7 +242,7 @@ async fn queue_snapshots_reflect_paused_job_item_state() {
 
     let response = stream.next().await.expect("stream should stay open");
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     let items = data["queueSnapshots"]["items"].as_array().unwrap();
     let paused_item = items
         .iter()
@@ -267,7 +267,7 @@ async fn queue_snapshots_use_published_speed_on_unrelated_events() {
 
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty());
-    let first_data = first.data.into_json().unwrap();
+    let first_data = serde_json::to_value(&first.data).unwrap();
     assert_eq!(
         first_data["queueSnapshots"]["summary"]["currentDownloadSpeed"]
             .as_u64()
@@ -284,7 +284,7 @@ async fn queue_snapshots_use_published_speed_on_unrelated_events() {
 
     let second = stream.next().await.expect("stream should stay open");
     assert!(second.errors.is_empty());
-    let second_data = second.data.into_json().unwrap();
+    let second_data = serde_json::to_value(&second.data).unwrap();
     assert_eq!(
         second_data["queueSnapshots"]["summary"]["currentDownloadSpeed"]
             .as_u64()
@@ -313,7 +313,7 @@ async fn queue_snapshots_drop_cancelled_job_while_globally_paused() {
 
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty());
-    let first_data = first.data.into_json().unwrap();
+    let first_data = serde_json::to_value(&first.data).unwrap();
     assert!(
         first_data["queueSnapshots"]["globalState"]["isPaused"]
             .as_bool()
@@ -334,7 +334,7 @@ async fn queue_snapshots_drop_cancelled_job_while_globally_paused() {
 
     let second = stream.next().await.expect("stream should stay open");
     assert!(second.errors.is_empty());
-    let second_data = second.data.into_json().unwrap();
+    let second_data = serde_json::to_value(&second.data).unwrap();
     assert!(
         second_data["queueSnapshots"]["globalState"]["isPaused"]
             .as_bool()
@@ -362,7 +362,7 @@ async fn queue_snapshot_query_returns_items_and_cursor_together() {
         )
         .await;
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     let items = data["queueSnapshot"]["items"].as_array().unwrap();
     let item = items
         .iter()
@@ -392,7 +392,7 @@ async fn latest_queue_cursor_query_returns_encoded_cursor() {
         .execute_as("query { latestQueueCursor }", CallerScope::Read)
         .await;
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     assert!(
         data["latestQueueCursor"].as_str().is_some(),
         "latestQueueCursor should be encoded as a string"
@@ -415,7 +415,7 @@ async fn system_metrics_updates_emit_metrics_and_global_state() {
 
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty());
-    let first_data = first.data.into_json().unwrap();
+    let first_data = serde_json::to_value(&first.data).unwrap();
     assert!(
         !first_data["systemMetricsUpdates"]["globalState"]["isPaused"]
             .as_bool()
@@ -440,7 +440,7 @@ async fn system_metrics_updates_emit_metrics_and_global_state() {
 
     let second = stream.next().await.expect("stream should stay open");
     assert!(second.errors.is_empty());
-    let second_data = second.data.into_json().unwrap();
+    let second_data = serde_json::to_value(&second.data).unwrap();
     assert!(
         second_data["systemMetricsUpdates"]["metrics"]["currentDownloadSpeed"]
             .as_u64()
@@ -458,7 +458,7 @@ async fn system_metrics_updates_emit_metrics_and_global_state() {
 
     let third = stream.next().await.expect("stream should stay open");
     assert!(third.errors.is_empty());
-    let third_data = third.data.into_json().unwrap();
+    let third_data = serde_json::to_value(&third.data).unwrap();
     assert!(
         third_data["systemMetricsUpdates"]["globalState"]["isPaused"]
             .as_bool()
@@ -479,9 +479,9 @@ async fn upload_presence_is_sent_once_per_change() {
             .data(CallerScope::Read)
             .data(activity.clone()),
     );
-    let presence = |response: async_graphql::Response| {
+    let presence = |response: graphql_turbo::Response| {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()["systemMetricsUpdates"]["uploads"].clone()
+        serde_json::to_value(&response.data).unwrap()["systemMetricsUpdates"]["uploads"].clone()
     };
     let at = |enabled: bool, jobs: bool, running: bool| serde_json::json!({ "available": true, "enabled": enabled, "jobs": jobs, "running": running, "torrentJobs": false, "torrentRunning": false, "revision": 0 });
 
@@ -526,7 +526,7 @@ async fn upload_presence_is_sent_once_per_change() {
 
     // A job changed while the same kinds are left and run: only the
     // revision moves, and it is sent.
-    activity.job_changed();
+    activity.job_changed(weaver_server_core::posting::UploadChange::Job(1));
     assert_eq!(
         presence(stream.next().await.unwrap()),
         serde_json::json!({ "available": true, "enabled": true, "jobs": false, "running": false, "torrentJobs": true, "torrentRunning": true, "revision": 1 })
@@ -560,15 +560,15 @@ async fn a_disk_figure_reaches_the_metrics_and_not_the_queue_page() {
         )
         .data(CallerScope::Read),
     );
-    let volumes = |response: async_graphql::Response| {
+    let volumes = |response: graphql_turbo::Response| {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        response.data.into_json().unwrap()["systemMetricsUpdates"]["globalState"]
+        serde_json::to_value(&response.data).unwrap()["systemMetricsUpdates"]["globalState"]
             ["downloadBlock"]["diskVolumes"]
             .clone()
     };
-    let disk_writes = |response: async_graphql::Response| {
+    let disk_writes = |response: graphql_turbo::Response| {
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let mut items = response.data.into_json().unwrap()["queuePageUpdates"]["items"]
+        let mut items = serde_json::to_value(&response.data).unwrap()["queuePageUpdates"]["items"]
             .as_array()
             .unwrap()
             .clone();
@@ -636,7 +636,7 @@ async fn system_metrics_updates_share_metrics_snapshot_speed() {
 
     async fn next_nonzero_speed<S>(stream: &mut S, label: &str) -> u64
     where
-        S: tokio_stream::Stream<Item = async_graphql::Response> + Unpin,
+        S: tokio_stream::Stream<Item = graphql_turbo::Response> + Unpin,
     {
         loop {
             let response = stream
@@ -644,7 +644,7 @@ async fn system_metrics_updates_share_metrics_snapshot_speed() {
                 .await
                 .unwrap_or_else(|| panic!("{label} stream should stay open"));
             assert!(response.errors.is_empty());
-            let speed = response.data.into_json().unwrap()["systemMetricsUpdates"]["metrics"]
+            let speed = serde_json::to_value(&response.data).unwrap()["systemMetricsUpdates"]["metrics"]
                 ["currentDownloadSpeed"]
                 .as_u64()
                 .unwrap();
@@ -705,7 +705,7 @@ async fn queue_events_replay_buffered_state_change_after_cursor() {
 
     let response = stream.next().await.expect("stream should stay open");
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     assert_eq!(
         data["queueEvents"]["kind"].as_str().unwrap(),
         "ITEM_STATE_CHANGED"
@@ -768,7 +768,7 @@ async fn queue_events_enrich_live_item_without_erasing_duplicate_summary() {
 
     assert!(pause.errors.is_empty());
     assert!(response.errors.is_empty());
-    let data = response.data.into_json().unwrap();
+    let data = serde_json::to_value(&response.data).unwrap();
     assert_eq!(data["queueEvents"]["itemId"].as_u64(), Some(item_id));
     assert_eq!(data["queueEvents"]["state"].as_str(), Some("PAUSED"));
     assert_eq!(
@@ -798,13 +798,10 @@ async fn queue_events_reject_malformed_cursor() {
         .expect("stream should yield an error response");
 
     assert!(!response.errors.is_empty());
-    let code = response.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"));
+    let code = response.errors[0].extensions().get("code");
     assert!(matches!(
         code,
-        Some(async_graphql::Value::String(value)) if value.as_str() == "CURSOR_INVALID"
+        Some(graphql_turbo::Value::String(value)) if value.as_str() == "CURSOR_INVALID"
     ));
 }
 
@@ -821,7 +818,7 @@ async fn job_detail_updates_emit_live_state_changes() {
 
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty());
-    let first_data = first.data.into_json().unwrap();
+    let first_data = serde_json::to_value(&first.data).unwrap();
     assert_eq!(
         first_data["jobDetailUpdates"]["queueItem"]["id"].as_u64(),
         Some(job_id)
@@ -843,7 +840,7 @@ async fn job_detail_updates_emit_live_state_changes() {
 
     let second = stream.next().await.expect("stream should stay open");
     assert!(second.errors.is_empty());
-    let second_data = second.data.into_json().unwrap();
+    let second_data = serde_json::to_value(&second.data).unwrap();
     assert_eq!(
         second_data["jobDetailUpdates"]["queueItem"]["state"].as_str(),
         Some("PAUSED")

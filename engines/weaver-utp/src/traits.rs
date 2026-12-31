@@ -49,6 +49,16 @@ pub struct Received {
     pub from: SocketAddr,
 }
 
+/// What one [`Transport::poll_recv_many`] took from its socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceivedMany {
+    /// The datagrams for uTP, in the first entries. None when every one
+    /// read was for another protocol on the socket.
+    pub kept: usize,
+    /// All the datagrams read: never none.
+    pub read: usize,
+}
+
 /// A stream's send readiness registration. Dropping it releases that
 /// stream's registration, including a waiter left by a pending poll.
 pub trait DatagramSend: Send + Sync + Unpin {
@@ -249,7 +259,9 @@ pub trait Transport: PollSendToVectored + Send + Sync + Unpin + 'static {
 
     /// Receives the datagrams that wait, at most `into.len()` of them, in
     /// the order they came, each into its own entry from the first on.
-    /// Ready with how many: never none.
+    /// Ready with how many it kept for uTP and how many it read: one that
+    /// hands some to another protocol says so at once, however few it
+    /// keeps, so a read ends at its limit and uTP's sends have their turn.
     ///
     /// The entries share `spill`, as [`Transport::recv_from_split`] has
     /// it, for what of a datagram does not fit its entry's `head`: the
@@ -264,7 +276,7 @@ pub trait Transport: PollSendToVectored + Send + Sync + Unpin + 'static {
         cx: &mut Context<'_>,
         into: &mut [Received],
         spill: &mut [u8],
-    ) -> Poll<std::io::Result<usize>> {
+    ) -> Poll<std::io::Result<ReceivedMany>> {
         let _ = (cx, into, spill);
         Poll::Ready(Err(std::io::ErrorKind::Unsupported.into()))
     }

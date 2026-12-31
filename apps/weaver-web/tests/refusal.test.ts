@@ -11,6 +11,7 @@ import {
   refusalNamesSomething,
 } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
+import { serverCodes } from "./refusal-codes.ts";
 
 const SENTENCES: Record<string, string> = {
   [refusalKey("ROUTE_PROXY_REPEATED")]: "Ours, for a repeated proxy.",
@@ -96,6 +97,17 @@ test("a sentence repeats the numbers a refusal names", () => {
   assert.equal(
     refusalMessage(english, refused),
     "These routes need 3 WireGuard instances; this host allows 2.",
+  );
+});
+
+test("a feed whose route a webhook uses names the webhook", () => {
+  const refused = failed({
+    message: "the feed's route is used by webhook Chat",
+    extensions: { code: "FEED_ROUTE_IN_USE", params: { webhook: "Chat" } },
+  });
+  assert.equal(
+    refusalMessage(english, refused),
+    "The webhook Chat uses this feed's route.",
   );
 });
 
@@ -203,37 +215,102 @@ test("a sentence names a list of names the refusal carries, joined", () => {
 // Left to the daemon's own words: the tunnel engine's text, and two refusals of
 // requests this interface never sends.
 const UNWORDED = [
+  // Nothing here offers what these refuse.
+  "SCRIPT_RUNTIME_UNSUPPORTED",
+  "SCRIPT_RUNTIME_NOT_IN_CONTAINER",
+  "SCRIPT_RUNTIME_UNAVAILABLE",
+  "SCRIPT_RUNTIME_VERSION_INVALID",
+  // Worded by the torrent import alone; other screens keep the daemon's words.
+  "TORRENTS_DISABLED",
   "PROXY_TUNNEL_CONFIGURATION",
   "ROUTE_AND_ROUTING_BOTH",
   "ROUTE_DIRECT_PATH_FALSE",
 ];
-// Values a refusal's params carry, spelled like codes but never refused with.
-const PARAM_VALUES = ["PROXY_NAME"];
+/** The script runtimes' codes alone: the file lists the code of every API refusal. */
+function scriptRuntimeCodes(): string[] {
+  const codes = [...serverCodes("RefusalCode")]
+    .filter(([name]) => name.startsWith("ScriptRuntime"))
+    .map(([, code]) => code);
+  assert.ok(codes.length > 0, "the script runtimes' codes were not found");
+  return codes;
+}
+
+/** The error codes alone: the file also names each state and refusal of a torrent. */
+function torrentImportCodes(): string {
+  const source = readFileSync(
+    new URL(
+      "../../../server/app/weaver/src/http/torrent_import.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const codes = source.match(/impl ImportCode \{[^]*?\n\}/)?.[0];
+  assert.ok(codes, "the torrent import's codes were not found");
+  return codes;
+}
+
+/** The code of torrents turned off, which the torrent import answers with by its protocol. */
+function torrentsDisabledCode(): string {
+  assert.match(
+    torrentImportCodes(),
+    /Protocol::Torrent\.names\(\)\.disabled_code/,
+  );
+  const code = serverCodes("DisabledCode").get("Torrents");
+  assert.ok(code, "the code of torrents turned off was not found");
+  return code;
+}
 
 test("every code the daemon refuses with has a sentence here", () => {
-  const source = [
-    "../../../server/crates/weaver-server-net/src/proxies/refusal.rs",
-    "../../../server/crates/weaver-server-net/src/vpn_providers/refusal.rs",
-  ]
-    .map((path) => readFileSync(new URL(path, import.meta.url), "utf8"))
-    .join("\n");
   const codes = [
-    ...new Set(
-      [...source.matchAll(/"([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)"/g)].map(
+    ...new Set([
+      ...[
+        "NetworkRefusalCode",
+        "VpnProviderRefusalCode",
+        "ShareRefusalCode",
+        "ClientConfigCode",
+        "WebhookRefusalCode",
+      ].flatMap((type) => [...serverCodes(type).values()]),
+      // A share whose name another has.
+      serverCodes("RefusalCode").get("NameTaken")!,
+      ...scriptRuntimeCodes(),
+      ...[...torrentImportCodes().matchAll(/"([A-Z0-9_]+)"/g)].map(
         (match) => match[1]!,
       ),
-    ),
-  ]
-    .filter((code) => !PARAM_VALUES.includes(code))
-    .sort();
+      torrentsDisabledCode(),
+    ]),
+  ].sort();
   assert.ok(
     codes.length > 60,
     "the daemon's codes were not found where they are defined",
   );
   const worded = Object.keys(nextEn)
     .filter((key) => key.startsWith(refusalKey("")))
-    .map((key) => key.slice(refusalKey("").length));
+    .map((key) => key.slice(refusalKey("").length))
+    // The codes of rules come from the API and are held to their sentences in rules-data.test.ts.
+    .filter((code) => !/^RULES?_/.test(code))
+    // The guard's own code, held to its sentence below.
+    .filter((code) => code !== "REAUTH_REQUIRED");
   assert.deepEqual([...worded, ...UNWORDED].sort(), codes);
+});
+
+test("a change that needs the password checked again says so", () => {
+  const code = "REAUTH_REQUIRED";
+  const guards = readFileSync(
+    new URL(
+      "../../../server/crates/weaver-server-api/src/auth/guards.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.ok(guards.includes("RefusalCode::ReauthRequired"));
+  assert.equal(serverCodes("RefusalCode").get("ReauthRequired"), code);
+  assert.equal(
+    refusalMessage(
+      english,
+      failed({ message: "ignored", extensions: { code } }),
+    ),
+    "Check your password again to do this.",
+  );
 });
 
 const failureKey = (code: string) => `next.networking.speed.failure.${code}`;

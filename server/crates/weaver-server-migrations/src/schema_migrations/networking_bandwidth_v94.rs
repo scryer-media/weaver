@@ -86,6 +86,10 @@ fn legacy_limit(value: &str) -> Option<i64> {
 // The saved schedules with each speed rule's limit of 0 written as no
 // limit, or `None` when nothing changes or they cannot be read.
 fn schedules_without_zero_limits(raw: &str) -> Option<String> {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a released migration stays as it shipped")
+    )]
     let mut rows: Vec<Value> = match serde_json::from_str(raw) {
         Ok(rows) => rows,
         Err(error) => {

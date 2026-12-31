@@ -21,10 +21,20 @@ func feedVerdictRestartCases() []restartCase {
 	}}
 }
 
+// The stored verdict, version 2: why the feed stopped, and each abandoned file
+// by its index with the articles of it no longer asked for.
 type restartFeedVerdict struct {
-	Version        int    `json:"version"`
-	Reason         string `json:"reason"`
-	AbandonedFiles []int  `json:"abandoned_files"`
+	Version int `json:"version"`
+	Stop    struct {
+		Kind string `json:"kind"`
+	} `json:"stop"`
+	Abandoned map[int]json.RawMessage `json:"abandoned"`
+}
+
+// Whether the verdict names a stop and abandons the file at index alone.
+func (v restartFeedVerdict) abandonsOnly(index int) bool {
+	_, abandoned := v.Abandoned[index]
+	return v.Version == 2 && v.Stop.Kind != "" && len(v.Abandoned) == 1 && abandoned
 }
 
 func readRestartFeedVerdict(dbPath string, jobID int) (restartFeedVerdict, error) {
@@ -106,7 +116,7 @@ func runCommittedFeedVerdictRestart(ctx *restartCaseContext) (restartCaseResult,
 	var committed restartFeedVerdict
 	if err := ctx.pollJob("committed abandoned-file verdict", dbPath, jobID, func() (bool, error) {
 		committed, err = readRestartFeedVerdict(dbPath, jobID)
-		return committed.Version == 1 && committed.Reason != "" && reflect.DeepEqual(committed.AbandonedFiles, []int{abandonedIndex}), err
+		return committed.abandonsOnly(abandonedIndex), err
 	}); err != nil {
 		return restartCaseResult{}, err
 	}
@@ -243,7 +253,7 @@ func feedVerdictOutputOracle(nzb []byte, survivorHash string) (int, uint64, map[
 }
 
 func requireFeedVerdictAbsence(proof checkpointEvidence, verdict restartFeedVerdict, index int, length uint64) error {
-	if verdict.Version != 1 || verdict.Reason == "" || !reflect.DeepEqual(verdict.AbandonedFiles, []int{index}) {
+	if !verdict.abandonsOnly(index) {
 		return fmt.Errorf("missing persisted abandoned-file verdict: %+v", verdict)
 	}
 	memberFound := false

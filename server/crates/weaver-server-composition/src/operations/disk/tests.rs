@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use weaver_server_disk::store::Location;
 
 use super::*;
 use crate::runtime::StartupDiskGate;
@@ -18,7 +19,7 @@ use crate::runtime::StartupDiskGate;
 const NEVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 fn counting_probe(calls: Arc<Mutex<Vec<PathBuf>>>) -> SharedProbeFn {
-    Arc::new(move |path: &Path| {
+    Arc::new(move |path: &Location| {
         calls.lock().unwrap().push(path.to_path_buf());
         if path.ends_with("unmounted") {
             return Err(DiskProbeError::Io(io::Error::from(io::ErrorKind::NotFound)));
@@ -50,9 +51,10 @@ fn device_layout(tag: &str) -> ([PathBuf; 3], PathBuf, PathBuf) {
 fn staging_choice(one_device: bool, root: &Path) -> Option<PathBuf> {
     crate::jobs::working_dir::staging_dir_on(
         one_device,
-        root,
+        &Location::local(root),
         weaver_server_base::jobs::ids::JobId(7),
     )
+    .map(|dir| dir.into_local().unwrap())
 }
 
 // The staging choice from the owner's devices: over one device, two
@@ -65,7 +67,11 @@ async fn one_filesystem_is_answered_from_the_owners_devices() {
     let elsewhere = complete.join("elsewhere");
     let calls = Arc::new(Mutex::new(Vec::new()));
     let storage = StorageCapacity::with_probe(
-        [data.clone(), intermediate.clone(), complete.clone()],
+        [
+            Location::local(data.clone()),
+            Location::local(intermediate.clone()),
+            Location::local(complete.clone()),
+        ],
         NEVER,
         counting_probe(calls),
     );
@@ -76,7 +82,9 @@ async fn one_filesystem_is_answered_from_the_owners_devices() {
     let looks = DISK_LOOKS.load(Ordering::Relaxed);
     let mut owned = Vec::new();
     for root in &targets {
-        let one = storage.same_filesystem(&intermediate, root).await;
+        let one = storage
+            .same_filesystem(&Location::local(&intermediate), &Location::local(root))
+            .await;
         owned.push(staging_choice(one, root));
     }
     assert_eq!(
@@ -97,7 +105,9 @@ async fn one_filesystem_is_answered_from_the_owners_devices() {
         "one look for each folder that is not a root, its device and its kind; none for the roots"
     );
     for root in &targets {
-        let _ = storage.same_filesystem(&intermediate, root).await;
+        let _ = storage
+            .same_filesystem(&Location::local(&intermediate), &Location::local(root))
+            .await;
     }
     storage.looks_returned().await;
     assert_eq!(
@@ -115,14 +125,30 @@ async fn one_filesystem_is_answered_before_the_roots_look() {
     let ([data, intermediate, complete], movies, beside) = device_layout("gate");
     let calls = Arc::new(Mutex::new(Vec::new()));
     let storage = StorageCapacity::with_probe_after(
-        [data, intermediate.clone(), complete.clone()],
+        [
+            Location::local(data),
+            Location::local(intermediate.clone()),
+            Location::local(complete.clone()),
+        ],
         NEVER,
         counting_probe(calls),
         StartupDiskGate::closed(),
     );
-    assert!(!storage.same_filesystem(&intermediate, &complete).await);
-    assert!(!storage.same_filesystem(&intermediate, &movies).await);
-    assert!(storage.same_filesystem(&intermediate, &beside).await);
+    assert!(
+        !storage
+            .same_filesystem(&Location::local(&intermediate), &Location::local(&complete))
+            .await
+    );
+    assert!(
+        !storage
+            .same_filesystem(&Location::local(&intermediate), &Location::local(&movies))
+            .await
+    );
+    assert!(
+        storage
+            .same_filesystem(&Location::local(&intermediate), &Location::local(&beside))
+            .await
+    );
     assert_eq!(
         staging_choice(false, &complete),
         Some(complete.join(".weaver-staging").join("7"))

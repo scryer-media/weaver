@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::HistoryStoreFault;
 
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, QueryBuilder, Sqlite};
@@ -10,6 +12,7 @@ use sqlx::{Postgres, QueryBuilder, Sqlite};
 use super::database::HistoryDatabase;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::stored_json::from_stored;
 
 const HISTORY_DELETE_KIND: &str = "history_delete";
 // Archiving an entry, which removes its files and keeps the entry: the same
@@ -51,8 +54,8 @@ impl AsyncOperationState {
             "running" => Ok(Self::Running),
             "completed" => Ok(Self::Completed),
             "completed_with_errors" => Ok(Self::CompletedWithErrors),
-            other => Err(StateError::Database(format!(
-                "invalid async operation state `{other}`"
+            other => Err(StateError::from(HistoryStoreFault::OperationState(
+                other.to_owned(),
             ))),
         }
     }
@@ -82,8 +85,8 @@ impl AsyncOperationTargetState {
             "running" => Ok(Self::Running),
             "completed" => Ok(Self::Completed),
             "failed" => Ok(Self::Failed),
-            other => Err(StateError::Database(format!(
-                "invalid async operation target state `{other}`"
+            other => Err(StateError::from(HistoryStoreFault::OperationTargetState(
+                other.to_owned(),
             ))),
         }
     }
@@ -114,8 +117,8 @@ impl HistoryOperationAction {
         match kind {
             HISTORY_DELETE_KIND => Ok(Self::Delete),
             ARCHIVE_HISTORY_KIND => Ok(Self::Archive),
-            other => Err(StateError::Database(format!(
-                "invalid history operation kind `{other}`"
+            other => Err(StateError::from(HistoryStoreFault::OperationKind(
+                other.to_owned(),
             ))),
         }
     }
@@ -259,8 +262,8 @@ impl From<StateError> for HistoryDeleteOperationInsertError {
     }
 }
 
-fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 fn epoch_ms_now() -> i64 {
@@ -492,7 +495,7 @@ fn payload_json(
     file_delete_authorized: bool,
     duplicate_identity: DuplicateIdentityOnDelete,
 ) -> Result<String, StateError> {
-    serde_json::to_string(&HistoryDeleteOperationPayload {
+    weaver_json::to_string(&HistoryDeleteOperationPayload {
         delete_files,
         file_delete_authorized,
         keep_duplicate_identity: duplicate_identity == DuplicateIdentityOnDelete::Keep,
@@ -501,7 +504,7 @@ fn payload_json(
 }
 
 fn parse_payload(raw: &str) -> Result<HistoryDeleteOperationPayload, StateError> {
-    serde_json::from_str(raw).map_err(db_err)
+    from_stored(raw).map_err(db_err)
 }
 
 async fn count_existing_history_rows(tx: &mut SqlTx<'_>, ids: &[u64]) -> Result<usize, StateError> {
@@ -671,7 +674,7 @@ async fn insert_history_operation_tx(
             ],
         )
         .await?
-        .ok_or_else(|| StateError::Database("failed to insert async operation".to_string()))?;
+        .ok_or_else(|| StateError::from(HistoryStoreFault::OperationNotInserted))?;
     let operation_id = row.i64("id")? as u64;
 
     bulk_insert_history_delete_targets_tx(tx, operation_id, ids).await?;
@@ -916,30 +919,34 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
 
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "insert_history_delete_operation", |tx| {
-                let ids = ids.clone();
-                Box::pin(async move {
-                    let existing_count = count_existing_history_rows(tx, &ids).await?;
-                    if existing_count != ids.len() {
-                        return Ok(Err(HistoryDeleteOperationInsertError::MissingRows));
-                    }
-                    let locked_count = count_locked_history_delete_targets(tx, &ids).await?;
-                    if locked_count > 0 {
-                        return Ok(Err(HistoryDeleteOperationInsertError::LockedTargets));
-                    }
-                    supersede_queued_archive_history_tx(tx, Some(&ids)).await?;
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::InsertHistoryDeleteOperation,
+                |tx| {
+                    let ids = ids.clone();
+                    Box::pin(async move {
+                        let existing_count = count_existing_history_rows(tx, &ids).await?;
+                        if existing_count != ids.len() {
+                            return Ok(Err(HistoryDeleteOperationInsertError::MissingRows));
+                        }
+                        let locked_count = count_locked_history_delete_targets(tx, &ids).await?;
+                        if locked_count > 0 {
+                            return Ok(Err(HistoryDeleteOperationInsertError::LockedTargets));
+                        }
+                        supersede_queued_archive_history_tx(tx, Some(&ids)).await?;
 
-                    let operation_id = insert_history_delete_operation_tx(
-                        tx,
-                        &ids,
-                        delete_files,
-                        file_delete_authorized,
-                        DuplicateIdentityOnDelete::Forget,
-                    )
-                    .await?;
-                    Ok(Ok(operation_id))
-                })
-            })
+                        let operation_id = insert_history_delete_operation_tx(
+                            tx,
+                            &ids,
+                            delete_files,
+                            file_delete_authorized,
+                            DuplicateIdentityOnDelete::Forget,
+                        )
+                        .await?;
+                        Ok(Ok(operation_id))
+                    })
+                },
+            )
             .await
         })?
     }
@@ -959,7 +966,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
         }
         let datastore = self.borrow().datastore();
         let acceptance = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "accept_archive_history", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::AcceptArchiveHistory, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     let chunk_size = id_chunk_size(bind_budget_for_tx(tx), 1);
@@ -1063,7 +1070,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                "settle_archive_history_targets",
+                WriteLabel::SettleArchiveHistoryTargets,
                 |tx| {
                     let settled = settled.clone();
                     Box::pin(async move {
@@ -1118,7 +1125,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                "insert_all_history_delete_operation",
+                WriteLabel::InsertAllHistoryDeleteOperation,
                 |tx| {
                     Box::pin(async move {
                         let ids = list_all_history_job_ids_tx(tx).await?;
@@ -1152,7 +1159,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                "recover_running_history_delete_operations",
+                WriteLabel::RecoverRunningHistoryDeleteOperations,
                 |tx| {
                     Box::pin(async move {
                         tx.execute(
@@ -1197,38 +1204,42 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
     fn requeue_history_delete_operation(&self, operation_id: u64) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "requeue_history_delete_operation", |tx| {
-                Box::pin(async move {
-                    tx.execute(
-                        "UPDATE async_operation_targets
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::RequeueHistoryDeleteOperation,
+                |tx| {
+                    Box::pin(async move {
+                        tx.execute(
+                            "UPDATE async_operation_targets
                          SET state = 'queued',
                              error_message = NULL
                          WHERE operation_id = {}
                            AND target_kind = {}
                            AND state = 'running'",
-                        &[
-                            SqlArg::I64(operation_id as i64),
-                            SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
-                        ],
-                    )
-                    .await?;
-                    tx.execute(
-                        "UPDATE async_operations
+                            &[
+                                SqlArg::I64(operation_id as i64),
+                                SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                            ],
+                        )
+                        .await?;
+                        tx.execute(
+                            "UPDATE async_operations
                          SET state = 'queued',
                              finished_at = NULL
                          WHERE id = {}
                            AND kind IN ({}, {})
                            AND state = 'running'",
-                        &[
-                            SqlArg::I64(operation_id as i64),
-                            SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
-                            SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
-                        ],
-                    )
-                    .await?;
-                    Ok(())
-                })
-            })
+                            &[
+                                SqlArg::I64(operation_id as i64),
+                                SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
+                                SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+                            ],
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
     }
@@ -1238,60 +1249,64 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
     ) -> Result<Option<HistoryDeleteOperationRow>, StateError> {
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "next_history_delete_operation", |tx| {
-                Box::pin(async move {
-                    let row = tx
-                        .fetch_optional(
-                            "SELECT id, kind, payload_json
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::NextHistoryDeleteOperation,
+                |tx| {
+                    Box::pin(async move {
+                        let row = tx
+                            .fetch_optional(
+                                "SELECT id, kind, payload_json
                              FROM async_operations
                              WHERE kind IN ({}, {})
                                AND state = 'queued'
                              ORDER BY requested_at ASC, id ASC
                              LIMIT 1",
-                            &[
-                                SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
-                                SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
-                            ],
-                        )
-                        .await?;
-                    let Some(row) = row else {
-                        return Ok(None);
-                    };
-                    let operation_id = row.i64("id")? as u64;
-                    let action = HistoryOperationAction::from_kind(&row.text("kind")?)?;
-                    let payload = parse_payload(&row.text("payload_json")?)?;
+                                &[
+                                    SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
+                                    SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+                                ],
+                            )
+                            .await?;
+                        let Some(row) = row else {
+                            return Ok(None);
+                        };
+                        let operation_id = row.i64("id")? as u64;
+                        let action = HistoryOperationAction::from_kind(&row.text("kind")?)?;
+                        let payload = parse_payload(&row.text("payload_json")?)?;
 
-                    let updated = tx
-                        .execute(
-                            "UPDATE async_operations
+                        let updated = tx
+                            .execute(
+                                "UPDATE async_operations
                              SET state = {},
                                  started_at = COALESCE(started_at, {}),
                                  finished_at = NULL
                              WHERE id = {}
                                AND state = 'queued'",
-                            &[
-                                SqlArg::Text(AsyncOperationState::Running.as_str().to_string()),
-                                SqlArg::I64(epoch_ms_now()),
-                                SqlArg::I64(operation_id as i64),
-                            ],
-                        )
-                        .await?;
-                    if updated != 1 {
-                        return Ok(None);
-                    }
+                                &[
+                                    SqlArg::Text(AsyncOperationState::Running.as_str().to_string()),
+                                    SqlArg::I64(epoch_ms_now()),
+                                    SqlArg::I64(operation_id as i64),
+                                ],
+                            )
+                            .await?;
+                        if updated != 1 {
+                            return Ok(None);
+                        }
 
-                    Ok(Some(HistoryDeleteOperationRow {
-                        id: operation_id,
-                        state: AsyncOperationState::Running,
-                        action,
-                        delete_files: payload.delete_files,
-                        file_delete_authorized: payload.file_delete_authorized,
-                        duplicate_identity: DuplicateIdentityOnDelete::from_keep(
-                            payload.keep_duplicate_identity,
-                        ),
-                    }))
-                })
-            })
+                        Ok(Some(HistoryDeleteOperationRow {
+                            id: operation_id,
+                            state: AsyncOperationState::Running,
+                            action,
+                            delete_files: payload.delete_files,
+                            file_delete_authorized: payload.file_delete_authorized,
+                            duplicate_identity: DuplicateIdentityOnDelete::from_keep(
+                                payload.keep_duplicate_identity,
+                            ),
+                        }))
+                    })
+                },
+            )
             .await
         })
     }
@@ -1578,7 +1593,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsInternalQueries for D {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(
                 &datastore,
-                "insert_available_history_delete_operation",
+                WriteLabel::InsertAvailableHistoryDeleteOperation,
                 |tx| {
                     let ids = ids.clone();
                     Box::pin(async move {
@@ -1656,23 +1671,27 @@ impl<D: HistoryDatabase> OperationsAsyncOpsInternalQueries for D {
         }
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "queue_retention_history_deletes", |tx| {
-                let rearm = rearm.clone();
-                let queue = queue.clone();
-                Box::pin(async move {
-                    // A re-armed operation keeps the payload it was stored
-                    // with, its duplicate identity choice included.
-                    let rearmed = rearm_refused_history_deletes_tx(tx, &rearm).await?;
-                    let inserted = insert_unclaimed_history_delete_operation_tx(
-                        tx,
-                        &queue,
-                        delete_files,
-                        DuplicateIdentityOnDelete::Keep,
-                    )
-                    .await?;
-                    Ok(rearmed > 0 || inserted.is_some())
-                })
-            })
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::QueueRetentionHistoryDeletes,
+                |tx| {
+                    let rearm = rearm.clone();
+                    let queue = queue.clone();
+                    Box::pin(async move {
+                        // A re-armed operation keeps the payload it was stored
+                        // with, its duplicate identity choice included.
+                        let rearmed = rearm_refused_history_deletes_tx(tx, &rearm).await?;
+                        let inserted = insert_unclaimed_history_delete_operation_tx(
+                            tx,
+                            &queue,
+                            delete_files,
+                            DuplicateIdentityOnDelete::Keep,
+                        )
+                        .await?;
+                        Ok(rearmed > 0 || inserted.is_some())
+                    })
+                },
+            )
             .await
         })
     }
@@ -1708,4 +1727,21 @@ fn history_delete_operation_summary_from_row(
         completed_targets: row.i64("completed_targets")? as u32,
         failed_targets: row.i64("failed_targets")? as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deletes_payload_is_the_text_it_was_before() {
+        for (delete_files, authorized, identity) in [
+            (true, true, DuplicateIdentityOnDelete::Keep),
+            (false, true, DuplicateIdentityOnDelete::Forget),
+        ] {
+            let text = payload_json(delete_files, authorized, identity).unwrap();
+            let payload = parse_payload(&text).unwrap();
+            assert_eq!(text, serde_json::to_string(&payload).unwrap());
+        }
+    }
 }

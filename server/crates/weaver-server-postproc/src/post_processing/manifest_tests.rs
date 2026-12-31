@@ -425,7 +425,7 @@ fn a_go_script_declares_the_legacy_header_in_its_leading_line_comments() {
 fn manifest_retains_kinds_queue_subscriptions_and_task_times() {
     use super::model::{QueueEvent, ScriptKind, ScriptTaskTime};
     let mut value: serde_json::Value = serde_json::from_str(NZBGET_V2_MANIFEST).unwrap();
-    value["kind"] = serde_json::json!("POST-PROCESSING/QUEUE/SCAN/SCHEDULER/FEED/FUTURE");
+    value["kind"] = serde_json::json!("POST-PROCESSING/QUEUE/SCAN/SCHEDULER/FEED/rule/FUTURE");
     value["queueEvents"] = serde_json::json!("NZB_ADDED,NZB_DOWNLOADED");
     value["taskTime"] = serde_json::json!("*;*:00,*:30;23:59;24:00");
     let manifest = parse_nzbget_manifest(&value.to_string()).unwrap();
@@ -531,7 +531,7 @@ fn script_task_times_reject_out_of_range_and_malformed_values() {
 #[test]
 fn stored_results_default_to_terminal_event_and_event_labels_round_trip() {
     use super::model::{QueueEvent, ScriptEventLabel, ScriptResult};
-    let result: ScriptResult = serde_json::from_value(serde_json::json!({
+    let result: ScriptResult = weaver_json::from_value(weaver_json::json!({
         "script": "notify.sh", "adapter": "nzbget", "status": "succeeded",
         "exitCode": 93, "durationMs": 1, "finishedAtEpochMs": 1
     }))
@@ -543,11 +543,12 @@ fn stored_results_default_to_terminal_event_and_event_labels_round_trip() {
         ScriptEventLabel::Scan,
         ScriptEventLabel::Scheduler(0),
         ScriptEventLabel::Feed(7),
+        ScriptEventLabel::Rule,
     ] {
-        let value = serde_json::to_value(&event).unwrap();
+        let value = weaver_json::to_value(&event).unwrap();
         assert_eq!(value.as_str(), Some(event.to_string().as_str()));
         assert_eq!(
-            serde_json::from_value::<ScriptEventLabel>(value).unwrap(),
+            weaver_json::from_value::<ScriptEventLabel>(value).unwrap(),
             event
         );
     }

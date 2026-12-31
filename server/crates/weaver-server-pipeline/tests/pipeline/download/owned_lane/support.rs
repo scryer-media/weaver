@@ -41,6 +41,9 @@ pub(super) fn test_admitted_state(job_id: JobId) -> crate::jobs::handle::SharedP
     let state = crate::jobs::handle::SharedPipelineState::new(
         weaver_server_base::operations::metrics::PipelineMetrics::new(),
         vec![crate::jobs::handle::JobInfo {
+            send_wait: None,
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id,
             job_hash: None,
@@ -59,6 +62,8 @@ pub(super) fn test_admitted_state(job_id: JobId) -> crate::jobs::handle::SharedP
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 1,
             completed_files: 0,
@@ -71,6 +76,7 @@ pub(super) fn test_admitted_state(job_id: JobId) -> crate::jobs::handle::SharedP
             category: None,
             metadata: Default::default(),
             output_dir: None,
+            failure_cause: None,
             error: None,
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,

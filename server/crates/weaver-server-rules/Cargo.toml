@@ -1,0 +1,18 @@
+[package]
+name = "weaver-server-rules"
+description = "The service that judges jobs by the operator's rules and applies what they decide"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+weaver-rules = { workspace = true }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
+
+[dev-dependencies]
+weaver-server-composition = { path = "../weaver-server-composition" }

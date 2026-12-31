@@ -33,6 +33,7 @@ pub mod schema_migrations;
 pub use weaver_server_migrations::schema_upgrade;
 pub mod servers;
 pub mod settings;
+pub mod shares;
 pub mod speed_test;
 pub mod support;
 pub mod tags;
@@ -48,6 +49,7 @@ pub mod host_network {
 }
 
 pub use weaver_server_base::{clock, e2e_clock, e2e_failpoint, error, events, security};
+pub use weaver_server_net_runtime::sign_in;
 
 pub use bandwidth::rate_limiter::TokenBucket;
 pub use error::Error;
@@ -64,16 +66,16 @@ pub use jobs::{
     DuplicateBackfillState, DuplicateDecision, DuplicateJobLifecycle, DuplicateJobSummary,
     DuplicateMode, DuplicatePolicy, EgressQuotaBlock, FieldUpdate, FileSpec, FingerprintEvidence,
     FingerprintKind, HISTORY_DELETE_BATCH_SIZE, HardwareProfileInForce, HistoryDeleteBatchOutcome,
-    HistoryDeleteOutcome, JobFingerprint, JobId, JobInfo, JobPhase, JobPhaseProgress, JobSpec,
-    JobStatus, JobUpdate, MessageId, MessageIds, NntpRuntimeActivation, NzbFileId, PhaseCounters,
-    PostState, Protocol, QueueMoveTarget, RecoveredJob, RestartRead, RestoreJobRequest, RunState,
-    SchedulerError, SegmentId, SegmentSpec, SemanticCandidateSnapshot, SemanticCandidateSource,
-    SemanticCandidateState, SemanticDuplicate, SemanticDuplicateLifecycleEvent,
-    SemanticPromotionClaim, SemanticPromotionState, SemanticTerminalCause, ServerId,
-    ServerTransportHealth, SubmissionOrigin, classify_semantic_terminal_cause,
-    derive_legacy_job_status, epoch_ms_now, job_status_from_persisted_str,
-    normalize_semantic_duplicate_key, record_semantic_duplicate_lifecycle_metric,
-    runtime_lanes_from_status_snapshot, semantic_duplicate_lifecycle_metrics_snapshot,
+    HistoryDeleteOutcome, JobFailure, JobFailureCode, JobFingerprint, JobId, JobInfo, JobPhase,
+    JobPhaseProgress, JobSpec, JobStatus, JobUpdate, MessageId, MessageIds, NntpRuntimeActivation,
+    NzbFileId, PhaseCounters, PostState, Protocol, QueueMoveTarget, RecoveredJob, RestartRead,
+    RestoreJobRequest, RunState, SchedulerError, SegmentId, SegmentSpec, SemanticCandidateSnapshot,
+    SemanticCandidateSource, SemanticCandidateState, SemanticDuplicate,
+    SemanticDuplicateLifecycleEvent, SemanticPromotionClaim, SemanticPromotionState,
+    SemanticTerminalCause, ServerId, ServerTransportHealth, SubmissionOrigin,
+    derive_legacy_job_status, epoch_ms_now, normalize_semantic_duplicate_key,
+    record_semantic_duplicate_lifecycle_metric, runtime_lanes_from_status_snapshot,
+    semantic_duplicate_lifecycle_metrics_snapshot,
 };
 pub use operations::instrumentation::{
     ARTICLE_LATENCY_BOUNDS, AtomicHistogram, DB_OP_DURATION_BOUNDS, DECODE_TASK_DURATION_BOUNDS,
@@ -101,11 +103,14 @@ pub use operations::{
     MetricsHistoryQueryResult, MetricsHistoryTier, RETIRED_METRIC_KEY, RawMetricsHistoryPoint,
     RollupMetricsHistoryPoint, StableStateExport,
 };
-pub use persistence::{Database, LoadError, Refusal, StateError};
+pub use persistence::{
+    ApiKeyStoreFault, Database, LoadError, NetworkStoreFault, Refusal, StateError,
+    TorrentStoreFault,
+};
 pub use rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenDecision, RssSeenItemRow};
 pub use runtime::affinity::{
     install_tokio_worker_affinity, pin_current_thread_for_hot_download_path,
 };
-pub use runtime::hardware_profile::{HardwareProfile, ProfileTuning};
+pub use runtime::hardware_profile::{HardwareProfile, ProfileTuning, Reservations};
 pub use runtime::tuning::{RuntimeTuner, TunedParameters};
 pub use weaver_server_auth::auth::{ApiKeyRow, AuthCredentials};

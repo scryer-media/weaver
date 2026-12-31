@@ -164,7 +164,7 @@ impl Carrier for DeadRoute {
         if self.hang {
             std::future::pending::<()>().await;
         }
-        Err(TunnelError::Engine("route refused the connection".into()))
+        Err(crate::error::saying("route refused the connection"))
     }
 }
 

@@ -14,7 +14,8 @@ use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsQueries;
 
 use crate::servers::{
-    ServerConfig, ServerConnectivityResult, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
+    ConnectionFault, DownloadLimitsFault, ServerConfig, ServerConnectivityResult,
+    ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
 };
 use weaver_server_db::persistence::StateError;
 use weaver_server_net::bandwidth::QuotaWeekday;
@@ -73,7 +74,7 @@ pub struct SeededServerProbeOutcome {
     pub server_id: u32,
     pub supports_pipelining: bool,
     pub first_byte_latency_ms: Option<u64>,
-    pub failure: Option<String>,
+    pub failure: Option<ConnectionFault>,
 }
 
 impl EnvSeedConfig {
@@ -109,26 +110,100 @@ pub struct EnvSeedApplyReport {
     pub servers_seeded: usize,
 }
 
+/// Why the variables a first start is seeded from were refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EnvSeedError {
-    message: String,
-}
-
-impl EnvSeedError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
+pub enum EnvSeedError {
+    NotServerField(String),
+    IndexNotNumber(String),
+    IndexZero(String),
+    UnknownField {
+        name: String,
+        field: String,
+    },
+    /// The first index no server has.
+    IndexMissing(u32),
+    NoHostname(u32),
+    Limits {
+        index: u32,
+        fault: DownloadLimitsFault,
+    },
+    Value {
+        name: String,
+        wanted: SeedValue,
+    },
 }
 
 impl fmt::Display for EnvSeedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self {
+            Self::NotServerField(name) => {
+                write!(f, "{name} must use WEAVER_SERVER_<N>_<FIELD>")
+            }
+            Self::IndexNotNumber(name) => write!(
+                f,
+                "{name} must use a positive integer server index after {SERVER_PREFIX}"
+            ),
+            Self::IndexZero(name) => {
+                write!(f, "{name} must use a positive integer server index")
+            }
+            Self::UnknownField { name, field } => {
+                write!(f, "unknown {SERVER_PREFIX} field {field:?} in {name}")
+            }
+            Self::IndexMissing(expected) => write!(
+                f,
+                "WEAVER_SERVER indexes must be contiguous from 1; missing WEAVER_SERVER_{expected}_{SERVER_FIELD_HOSTNAME}"
+            ),
+            Self::NoHostname(index) => write!(
+                f,
+                "WEAVER_SERVER_{index}_{SERVER_FIELD_HOSTNAME} is required"
+            ),
+            Self::Limits { index, fault } => {
+                write!(f, "WEAVER_SERVER_{index} download limits: {fault}")
+            }
+            Self::Value { name, wanted } => write!(f, "{name} must {wanted}"),
+        }
     }
 }
 
 impl std::error::Error for EnvSeedError {}
+
+/// What a variable's value has to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedValue {
+    Filled,
+    Bool,
+    /// From 1 to 65535: a port, or a number of connections.
+    Port,
+    Unsigned,
+    QuotaPeriod,
+    Weekday,
+    MinuteOfDay,
+    DayOfMonth,
+}
+
+impl SeedValue {
+    fn refused(self, name: &str) -> EnvSeedError {
+        EnvSeedError::Value {
+            name: name.to_string(),
+            wanted: self,
+        }
+    }
+}
+
+impl fmt::Display for SeedValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Filled => "not be empty",
+            Self::Bool => "be a boolean value (true/false, 1/0, yes/no, on/off)",
+            Self::Port => "be an integer from 1 to 65535",
+            Self::Unsigned => "be an unsigned integer",
+            Self::QuotaPeriod => "be one_time, daily, weekly, or monthly",
+            Self::Weekday => "be mon, tue, wed, thu, fri, sat, or sun",
+            Self::MinuteOfDay => "be an integer from 0 to 1439",
+            Self::DayOfMonth => "be an integer from 1 to 31",
+        })
+    }
+}
 
 #[derive(Default)]
 struct PartialServerSeed {
@@ -313,21 +388,10 @@ where
     let mut outcomes = Vec::new();
     for (index, _, answer) in probes {
         let server = &mut seed.servers[index];
-        let result =
-            answer
-                .expect("every probe finished")
-                .unwrap_or_else(|_| ServerConnectivityResult {
-                    success: false,
-                    message: format!("no answer within {} seconds", SEED_PROBE_DEADLINE.as_secs()),
-                    latency_ms: None,
-                    first_byte_latency_ms: None,
-                    first_byte_latency_band: None,
-                    supports_pipelining: false,
-                    adoptable_tls_name_mismatch_certificate_der: None,
-                    tls_cipher_suite: None,
-                    tls_honors_client_cipher_order: None,
-                });
-        if result.success {
+        let result = answer.expect("every probe finished").unwrap_or_else(|_| {
+            ServerConnectivityResult::failed(ConnectionFault::NoAnswer(SEED_PROBE_DEADLINE))
+        });
+        if result.success() {
             server.config.supports_pipelining = result.supports_pipelining;
             outcomes.push(SeededServerProbeOutcome {
                 server_id: server.config.id,
@@ -340,7 +404,7 @@ where
                 server_id: server.config.id,
                 supports_pipelining: false,
                 first_byte_latency_ms: None,
-                failure: Some(result.message),
+                failure: result.fault,
             });
         }
     }
@@ -386,19 +450,13 @@ fn parse_servers(vars: &HashMap<String, String>) -> Result<Vec<EnvSeedServer>, E
             continue;
         };
         let Some((raw_index, field)) = rest.split_once('_') else {
-            return Err(EnvSeedError::new(format!(
-                "{key} must use WEAVER_SERVER_<N>_<FIELD>"
-            )));
+            return Err(EnvSeedError::NotServerField(key.clone()));
         };
-        let index = raw_index.parse::<u32>().map_err(|_| {
-            EnvSeedError::new(format!(
-                "{key} must use a positive integer server index after {SERVER_PREFIX}"
-            ))
-        })?;
+        let index = raw_index
+            .parse::<u32>()
+            .map_err(|_| EnvSeedError::IndexNotNumber(key.clone()))?;
         if index == 0 {
-            return Err(EnvSeedError::new(format!(
-                "{key} must use a positive integer server index"
-            )));
+            return Err(EnvSeedError::IndexZero(key.clone()));
         }
 
         let partial = partials.entry(index).or_default();
@@ -464,9 +522,10 @@ fn parse_servers(vars: &HashMap<String, String>) -> Result<Vec<EnvSeedServer>, E
                 partial.pipelining = Some(parse_bool_value(key, value)?);
             }
             _ => {
-                return Err(EnvSeedError::new(format!(
-                    "unknown {SERVER_PREFIX} field {field:?} in {key}"
-                )));
+                return Err(EnvSeedError::UnknownField {
+                    name: key.clone(),
+                    field: field.to_string(),
+                });
             }
         }
     }
@@ -474,15 +533,11 @@ fn parse_servers(vars: &HashMap<String, String>) -> Result<Vec<EnvSeedServer>, E
     let mut servers = Vec::with_capacity(partials.len());
     for (expected, (index, partial)) in (1u32..).zip(partials) {
         if index != expected {
-            return Err(EnvSeedError::new(format!(
-                "WEAVER_SERVER indexes must be contiguous from 1; missing WEAVER_SERVER_{expected}_{SERVER_FIELD_HOSTNAME}"
-            )));
+            return Err(EnvSeedError::IndexMissing(expected));
         }
 
         let Some(host) = partial.hostname else {
-            return Err(EnvSeedError::new(format!(
-                "WEAVER_SERVER_{index}_{SERVER_FIELD_HOSTNAME} is required"
-            )));
+            return Err(EnvSeedError::NoHostname(index));
         };
         let tls = partial.tls.unwrap_or(true);
         let port = partial.port.unwrap_or(if tls { 563 } else { 119 });
@@ -520,9 +575,9 @@ fn parse_servers(vars: &HashMap<String, String>) -> Result<Vec<EnvSeedServer>, E
             tls_name_mismatch_certificate_der: None,
             posting_allowed: false,
         };
-        server.validate_download_limits().map_err(|error| {
-            EnvSeedError::new(format!("WEAVER_SERVER_{index} download limits: {error}"))
-        })?;
+        server
+            .validate_download_limits()
+            .map_err(|fault| EnvSeedError::Limits { index, fault })?;
         servers.push(EnvSeedServer {
             config: server,
             pipelining_pinned: partial.pipelining.is_some(),
@@ -562,7 +617,7 @@ fn parse_optional_u64(
 fn parse_required_value(name: &str, value: &str) -> Result<String, EnvSeedError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(EnvSeedError::new(format!("{name} must not be empty")));
+        return Err(SeedValue::Filled.refused(name));
     }
     Ok(trimmed.to_string())
 }
@@ -576,9 +631,7 @@ fn parse_bool_value(name: &str, value: &str) -> Result<bool, EnvSeedError> {
     match value.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
         "0" | "false" | "no" | "off" => Ok(false),
-        _ => Err(EnvSeedError::new(format!(
-            "{name} must be a boolean value (true/false, 1/0, yes/no, on/off)"
-        ))),
+        _ => Err(SeedValue::Bool.refused(name)),
     }
 }
 
@@ -586,11 +639,9 @@ fn parse_u16_value(name: &str, value: &str) -> Result<u16, EnvSeedError> {
     let parsed = value
         .trim()
         .parse::<u16>()
-        .map_err(|_| EnvSeedError::new(format!("{name} must be an integer from 1 to 65535")))?;
+        .map_err(|_| SeedValue::Port.refused(name))?;
     if parsed == 0 {
-        return Err(EnvSeedError::new(format!(
-            "{name} must be an integer from 1 to 65535"
-        )));
+        return Err(SeedValue::Port.refused(name));
     }
     Ok(parsed)
 }
@@ -599,14 +650,14 @@ fn parse_u32_value(name: &str, value: &str) -> Result<u32, EnvSeedError> {
     value
         .trim()
         .parse::<u32>()
-        .map_err(|_| EnvSeedError::new(format!("{name} must be an unsigned integer")))
+        .map_err(|_| SeedValue::Unsigned.refused(name))
 }
 
 fn parse_u64_value(name: &str, value: &str) -> Result<u64, EnvSeedError> {
     value
         .trim()
         .parse::<u64>()
-        .map_err(|_| EnvSeedError::new(format!("{name} must be an unsigned integer")))
+        .map_err(|_| SeedValue::Unsigned.refused(name))
 }
 
 fn parse_quota_period_value(
@@ -614,31 +665,22 @@ fn parse_quota_period_value(
     value: &str,
 ) -> Result<ServerDownloadQuotaPeriod, EnvSeedError> {
     let value = value.trim().to_ascii_lowercase();
-    ServerDownloadQuotaPeriod::parse(&value).ok_or_else(|| {
-        EnvSeedError::new(format!(
-            "{name} must be one_time, daily, weekly, or monthly"
-        ))
-    })
+    ServerDownloadQuotaPeriod::parse(&value).ok_or_else(|| SeedValue::QuotaPeriod.refused(name))
 }
 
 fn parse_quota_weekday_value(name: &str, value: &str) -> Result<QuotaWeekday, EnvSeedError> {
     let value = value.trim().to_ascii_lowercase();
-    crate::servers::record::parse_quota_weekday(&value).ok_or_else(|| {
-        EnvSeedError::new(format!(
-            "{name} must be mon, tue, wed, thu, fri, sat, or sun"
-        ))
-    })
+    crate::servers::record::parse_quota_weekday(&value)
+        .ok_or_else(|| SeedValue::Weekday.refused(name))
 }
 
 fn parse_reset_minutes_value(name: &str, value: &str) -> Result<u16, EnvSeedError> {
     let value = value
         .trim()
         .parse::<u16>()
-        .map_err(|_| EnvSeedError::new(format!("{name} must be an integer from 0 to 1439")))?;
+        .map_err(|_| SeedValue::MinuteOfDay.refused(name))?;
     if value >= 24 * 60 {
-        return Err(EnvSeedError::new(format!(
-            "{name} must be an integer from 0 to 1439"
-        )));
+        return Err(SeedValue::MinuteOfDay.refused(name));
     }
     Ok(value)
 }
@@ -647,11 +689,9 @@ fn parse_monthly_reset_day_value(name: &str, value: &str) -> Result<u8, EnvSeedE
     let value = value
         .trim()
         .parse::<u8>()
-        .map_err(|_| EnvSeedError::new(format!("{name} must be an integer from 1 to 31")))?;
+        .map_err(|_| SeedValue::DayOfMonth.refused(name))?;
     if !(1..=31).contains(&value) {
-        return Err(EnvSeedError::new(format!(
-            "{name} must be an integer from 1 to 31"
-        )));
+        return Err(SeedValue::DayOfMonth.refused(name));
     }
     Ok(value)
 }

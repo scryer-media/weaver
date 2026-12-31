@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::BackupFault;
 use super::manifest::io_err;
 use super::{BackupInfo, BackupService, BackupServiceError, BackupTrigger};
-use crate::persistence::encryption::{decrypt_value, encrypt_value};
+use crate::persistence::encryption::{decrypt_value, seal_value};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use chrono::{DateTime, Duration, Local, LocalResult, TimeZone, Utc};
@@ -44,7 +45,7 @@ fn compute_next_run<Tz: TimeZone>(
 ) -> Result<DateTime<Tz>, BackupServiceError> {
     let time = crate::bandwidth::schedule::parse_time(daily_time_local)
         .filter(|_| daily_time_local.len() == 5)
-        .ok_or_else(|| BackupServiceError::Validation("daily time must use HH:MM format".into()))?;
+        .ok_or_else(|| BackupServiceError::Validation(BackupFault::DailyTimeInvalid))?;
     for day in 0..=1 {
         let candidate = (now.date_naive() + Duration::days(day)).and_time(time);
         for minute in 0..=180 {
@@ -61,9 +62,7 @@ fn compute_next_run<Tz: TimeZone>(
             }
         }
     }
-    Err(BackupServiceError::Validation(
-        "could not resolve the next local backup time".into(),
-    ))
+    Err(BackupServiceError::Validation(BackupFault::NoNextRun))
 }
 
 impl BackupService {
@@ -75,9 +74,9 @@ impl BackupService {
             .await
             .map_err(io_err)?
             .map_err(io_err)?;
-        value
-            .map(|value| decode_auto_settings(&value).map_err(BackupServiceError::Validation))
-            .unwrap_or_else(|| Ok(StoredAutoSettings::default()))
+        Ok(value
+            .map(|value| decode_auto_settings(&value))
+            .unwrap_or_default())
     }
 
     pub async fn auto_backup_settings(&self) -> Result<AutoBackupSettings, BackupServiceError> {
@@ -107,12 +106,12 @@ impl BackupService {
         let mut settings = self.stored_auto_settings().await?;
         if input.clear_auto_backup_key && input.set_auto_backup_key.is_some() {
             return Err(BackupServiceError::Validation(
-                "choose either setting or clearing the automatic backup key".into(),
+                BackupFault::AutomaticKeySetAndCleared,
             ));
         }
         if input.clear_auto_backup_key && input.enabled {
             return Err(BackupServiceError::Validation(
-                "automatic backup key cannot be cleared while automatic backups are enabled".into(),
+                BackupFault::AutomaticKeyInUse,
             ));
         }
         if let Some(key) = input.set_auto_backup_key {
@@ -123,26 +122,28 @@ impl BackupService {
                 < 8
             {
                 return Err(BackupServiceError::Validation(
-                    "automatic backup key needs at least 8 non-whitespace characters".into(),
+                    BackupFault::AutomaticKeyTooShort,
                 ));
             }
-            let master_key = self.inner.db.encryption_key().ok_or_else(|| {
-                BackupServiceError::Validation("an encryption master key is required".into())
-            })?;
+            let master_key = self
+                .inner
+                .db
+                .encryption_key()
+                .ok_or_else(|| BackupServiceError::Validation(BackupFault::NoMasterKey))?;
             settings.encrypted_key =
-                Some(encrypt_value(master_key, &key).map_err(BackupServiceError::Validation)?);
+                Some(seal_value(master_key, &key).map_err(BackupServiceError::Seal)?);
         }
         if input.clear_auto_backup_key {
             settings.encrypted_key = None;
         }
         if input.enabled && settings.encrypted_key.is_none() {
             return Err(BackupServiceError::Validation(
-                "an automatic backup key is required before enabling automatic backups".into(),
+                BackupFault::AutomaticKeyRequired,
             ));
         }
         settings.enabled = input.enabled;
         settings.daily_time_local = input.daily_time_local;
-        let json = serde_json::to_string(&settings).map_err(io_err)?;
+        let json = weaver_json::to_string(&settings).map_err(io_err)?;
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || db.set_setting(AUTO_SETTINGS_KEY, &json))
             .await
@@ -169,10 +170,12 @@ impl BackupService {
         let encrypted = settings
             .encrypted_key
             .ok_or(BackupServiceError::PasswordRequired)?;
-        let key = self.inner.db.encryption_key().ok_or_else(|| {
-            BackupServiceError::Validation("an encryption master key is required".into())
-        })?;
-        let password = decrypt_value(key, &encrypted).map_err(BackupServiceError::Validation)?;
+        let key = self
+            .inner
+            .db
+            .encryption_key()
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::NoMasterKey))?;
+        let password = decrypt_value(key, &encrypted).map_err(BackupServiceError::Seal)?;
         let (_, finished) = self
             .begin_backup(Some(password), BackupTrigger::Auto)
             .await?;
@@ -277,15 +280,15 @@ mod tests {
     fn malformed_schedule_fields_preserve_encryption_key_validation() {
         let db = crate::Database::open_in_memory().unwrap();
         let key = crate::persistence::encryption::EncryptionKey::generate();
-        let ciphertext = encrypt_value(&key, "automatic password").unwrap();
-        let json = serde_json::json!({
+        let ciphertext = seal_value(&key, "automatic password").unwrap();
+        let json = weaver_json::json!({
             "enabled": "invalid",
             "daily_time_local": 300,
             "encrypted_key": ciphertext,
         })
         .to_string();
         db.set_setting(AUTO_SETTINGS_KEY, &json).unwrap();
-        let recovered = decode_auto_settings(&json).unwrap();
+        let recovered = decode_auto_settings(&json);
         assert!(!recovered.enabled);
         assert_eq!(recovered.daily_time_local, "03:00");
         assert_eq!(db.automatic_backup_ciphertext().unwrap(), Some(ciphertext));
@@ -300,7 +303,7 @@ mod tests {
         assert_eq!(db.get_setting(AUTO_SETTINGS_KEY).unwrap(), Some(json));
         for corrupt in ["{broken", "[]", r#"{"encrypted_key":42}"#] {
             db.set_setting(AUTO_SETTINGS_KEY, corrupt).unwrap();
-            assert!(!decode_auto_settings(corrupt).unwrap().enabled);
+            assert!(!decode_auto_settings(corrupt).enabled);
             assert!(!db.has_encrypted_credentials().unwrap());
             db.validate_encrypted_credentials(&key).unwrap();
             assert_eq!(

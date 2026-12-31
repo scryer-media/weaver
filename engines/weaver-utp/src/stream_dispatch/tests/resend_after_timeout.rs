@@ -234,12 +234,14 @@ async fn reorder_wait_resend(window_full: bool) {
     t.poll_once_assert_pending().await;
     assert_eq!(sent(&mut t), (101..=116).collect::<Vec<_>>());
 
-    t.env.increment_now(Duration::from_millis(10));
+    t.env.increment_now(Duration::from_millis(200));
     t.send_msg(ack(100, &[0, 1, 2, 3]), "");
     t.poll_once_assert_pending().await;
     assert_eq!(sent(&mut t), [101]);
 
-    t.env.increment_now(Duration::from_millis(50));
+    // 117 goes within a quarter of the 200 ms round trip after 101's resend:
+    // its delivery does not show the resend lost, only the wait can.
+    t.env.increment_now(Duration::from_millis(40));
     t.stream
         .as_mut()
         .unwrap()
@@ -289,7 +291,11 @@ async fn reorder_wait_resend(window_full: bool) {
     // New data may still take the last packet's room at the window's edge.
     assert!(!sent(&mut t).contains(&101));
 
-    // An ACK at the same moment grants the resend past the window.
+    // The new data spent the pacer's credit. Once it has a packet's worth
+    // again, an ACK grants the resend past the window.
+    let ready = t.vsock.pacer.ready_at(mss).unwrap();
+    t.env
+        .increment_now(ready.saturating_duration_since(t.env.now()));
     t.send_msg(ack(100, &sacked), "");
     t.poll_once_assert_pending().await;
     assert_eq!(sent(&mut t), [101]);
@@ -335,12 +341,14 @@ async fn a_budget_left_by_acks_ends_with_their_pass() {
     t.poll_once_assert_pending().await;
     assert_eq!(sent(&mut t), (101..=116).collect::<Vec<_>>());
 
-    t.env.increment_now(Duration::from_millis(10));
+    t.env.increment_now(Duration::from_millis(200));
     t.send_msg(ack(100, &[0, 1, 2, 3]), "");
     t.poll_once_assert_pending().await;
     assert_eq!(sent(&mut t), [101]);
 
-    t.env.increment_now(Duration::from_millis(50));
+    // 117 goes within a quarter of the 200 ms round trip after 101's resend:
+    // its delivery does not show the resend lost, only the wait can.
+    t.env.increment_now(Duration::from_millis(40));
     t.stream
         .as_mut()
         .unwrap()

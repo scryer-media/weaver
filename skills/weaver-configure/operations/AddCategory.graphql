@@ -1,5 +1,7 @@
 # Write. Adds a category. destDir null = a folder named after the category
-# under the completed folder. Needs the operator's yes. Scope: ADMIN.
+# under the completed folder. shareDest = the SMB share its
+# finished jobs are sent to; left out = they stay on Weaver's machine.
+# Needs the operator's yes. Scope: ADMIN.
 # Variables: {"input": {"name": "tv", "destDir": null, "aliases": "tv*, series"}}
 mutation AddCategory($input: CategoryInput!) {
   addCategory(input: $input) {
@@ -7,5 +9,9 @@ mutation AddCategory($input: CategoryInput!) {
     name
     destDir
     aliases
+    shareDest {
+      shareId
+      folder
+    }
   }
 }

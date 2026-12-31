@@ -774,8 +774,8 @@ async fn a_carried_socket_asks_again_until_the_replacement_tunnel_binds_it() {
     let first = tunnel_end(6881);
     let second = tunnel_end(6881);
     let (rebind, mut asked) = rebinds_to(vec![
-        Err(weaver_tunnel::TunnelError::Engine("not up".into())),
-        Err(weaver_tunnel::TunnelError::Engine("not up".into())),
+        Err(weaver_tunnel::HopFault::Above("not up".into()).engine()),
+        Err(weaver_tunnel::HopFault::Above("not up".into()).engine()),
         Ok(second.end.clone()),
     ]);
     let carried =

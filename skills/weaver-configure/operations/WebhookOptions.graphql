@@ -1,0 +1,16 @@
+# Read. The events a webhook may be sent for, what each says, and the routes.
+# facts: the names a template may use for that event. Scope: ADMIN.
+query WebhookOptions {
+  webhookEventFacts {
+    event
+    facts {
+      name
+      kind
+    }
+  }
+  webhookRoutes {
+    kind
+    feedId
+    feedName
+  }
+}

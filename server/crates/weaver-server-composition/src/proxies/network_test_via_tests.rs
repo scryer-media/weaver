@@ -457,17 +457,24 @@ async fn a_stream_proxy_is_reached_at_its_endpoint_through_each_path() {
 
 // A probe owns fresh client sessions and shuts them down before returning.
 // Give each scenario fresh peers too: a peer retained after its client closes
-// can receive a Windows UDP reset and lose its receive loop.
+// can receive a Windows UDP reset and lose its receive loop. Their keys are
+// the scenario's own, so its probe asks only its own peers.
 async fn nested_tunnel_fixture() -> (
     Arc<NetworkRuntime>,
     Route,
     [weaver_tunnel::test_support::WireGuardTestPeer; 2],
 ) {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let runtime = runtime_with(
         vec![
-            wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
-            wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT),
+            keys.as_client(wireguard_profile(
+                1,
+                &near,
+                "127.0.0.1".into(),
+                near.endpoint().port(),
+            )),
+            keys.as_client(wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT)),
         ],
         vec![],
         vec![],
@@ -481,7 +488,7 @@ async fn nested_tunnel_fixture() -> (
 #[tokio::test]
 async fn a_proxy_reachable_only_through_a_tunnel_is_tested_through_that_tunnel() {
     let (runtime, route, [near, _far]) = nested_tunnel_fixture().await;
-    let before = weaver_tunnel::metrics::dns_snapshot();
+    let before = weaver_tunnel::metrics::dns_here();
     let tests = runtime
         .test_via(&route, PROXY_DNS, TestSubject::Proxy(2), None)
         .await
@@ -505,12 +512,13 @@ async fn a_proxy_reachable_only_through_a_tunnel_is_tested_through_that_tunnel()
     assert_eq!(resolution.connected, Some(IpAddr::V4(TEST_PEER_ADDRESS)));
     assert_eq!(resolution.error, None);
     // The tunnel's own resolver asked its one server in plain; the answer
-    // is recorded and counted as Weaver's own client records and counts one.
+    // is recorded and counted as Weaver's own client records and counts one,
+    // on this test's own thread.
     use weaver_tunnel::{dns::WireKind, resolution::record::TrustOutcome};
     assert_eq!(resolution.wire, Some(WireKind::Plain));
     assert_eq!(resolution.answered_by, resolution.servers.first().copied());
     assert_eq!(resolution.trust, Some(TrustOutcome::AsSent));
-    let after = weaver_tunnel::metrics::dns_snapshot();
+    let after = weaver_tunnel::metrics::dns_here();
     let moved = |counts: &[(TrustOutcome, u64)], then: &[(TrustOutcome, u64)]| {
         counts
             .iter()
@@ -815,10 +823,21 @@ async fn an_ssh_test_without_a_target_says_how_its_endpoint_was_resolved() {
 
 #[tokio::test]
 async fn a_test_through_a_route_that_cannot_carry_its_proxy_is_refused() {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let mut profiles = vec![
-        wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
-        wireguard_profile(2, &far, "127.0.0.1".into(), far.endpoint().port()),
+        keys.as_client(wireguard_profile(
+            1,
+            &near,
+            "127.0.0.1".into(),
+            near.endpoint().port(),
+        )),
+        keys.as_client(wireguard_profile(
+            2,
+            &far,
+            "127.0.0.1".into(),
+            far.endpoint().port(),
+        )),
     ];
     profiles.extend((3..=6).chain(10..=26).map(|id| socks(id, 1080)));
     let pool = ProxyPool {
@@ -1392,11 +1411,22 @@ async fn a_test_on_a_proxy_name_profile_is_refused_as_its_save_is() {
 // holds it on, when the servers are asked through the first path's proxies.
 #[tokio::test]
 async fn a_dns_server_test_is_refused_where_its_route_could_not_be_saved() {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let runtime = runtime_with(
         vec![
-            wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
-            wireguard_profile(2, &far, "127.0.0.1".into(), far.endpoint().port()),
+            keys.as_client(wireguard_profile(
+                1,
+                &near,
+                "127.0.0.1".into(),
+                near.endpoint().port(),
+            )),
+            keys.as_client(wireguard_profile(
+                2,
+                &far,
+                "127.0.0.1".into(),
+                far.endpoint().port(),
+            )),
         ],
         vec![],
         vec![(Consumer::Server(1), wireguard_ladder(Rung::Proxy { id: 2 }))],

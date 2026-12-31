@@ -2,6 +2,32 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { gql } from "urql";
+export const I2P_SUPPORT_QUERY = gql`
+  query I2pSupport {
+    i2pRouterStatus {
+      supported
+    }
+  }
+`;
+
+/** What the built-in I2P router can be routed on when it is first enabled. */
+export const I2P_FIRST_ENABLE_QUERY = gql`
+  query I2pFirstEnable {
+    egressInterfaces {
+      id
+      name
+      enabled
+    }
+    proxyProfiles {
+      id
+      name
+      kind
+      enabled
+      i2pMode
+    }
+  }
+`;
+
 export const PROXY_PROFILES_QUERY = gql`
   query ProxyProfiles {
     proxyProfiles {
@@ -40,8 +66,12 @@ export const PROXY_PROFILES_QUERY = gql`
   }
 `;
 export const SAVE_PROXY_MUTATION = gql`
-  mutation SaveProxyProfile($id: Int, $input: ProxyProfileInput!) {
-    saveProxyProfile(id: $id, input: $input) {
+  mutation SaveProxyProfile(
+    $id: Int
+    $input: ProxyProfileInput!
+    $i2pFirstEnable: I2pFirstEnableInput
+  ) {
+    saveProxyProfile(id: $id, input: $input, i2pFirstEnable: $i2pFirstEnable) {
       id
     }
   }

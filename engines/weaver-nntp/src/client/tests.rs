@@ -711,6 +711,9 @@ struct FullRoute(fn() -> weaver_tunnel::pipe::DialError);
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for FullRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         _: &weaver_tunnel::pipe::Target,
@@ -804,7 +807,7 @@ fn a_route_fault_is_not_route_capacity() {
     );
     assert!(!error.should_requeue_owned_work());
     let skipped = NntpError::Route(Arc::new(weaver_tunnel::pipe::DialError::Skipped(
-        "leg revoked".into(),
+        weaver_tunnel::Skip::LegRevoked,
     )));
     assert!(matches!(
         BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), skipped, false),
@@ -922,6 +925,9 @@ struct LedgerRoute(Arc<weaver_tunnel::pipe::SessionSockets>);
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for LedgerRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         _: &weaver_tunnel::pipe::Target,

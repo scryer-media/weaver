@@ -14,7 +14,7 @@
 // wizard open across a reload once its own first step has added a provider;
 // finishing — or skipping — records `complete`, which ends it for good.
 
-use async_graphql::SimpleObject;
+use graphql_turbo::SimpleObject;
 use weaver_server_core::Database;
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
@@ -44,7 +44,7 @@ async fn has_servers(config: &SharedConfig) -> bool {
     !config.read().await.servers.is_empty()
 }
 
-async fn stored_stage(db: &Database) -> async_graphql::Result<Option<String>> {
+async fn stored_stage(db: &Database) -> graphql_turbo::Result<Option<String>> {
     let db = db.clone();
     spawn_blocking_db("settings.first_run_setup.read", move || {
         db.get_setting(SETTING_FIRST_RUN_SETUP)
@@ -52,7 +52,7 @@ async fn stored_stage(db: &Database) -> async_graphql::Result<Option<String>> {
     .await
 }
 
-async fn store_stage(db: &Database, stage: &'static str) -> async_graphql::Result<()> {
+async fn store_stage(db: &Database, stage: &'static str) -> graphql_turbo::Result<()> {
     let db = db.clone();
     spawn_blocking_db("settings.first_run_setup.write", move || {
         db.set_setting(SETTING_FIRST_RUN_SETUP, stage)
@@ -63,7 +63,7 @@ async fn store_stage(db: &Database, stage: &'static str) -> async_graphql::Resul
 pub(crate) async fn status(
     db: &Database,
     config: &SharedConfig,
-) -> async_graphql::Result<FirstRunSetup> {
+) -> graphql_turbo::Result<FirstRunSetup> {
     let stage = stored_stage(db).await?;
     Ok(FirstRunSetup {
         pending: pending(stage.as_deref(), has_servers(config).await),
@@ -75,7 +75,7 @@ pub(crate) async fn status(
 pub(crate) async fn begin(
     db: &Database,
     config: &SharedConfig,
-) -> async_graphql::Result<FirstRunSetup> {
+) -> graphql_turbo::Result<FirstRunSetup> {
     let stage = stored_stage(db).await?;
     let owed = pending(stage.as_deref(), has_servers(config).await);
     if owed && stage.is_none() {
@@ -84,7 +84,7 @@ pub(crate) async fn begin(
     Ok(FirstRunSetup { pending: owed })
 }
 
-pub(crate) async fn finish(db: &Database) -> async_graphql::Result<FirstRunSetup> {
+pub(crate) async fn finish(db: &Database) -> graphql_turbo::Result<FirstRunSetup> {
     store_stage(db, STAGE_COMPLETE).await?;
     Ok(FirstRunSetup { pending: false })
 }

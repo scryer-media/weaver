@@ -3,24 +3,25 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { UnknownName } from "../src/next/features/rules/builder-model.ts";
 import {
+  placeableSecrets,
+  SECRET_USE_KINDS,
   secretChange,
+  secretPlaceholder,
+  secretUsesText,
   sortedSecrets,
-  usedByText,
   type Secret,
 } from "../src/next/data/secrets.ts";
+import { englishTranslate } from "./english-translate.ts";
 
-function secret(
-  id: string,
-  name: string,
-  usedBy: Secret["usedBy"] = [],
-): Secret {
+function secret(id: string, name: string, uses: Secret["uses"] = []): Secret {
   return {
     id,
     name,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
-    usedBy,
+    uses,
   };
 }
 
@@ -68,7 +69,7 @@ test("a saved secret sends only what changed, and a blank value keeps the saved 
   });
 });
 
-test("secrets list by name ignoring case, and name the instances that link them", () => {
+test("secrets list by name ignoring case", () => {
   const listed = sortedSecrets([
     secret("b", "beta"),
     secret("a", "Alpha"),
@@ -78,14 +79,39 @@ test("secrets list by name ignoring case, and name the instances that link them"
     listed.map((entry) => entry.id),
     ["a", "c", "b"],
   );
-  assert.equal(usedByText(secret("s", "Mail")), "");
+});
+
+test("all that links a secret is named under its kind, in the daemon's order", () => {
+  const text = (uses: Secret["uses"]) =>
+    secretUsesText(englishTranslate, secret("s", "Mail", uses));
+  assert.equal(text([]), "");
   assert.equal(
-    usedByText(
-      secret("s", "Mail", [
-        { id: "i1", name: "Notify" },
-        { id: "i2", name: "Mirror" },
-      ]),
-    ),
-    "Notify, Mirror",
+    text([
+      // An id is a kind's own: the same one of two kinds is two uses.
+      { kind: "SCRIPT_JOB", id: "1", name: "Mirror" },
+      { kind: "SCRIPT_JOB", id: "2", name: "Notify" },
+      { kind: "WEBHOOK", id: "1", name: "Chat" },
+      { kind: "SEARCH_SOURCE", id: "1", name: "Linux images" },
+      { kind: "RSS_FEED", id: "1", name: "Releases" },
+      { kind: "DNS_SERVER_LIST", id: "1", name: "Home" },
+      { kind: "IP_FILTER", id: "1", name: "IP filter" },
+    ]),
+    "Script job: Mirror, Notify · Webhook: Chat · Search source: Linux images · RSS feed: Releases · DNS server list: Home · IP filter",
+  );
+  for (const kind of SECRET_USE_KINDS)
+    assert.doesNotMatch(text([{ kind, id: "1", name: "x" }]), /next\.|_/);
+  // One a newer daemon names is still listed.
+  const kind = "NEW_KIND" as UnknownName;
+  assert.match(text([{ kind, id: "1", name: "Later" }]), /NEW_KIND.*Later/);
+});
+
+test("a secret is named in a text by its placeholder, unless its name holds a brace", () => {
+  assert.equal(secretPlaceholder("Chat token"), "{secret:Chat token}");
+  const named = ["Chat token", "a|b:c", "open {", "close }", "both {x}"].map(
+    (name) => ({ id: name, name }),
+  );
+  assert.deepEqual(
+    placeableSecrets(named).map(({ name }) => name),
+    ["Chat token", "a|b:c"],
   );
 });

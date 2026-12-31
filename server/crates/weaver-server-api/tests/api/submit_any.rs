@@ -14,16 +14,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
-use async_graphql::{Request, Response, UploadValue, Variables};
+use graphql_turbo::{Request, Response, UploadValue, Variables};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::proxies::BodyError;
 use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
 use weaver_server_core::settings::TorrentConfig;
+use weaver_server_core::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_core::torrents::net::LegKind;
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings};
 use weaver_server_core::torrents::sessions::{
@@ -46,7 +48,7 @@ impl Routes for Offline {
                 names: Some(ResolvedBy::Host),
                 down: Some(
                     weaver_server_core::torrents::sessions::RouteFailure::leg_down(
-                        "offline".into(),
+                        weaver_server_core::proxies::LegDown::said("offline"),
                     ),
                 ),
                 members: Vec::new(),
@@ -58,32 +60,40 @@ impl Routes for Offline {
         &self,
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
-        Some(weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into()))
+        Some(
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            ),
+        )
     }
 
     fn open<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 
@@ -155,21 +165,21 @@ impl Rig {
             .data(CallerScope::Local)
             .data(CallerIdentity::Local([7; 32]))
             .data(self.torrents.clone())
-            .variables(Variables::from_json(variables));
+            .variables(serde_json::from_value::<Variables>(variables).unwrap());
         if let Some((name, bytes)) = upload {
             let path = if query.contains("stageNzbUpload") {
                 "variables.input.nzbUpload"
             } else {
                 "variables.input.upload"
             };
-            request.set_upload(
+            assert!(request.set_upload(
                 path,
                 UploadValue {
                     filename: name.to_owned(),
                     content_type: None,
                     content: bytes.to_vec().into(),
                 },
-            );
+            ));
         }
         self.harness.schema.execute(request).await
     }
@@ -191,7 +201,7 @@ impl Rig {
 
 fn code(response: &Response) -> Option<String> {
     let error = response.errors.first()?;
-    let extensions = serde_json::to_value(&error.extensions).ok()?;
+    let extensions = serde_json::to_value(error.extensions()).ok()?;
     extensions
         .get("code")
         .and_then(Value::as_str)
@@ -258,6 +268,24 @@ async fn serve(body: Vec<u8>) -> String {
         stream.write_all(&body).await.unwrap();
     });
     format!("http://{addr}/get?id=1")
+}
+
+// An address on I2P is refused by its cause when no route to I2P is there for
+// it, and one of any other host is fetched as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_i2p_address_without_a_route_to_i2p_is_refused_by_its_cause() {
+    let rig = rig().await;
+    for (url, reason) in [
+        ("http://site.i2p/a.torrent", "I2P_HOST_OFF_I2P"),
+        ("https://site.i2p/a.torrent", "HTTPS_ON_I2P"),
+    ] {
+        let response = rig.submit_text(url).await;
+        assert_eq!(code(&response).as_deref(), Some("INVALID_INPUT"));
+        let error = serde_json::to_value(&response.errors[0]).unwrap();
+        assert_eq!(error["extensions"]["reason"], reason, "{url}");
+    }
+    let response = rig.submit_text(&serve(nzb("Off I2P")).await).await;
+    assert_no_errors(&response);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -463,7 +491,7 @@ async fn with_no_torrent_class_seated_a_torrent_is_refused_by_the_registry() {
     use weaver_server_core::jobs::class::AddRefusal;
     let rig = rig_seated(false).await;
     let refusal = AddRefusal::not_running(Protocol::Torrent).text;
-    let disabled = Protocol::Torrent.names().disabled_code;
+    let disabled = Protocol::Torrent.names().disabled_code.as_str();
 
     let hash = "0123456789abcdef0123456789abcdef01234567";
     for response in [

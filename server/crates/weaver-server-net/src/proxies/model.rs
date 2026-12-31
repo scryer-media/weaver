@@ -13,6 +13,9 @@ use weaver_tunnel::{
 // Which wire a server is asked over, as a lookup's record names it.
 pub use weaver_tunnel::dns::WireKind;
 
+/// External I2P remains available on every supported target.
+pub const BUILT_IN_I2P_SUPPORTED: bool = cfg!(target_pointer_width = "64");
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProxyKind {
     HttpConnect,
@@ -81,8 +84,7 @@ pub enum I2pMode {
     // A router the operator runs, reached at the profile's host and port.
     #[default]
     External,
-    // Weaver's own router, with no host or port. Not built yet: saving or
-    // resolving a proxy in this mode is refused.
+    // Weaver's own router, bound to the saved path beneath the I2P hop.
     BuiltIn,
 }
 impl I2pMode {
@@ -174,7 +176,7 @@ impl ProxyProfile {
             return Some(1);
         };
         let settings = |profile: &ProxyProfile| {
-            serde_json::to_value(ProxyProfile {
+            weaver_json::to_value(&ProxyProfile {
                 revision: 0,
                 ..profile.clone()
             })
@@ -210,9 +212,12 @@ impl ProxyProfile {
         if self.name.trim().is_empty() || self.name.len() > 128 {
             return Err(Refusal::ProxyNameLength);
         }
-        // Built-in has no host or port to check; it is refused first.
         self.check_i2p_mode()?;
-        if self.host.is_empty()
+        if self.i2p_mode == I2pMode::BuiltIn {
+            if !self.host.is_empty() || self.port != 0 {
+                return Err(Refusal::ProxyEndpointInvalid);
+            }
+        } else if self.host.is_empty()
             || self.host.len() > 253
             || self.host.bytes().any(|b| {
                 b.is_ascii_whitespace() || b.is_ascii_control() || matches!(b, b'/' | b'@' | b'\\')
@@ -243,6 +248,19 @@ impl ProxyProfile {
         }
         if let Some(tunnels) = self.i2p_tunnels() {
             tunnels.validate()?;
+            if self.i2p_mode == I2pMode::BuiltIn {
+                for (length, variance, max) in [
+                    (tunnels.inbound_length, tunnels.inbound_length_variance, 7),
+                    (tunnels.outbound_length, tunnels.outbound_length_variance, 8),
+                ] {
+                    if length == 0 {
+                        return Err(Refusal::ProxyI2pLengthRange);
+                    }
+                    if length + variance.unsigned_abs() > max {
+                        return Err(Refusal::ProxyI2pVarianceRange);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -251,11 +269,11 @@ impl ProxyProfile {
     pub fn i2p_tunnels(&self) -> Option<I2pTunnels> {
         (self.kind == ProxyKind::I2p).then(|| self.i2p.unwrap_or_default())
     }
-    // I2P: whether the proxy's router can be used. Built-in is refused on
-    // every profile, of any kind, until Weaver has a router of its own.
+    // A mode bit on another kind must never change its dial path.
     pub fn check_i2p_mode(&self) -> Result<(), super::NetworkRefusal> {
         match self.i2p_mode {
             I2pMode::External => Ok(()),
+            I2pMode::BuiltIn if BUILT_IN_I2P_SUPPORTED && self.kind == ProxyKind::I2p => Ok(()),
             I2pMode::BuiltIn => Err(super::NetworkRefusal::ProxyI2pBuiltinUnavailable),
         }
     }
@@ -353,9 +371,10 @@ impl ProxyProfile {
     }
     pub fn http3_spec(&self) -> Result<Http3TunnelSpec, TunnelError> {
         if self.secrets.username.is_none() && self.secrets.password.is_some() {
-            return Err(TunnelError::Configuration(
-                super::NetworkRefusal::ProxyHttp3PasswordNeedsUsername.to_string(),
-            ));
+            return Err(weaver_tunnel::HopFault::Above(Box::new(
+                super::NetworkRefusal::ProxyHttp3PasswordNeedsUsername,
+            ))
+            .configuration());
         }
         Ok(Http3TunnelSpec {
             proxy_config_id: self.id.to_string(),
@@ -526,6 +545,25 @@ impl RoutingPolicy {
         }
     }
 
+    // The route of a consumer with none saved: direct, but for one that waits
+    // for the operator to choose its own, which has no way out.
+    pub fn unsaved(consumer: Consumer) -> Self {
+        Self {
+            allow_direct: match consumer {
+                Consumer::CrossSeedSearch | Consumer::I2pBrowsing => false,
+                Consumer::Server(_)
+                | Consumer::Post(_)
+                | Consumer::Rss(_)
+                | Consumer::Outbound
+                | Consumer::SignIn
+                | Consumer::Share(_)
+                | Consumer::ShareDiscovery
+                | Consumer::Torrent(_) => true,
+            },
+            ..Self::default()
+        }
+    }
+
     pub fn is_direct(&self) -> bool {
         if self.legs.is_empty() {
             self.proxy_ids.is_empty() && self.allow_direct
@@ -565,8 +603,26 @@ pub enum Consumer {
     // Default outbound: everything Weaver fetches over HTTP that is not a
     // server, a feed or a speed test. It always exists and has cap 1.
     Outbound,
+    // The sign-in provider: its discovery, keys, token and account requests.
+    // It always exists and has cap 1.
+    SignIn,
+    // Everything asked of the search sources for cross-seeds. It always
+    // exists and has cap 1. Without a route saved it has none: what is
+    // searched for names the torrents held here, so nothing of it leaves
+    // before the operator says by which way.
+    CrossSeedSearch,
+    // What a browser asks of I2P sites through the browsing proxy. Its route
+    // is never saved: it is the built-in I2P router's own path, worked out
+    // each time the configuration is loaded, and there is none while browsing
+    // is off or no saved route names that path.
+    I2pBrowsing,
     // Torrent peers and trackers.
     Torrent(TorrentScope),
+    // A saved SMB share.
+    Share(u32),
+    // The search for SMB servers on the local network, and a connection to a
+    // server found or typed in before a share on it is saved. There is one.
+    ShareDiscovery,
 }
 impl Consumer {
     pub fn key(self) -> String {
@@ -575,9 +631,14 @@ impl Consumer {
             Self::Post(id) => format!("post:{id}"),
             Self::Rss(id) => format!("rss:{id}"),
             Self::Outbound => "outbound".into(),
+            Self::SignIn => "sign-in".into(),
+            Self::CrossSeedSearch => "cross_seed_search".into(),
+            Self::I2pBrowsing => "i2p_browsing".into(),
             Self::Torrent(TorrentScope::Default) => "torrent:default".into(),
             Self::Torrent(TorrentScope::Category(id)) => format!("torrent:category:{id}"),
             Self::Torrent(TorrentScope::TrackerRule(id)) => format!("torrent:tracker:{id}"),
+            Self::Share(id) => format!("share:{id}"),
+            Self::ShareDiscovery => "share-discovery".into(),
         }
     }
 
@@ -601,13 +662,27 @@ impl Consumer {
         TorrentRouteFault::validate(route).map_err(NetworkRefusal::TorrentRouteExit)
     }
 
-    // Only a torrent route reaches an I2P proxy: an I2P router reaches only
-    // I2P, where nothing but torrents is fetched. A route that reaches one
-    // reaches nothing else: every rung ends in I2P, and nothing goes direct,
-    // so no peer is reached both inside I2P and from a clearnet address. A
-    // pool is I2P by its kind and its members, and a pool holding both is
-    // mixed itself. A missing proxy or pool is refused by the route's own
-    // reference check.
+    // Whether the consumer's route may reach an I2P proxy. An I2P router
+    // reaches only I2P, so only what may have a destination there does:
+    // torrents, feeds, searches and the browsing proxy.
+    fn may_reach_i2p(self) -> bool {
+        match self {
+            Self::Torrent(_) | Self::Rss(_) | Self::CrossSeedSearch | Self::I2pBrowsing => true,
+            Self::Server(_)
+            | Self::Post(_)
+            | Self::Outbound
+            | Self::SignIn
+            | Self::Share(_)
+            | Self::ShareDiscovery => false,
+        }
+    }
+
+    // Only a torrent, feed, search or browsing route reaches an I2P proxy, and one
+    // that does reaches nothing else: every rung ends in I2P, and nothing
+    // goes direct, so nothing is reached both inside I2P and from a clearnet
+    // address. A pool is I2P by its kind and its members, and a pool holding
+    // both is mixed itself. A missing proxy or pool is refused by the route's
+    // own reference check.
     pub fn validate_route_proxies(
         self,
         route: &super::Route,
@@ -655,7 +730,7 @@ impl Consumer {
         if !reaches {
             return Ok(());
         }
-        if !matches!(self, Self::Torrent(_)) {
+        if !self.may_reach_i2p() {
             return Err(NetworkRefusal::RouteI2pTorrentOnly(self));
         }
         if ends && elsewhere {
@@ -753,6 +828,18 @@ impl Consumer {
         if key == "outbound" {
             return Some(Self::Outbound);
         }
+        if key == "sign-in" {
+            return Some(Self::SignIn);
+        }
+        if key == "cross_seed_search" {
+            return Some(Self::CrossSeedSearch);
+        }
+        if key == "i2p_browsing" {
+            return Some(Self::I2pBrowsing);
+        }
+        if key == "share-discovery" {
+            return Some(Self::ShareDiscovery);
+        }
         if key == "torrent:default" {
             return Some(Self::Torrent(TorrentScope::Default));
         }
@@ -767,6 +854,9 @@ impl Consumer {
         }
         if let Some(rest) = key.strip_prefix("post:") {
             return id(rest).map(Self::Post);
+        }
+        if let Some(rest) = key.strip_prefix("share:") {
+            return id(rest).map(Self::Share);
         }
         key.strip_prefix("rss:").and_then(id).map(Self::Rss)
     }

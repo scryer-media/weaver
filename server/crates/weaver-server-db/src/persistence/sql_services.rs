@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+use crate::persistence::WriteLabel;
+use crate::persistence::store_fault::{OpenFault, WorkerFault};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -11,6 +13,8 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection};
 use tracing::log::LevelFilter;
+use weaver_server_base::runtime::hardware_profile::AndroidMemory;
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::database_target::DatabaseTarget;
 
@@ -36,7 +40,21 @@ pub trait MigrationRunner {
     -> impl Future<Output = Result<(), StateError>>;
 }
 
-const DEFAULT_SQLITE_MAX_CONNECTIONS: u32 = 16;
+// The connections the SQLite file pool opens, unless the environment says.
+const fn sqlite_file_connections(android: bool) -> u32 {
+    if android {
+        AndroidMemory::SQLITE_CONNECTIONS
+    } else {
+        16
+    }
+}
+
+const SQLITE_FILE_CONNECTIONS: u32 = sqlite_file_connections(cfg!(target_os = "android"));
+// Each connection's page cache, in KiB: SQLite's own default. A connection
+// drops its whole cache at its next read after another one commits, so on a
+// server that writes all the time a larger cache held memory and bought no
+// speed (measured at 2 to 64 MiB on a 405 MiB database).
+const SQLITE_FILE_CACHE_KIB: u32 = 2 * 1024;
 const MAX_SQLITE_CONNECTIONS_CAP: u32 = 64;
 const DEFAULT_POSTGRES_MAX_CONNECTIONS: u32 = 16;
 const MAX_POSTGRES_CONNECTIONS_CAP: u32 = 128;
@@ -145,7 +163,7 @@ impl SqliteServices {
         if let Some(parent) = path.parent()
             && !parent.is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            Disk::local().create_dir_all_blocking(&Location::local(parent))?;
         }
         Self::new_url(
             sqlite_url_with_create(&path.to_string_lossy()),
@@ -191,7 +209,10 @@ impl SqliteServices {
         let label = db_url.as_str();
         let open = move |options: SqliteConnectOptions, pool_opts: SqlitePoolOptions| async move {
             pool_opts.connect_with(options).await.map_err(|error| {
-                StateError::Database(format!("cannot open SQLite database {label}: {error}"))
+                StateError::from(OpenFault::Sqlite {
+                    label: label.to_owned(),
+                    error,
+                })
             })
         };
         let migration_pool = if is_memory {
@@ -271,8 +292,7 @@ impl SqliteServices {
         *self
             .encryption_key
             .write()
-            .map_err(|_| StateError::Database("encryption key lock poisoned".to_string()))? =
-            Some(key);
+            .map_err(|_| StateError::from(WorkerFault::KeyLockPoisoned))? = Some(key);
         Ok(())
     }
 
@@ -282,7 +302,7 @@ impl SqliteServices {
     )]
     pub async fn vacuum_into(&self, dest_path: &str) -> Result<(), StateError> {
         let dest_path = dest_path.to_string();
-        SqlRuntime::run_serialized_sqlite(&self.datastore(), "vacuum_into", move |pool| {
+        SqlRuntime::run_serialized_sqlite(&self.datastore(), WriteLabel::VacuumInto, move |pool| {
             let dest_path = dest_path.clone();
             async move {
                 sqlx::query("VACUUM INTO ?")
@@ -310,13 +330,10 @@ impl PostgresServices {
         database_url: impl AsRef<str>,
         migration_mode: impl MigrationRunner,
     ) -> Result<Self, StateError> {
-        let mut connect_options: PgConnectOptions =
-            database_url
-                .as_ref()
-                .parse()
-                .map_err(|error: sqlx::Error| {
-                    StateError::Database(format!("invalid PostgreSQL database URL: {error}"))
-                })?;
+        let mut connect_options: PgConnectOptions = database_url
+            .as_ref()
+            .parse()
+            .map_err(|error: sqlx::Error| StateError::from(OpenFault::PostgresUrl(error)))?;
         connect_options = connect_options
             .application_name("weaver")
             .log_slow_statements(
@@ -357,9 +374,7 @@ impl PostgresServices {
             })
             .connect_with(connect_options)
             .await
-            .map_err(|error| {
-                StateError::Database(format!("cannot open PostgreSQL database: {error}"))
-            })?;
+            .map_err(|error| StateError::from(OpenFault::Postgres(error)))?;
 
         // Read before the run, because the run is what changes the answer.
         let pre_migration_schema_version = migration_mode.postgres_version(&pool).await?;
@@ -395,8 +410,7 @@ impl PostgresServices {
         *self
             .encryption_key
             .write()
-            .map_err(|_| StateError::Database("encryption key lock poisoned".to_string()))? =
-            Some(key);
+            .map_err(|_| StateError::from(WorkerFault::KeyLockPoisoned))? = Some(key);
         Ok(())
     }
 }
@@ -462,13 +476,12 @@ pub fn sqlite_connect_options(
             .pragma("cache_size", "-16000");
     } else {
         // A file database sits on whatever disk the user has, spinning ones
-        // included: a 64 MB page cache keeps the hot tables off the disk, a
-        // 16 MB WAL between checkpoints turns many small commits into fewer
-        // long writes, and the size limit truncates the WAL back after a
-        // checkpoint so one burst does not leave it large for good.
+        // included: a 16 MB WAL between checkpoints turns many small commits
+        // into fewer long writes, and the size limit truncates the WAL back
+        // after a checkpoint so one burst does not leave it large for good.
         connect_opts = connect_opts
             .journal_mode(SqliteJournalMode::Wal)
-            .pragma("cache_size", "-65536")
+            .pragma("cache_size", format!("-{SQLITE_FILE_CACHE_KIB}"))
             // Checkpoints run on their own task; see `wal_checkpoint`.
             .pragma("wal_autocheckpoint", "0")
             .pragma("journal_size_limit", "67108864");
@@ -478,9 +491,8 @@ pub fn sqlite_connect_options(
 
 // A file pool opens every connection up front and keeps it for the life of
 // the process, so no request ever waits on an open: an open reads the
-// header and the schema, which on network storage is slow. Sixteen
-// connections cost sixteen file handles, and each page cache only grows as
-// it is used.
+// header and the schema, which on network storage is slow. Each connection
+// costs a file handle, and its page cache only grows as it is used.
 pub fn sqlite_pool_options(is_memory: bool) -> SqlitePoolOptions {
     let max_connections = if is_memory {
         1
@@ -499,7 +511,7 @@ pub fn sqlite_max_connections_from_env() -> u32 {
         .ok()
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_SQLITE_MAX_CONNECTIONS)
+        .unwrap_or(SQLITE_FILE_CONNECTIONS)
         .clamp(1, MAX_SQLITE_CONNECTIONS_CAP)
 }
 
@@ -541,5 +553,17 @@ pub fn parse_postgres_synchronous_commit(value: Option<&str>) -> String {
             }
         }
         None => DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_opens_fewer_connections_and_every_cache_is_two_mebibytes() {
+        assert_eq!(sqlite_file_connections(true), 8);
+        assert_eq!(sqlite_file_connections(false), 16);
+        assert_eq!(SQLITE_FILE_CACHE_KIB, 2048);
     }
 }

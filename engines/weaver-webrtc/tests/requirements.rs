@@ -316,7 +316,7 @@ const SCTP: &[Requirement] = &[
     (
         "8261 §§4, 6.2",
         "Never count a retransmission at the base size as proof of a larger path",
-        Unit("lost_probe_does_not_enable_large_datagrams"),
+        Unit("a_path_that_loses_each_probe_keeps_the_base_size"),
     ),
     (
         "9260 §6.4",

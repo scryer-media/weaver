@@ -2,16 +2,22 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::database::{JobsDatabase, ScriptEffectsParameters};
+use crate::jobs::job_failure::JobFailure;
+use crate::jobs::model::{ActiveStatus, DownloadState, PostState, RunState};
 use crate::jobs::model::{FieldUpdate, JobUpdate};
 use crate::jobs::record::{ActiveFileIdentity, ActiveJob};
 use sqlx::{Postgres, QueryBuilder, Sqlite};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::attribute_rows::AttributeReader;
 use weaver_server_db::persistence::sql_runtime::{
     POSTGRES_BATCH_BIND_LIMIT, SQLITE_BATCH_BIND_LIMIT, SqlArg, SqlEngine, SqlRuntime, SqlTx,
     max_rows_for_tx,
 };
+use weaver_server_db::persistence::store_fault::JobStoreFault;
+use weaver_server_db::persistence::stored_json::from_stored;
+use weaver_server_disk::store::Location;
 
 pub use crate::jobs::stored_passwords::encrypt_archive_password;
 
@@ -29,8 +35,8 @@ pub fn encrypt_supplied_passwords(
         .iter()
         .map(|candidate| (candidate.source().as_str(), candidate.value()))
         .collect();
-    let json = serde_json::to_string(&pairs)
-        .map_err(|error| StateError::Database(format!("invalid archive passwords: {error}")))?;
+    let json = weaver_json::to_string(&pairs)
+        .map_err(|error| StateError::from(JobStoreFault::ArchivePasswordsUnwritable(error)))?;
     encrypt_archive_password(key, Some(&json))
 }
 
@@ -49,8 +55,8 @@ pub async fn active_job_exists_tx(tx: &mut SqlTx<'_>, job_id: JobId) -> Result<b
 
 pub use crate::jobs::active_lock::{lock_active_job_for_delete_tx, lock_active_job_for_write_tx};
 
-pub fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+pub fn db_err(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
 
 #[expect(
@@ -274,13 +280,13 @@ pub trait JobsPersistenceQueries {
     fn update_active_job_output_dir(
         &self,
         job_id: JobId,
-        output_dir: &std::path::Path,
+        output_dir: &Location,
     ) -> Result<(), StateError>;
     fn move_active_job_output_dir(
         &self,
         job_id: JobId,
-        from: &std::path::Path,
-        to: &std::path::Path,
+        from: &Location,
+        to: &Location,
     ) -> Result<bool, StateError>;
     fn update_active_job_queue_positions(
         &self,
@@ -292,8 +298,8 @@ pub trait JobsPersistenceQueries {
     fn set_active_job_status(
         &self,
         job_id: JobId,
-        status: &str,
-        error: Option<&str>,
+        status: ActiveStatus,
+        failure: Option<&JobFailure>,
     ) -> Result<(), StateError>;
     #[expect(
         clippy::too_many_arguments,
@@ -302,16 +308,16 @@ pub trait JobsPersistenceQueries {
     fn set_active_job_runtime(
         &self,
         job_id: JobId,
-        status: &str,
-        download_state: Option<&str>,
-        post_state: Option<&str>,
-        run_state: Option<&str>,
-        error: Option<&str>,
+        status: ActiveStatus,
+        download_state: Option<DownloadState>,
+        post_state: Option<PostState>,
+        run_state: Option<RunState>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
-        paused_resume_status: Option<&str>,
-        paused_resume_download_state: Option<&str>,
-        paused_resume_post_state: Option<&str>,
+        paused_resume_status: Option<ActiveStatus>,
+        paused_resume_download_state: Option<DownloadState>,
+        paused_resume_post_state: Option<PostState>,
     ) -> Result<(), StateError>;
     #[expect(
         clippy::too_many_arguments,
@@ -322,16 +328,16 @@ pub trait JobsPersistenceQueries {
         job_id: JobId,
         output_dir: Option<&str>,
         post_processing_outcome: Option<&str>,
-        status: &str,
-        download_state: Option<&str>,
-        post_state: Option<&str>,
-        run_state: Option<&str>,
-        error: Option<&str>,
+        status: ActiveStatus,
+        download_state: Option<DownloadState>,
+        post_state: Option<PostState>,
+        run_state: Option<RunState>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
-        paused_resume_status: Option<&str>,
-        paused_resume_download_state: Option<&str>,
-        paused_resume_post_state: Option<&str>,
+        paused_resume_status: Option<ActiveStatus>,
+        paused_resume_download_state: Option<DownloadState>,
+        paused_resume_post_state: Option<PostState>,
     ) -> Result<(), StateError>;
     fn complete_file(
         &self,
@@ -382,16 +388,25 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             SqlArg::I64(job.job_id.0 as i64),
             SqlArg::Bytes(job.nzb_hash.to_vec()),
             SqlArg::Text(job.nzb_path.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.output_dir.to_str().unwrap_or("").to_string()),
-            SqlArg::Text(job.status.to_string()),
-            SqlArg::Text(job.download_state.to_string()),
-            SqlArg::Text(job.post_state.to_string()),
-            SqlArg::Text(job.run_state.to_string()),
+            SqlArg::Text(job.output_dir.exact_text().unwrap_or_default()),
+            SqlArg::Text(job.status.as_str().to_string()),
+            SqlArg::Text(job.download_state.as_str().to_string()),
+            SqlArg::Text(job.post_state.as_str().to_string()),
+            SqlArg::Text(job.run_state.as_str().to_string()),
             SqlArg::I64(job.created_at as i64),
             SqlArg::OptText(job.category.clone()),
-            SqlArg::OptText(job.paused_resume_status.map(str::to_string)),
-            SqlArg::OptText(job.paused_resume_download_state.map(str::to_string)),
-            SqlArg::OptText(job.paused_resume_post_state.map(str::to_string)),
+            SqlArg::OptText(
+                job.paused_resume_status
+                    .map(|state| state.as_str().to_string()),
+            ),
+            SqlArg::OptText(
+                job.paused_resume_download_state
+                    .map(|state| state.as_str().to_string()),
+            ),
+            SqlArg::OptText(
+                job.paused_resume_post_state
+                    .map(|state| state.as_str().to_string()),
+            ),
             SqlArg::OptText(encrypt_archive_password(
                 self.borrow().encryption_key(),
                 job.password_override.as_deref(),
@@ -403,7 +418,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         ];
         let metadata = job.metadata.clone();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "create_active_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateActiveJob, |tx| {
                 let args = args.clone();
                 let nzb_zstd = nzb_zstd.clone();
                 let metadata = metadata.clone();
@@ -433,7 +448,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         }
         let _effects_writer = self.lock_job_script_effects_writer();
         let rewritten_effects = self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_active_job", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateActiveJob, |tx| {
                 let update = update.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -489,8 +504,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                             .await?
                         {
                             let mut effects: D::ScriptEffects =
-                                serde_json::from_str(&row.text("state")?)
-                                    .map_err(|error| StateError::Database(error.to_string()))?;
+                                from_stored(&row.text("state")?)
+                                    .map_err(|error| StateError::Database(error.into()))?;
                             if !matches!(update.metadata, FieldUpdate::Unchanged) {
                                 for value in effects.parameters_mut().values_mut() {
                                     value.clear();
@@ -519,8 +534,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                             tx.execute(
                                 "UPDATE script_job_state SET state = {} WHERE job_id = {}",
                                 &[
-                                    SqlArg::Text(serde_json::to_string(&effects).map_err(
-                                        |error| StateError::Database(error.to_string()),
+                                    SqlArg::Text(weaver_json::to_string(&effects).map_err(
+                                        |error| StateError::Database(error.into()),
                                     )?),
                                     SqlArg::I64(job_id.0 as i64),
                                 ],
@@ -571,12 +586,12 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
     fn update_active_job_output_dir(
         &self,
         job_id: JobId,
-        output_dir: &std::path::Path,
+        output_dir: &Location,
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
-        let output_dir = output_dir.to_string_lossy().into_owned();
+        let output_dir = output_dir.to_string();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_active_job_output_dir", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateActiveJobOutputDir, |tx| {
                 let output_dir = output_dir.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -596,14 +611,14 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
     fn move_active_job_output_dir(
         &self,
         job_id: JobId,
-        from: &std::path::Path,
-        to: &std::path::Path,
+        from: &Location,
+        to: &Location,
     ) -> Result<bool, StateError> {
         let datastore = self.borrow().datastore();
-        let from = from.to_string_lossy().into_owned();
-        let to = to.to_string_lossy().into_owned();
+        let from = from.to_string();
+        let to = to.to_string();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "move_active_job_output_dir", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::MoveActiveJobOutputDir, |tx| {
                 let (from, to) = (from.clone(), to.clone());
                 Box::pin(async move {
                     let changed = tx
@@ -637,31 +652,37 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         let datastore = self.borrow().datastore();
         let positions = std::sync::Arc::new(positions.to_vec());
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_active_job_queue_positions", |tx| {
-                let positions = positions.clone();
-                Box::pin(async move {
-                    // Three binds a row: the CASE arm's id and position, and
-                    // the id in the IN list.
-                    let chunk_size = max_rows_for_tx(tx, 3);
-                    for chunk in positions.chunks(chunk_size) {
-                        let arms = "WHEN {} THEN {} ".repeat(chunk.len());
-                        let ids = vec!["{}"; chunk.len()].join(",");
-                        let sql = format!(
-                            "UPDATE active_jobs
+            SqlRuntime::run_in_transaction(
+                &datastore,
+                WriteLabel::UpdateActiveJobQueuePositions,
+                |tx| {
+                    let positions = positions.clone();
+                    Box::pin(async move {
+                        // Three binds a row: the CASE arm's id and position, and
+                        // the id in the IN list.
+                        let chunk_size = max_rows_for_tx(tx, 3);
+                        for chunk in positions.chunks(chunk_size) {
+                            let arms = "WHEN {} THEN {} ".repeat(chunk.len());
+                            let ids = vec!["{}"; chunk.len()].join(",");
+                            let sql = format!(
+                                "UPDATE active_jobs
                                 SET queue_position = CASE job_id {arms}END
                               WHERE job_id IN ({ids})"
-                        );
-                        let mut args = Vec::with_capacity(chunk.len() * 3);
-                        for (job_id, position) in chunk {
-                            args.push(SqlArg::I64(job_id.0 as i64));
-                            args.push(SqlArg::I64(*position));
+                            );
+                            let mut args = Vec::with_capacity(chunk.len() * 3);
+                            for (job_id, position) in chunk {
+                                args.push(SqlArg::I64(job_id.0 as i64));
+                                args.push(SqlArg::I64(*position));
+                            }
+                            args.extend(
+                                chunk.iter().map(|(job_id, _)| SqlArg::I64(job_id.0 as i64)),
+                            );
+                            tx.execute(&sql, &args).await?;
                         }
-                        args.extend(chunk.iter().map(|(job_id, _)| SqlArg::I64(job_id.0 as i64)));
-                        tx.execute(&sql, &args).await?;
-                    }
-                    Ok(())
-                })
-            })
+                        Ok(())
+                    })
+                },
+            )
             .await
         })
     }
@@ -688,27 +709,27 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
     fn set_active_job_status(
         &self,
         job_id: JobId,
-        status: &str,
-        error: Option<&str>,
+        status: ActiveStatus,
+        failure: Option<&JobFailure>,
     ) -> Result<(), StateError> {
         self.set_active_job_runtime(
-            job_id, status, None, None, None, error, None, None, None, None, None,
+            job_id, status, None, None, None, failure, None, None, None, None, None,
         )
     }
 
     fn set_active_job_runtime(
         &self,
         job_id: JobId,
-        status: &str,
-        download_state: Option<&str>,
-        post_state: Option<&str>,
-        run_state: Option<&str>,
-        error: Option<&str>,
+        status: ActiveStatus,
+        download_state: Option<DownloadState>,
+        post_state: Option<PostState>,
+        run_state: Option<RunState>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
-        paused_resume_status: Option<&str>,
-        paused_resume_download_state: Option<&str>,
-        paused_resume_post_state: Option<&str>,
+        paused_resume_status: Option<ActiveStatus>,
+        paused_resume_download_state: Option<DownloadState>,
+        paused_resume_post_state: Option<PostState>,
     ) -> Result<(), StateError> {
         self.set_active_job_runtime_at(
             job_id,
@@ -718,7 +739,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             download_state,
             post_state,
             run_state,
-            error,
+            failure,
             queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms,
             paused_resume_status,
@@ -738,37 +759,38 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         job_id: JobId,
         output_dir: Option<&str>,
         post_processing_outcome: Option<&str>,
-        status: &str,
-        download_state: Option<&str>,
-        post_state: Option<&str>,
-        run_state: Option<&str>,
-        error: Option<&str>,
+        status: ActiveStatus,
+        download_state: Option<DownloadState>,
+        post_state: Option<PostState>,
+        run_state: Option<RunState>,
+        failure: Option<&JobFailure>,
         queued_repair_at_epoch_ms: Option<f64>,
         queued_extract_at_epoch_ms: Option<f64>,
-        paused_resume_status: Option<&str>,
-        paused_resume_download_state: Option<&str>,
-        paused_resume_post_state: Option<&str>,
+        paused_resume_status: Option<ActiveStatus>,
+        paused_resume_download_state: Option<DownloadState>,
+        paused_resume_post_state: Option<PostState>,
     ) -> Result<(), StateError> {
         let datastore = self.borrow().datastore();
         let args = vec![
             SqlArg::OptText(output_dir.map(str::to_string)),
             SqlArg::OptText(post_processing_outcome.map(str::to_string)),
-            SqlArg::Text(status.to_string()),
-            SqlArg::OptText(download_state.map(str::to_string)),
-            SqlArg::OptText(post_state.map(str::to_string)),
-            SqlArg::OptText(run_state.map(str::to_string)),
-            SqlArg::OptText(error.map(str::to_string)),
+            SqlArg::Text(status.as_str().to_string()),
+            SqlArg::OptText(download_state.map(|state| state.as_str().to_string())),
+            SqlArg::OptText(post_state.map(|state| state.as_str().to_string())),
+            SqlArg::OptText(run_state.map(|state| state.as_str().to_string())),
+            SqlArg::OptText(failure.map(ToString::to_string)),
+            SqlArg::OptText(failure.map(|failure| failure.code().as_str().to_string())),
             SqlArg::OptF64(queued_repair_at_epoch_ms),
             SqlArg::OptF64(queued_extract_at_epoch_ms),
-            SqlArg::OptText(paused_resume_status.map(str::to_string)),
-            SqlArg::OptText(paused_resume_download_state.map(str::to_string)),
-            SqlArg::OptText(paused_resume_post_state.map(str::to_string)),
+            SqlArg::OptText(paused_resume_status.map(|state| state.as_str().to_string())),
+            SqlArg::OptText(paused_resume_download_state.map(|state| state.as_str().to_string())),
+            SqlArg::OptText(paused_resume_post_state.map(|state| state.as_str().to_string())),
             SqlArg::I64(job_id.0 as i64),
         ];
         self.borrow().run_sql_blocking(async move {
             match datastore.engine() {
                 SqlEngine::Sqlite => {
-                    SqlRuntime::run_in_transaction(&datastore, "set_active_job_runtime", |tx| {
+                    SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetActiveJobRuntime, |tx| {
                         let args = args.clone();
                         Box::pin(async move {
                             tx.execute(
@@ -780,6 +802,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                                      post_state = {},
                                      run_state = {},
                                      error = {},
+                                     failure_cause = {},
                                      queued_repair_at_epoch_ms = {},
                                      queued_extract_at_epoch_ms = {},
                                      paused_resume_status = {},
@@ -805,6 +828,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                              post_state = {},
                              run_state = {},
                              error = {},
+                             failure_cause = {},
                              queued_repair_at_epoch_ms = {},
                              queued_extract_at_epoch_ms = {},
                              paused_resume_status = {},
@@ -861,7 +885,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         self.borrow().run_sql_blocking(async move {
             match datastore.engine() {
                 SqlEngine::Sqlite => {
-                    SqlRuntime::run_in_transaction(&datastore, "complete_file", |tx| {
+                    SqlRuntime::run_in_transaction(&datastore, WriteLabel::CompleteFile, |tx| {
                         let filename = filename.clone();
                         let md5 = md5.clone();
                         let provenance = provenance.clone();
@@ -918,8 +942,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "complete_file",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::CompleteFile.as_str(),
                         started.elapsed(),
                     );
                     result
@@ -960,7 +984,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             match datastore.engine() {
                 SqlEngine::Sqlite => {
                     let chunk_size = (SQLITE_BATCH_BIND_LIMIT / BINDS_PER_ROW).max(1);
-                    SqlRuntime::run_in_transaction(&datastore, "complete_files", |tx| {
+                    SqlRuntime::run_in_transaction(&datastore, WriteLabel::CompleteFiles, |tx| {
                         let entries = entries.clone();
                         Box::pin(async move {
                             if !active_job_exists_tx(tx, job_id).await? {
@@ -1015,8 +1039,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                         SqlRuntime::execute(datastore.write_exec(), &sql, &args).await?;
                     }
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "complete_files",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::CompleteFiles.as_str(),
                         started.elapsed(),
                     );
                     Ok(())
@@ -1051,7 +1075,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             let active_filename = identity.current_filename.clone();
             match datastore.engine() {
                 SqlEngine::Sqlite => {
-                    SqlRuntime::run_in_transaction(&datastore, "save_file_identity", |tx| {
+                    SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveFileIdentity, |tx| {
                         let identity = identity.clone();
                         let classification_kind = classification_kind.clone();
                         let classification_set_name = classification_set_name.clone();
@@ -1156,8 +1180,8 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        "postgres",
-                        "save_file_identity",
+                        SqlEngine::Postgres.as_str(),
+                        WriteLabel::SaveFileIdentity.as_str(),
                         started.elapsed(),
                     );
                     result
@@ -1187,7 +1211,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
         let datastore = self.borrow().datastore();
         let identities = identities.to_vec();
         self.borrow().run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_file_identities", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveFileIdentities, |tx| {
                 let identities = identities.clone();
                 Box::pin(async move {
                     if !active_job_exists_tx(tx, job_id).await? {
@@ -1200,5 +1224,28 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
             })
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jobs::{ArchivePasswordCandidate, ArchivePasswordSource};
+
+    #[test]
+    fn supplied_passwords_are_sealed_as_the_text_they_were_before() {
+        let key = weaver_server_db::persistence::encryption::EncryptionKey::generate();
+        let candidates = ["", "a \"quote\" \\ /", "\u{e9}\u{1f600}\n\u{1}\u{2028}"].map(|value| {
+            ArchivePasswordCandidate::new(ArchivePasswordSource::Explicit, value.into())
+        });
+        let pairs: Vec<_> = candidates
+            .iter()
+            .map(|candidate| (candidate.source().as_str(), candidate.value()))
+            .collect();
+        let sealed = encrypt_supplied_passwords(Some(&key), &candidates).unwrap();
+        assert_eq!(
+            decrypt_archive_password(Some(&key), sealed).unwrap(),
+            serde_json::to_string(&pairs).ok()
+        );
     }
 }

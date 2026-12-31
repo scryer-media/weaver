@@ -693,7 +693,7 @@ fn job_status_labels_cover_every_variant() {
         JobStatus::PostProcessing,
         JobStatus::Complete,
         JobStatus::Failed {
-            error: "boom".into(),
+            error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
         },
         JobStatus::Paused,
     ];
@@ -710,6 +710,37 @@ fn job_status_labels_cover_every_variant() {
     assert_eq!(produced, expected);
 }
 
+// A job has a series for the articles its lanes hold only while they hold
+// one, so a scrape carries at most as many as there are lanes.
+#[test]
+fn lane_held_articles_render_only_for_jobs_on_a_lane() {
+    let snapshot = populated_metrics_snapshot();
+    let block = DownloadBlockState::default();
+    let jobs = vec![
+        sample_job(1, "Silver Horizon", JobStatus::Downloading),
+        sample_job(2, "Amber Tide", JobStatus::Verifying),
+    ];
+    let mut input = metrics::PrometheusRenderInput::new(&snapshot, &block);
+    input.jobs = &jobs;
+    input.lane_held_articles = &[(JobId(1), 5)];
+    let rendered = metrics::render_prometheus_metrics_input(&input);
+    assert_valid_prometheus_exposition(&rendered);
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line == r#"weaver_job_download_lane_held_articles{job_id="1"} 5"#),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered_label_values(
+            &rendered,
+            "weaver_job_download_lane_held_articles",
+            "job_id"
+        ),
+        vec!["1".to_string()]
+    );
+}
+
 #[test]
 fn per_job_series_knob_controls_job_cardinality() {
     let snapshot = populated_metrics_snapshot();
@@ -721,7 +752,7 @@ fn per_job_series_knob_controls_job_cardinality() {
             3,
             "Cobalt Drift",
             JobStatus::Failed {
-                error: "boom".into(),
+                error: weaver_server_core::jobs::job_failure::JobFailure::unclassified("boom"),
             },
         ),
     ];
@@ -808,6 +839,25 @@ fn server_state_renders_as_a_state_set_with_reasons() {
 fn renders_collected_instrumentation_snapshots() {
     let rendered = fully_populated_render();
     assert_valid_prometheus_exposition(&rendered);
+
+    for (kind, count) in [("http", 7), ("tunnel", 5)] {
+        let line = format!("weaver_i2p_browsing_requests_total{{kind=\"{kind}\"}} {count}");
+        assert!(rendered.contains(&line), "{line}");
+    }
+    for (used, count, waited) in [("opened", 8, 9000), ("reused", 4, 1200)] {
+        for line in [
+            format!("weaver_i2p_browsing_answers_total{{use=\"{used}\"}} {count}"),
+            format!(
+                "weaver_i2p_browsing_answer_wait_milliseconds_total{{use=\"{used}\"}} {waited}"
+            ),
+        ] {
+            assert!(rendered.contains(&line), "{line}");
+        }
+    }
+    for (used, count) in [("opened", 8), ("reused", 4), ("silent", 2)] {
+        let line = format!("weaver_i2p_browsing_streams_total{{use=\"{used}\"}} {count}");
+        assert!(rendered.contains(&line), "{line}");
+    }
 
     // Per-server attempts: 6 outcomes x recovery true/false, all present.
     assert_label_set(
@@ -1657,6 +1707,17 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
             r#"weaver_torrent_dht_datagrams_ignored_total{{{ROUTE},reason="source_limit"}} 83"#
         ),
         format!("weaver_torrent_dht_peers_found_total{{{ROUTE}}} 84"),
+        format!("weaver_torrent_i2p_dht_nodes{{{ROUTE}}} 12"),
+        format!(r#"weaver_torrent_i2p_dht_queries_sent_total{{{ROUTE},type="get_peers"}} 15"#),
+        format!(r#"weaver_torrent_i2p_dht_queries_answered_total{{{ROUTE},type="ping"}} 16"#),
+        format!(
+            r#"weaver_torrent_i2p_dht_queries_received_total{{{ROUTE},type="announce_peer"}} 17"#
+        ),
+        format!(r#"weaver_torrent_i2p_dht_dropped_total{{{ROUTE},reason="raw_query"}} 18"#),
+        format!(r#"weaver_torrent_i2p_dht_dropped_total{{{ROUTE},reason="taken"}} 0"#),
+        format!("weaver_torrent_i2p_dht_lookups_total{{{ROUTE}}} 13"),
+        format!("weaver_torrent_i2p_dht_peers_found_total{{{ROUTE}}} 14"),
+        format!(r#"weaver_torrent_i2p_dht_bind_failures_total{{{ROUTE},reason="port_taken"}} 19"#),
         format!(
             r#"weaver_torrent_incoming_connections_total{{{ROUTE},transport="tcp",result="accepted"}} 85"#
         ),
@@ -1676,6 +1737,19 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
             r#"weaver_torrent_incoming_already_connected_total{{{ROUTE},transport="tcp",held="theirs",ports="equal",from="other"}} 0"#
         ),
         format!("weaver_torrent_session_unchoke_slots_held{{{ROUTE}}} 87"),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="granted"}} 110"#),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="capped"}} 111"#),
+        format!(r#"weaver_torrent_tcp_send_buffer_sockets_total{{{ROUTE},result="failed"}} 112"#),
+        format!("weaver_torrent_tcp_send_buffer_asked_bytes{{{ROUTE}}} 16777216"),
+        format!(
+            r#"weaver_torrent_tcp_send_buffer_granted_bytes{{{ROUTE},bound="smallest"}} 4194304"#
+        ),
+        format!(
+            r#"weaver_torrent_tcp_send_buffer_granted_bytes{{{ROUTE},bound="largest"}} 16777216"#
+        ),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="busy"}} 2.5"#),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="send_buffer"}} 1.5"#),
+        format!(r#"weaver_torrent_tcp_send_seconds_total{{{ROUTE},state="receive_window"}} 0.5"#),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="ok"}} 88"#),
         format!(r#"weaver_torrent_web_seed_requests_total{{{ROUTE},result="rejected"}} 89"#),
         format!("weaver_torrent_web_seed_received_bytes_total{{{ROUTE}}} 90"),
@@ -1728,6 +1802,8 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         format!("weaver_torrent_utp_packets_lost_total{{{HELD}}}"),
         format!("weaver_torrent_dht_nodes{{{HELD}"),
         format!("weaver_torrent_dht_outstanding_requests{{{HELD}}}"),
+        format!("weaver_torrent_i2p_dht_nodes{{{HELD}"),
+        format!("weaver_torrent_i2p_dht_queries_sent_total{{{HELD}"),
         format!("weaver_torrent_peer_messages_total{{{HELD}"),
         format!("weaver_torrent_peer_disconnects_total{{{HELD}"),
         format!("weaver_torrent_session_connected_seeders{{{HELD}}}"),
@@ -1761,8 +1837,8 @@ fn renders_prometheus_metrics_for_torrents_trackers_and_sessions() {
         ("weaver_torrent_state", SEEDING, 12),
         ("weaver_torrent_state", MAGNET, 12),
         ("weaver_torrent_metadata_fetch_phase", MAGNET, 3),
-        ("weaver_torrent_tracker_status", TRACKER, 6),
-        ("weaver_torrent_tracker_status", BACKUP, 6),
+        ("weaver_torrent_tracker_status", TRACKER, 7),
+        ("weaver_torrent_tracker_status", BACKUP, 7),
     ] {
         let prefix = format!("{family}{{{labels},");
         let samples: Vec<&str> = rendered

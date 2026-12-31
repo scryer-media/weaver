@@ -5,6 +5,7 @@ package postingrig
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"fmt"
 	"hash/crc32"
@@ -16,15 +17,24 @@ import (
 // lays them out, and answers them keyed by Message-ID with the NZB segments.
 func yencArticles(t *testing.T, name string, data []byte, articleBytes, line int, idPrefix string) (map[string]article, []nzbSegment) {
 	t.Helper()
+	starts := []int{0}
+	for at := articleBytes; at < len(data); at += articleBytes {
+		starts = append(starts, at)
+	}
+	return yencArticlesAt(t, name, data, starts, line, idPrefix)
+}
+
+// yencArticlesAt cuts data into one article from each of starts to the next.
+func yencArticlesAt(t *testing.T, name string, data []byte, starts []int, line int, idPrefix string) (map[string]article, []nzbSegment) {
+	t.Helper()
 	arts := map[string]article{}
 	var segs []nzbSegment
-	total := (len(data) + articleBytes - 1) / articleBytes
-	if total == 0 {
-		total = 1
-	}
+	total := len(starts)
 	for part := 1; part <= total; part++ {
-		begin := (part - 1) * articleBytes
-		end := min(begin+articleBytes, len(data))
+		begin, end := starts[part-1], len(data)
+		if part < total {
+			end = starts[part]
+		}
 		chunk := data[begin:end]
 		var text bytes.Buffer
 		fmt.Fprintf(&text, "=ybegin part=%d total=%d line=%d size=%d name=%s\r\n", part, total, line, len(data), name)
@@ -112,6 +122,49 @@ func TestDecodeYEncRefusesABadPartCRC(t *testing.T) {
 	}
 	if _, err := decodeYEnc([]byte("=ybegin part=1 size=1 name=a\r\nk\r\n")); err == nil {
 		t.Fatal("a body with no =yend was accepted")
+	}
+}
+
+// par2Packet is one PAR2 packet of length bytes: a recovery slice or a small
+// packet of another type.
+func par2Packet(length int, recovery bool) []byte {
+	packet := patterned(length)
+	copy(packet, par2Magic)
+	binary.LittleEndian.PutUint64(packet[8:], uint64(length))
+	kind := []byte("PAR 2.0\x00Main\x00\x00\x00\x00")
+	if recovery {
+		kind = par2RecoveryType
+	}
+	copy(packet[48:64], kind)
+	return packet
+}
+
+func TestJudgeNZBHoldsAPAR2FileToItsPacketCut(t *testing.T) {
+	const articleBytes = 4096
+	// A small packet, then two recovery packets a little over an article
+	// each: the 68 bytes over ride in the packet's one article.
+	data := bytes.Join([][]byte{par2Packet(100, false), par2Packet(articleBytes+68, true), par2Packet(articleBytes+68, true)}, nil)
+	claim := nzbClaim{Groups: []string{"alt.binaries.test"}, ArticleBytes: articleBytes}
+	file := func(segs []nzbSegment) nzbFile {
+		return nzbFile{Subject: `"set.vol0+2.par2" yEnc (1/3)`, Groups: claim.Groups, Segments: segs}
+	}
+
+	arts, segs := yencArticlesAt(t, "set.vol0+2.par2", data, []int{0, 100, 100 + articleBytes + 68}, 128, "a")
+	if err := judgeNZB(nzbXML(file(segs)), arts, claim); err != nil {
+		t.Fatalf("a PAR2 file cut at its recovery packets failed: %v", err)
+	}
+
+	arts, segs = yencArticles(t, "set.vol0+2.par2", data, articleBytes, 128, "f")
+	if err := judgeNZB(nzbXML(file(segs)), arts, claim); err == nil || !strings.Contains(err.Error(), "starts at byte") {
+		t.Fatalf("a PAR2 file cut every article size passed: %v", err)
+	}
+
+	// A long recovery packet is cut every article size from its start, and
+	// a rest of an eighth of an article or more is an article of its own.
+	long := bytes.Join([][]byte{par2Packet(100, false), par2Packet(2*articleBytes+1024, true)}, nil)
+	arts, segs = yencArticlesAt(t, "set.vol0+1.par2", long, []int{0, 100, 100 + articleBytes, 100 + 2*articleBytes}, 128, "l")
+	if err := judgeNZB(nzbXML(file(segs)), arts, claim); err != nil {
+		t.Fatalf("a long recovery packet cut from its start failed: %v", err)
 	}
 }
 

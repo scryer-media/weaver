@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use weaver_server_core::categories::queries::CategoriesQueries;
+use weaver_server_core::persistence::WriteLabel;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::rss::RssPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
@@ -18,15 +19,20 @@ use weaver_server_core::torrents::queries::TorrentsQueries;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use serde_json::{Value, json};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::sync::{RwLock, broadcast};
 use tower::ServiceExt;
+use weaver_json::{Value, json};
 
-use weaver_server_core::auth::{ApiKeyAuthRow, ApiKeyCache, LoginAuthCache, hash_api_key};
+use weaver_server_core::auth::{
+    ApiKeyAuthRow, ApiKeyCache, CallerScope, LoginAuthCache, hash_api_key,
+};
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::operations::metrics::PipelineMetrics;
 use weaver_server_core::post_processing::model::PostProcessingSettings;
+use weaver_server_core::proxies::BodyError;
 use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
@@ -35,6 +41,7 @@ use weaver_server_core::settings::{
     BlocklistSource, Leaf, Seeding, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentLimit,
 };
 use weaver_server_core::torrents::identity::IDENTITY;
+use weaver_server_core::torrents::leg_fault::{BlocklistFetchFault, LegFault};
 use weaver_server_core::torrents::net::LegKind;
 use weaver_server_core::torrents::service::{JobEnv, TorrentService, TorrentSettings, TorrentView};
 use weaver_server_core::torrents::sessions::{
@@ -75,7 +82,9 @@ impl Routes for Offline {
                 key: RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct),
                 names: Some(ResolvedBy::Host),
                 down: (!self.up).then(|| {
-                    weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+                    weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                        weaver_server_core::proxies::LegDown::said("offline"),
+                    )
                 }),
                 members: Vec::new(),
             }],
@@ -87,7 +96,9 @@ impl Routes for Offline {
         _: &RoutePlan,
     ) -> Option<weaver_server_core::torrents::sessions::RouteFailure> {
         (!self.up).then(|| {
-            weaver_server_core::torrents::sessions::RouteFailure::leg_down("offline".into())
+            weaver_server_core::torrents::sessions::RouteFailure::leg_down(
+                weaver_server_core::proxies::LegDown::said("offline"),
+            )
         })
     }
 
@@ -95,25 +106,29 @@ impl Routes for Offline {
         &'life0 self,
         _: &'life1 RoutePlan,
         _: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<OpenLeg, LegFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async {
+            Err(LegFault::Route(
+                weaver_server_core::proxies::LegDown::said("offline").into(),
+            ))
+        })
     }
 
     fn fetch_blocklist<'life0, 'life1, 'async_trait>(
         &'life0 self,
         _: &'life1 reqwest::Url,
-    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, String>> + Send + 'async_trait>>
+    ) -> Pin<Box<dyn Future<Output = Result<IpRanges, BlocklistFetchFault>> + Send + 'async_trait>>
     where
         'life0: 'async_trait,
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async { Err("offline".to_owned()) })
+        Box::pin(async { Err(BlocklistFetchFault::Body(BodyError::Broken)) })
     }
 }
 
@@ -258,11 +273,14 @@ fn rig_around(
     let complete = dir.path().join("complete");
     let config = config(&complete);
     let keys = ApiKeyCache::default();
-    for (id, key, scope) in [(1, ADMIN, "admin"), (2, READER, "read")] {
+    for (id, key, scope) in [
+        (1, ADMIN, CallerScope::Admin),
+        (2, READER, CallerScope::Read),
+    ] {
         keys.upsert(ApiKeyAuthRow {
             key_hash: hash_api_key(key),
             id,
-            scope: scope.to_owned(),
+            scope,
         });
     }
     if let Some(torrents) = &torrents {
@@ -331,7 +349,7 @@ struct Reply {
 
 impl Reply {
     fn json(&self) -> Value {
-        serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
+        weaver_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
     }
 }
 
@@ -344,6 +362,7 @@ impl Rig {
             .get(header::SET_COOKIE)
             .map(|value| value.to_str().unwrap().to_owned());
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        crate::http::json_response::tests::written_as_before(&body);
         Reply {
             status,
             cookie,
@@ -509,11 +528,13 @@ fn view(state: TorrentState) -> TorrentView {
         state,
         detail: None,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: None,
         paused_by: None,
         category: None,
+        cross_seed: None,
         scope: TorrentScope::Default,
         private: false,
         forced: false,
@@ -556,6 +577,7 @@ fn view(state: TorrentState) -> TorrentView {
         completed_at_ms: None,
         storage_dir: Some("/complete/tv/a".into()),
         files_dir: None,
+        move_to: None,
         queue_position: None,
         seeding_left: None,
         seeding_goals: Vec::new(),
@@ -597,6 +619,7 @@ fn a_trackers_status_reads_as_the_clients_number() {
         next_announce_ms: None,
         min_announce_ms: None,
         message: None,
+        i2p_cause: None,
         seeders: None,
         leechers: None,
         downloaded: None,
@@ -611,11 +634,13 @@ fn a_trackers_status_reads_as_the_clients_number() {
         TrackerStatus::NotWorking,
         TrackerStatus::TrackerError,
         TrackerStatus::Unreachable,
+        // libtorrent fails it with `unsupported_url_protocol`.
+        TrackerStatus::Unsupported,
     ]
     .into_iter()
     .map(|status| tracker_json(&tracker(status), CallerScope::Admin, Api::LATEST)["status"].clone())
     .collect();
-    assert_eq!(numbers, [0, 1, 2, 4, 5, 6]);
+    assert_eq!(numbers, [0, 1, 2, 4, 5, 6, 4]);
     // Before 5.2 a failed tracker is only not working.
     let numbers: Vec<Value> = [TrackerStatus::TrackerError, TrackerStatus::Unreachable]
         .into_iter()
@@ -642,7 +667,7 @@ fn a_trackers_status_reads_as_the_clients_number() {
     );
     assert_eq!(
         working,
-        serde_json::json!({
+        weaver_json::json!({
             "url": "http://tracker.invalid/announce",
             "tier": 1,
             "source": "TORRENT",
@@ -772,13 +797,15 @@ fn every_weaver_state_maps_to_one_client_state() {
             TorrentView {
                 completed_at_ms: done,
                 stated: Some(status::Stated::GoalMet),
+                stop_cause: Some(status::StopCause::GoalMet),
                 ..view(TorrentState::Stopped)
             },
             "stoppedUP",
         ),
         (
             TorrentView {
-                detail: Some("disk failed".into()),
+                detail: Some(status::TorrentDetail::said("disk failed")),
+                stop_cause: Some(status::StopCause::Error),
                 ..view(TorrentState::Stopped)
             },
             "error",
@@ -820,14 +847,115 @@ fn every_weaver_state_maps_to_one_client_state() {
         (
             TorrentView {
                 completed_at_ms: done,
+                stop_cause: Some(status::StopCause::TorrentsOff),
                 ..view(TorrentState::Stopped)
             },
             "queuedUP",
         ),
-        (view(TorrentState::Stopped), "queuedDL"),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::TorrentsOff),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::Asked),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stop_cause: Some(status::StopCause::WoundDown),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedUP",
+        ),
+        (
+            TorrentView {
+                stop_cause: Some(status::StopCause::WoundDown),
+                ..view(TorrentState::Stopped)
+            },
+            "queuedDL",
+        ),
+        // A failed copy is a fault, complete or not.
+        (
+            TorrentView {
+                stated: Some(status::Stated::CopyFailed),
+                stop_cause: Some(status::StopCause::CopyFailed),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stated: Some(status::Stated::CopyFailed),
+                stop_cause: Some(status::StopCause::CopyFailed),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
     ];
     for (view, expected) in cases {
         assert_eq!(state(&view), expected, "{:?}", view.state);
+    }
+}
+
+// The status filters a client of qBittorrent's asks with. Any other name
+// filters nothing, as `all` does.
+#[test]
+fn each_status_filter_keeps_its_name() {
+    use StatusFilter as F;
+    for (name, filter) in [
+        ("downloading", F::Downloading),
+        ("seeding", F::Seeding),
+        ("completed", F::Completed),
+        ("stopped", F::Stopped),
+        ("running", F::Running),
+        ("active", F::Active),
+        ("inactive", F::Inactive),
+        ("stalled", F::Stalled),
+        ("stalled_uploading", F::StalledUploading),
+        ("stalled_downloading", F::StalledDownloading),
+        ("checking", F::Checking),
+        ("moving", F::Moving),
+        ("errored", F::Errored),
+    ] {
+        assert_eq!(F::named(name), Some(filter), "{name}");
+    }
+    for name in ["", "all", "paused", "Downloading", "unheard_of"] {
+        assert_eq!(F::named(name), None, "{name}");
+        assert!(wanted(&view(TorrentState::Downloading), F::named(name)));
+    }
+}
+
+// The state strings a client of qBittorrent's reads.
+#[test]
+fn each_client_state_keeps_its_wire_string() {
+    for (state, wire) in [
+        (ClientState::StoppedDownload, "stoppedDL"),
+        (ClientState::StoppedUpload, "stoppedUP"),
+        (ClientState::QueuedDownload, "queuedDL"),
+        (ClientState::QueuedUpload, "queuedUP"),
+        (ClientState::FetchingMetadata, "metaDL"),
+        (ClientState::CheckingResumeData, "checkingResumeData"),
+        (ClientState::CheckingDownload, "checkingDL"),
+        (ClientState::CheckingUpload, "checkingUP"),
+        (ClientState::ForcedDownload, "forcedDL"),
+        (ClientState::Downloading, "downloading"),
+        (ClientState::StalledDownload, "stalledDL"),
+        (ClientState::StalledUpload, "stalledUP"),
+        (ClientState::ForcedUpload, "forcedUP"),
+        (ClientState::Uploading, "uploading"),
+        (ClientState::Moving, "moving"),
+        (ClientState::MissingFiles, "missingFiles"),
+        (ClientState::Error, "error"),
+    ] {
+        assert_eq!(state.wire(), wire, "{state:?}");
     }
 }
 
@@ -844,8 +972,8 @@ fn a_torrent_missing_its_files_reads_as_missing_files() {
     };
     for view in [&missing, &complete] {
         assert_eq!(state(view), "missingFiles");
-        assert!(wanted(view, "errored"));
-        assert!(wanted(view, "running"));
+        assert!(wanted(view, StatusFilter::named("errored")));
+        assert!(wanted(view, StatusFilter::named("running")));
         for filter in [
             "downloading",
             "seeding",
@@ -855,7 +983,7 @@ fn a_torrent_missing_its_files_reads_as_missing_files() {
             "checking",
             "moving",
         ] {
-            assert!(!wanted(view, filter), "{filter}");
+            assert!(!wanted(view, StatusFilter::named(filter)), "{filter}");
         }
     }
 }
@@ -866,7 +994,7 @@ fn a_torrent_missing_its_files_reads_as_missing_files() {
 #[test]
 fn a_starting_torrent_passes_the_checking_filter() {
     let starting = view(TorrentState::CheckingResumeData);
-    assert!(wanted(&starting, "checking"));
+    assert!(wanted(&starting, StatusFilter::named("checking")));
     for filter in [
         "downloading",
         "seeding",
@@ -876,12 +1004,12 @@ fn a_starting_torrent_passes_the_checking_filter() {
         "moving",
         "errored",
     ] {
-        assert!(!wanted(&starting, filter), "{filter}");
+        assert!(!wanted(&starting, StatusFilter::named(filter)), "{filter}");
     }
-    assert!(wanted(&starting, "running"));
+    assert!(wanted(&starting, StatusFilter::named("running")));
     let queued = view(TorrentState::Queued);
     assert_eq!(state(&queued), "queuedDL");
-    assert!(!wanted(&queued, "checking"));
+    assert!(!wanted(&queued, StatusFilter::named("checking")));
 }
 
 // qBittorrent `TorrentImpl::progress` (torrentimpl.cpp:927-947): while a
@@ -1045,6 +1173,7 @@ fn an_add_reads_where_the_files_are_and_how_they_are_laid_out() {
     assert_eq!(
         placed,
         Placement {
+            no_download_path: false,
             save_path: Some("/data/seed".into()),
             layout: Some(ContentLayout::Subfolder),
             download_path: Some("/data/incomplete".into()),
@@ -1229,6 +1358,7 @@ fn an_arr_removes_a_seed_only_once_the_limit_in_force_is_met() {
 
     let met = TorrentView {
         stated: Some(status::Stated::GoalMet),
+        stop_cause: Some(status::StopCause::GoalMet),
         ..ruled(TorrentState::Stopped, 2.0)
     };
     assert_eq!(row(&met)["state"], "stoppedUP");
@@ -1236,6 +1366,7 @@ fn an_arr_removes_a_seed_only_once_the_limit_in_force_is_met() {
 
     let own = TorrentView {
         stated: Some(status::Stated::GoalMet),
+        stop_cause: Some(status::StopCause::GoalMet),
         seeding_override: Some(SeedingPolicy {
             ratio_goal: Leaf::Set(1.0),
             ..SeedingPolicy::default()
@@ -1282,7 +1413,7 @@ fn every_time_a_row_carries_is_in_the_clients_unit() {
         },
         ..view(TorrentState::Seeding)
     };
-    let row: Map<String, Value> = steady_fields(&seeding, CallerScope::Admin)
+    let row: Map = steady_fields(&seeding, CallerScope::Admin)
         .into_iter()
         .chain(clock_fields(&seeding, now))
         .map(|(name, value)| (name.to_owned(), value))
@@ -1369,6 +1500,7 @@ fn the_current_tracker_is_the_one_that_last_answered() {
         next_announce_ms: None,
         min_announce_ms: None,
         message: None,
+        i2p_cause: None,
         seeders: None,
         leechers: None,
         downloaded: None,
@@ -1768,6 +1900,9 @@ async fn the_dht_row_follows_the_torrents_rule_before_its_category() {
             upload_cap: None,
             complete_dir: rig._dir.path().join("complete"),
             categories: vec![CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 id: 7,
                 name: "tv".into(),
@@ -2369,6 +2504,74 @@ async fn the_client_deletes_a_private_torrent_short_of_its_goal() {
     assert!(rig.torrents().await.is_empty());
 }
 
+// A deletion with files takes the torrent's own, and one without leaves
+// them. While two torrents list one file, as when a tool adds the second at
+// the first's save path, its rename is a conflict, and it goes with the
+// last of them deleted with files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_two_torrents_list_goes_with_the_last() {
+    let rig = rig().await;
+    let save = PathBuf::from(rig.config.read().await.complete_dir()).join("shows");
+    let file = save.join("one.mkv");
+    let fields = [
+        ("savepath", "shows"),
+        ("contentLayout", "NoSubfolder"),
+        ("skip_checking", "true"),
+        ("paused", "true"),
+    ];
+    // The hash of the one torrent not among `known`.
+    let hash_beside = async |known: &[&str]| {
+        let rows = rig.torrents().await;
+        let hashes = rows.iter().map(|row| row["hash"].as_str().unwrap());
+        let mut new = hashes.filter(|hash| !known.contains(hash));
+        new.next().unwrap().to_owned()
+    };
+    let delete = async |hash: &str, files: bool| {
+        let removed = rig
+            .post(
+                "/api/v2/torrents/delete",
+                &format!("hashes={hash}&deleteFiles={files}"),
+            )
+            .await;
+        assert_eq!(removed.status, StatusCode::OK);
+        let rows = rig.torrents().await;
+        assert!(rows.iter().all(|row| row["hash"] != hash));
+    };
+
+    // Alone: kept without files, taken with them.
+    for with_files in [false, true] {
+        rig.add_file(&metainfo("one.mkv", 3000, false), &fields)
+            .await;
+        let alone = hash_beside(&[]).await;
+        std::fs::create_dir_all(&save).unwrap();
+        std::fs::write(&file, vec![0; 3000]).unwrap();
+        delete(&alone, with_files).await;
+        assert_eq!(file.exists(), !with_files);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    rig.add_file(&metainfo("one.mkv", 3000, false), &fields)
+        .await;
+    let first = hash_beside(&[]).await;
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(&file, vec![0; 3000]).unwrap();
+    rig.add_file(&metainfo("one.mkv", 3000, true), &fields)
+        .await;
+    let second = hash_beside(&[&first]).await;
+    let renamed = rig
+        .post(
+            "/api/v2/torrents/renameFile",
+            &format!("hash={first}&oldPath=one.mkv&newPath=two.mkv"),
+        )
+        .await;
+    assert_eq!(renamed.status, StatusCode::CONFLICT, "{}", renamed.body);
+    assert!(file.exists());
+    delete(&first, true).await;
+    assert!(file.exists());
+    delete(&second, true).await;
+    assert!(!file.exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn categories_are_created_listed_and_assigned() {
     let rig = rig().await;
@@ -2809,7 +3012,7 @@ async fn rig_with_a_control_key() -> (Rig, PathBuf, PathBuf) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     let complete = PathBuf::from(rig.config.read().await.complete_dir());
     let tv = rig._dir.path().join("media").join("tv");
@@ -2852,7 +3055,7 @@ async fn an_add_refused_for_its_save_folder_fetches_no_url() {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     let complete = PathBuf::from(rig.config.read().await.complete_dir());
     let elsewhere = rig._dir.path().join("elsewhere");
@@ -3102,6 +3305,65 @@ async fn a_control_key_moves_only_under_the_save_folders() {
     assert!(content().await.starts_with(&elsewhere));
 }
 
+// A location given to a torrent still downloading in its incomplete folder,
+// by `setLocation` or `setSavePath`, is the save path every read answers
+// with at once, and moves nothing. A refused one changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_location_given_while_downloading_is_the_save_path_and_moves_nothing() {
+    let rig = rig().await;
+    let service = rig.context.inner.torrents.clone().unwrap();
+    let mut settings = service.settings();
+    settings.torrent.incomplete_dir = Some(rig._dir.path().join("incomplete"));
+    service.set_settings(settings).await;
+    rig.add_file(&metainfo("one.mkv", 3000, false), &[]).await;
+    let before = rig.torrents().await[0].clone();
+    let hash = before["hash"].as_str().unwrap().to_owned();
+    let content = Path::new(before["content_path"].as_str().unwrap());
+    assert!(content.starts_with(rig._dir.path().join("incomplete")));
+
+    for (path, form) in [
+        (
+            "/api/v2/torrents/setLocation",
+            format!("hashes={hash}&location="),
+        ),
+        ("/api/v2/torrents/setSavePath", format!("id={hash}&path=")),
+    ] {
+        let refused = rig.post(path, &format!("{form}elsewhere")).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{path}");
+    }
+    assert_eq!(rig.torrents().await[0]["save_path"], before["save_path"]);
+
+    for (path, form, name) in [
+        (
+            "/api/v2/torrents/setLocation",
+            format!("hashes={hash}&location="),
+            "first",
+        ),
+        (
+            "/api/v2/torrents/setSavePath",
+            format!("id={hash}&path="),
+            "second",
+        ),
+    ] {
+        let to = rig._dir.path().join(name);
+        let answered = rig
+            .post(
+                path,
+                &format!("{form}{}", url_encode(&to.to_string_lossy())),
+            )
+            .await;
+        assert_eq!(answered.status, StatusCode::OK, "{path}");
+        let shown = rig.torrents().await[0].clone();
+        assert_eq!(shown["save_path"].as_str(), to.to_str(), "{path}");
+        assert_eq!(shown["content_path"], before["content_path"], "{path}");
+        let properties = rig
+            .get(&format!("/api/v2/torrents/properties?hash={hash}"))
+            .await
+            .json();
+        assert_eq!(properties["save_path"], shown["save_path"], "{path}");
+    }
+}
+
 #[tokio::test]
 async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
     let rig = rig().await;
@@ -3127,6 +3389,363 @@ async fn the_stun_server_is_read_by_every_key_and_set_by_a_control_key() {
     }
 }
 
+// qBittorrent `torrent_content_layout`. Unset reads as `Subfolder`, and that
+// name written back leaves it unset; a layout set is saved and read back.
+#[tokio::test]
+async fn the_content_layout_is_read_and_set_as_qbittorrent_names_it() {
+    let rig = rig().await;
+    let layout = || async {
+        rig.get("/api/v2/app/preferences").await.json()["torrent_content_layout"].clone()
+    };
+    assert_eq!(layout().await, "Subfolder");
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"Subfolder"}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.db.load_config().unwrap().torrent.content_layout, None);
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"NoSubfolder"}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.content_layout,
+        Some(ContentLayout::NoSubfolder)
+    );
+    assert_eq!(
+        rig.config.read().await.torrent.content_layout,
+        Some(ContentLayout::NoSubfolder)
+    );
+    assert_eq!(layout().await, "NoSubfolder");
+    assert_eq!(
+        rig.set_preferences(r#"{"torrent_content_layout":"Flat"}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(layout().await, "NoSubfolder");
+}
+
+// qBittorrent's `temp_path_enabled` and `temp_path` are the folder added
+// torrents download in: read as saved, set by an admin key, turned off as
+// none, and refused relative or turned on with no path. A lesser key may
+// write back what it read, and no more. An add with `useDownloadPath` false
+// downloads where it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_incomplete_folder_is_qbittorrents_temp_path() {
+    let (rig, complete, _tv) = rig_with_a_control_key().await;
+    let incomplete = rig._dir.path().join("incomplete");
+    let read = || async {
+        let preferences = rig.get("/api/v2/app/preferences").await.json();
+        (
+            preferences["temp_path_enabled"].clone(),
+            preferences["temp_path"].clone(),
+        )
+    };
+    assert_eq!(read().await, (json!(false), json!("")));
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":true}"#).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":true,"temp_path":"incomplete"}"#)
+            .await,
+        StatusCode::BAD_REQUEST
+    );
+    let set = json!({
+        "temp_path_enabled": true,
+        "temp_path": incomplete.to_string_lossy(),
+    })
+    .to_string();
+    assert_eq!(rig.set_preferences(&set).await, StatusCode::OK);
+    assert_eq!(
+        rig.db.load_config().unwrap().torrent.incomplete_dir,
+        Some(incomplete.clone())
+    );
+    assert_eq!(
+        read().await,
+        (json!(true), json!(incomplete.to_string_lossy()))
+    );
+    let as_control = |json: &str| {
+        let form = format!("json={}", url_encode(json));
+        let rig = &rig;
+        async move {
+            rig.post_as("/api/v2/app/setPreferences", &form, CONTROLLER)
+                .await
+        }
+    };
+    assert_eq!(as_control(&set).await.status, StatusCode::OK);
+    assert_eq!(
+        as_control(r#"{"temp_path_enabled":false}"#).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    let kept = rig
+        .add_file(
+            &metainfo("kept.mkv", 3000, false),
+            &[("useDownloadPath", "false")],
+        )
+        .await;
+    assert_eq!(kept.status, StatusCode::OK, "{}", kept.body);
+    let fetched = rig
+        .add_file(&metainfo("fetched.mkv", 3000, false), &[])
+        .await;
+    assert_eq!(fetched.status, StatusCode::OK, "{}", fetched.body);
+    let listed = rig.torrents().await;
+    let path = |name: &str, path: &str| {
+        let torrent = listed
+            .iter()
+            .find(|torrent| torrent["name"] == name)
+            .unwrap();
+        PathBuf::from(torrent[path].as_str().unwrap())
+    };
+    // Its files are in the temp path; its save path is where they go.
+    for (name, folder) in [("kept.mkv", &complete), ("fetched.mkv", &incomplete)] {
+        let (saved, content) = (path(name, "save_path"), path(name, "content_path"));
+        assert!(saved.starts_with(&complete), "{listed:?}");
+        assert!(content.starts_with(folder), "{listed:?}");
+    }
+
+    assert_eq!(
+        rig.set_preferences(r#"{"temp_path_enabled":false,"temp_path":""}"#)
+            .await,
+        StatusCode::OK
+    );
+    assert_eq!(rig.db.load_config().unwrap().torrent.incomplete_dir, None);
+    assert_eq!(read().await, (json!(false), json!("")));
+}
+
+// A category may save to a share that answers, given whole or below the
+// complete folder, and its folder is listed as one here is. Folders torrents
+// download in are on this machine.
+#[tokio::test]
+async fn a_category_saves_to_a_share_and_downloads_here() {
+    let share = weaver_server_disk::store::test_shares::TestShare::installed(1 << 20);
+    let rig = rig().await;
+    let tv = share.root().join("tv");
+    let text = url_encode(&tv.to_string());
+    let make = |form: String| {
+        let rig = &rig;
+        async move { rig.post("/api/v2/torrents/createCategory", &form).await }
+    };
+    let made = make(format!("category=tv&savePath={text}")).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    rig.config.write().await.complete_dir = Some(share.root().to_string());
+    let made = make("category=films&savePath=kept%2Ffilms".to_owned()).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let categories = rig.get("/api/v2/torrents/categories").await.json();
+    assert_eq!(categories["tv"]["savePath"], tv.to_string());
+    assert_eq!(
+        categories["films"]["savePath"],
+        share.root().join("kept").join("films").to_string()
+    );
+
+    for refused in [
+        "savePath=%2Fsmb%2Fother%2FMedia".to_owned(),
+        "savePath=%2Fsmb%2Fnas".to_owned(),
+        format!("downloadPathEnabled=true&downloadPath={text}"),
+    ] {
+        assert_eq!(
+            make(format!("category=docs&{refused}")).await.status,
+            StatusCode::BAD_REQUEST,
+            "{refused}"
+        );
+        let edited = rig
+            .post(
+                "/api/v2/torrents/editCategory",
+                &format!("category=tv&{refused}"),
+            )
+            .await;
+        assert_eq!(edited.status, StatusCode::BAD_REQUEST, "{refused}");
+    }
+    let preferences = json!({ "temp_path_enabled": true, "temp_path": tv.to_string() });
+    assert_eq!(
+        rig.set_preferences(&preferences.to_string()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rig.get("/api/v2/torrents/categories").await.json(),
+        categories
+    );
+
+    let below = tv.clone();
+    Disk::local()
+        .run(move |disk| {
+            disk.create_dir_all_blocking(&below.join("Show"))?;
+            disk.write_blocking(&below.join("one.mkv"), b"x")
+        })
+        .await
+        .unwrap();
+    let listed = rig
+        .get(&format!("/api/v2/app/getDirectoryContent?dirPath={text}"))
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let mut listed: Vec<String> = weaver_json::from_value(listed.json()).unwrap();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [tv.join("Show").to_string(), tv.join("one.mkv").to_string()]
+    );
+}
+
+// qBittorrent `createCategory` and `editCategory` take a category's download
+// path as `downloadPathEnabled` and `downloadPath`, and `categories` lists
+// it as `download_path` as qBittorrent's `CategoryOptions::toJSON` does:
+// null where it takes the global one, false where it is off, and the path as
+// given where it is on, empty for a folder named for the category. A
+// relative path is kept as given, one that leaves the global folder or a
+// value that is not a boolean is refused, an empty `downloadPathEnabled` is
+// the global one, and naming neither keeps it. Each reads back from the
+// store as it was saved.
+#[tokio::test]
+async fn a_categorys_download_path_is_created_edited_and_listed() {
+    let rig = rig().await;
+    let folder = rig._dir.path().join("tv-incomplete");
+    let folder_text = folder.to_string_lossy().into_owned();
+    let created = rig
+        .post(
+            "/api/v2/torrents/createCategory",
+            &format!(
+                "category=tv&downloadPathEnabled=true&downloadPath={}",
+                url_encode(&folder_text)
+            ),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    let listed = || async {
+        rig.get("/api/v2/torrents/categories").await.json()["tv"]["download_path"].clone()
+    };
+    let stored = || {
+        rig.db.load_config().unwrap().categories[0]
+            .incomplete
+            .clone()
+    };
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(stored(), IncompleteFolder::Folder(folder_text.clone()));
+    let edit = |form: &str| {
+        let form = format!("category=tv{form}");
+        let rig = &rig;
+        async move { rig.post("/api/v2/torrents/editCategory", &form).await }
+    };
+    assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(
+        edit("&downloadPathEnabled=true&downloadPath=shows%2Fhd")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!("shows/hd"));
+    assert_eq!(stored(), IncompleteFolder::Folder("shows/hd".into()));
+    let escaping = edit("&downloadPathEnabled=true&downloadPath=..%2Foutside").await;
+    assert_eq!(
+        escaping.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        escaping.body
+    );
+    assert_eq!(listed().await, json!("shows/hd"), "a refused edit keeps it");
+    assert_eq!(
+        edit("&downloadPathEnabled=true&downloadPath=").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!(""));
+    assert_eq!(stored(), IncompleteFolder::Named);
+    assert_eq!(
+        edit("&downloadPathEnabled=true").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!(""), "enabled with no path is named");
+    assert_eq!(
+        edit(&format!(
+            "&downloadPathEnabled=true&downloadPath={}",
+            url_encode(&folder_text)
+        ))
+        .await
+        .status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!(folder_text));
+    assert_eq!(
+        edit("&downloadPathEnabled=false").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(listed().await, json!(false));
+    assert_eq!(stored(), IncompleteFolder::Off);
+    assert_eq!(edit("&savePath=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, json!(false), "naming neither keeps it off");
+    assert_eq!(
+        edit("&downloadPathEnabled=maybe").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(listed().await, json!(false));
+    assert_eq!(edit("&downloadPathEnabled=").await.status, StatusCode::OK);
+    assert_eq!(listed().await, Value::Null);
+    assert_eq!(stored(), IncompleteFolder::Inherit);
+    let off = rig
+        .post(
+            "/api/v2/torrents/createCategory",
+            "category=films&downloadPathEnabled=false",
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.body);
+    assert_eq!(
+        rig.get("/api/v2/torrents/categories").await.json()["films"]["download_path"],
+        json!(false)
+    );
+}
+
+// qBittorrent's slow torrent keys: off, 2 KiB/s and 60 seconds until
+// set; the upload threshold reads as qBittorrent's default and a write of
+// it is taken and kept nowhere; a negative value is refused whole.
+#[tokio::test]
+async fn slow_torrent_preferences_read_and_apply_in_qbittorrents_units() {
+    let rig = rig().await;
+    let before = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(
+        [
+            &before["dont_count_slow_torrents"],
+            &before["slow_torrent_dl_rate_threshold"],
+            &before["slow_torrent_ul_rate_threshold"],
+            &before["slow_torrent_inactive_timer"],
+        ],
+        [&json!(false), &json!(2), &json!(2), &json!(60)]
+    );
+    let json = r#"{"dont_count_slow_torrents":true,"slow_torrent_dl_rate_threshold":8,"slow_torrent_ul_rate_threshold":40,"slow_torrent_inactive_timer":120}"#;
+    assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
+    let saved = rig.config.read().await.torrent.clone();
+    assert_eq!(
+        (
+            saved.dont_count_slow_torrents,
+            saved.slow_download_rate_kib,
+            saved.slow_inactive_secs
+        ),
+        (true, 8, 120)
+    );
+    let after = rig.get("/api/v2/app/preferences").await.json();
+    assert_eq!(
+        [
+            &after["dont_count_slow_torrents"],
+            &after["slow_torrent_dl_rate_threshold"],
+            &after["slow_torrent_ul_rate_threshold"],
+            &after["slow_torrent_inactive_timer"],
+        ],
+        [&json!(true), &json!(8), &json!(2), &json!(120)]
+    );
+    for refused in [
+        r#"{"slow_torrent_dl_rate_threshold":-1}"#,
+        r#"{"slow_torrent_inactive_timer":-1}"#,
+        r#"{"slow_torrent_ul_rate_threshold":-1,"dont_count_slow_torrents":false}"#,
+    ] {
+        assert_eq!(
+            rig.set_preferences(refused).await,
+            StatusCode::BAD_REQUEST,
+            "{refused}"
+        );
+    }
+    assert_eq!(rig.config.read().await.torrent, saved);
+}
+
 #[tokio::test]
 async fn preferences_read_and_apply_the_mapped_keys() {
     let rig = rig().await;
@@ -3142,6 +3761,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(before["max_connec"], 200);
     assert_eq!(before["max_uploads"], 8);
     assert_eq!(before["connection_speed"], 30);
+    assert_eq!(before["socket_send_buffer_size"], 0);
     assert_eq!(before["enable_multi_connections_from_same_ip"], false);
     assert_eq!(before["bittorrent_protocol"], 0);
     assert_eq!(
@@ -3174,7 +3794,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
     assert_eq!(after["max_active_downloads"], 7);
     assert_eq!(after["listen_port"], before["listen_port"]);
 
-    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
+    let json = r#"{"max_connec":400,"max_connec_per_torrent":80,"max_uploads":12,"connection_speed":50,"socket_send_buffer_size":1048576,"enable_multi_connections_from_same_ip":true,"bittorrent_protocol":0,"webtorrent_stun_server":"stun.example:3478","dht_bootstrap_nodes":" router.example:6881 ","ip_filter_enabled":true,"ip_filter_path":"/var/lib/weaver/level1.p2p","stop_tracker_timeout":0}"#;
     assert_eq!(rig.set_preferences(json).await, StatusCode::OK);
     let after = rig.get("/api/v2/app/preferences").await.json();
     assert_eq!(
@@ -3196,6 +3816,7 @@ async fn preferences_read_and_apply_the_mapped_keys() {
         ]
     );
     assert_eq!(after["enable_multi_connections_from_same_ip"], true);
+    assert_eq!(after["socket_send_buffer_size"], 1_048_576);
     assert_eq!(after["dht_bootstrap_nodes"], "router.example:6881");
     assert_eq!(after["webtorrent_stun_server"], "stun.example:3478");
     assert_eq!(after["ip_filter_enabled"], true);
@@ -4137,12 +4758,15 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
         )
         .await
         .json();
-    assert_eq!(upload, json!({ &upper: 65_536, &two: 0, &missing: -1 }));
+    assert_eq!(
+        upload,
+        json!({ (&upper): 65_536, (&two): 0, (&missing): -1 })
+    );
     let download = rig
         .post("/api/v2/torrents/downloadLimit", "hashes=all")
         .await
         .json();
-    assert_eq!(download, json!({ &one: 1_048_576, &two: 1_048_576 }));
+    assert_eq!(download, json!({ (&one): 1_048_576, (&two): 1_048_576 }));
 
     let properties = rig
         .get(&format!("/api/v2/torrents/properties?hash={two}"))
@@ -4163,7 +4787,7 @@ async fn a_torrents_rate_limits_are_set_and_read_back() {
         .post("/api/v2/torrents/downloadLimit", "hashes=all")
         .await
         .json();
-    assert_eq!(all, json!({ &one: 0, &two: 0 }));
+    assert_eq!(all, json!({ (&one): 0, (&two): 0 }));
     let properties = rig
         .get(&format!("/api/v2/torrents/properties?hash={one}"))
         .await
@@ -4609,7 +5233,7 @@ fn a_listed_peer_shows_its_letters_connection_and_contribution() {
     // `SyncController::torrentPeersAction`).
     let on_i2p = PeerInfo {
         addr: weaver_server_core::torrents::PeerAddress::I2p(
-            weaver_server_core::torrents::I2pHash([0; 32]),
+            weaver_server_core::torrents::DestHash::new([0; 32]),
         ),
         connection: ConnectionKind::I2p,
         ..quiet
@@ -4634,7 +5258,7 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
         .await
         .json();
     assert_eq!(listed["full_update"], true);
-    assert_eq!(listed["peers"], serde_json::json!({}));
+    assert_eq!(listed["peers"], weaver_json::json!({}));
     assert_eq!(
         rig.get("/api/v2/sync/torrentPeers?hash=00").await.status,
         StatusCode::NOT_FOUND
@@ -4681,6 +5305,133 @@ async fn peers_are_listed_by_hash_and_a_ban_reaches_every_torrent() {
         rig.post_as("/api/v2/transfer/banPeers", "peers=127.0.0.3%3A1", READER)
             .await
             .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+// `torrents/addPeers` hands IP socket addresses to each torrent named and
+// answers, by hash, how many each took and how many of those named it did
+// not: a private torrent takes none. A host name is no peer, a call past
+// the bound is refused, and one naming no valid peer is refused as
+// qBittorrent refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peers_are_added_by_hand_and_a_private_torrent_takes_none() {
+    use weaver_server_core::torrents::service::trackers::MAX_OPERATOR_PEERS;
+
+    let rig = rig().await;
+    rig.add_file(&metainfo("open.mkv", 3000, false), &[]).await;
+    rig.add_file(&metainfo("closed.mkv", 3000, true), &[]).await;
+    let listed = rig.torrents().await;
+    let hash_of = |private: bool| -> String {
+        listed.iter().find(|row| row["private"] == private).unwrap()["hash"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (open, closed) = (hash_of(false), hash_of(true));
+
+    // Three named: two addresses and a host name, which is not looked up.
+    let added = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!(
+                "hashes={open}%7C{closed}&peers=10.0.0.9%3A6881%7C%5B%3A%3A9%5D%3A6881%7Cpeer.example%3A6881"
+            ),
+        )
+        .await;
+    assert_eq!(added.status, StatusCode::OK);
+    let answer = added.json();
+    assert_eq!(
+        answer[&closed],
+        weaver_json::json!({"added": 0, "failed": 3})
+    );
+    let took = answer[&open]["added"].as_u64().unwrap();
+    assert!(took <= 2, "{answer}");
+    assert_eq!(answer[&open]["failed"].as_u64().unwrap(), 3 - took);
+    assert_eq!(answer.as_object().unwrap().len(), 2);
+
+    let none = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers=peer.example%3A6881%7C10.0.0.9"),
+        )
+        .await;
+    assert_eq!(
+        (none.status, none.body.as_str()),
+        (StatusCode::BAD_REQUEST, "No valid peers were specified")
+    );
+    let past: Vec<String> = (0..=MAX_OPERATOR_PEERS)
+        .map(|n| format!("10.0.{}.{}%3A6881", n / 250, n % 250 + 1))
+        .collect();
+    let refused = rig
+        .post(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers={}", past.join("%7C")),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        rig.post_as(
+            "/api/v2/torrents/addPeers",
+            &format!("hashes={open}&peers=10.0.0.9%3A6881"),
+            READER
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+// `torrents/removeCategories` removes each category named, one a line,
+// from the settings and the database; a name Weaver does not have is
+// skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn categories_named_are_removed_and_unknown_ones_skipped() {
+    let rig = rig().await;
+    for name in ["tv", "movies", "music"] {
+        assert_eq!(
+            rig.post(
+                "/api/v2/torrents/createCategory",
+                &format!("category={name}")
+            )
+            .await
+            .status,
+            StatusCode::OK
+        );
+    }
+    let removed = rig
+        .post(
+            "/api/v2/torrents/removeCategories",
+            "categories=tv%0Anowhere%0Amusic",
+        )
+        .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    let listed = rig.get("/api/v2/torrents/categories").await.json();
+    let names: Vec<&String> = listed.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["movies"]);
+    let saved: Vec<String> = rig
+        .db
+        .load_config()
+        .unwrap()
+        .categories
+        .into_iter()
+        .map(|category| category.name)
+        .collect();
+    assert_eq!(saved, ["movies"]);
+    assert_eq!(
+        rig.post("/api/v2/torrents/removeCategories", "categories=nowhere")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rig.post_as(
+            "/api/v2/torrents/removeCategories",
+            "categories=movies",
+            READER
+        )
+        .await
+        .status,
         StatusCode::FORBIDDEN
     );
 }
@@ -5215,7 +5966,7 @@ fn with_control_key(rig: &Rig) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
 }
 
@@ -5809,7 +6560,7 @@ async fn maindata_carries_the_announce_flags_and_the_session_state() {
     assert_eq!(state["alltime_ul"], 0);
     assert_eq!(state["last_external_address_v4"], "");
     assert_eq!(state["use_subcategories"], false);
-    assert!(state["free_space_on_disk"].is_i64());
+    assert!(state["free_space_on_disk"].as_i64().is_some());
 
     let paused = rig.post("/api/v2/transfer/pauseSession", "").await;
     assert_eq!(paused.status, StatusCode::NO_CONTENT);
@@ -5892,6 +6643,65 @@ async fn rss_feeds_are_added_listed_renamed_and_removed() {
     let removed = rig.post("/api/v2/rss/removeItem", "path=renamed").await;
     assert_eq!(removed.status, StatusCode::OK);
     assert_eq!(rig.get("/api/v2/rss/items").await.json(), json!({}));
+}
+
+// A build without RSS feeds takes no change to one and still lists those
+// stored.
+#[tokio::test]
+async fn a_build_without_rss_feeds_only_lists_them() {
+    let mut db = Database::open_in_memory().unwrap();
+    db.insert_rss_feed(&weaver_server_core::RssFeedRow {
+        scripts: Vec::new(),
+        id: 1,
+        name: "one".into(),
+        url: "http://feeds.invalid/a.xml".into(),
+        enabled: true,
+        poll_interval_secs: 900,
+        username: None,
+        password: None,
+        default_category: None,
+        default_metadata: vec![],
+        etag: None,
+        last_modified: None,
+        last_polled_at: None,
+        last_success_at: None,
+        last_error: None,
+        last_fault: None,
+        consecutive_failures: 0,
+    })
+    .unwrap();
+    db.set_rss_feeds(weaver_server_core::settings::model::RssFeeds::LeftOut);
+    let rig = rig_around(
+        tempfile::tempdir().unwrap(),
+        db,
+        None,
+        None,
+        RuntimeSecurityConfig::default(),
+        scheduler(),
+        Api::LATEST,
+    );
+    let stored = rig.get("/api/v2/rss/items").await.json();
+    assert_eq!(stored["one"]["url"], "http://feeds.invalid/a.xml");
+    let url = url_encode("http://feeds.invalid/b.xml");
+    for (action, body) in [
+        ("addFeed", format!("url={url}&path=two")),
+        ("setFeedURL", format!("url={url}&path=one")),
+        (
+            "setFeedRefreshInterval",
+            "path=one&refreshInterval=60".to_owned(),
+        ),
+        ("moveItem", "itemPath=one&destPath=two".to_owned()),
+        ("refreshItem", "itemPath=one".to_owned()),
+        ("removeItem", "path=one".to_owned()),
+    ] {
+        let refused = rig.post(&format!("/api/v2/rss/{action}"), &body).await;
+        assert_eq!(
+            (refused.status, refused.body.as_str()),
+            (StatusCode::CONFLICT, "RSS feeds is not available in Weaver"),
+            "{action}"
+        );
+    }
+    assert_eq!(rig.get("/api/v2/rss/items").await.json(), stored);
 }
 
 // Each feed's articles are the 50 it saw last, as a read of that feed
@@ -6004,8 +6814,8 @@ async fn a_read_key_sees_no_feed_or_blocklist_passkey() {
     let mut admin = read(PREFERENCES, ADMIN).await.json();
     assert_eq!(admin["ip_filter_path"], LIST);
     // Nothing else differs.
-    reader["ip_filter_path"].take();
-    admin["ip_filter_path"].take();
+    reader.get_mut("ip_filter_path").unwrap().take();
+    admin.get_mut("ip_filter_path").unwrap().take();
     assert_eq!(reader, admin);
 
     let json = format!(r#"{{"ip_filter_path":"{PATH}"}}"#);
@@ -6014,6 +6824,114 @@ async fn a_read_key_sees_no_feed_or_blocklist_passkey() {
         read(PREFERENCES, READER).await.json()["ip_filter_path"],
         PATH
     );
+}
+
+// A blocklist address that links a secret is an Admin's: only an Admin key
+// names one or reads the name, none reads the value, and a lesser key that
+// writes back what it read changes nothing.
+#[tokio::test]
+async fn a_blocklist_secret_is_an_admin_keys() {
+    const PREFERENCES: &str = "/api/v2/app/preferences";
+    const NAMED: &str = "https://lists.invalid/level1.gz?token={secret:Token}";
+    let rig = rig().await;
+    with_control_key(&rig);
+    let token = rig.db.create_secret("Token", "list5ecret").unwrap().id;
+    let set = async |path: &str, key: &str| {
+        let json = url_encode(&json!({ "ip_filter_path": path }).to_string());
+        rig.post_as("/api/v2/app/setPreferences", &format!("json={json}"), key)
+            .await
+    };
+    let path = async |key: &str| {
+        let read = rig
+            .send(
+                Request::get(PREFERENCES)
+                    .header("x-api-key", key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(!read.body.contains("5ecret") && !read.body.contains(&token));
+        read.json()["ip_filter_path"].clone()
+    };
+    let saved = async || rig.config.read().await.torrent.blocklist.clone();
+
+    assert_eq!(set(NAMED, CONTROLLER).await.status, StatusCode::FORBIDDEN);
+    let unknown = "https://lists.invalid/{secret:Nobody}";
+    assert_eq!(set(unknown, ADMIN).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(saved().await, None);
+
+    assert_eq!(set(NAMED, ADMIN).await.status, StatusCode::OK);
+    let stored = format!("https://lists.invalid/level1.gz?token={{secret:{token}}}");
+    assert_eq!(saved().await.as_ref(), Some(&stored));
+    assert_eq!(path(ADMIN).await, NAMED);
+    let redacted = path(CONTROLLER).await;
+    assert_eq!(redacted, "https://lists.invalid:443/…");
+    assert_eq!(path(READER).await, redacted);
+
+    assert_eq!(
+        set(redacted.as_str().unwrap(), CONTROLLER).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(saved().await, Some(stored));
+    assert!(rig.db.delete_secret(&token).is_err());
+}
+
+// The blocklist's address or path is an Admin's to change and, where it is a
+// URL, to read whole. A lesser key that writes back what it read changes
+// nothing and is not refused.
+#[tokio::test]
+async fn the_blocklist_address_is_an_admin_keys() {
+    const PREFERENCES: &str = "/api/v2/app/preferences";
+    const LIST: &str = "https://lists.invalid:8443/level1.gz?token=list5ecret";
+    const OTHER: &str = "https://other.invalid/level1.gz";
+    const PATH: &str = "/var/lib/weaver/level1.p2p";
+    let rig = rig().await;
+    with_control_key(&rig);
+    let set = async |path: &str, key: &str| {
+        let json = url_encode(&json!({ "ip_filter_path": path }).to_string());
+        rig.post_as("/api/v2/app/setPreferences", &format!("json={json}"), key)
+            .await
+            .status
+    };
+    let path = async |key: &str| {
+        let read = rig
+            .send(
+                Request::get(PREFERENCES)
+                    .header("x-api-key", key)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        read.json()["ip_filter_path"].clone()
+    };
+    let saved = async || rig.config.read().await.torrent.blocklist.clone();
+
+    // None is saved yet: a lesser key sets none.
+    assert_eq!(set(LIST, CONTROLLER).await, StatusCode::FORBIDDEN);
+    assert_eq!(set(PATH, CONTROLLER).await, StatusCode::FORBIDDEN);
+    assert_eq!(saved().await, None);
+
+    assert_eq!(set(LIST, ADMIN).await, StatusCode::OK);
+    assert_eq!(path(ADMIN).await, LIST);
+    let redacted = path(CONTROLLER).await;
+    assert_eq!(redacted, "https://lists.invalid:8443/…");
+    assert_eq!(path(READER).await, redacted);
+    assert_eq!(
+        set(redacted.as_str().unwrap(), CONTROLLER).await,
+        StatusCode::OK
+    );
+    assert_eq!(saved().await.as_deref(), Some(LIST));
+    for other in [OTHER, PATH] {
+        assert_eq!(set(other, CONTROLLER).await, StatusCode::FORBIDDEN);
+        assert_eq!(saved().await.as_deref(), Some(LIST));
+    }
+
+    // A path reads as it is, and is no more a lesser key's to change.
+    assert_eq!(set(PATH, ADMIN).await, StatusCode::OK);
+    assert_eq!(path(CONTROLLER).await, PATH);
+    assert_eq!(set(PATH, CONTROLLER).await, StatusCode::OK);
+    assert_eq!(set(OTHER, CONTROLLER).await, StatusCode::FORBIDDEN);
+    assert_eq!(saved().await.as_deref(), Some(PATH));
 }
 
 // A feed added without a path is named by its url's scheme, host and port,
@@ -6059,12 +6977,12 @@ async fn a_feed_name_and_refusal_carry_no_url_key() {
     );
 }
 
-// An article's link is its download link, which can carry an indexer's key
+// An article's link is its download link, which can carry a site's key
 // or a tracker's passkey: a key that is not an Admin sees its scheme, host
 // and port, and of a magnet only its scheme. An Admin sees it whole.
 #[tokio::test]
 async fn a_read_key_sees_no_article_link_passkey() {
-    const INDEXER: &str = "https://indexer.invalid/api?t=get&id=1&apikey=item5ecret";
+    const FILES: &str = "https://files.invalid/api?t=get&id=1&apikey=item5ecret";
     const MAGNET: &str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\
         &tr=https%3A%2F%2Ftracker.invalid%2Fmagnet5ecret%2Fannounce";
     const PATH: &str = "/api/v2/rss/items?withData=true";
@@ -6078,7 +6996,7 @@ async fn a_read_key_sees_no_article_link_passkey() {
         .await;
     assert_eq!(added.status, StatusCode::OK);
     let feed = rig.db.list_rss_feeds().unwrap().remove(0);
-    for (seen_at, (item_id, url)) in [("indexer", INDEXER), ("magnet", MAGNET)]
+    for (seen_at, (item_id, url)) in [("files", FILES), ("magnet", MAGNET)]
         .into_iter()
         .enumerate()
     {
@@ -6131,7 +7049,7 @@ async fn a_read_key_sees_no_article_link_passkey() {
         assert!(!reader.body.contains("tr="), "{key} {}", reader.body);
         // An article's id is its keyed digest: a feed often gives the
         // link as the id.
-        assert!(!reader.body.contains("\"id\":\"indexer\""), "{key}");
+        assert!(!reader.body.contains("\"id\":\"files\""), "{key}");
         let shown: std::collections::BTreeMap<String, (Value, Value)> = links(&reader.json())
             .into_iter()
             .map(|(id, url, link)| (id, (url, link)))
@@ -6140,10 +7058,10 @@ async fn a_read_key_sees_no_article_link_passkey() {
             shown,
             [
                 (
-                    id("indexer"),
+                    id("files"),
                     (
-                        json!("https://indexer.invalid:443/…"),
-                        json!("https://indexer.invalid:443/…"),
+                        json!("https://files.invalid:443/…"),
+                        json!("https://files.invalid:443/…"),
                     ),
                 ),
                 (id("magnet"), (json!("magnet:…"), json!("magnet:…"))),
@@ -6161,7 +7079,7 @@ async fn a_read_key_sees_no_article_link_passkey() {
     assert_eq!(
         shown,
         [
-            (id("indexer"), (json!(INDEXER), json!(INDEXER))),
+            (id("files"), (json!(FILES), json!(FILES))),
             (id("magnet"), (json!(MAGNET), json!(MAGNET))),
         ]
         .into()
@@ -6369,6 +7287,7 @@ async fn torrents_info_filters_and_pages_as_the_whole_list() {
     assert_eq!(all[44]["name"], "44.mkv");
 }
 mod creator;
+mod cross_seed_tools;
 mod rows;
 
 // Every action qBittorrent 5.3.0 takes only as a POST
@@ -6727,7 +7646,7 @@ async fn preferences_and_bans_rollback_combined_preferences_on_failure() {
     let before = rig.db.load_config().unwrap();
     let config = rig.config.read().await.clone();
     let store = rig.db.datastore();
-    SqlRuntime::run_in_transaction(&store, "test.reject_share_limit", |tx| {
+    SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
         Box::pin(async move {
             tx.execute(
                 "CREATE TRIGGER reject_share_limit BEFORE INSERT ON settings
@@ -6790,6 +7709,23 @@ async fn preferences_and_bans_keep_config_readable_while_persisting() {
     assert!(disk.banned_ips.contains(&ips[0].to_string()));
     assert!(disk.stun_server.is_empty());
     assert_eq!(rig.config.read().await.torrent.banned_ips, disk.banned_ips);
+}
+
+// A refused seeding policy answers in the settings' own words.
+#[test]
+fn a_refused_seeding_policy_keeps_its_released_words() {
+    for (fault, words) in [
+        (
+            SeedingPolicyFault::NeverOff,
+            "a seeding mode, action and seed-time counting are set or inherited, never off",
+        ),
+        (
+            SeedingPolicyFault::Ratio,
+            "a ratio goal must be zero or more",
+        ),
+    ] {
+        assert_eq!(PreferenceRefused::Seeding(fault).to_string(), words);
+    }
 }
 
 // The global share limits are written as qBittorrent's `setPreferences`
@@ -7041,3 +7977,4 @@ async fn a_magnet_past_the_text_bound_fails_its_add() {
     assert_eq!(taken.json()["success_count"], 1, "{}", taken.body);
     assert_eq!(rig.torrents().await.len(), 2);
 }
+mod cross_seeds;

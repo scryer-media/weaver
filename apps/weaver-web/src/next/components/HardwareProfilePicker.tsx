@@ -5,7 +5,6 @@ import { Leaf, Rocket, Scale } from "lucide-react";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import {
-  profileBody,
   profileName,
   type HardwareProfileName,
   type HardwareProfileSettings,
@@ -81,9 +80,6 @@ export function HardwareProfilePicker({
                   </span>
                 ) : null}
               </div>
-              <p className="text-[12px] leading-[1.45] text-wv-muted">
-                {profileBody(t, option.profile)}
-              </p>
             </button>
           );
         })}

@@ -7,6 +7,15 @@ import { POST_PROCESSING_RESULTS_QUERY } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
 import { cn } from "@/lib/utils";
 import { WV } from "../data/palette";
+import {
+  isMarkedUnconfined,
+  outcomeName,
+  readOutcome,
+  readUnconfinedCause,
+  type NamedUnconfinedCause,
+  type ScriptOutcome,
+  type ScriptStatus,
+} from "../data/script-runs";
 import { countLabel } from "../i18n/labels";
 import { DetailBlock, Square, Tag } from "./chrome";
 import { Icon } from "./icons";
@@ -65,11 +74,18 @@ export function ScriptRunName({ run }: { run: ScriptRunInstance }) {
 
 interface ScriptResult extends ScriptRunOutputSource, ScriptRunInstance {
   event: string;
-  status: string;
+  outcome: ScriptOutcome;
   errorMessage: string | null;
   finishedAtEpochMs: number;
   background: boolean;
+  unconfinedCause: NamedUnconfinedCause | null;
 }
+
+/** A result as the API answers it, its names not read yet. */
+type AnsweredResult = Omit<ScriptResult, "outcome" | "unconfinedCause"> & {
+  status: string;
+  unconfinedCause: string | null;
+};
 
 const OUTPUT_QUERY = gql`
   query ScriptOutput($outputId: String!) {
@@ -77,24 +93,28 @@ const OUTPUT_QUERY = gql`
   }
 `;
 
+/** A run that was skipped or cancelled did nothing worth a colour. */
+const QUIET_TONE = { color: WV.idle, text: "text-wv-muted" };
+
 /** How a run ended, as the colour of its square and of the word beside it. */
-const STATUS_TONE: Record<string, { color: string; text: string }> = {
+const STATUS_TONE: Record<ScriptStatus, { color: string; text: string }> = {
   SUCCEEDED: { color: WV.accent, text: "text-wv-accent" },
   WARNING: { color: WV.warn, text: "text-wv-warn" },
   FAILED: { color: WV.error, text: "text-wv-error-text" },
   TIMED_OUT: { color: WV.error, text: "text-wv-error-text" },
   INTERRUPTED: { color: WV.error, text: "text-wv-error-text" },
+  SKIPPED: QUIET_TONE,
+  CANCELLED: QUIET_TONE,
 };
-
-/** A run that was skipped or cancelled did nothing worth a colour. */
-const QUIET_TONE = { color: WV.idle, text: "text-wv-muted" };
 
 const QUIET_ACTION =
   "cursor-pointer text-wv-dim hover:text-wv-fg wv-touch:flex wv-touch:min-h-11 wv-touch:items-center wv-touch:text-[13px]";
 
 /** How a run ended: a square and the status beside it. */
-export function ScriptStatusMark({ status }: { status: string }) {
-  const tone = STATUS_TONE[status] ?? QUIET_TONE;
+export function ScriptStatusMark({ outcome }: { outcome: ScriptOutcome }) {
+  const tone =
+    outcome.kind === "KNOWN" ? STATUS_TONE[outcome.status] : QUIET_TONE;
+  const status = outcomeName(outcome);
   return (
     <span
       data-testid={jobIds.scriptRunStatus(status)}
@@ -114,6 +134,19 @@ export function FireAndForgetTag() {
   return (
     <span className="flex flex-none whitespace-nowrap">
       <Tag>{t("next.postProcessing.fireAndForget")}</Tag>
+    </span>
+  );
+}
+
+/** Marks a run the host failed to sandbox. */
+export function UnconfinedTag() {
+  const t = useTranslate();
+  return (
+    <span
+      data-testid={jobIds.scriptRunUnconfined}
+      className="flex flex-none whitespace-nowrap"
+    >
+      <Tag>{t("next.postProcessing.unconfinedChip")}</Tag>
     </span>
   );
 }
@@ -192,8 +225,9 @@ function RunOutput({ result }: { result: ScriptResult }) {
         <span className="flex min-w-0 items-center gap-[10px]">
           <ScriptRunName run={result} />
           {result.background ? <FireAndForgetTag /> : null}
+          {isMarkedUnconfined(result) ? <UnconfinedTag /> : null}
         </span>
-        <ScriptStatusMark status={result.status} />
+        <ScriptStatusMark outcome={result.outcome} />
       </div>
       {result.errorMessage ? (
         <span className="text-[12.5px] text-wv-error-text">
@@ -252,13 +286,19 @@ function EventRuns({
 export function JobScriptResults({ jobId }: { jobId: number }) {
   const t = useTranslate();
   const [{ data, error }, refresh] = useQuery<{
-    postProcessingResults: ScriptResult[];
+    postProcessingResults: AnsweredResult[];
   }>({
     query: POST_PROCESSING_RESULTS_QUERY,
     variables: { jobId },
     requestPolicy: "cache-and-network",
   });
-  const results = data?.postProcessingResults ?? [];
+  const results = (data?.postProcessingResults ?? []).map(
+    ({ status, ...result }): ScriptResult => ({
+      ...result,
+      outcome: readOutcome(status),
+      unconfinedCause: readUnconfinedCause(result.unconfinedCause),
+    }),
+  );
   const groups = new Map<string, ScriptResult[]>();
   for (const result of results) {
     const entries = groups.get(result.event) ?? [];

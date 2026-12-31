@@ -394,7 +394,7 @@ fn a_replicated_failure_keeps_its_kind_message_and_source() {
     );
     let unresolved = io::Error::other(ResolutionFailed).replicate();
     assert!(unresolved.get_ref().unwrap().is::<ResolutionFailed>());
-    let tunnel = TunnelError::Engine("routed DNS could not resolve the destination".into());
+    let tunnel = crate::HopFault::DnsUnresolved.engine();
     let copy = io::Error::other(tunnel.clone()).replicate();
     assert_eq!(
         copy.get_ref().unwrap().downcast_ref::<TunnelError>(),
@@ -428,4 +428,19 @@ async fn a_blocking_host_lookup_is_noted_as_the_hosts_dns() {
         .collect();
     assert_eq!(host_v4, found);
     assert_eq!(resolution.error, None);
+}
+
+// Each name the host's own DNS is asked for is counted under that name,
+// answered or held, and an address is counted under none.
+#[tokio::test]
+async fn the_host_is_asked_for_each_name_and_counted_under_it() {
+    let egress = crate::test_support::loopback::egress(0, Duration::from_secs(30));
+    let asked = || host_asked::count(|host| host == "localhost");
+    let before = asked();
+    egress.resolve_blocking("localhost").unwrap();
+    egress.resolve_blocking("localhost").unwrap();
+    // Other tests may ask for it too, never fewer times.
+    assert!(asked() >= before + 2);
+    egress.resolve_blocking("127.0.0.1").unwrap();
+    assert_eq!(host_asked::count(|host| host.parse::<IpAddr>().is_ok()), 0);
 }

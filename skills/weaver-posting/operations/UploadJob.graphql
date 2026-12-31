@@ -20,7 +20,10 @@
 # `torrent` is set for a torrent job: its options and, once
 # CREATED, its info hashes and the download job seeding it. Its trackers
 # show whole to CONTROL and as scheme, host and port below; its web seeds
-# lose any user, password and query below ADMIN. Scope: READ.
+# lose any user, password and query below ADMIN. `hasArchivePassword`:
+# its 7z archive is encrypted; `passwordInNzb`: its NZB carries the
+# password (null when it has none). The password itself is
+# UploadJobPassword, ADMIN only. Scope: READ.
 # Variables: {"id": 1}
 query UploadJob($id: Int!) {
   uploadJob(id: $id) {
@@ -56,6 +59,8 @@ query UploadJob($id: Int!) {
     nzbIncomplete
     tags
     servers
+    hasArchivePassword
+    passwordInNzb
     renamedFiles {
       listed {
         from

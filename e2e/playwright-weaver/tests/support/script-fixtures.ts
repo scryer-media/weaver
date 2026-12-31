@@ -10,7 +10,7 @@ import path from "node:path";
  * Weaver runs scripts from `data_dir/scripts`; Playwright shares that volume
  * at /weaver-data. Every fixture starts with the same recorder: it writes the
  * environment it was given, its working directory and its argument count to
- * `/data/script-records/<id>.env` (renamed into place, so a reader never sees
+ * `/script-io/records/<id>.env` (renamed into place, so a reader never sees
  * half a record). Assertions read those records instead of trusting output.
  *
  * A gated fixture blocks on a FIFO named after the script and job until the
@@ -18,10 +18,14 @@ import path from "node:path";
  * sleep on either side.
  */
 export const SCRIPTS_DIR = "/weaver-data/scripts";
-export const RECORDS_DIR = "/weaver-data/script-records";
-const WEAVER_RECORDS_DIR = "/data/script-records";
-const GATES_DIR = "/weaver-data/script-gates";
-const WEAVER_GATES_DIR = "/data/script-gates";
+/**
+ * The folder the fixtures write to, mounted at the same path in Weaver and in
+ * Playwright. It is outside Weaver's data folder, so `useScripts` can open it
+ * to sandboxed scripts.
+ */
+export const SCRIPT_IO_DIR = "/script-io";
+export const RECORDS_DIR = `${SCRIPT_IO_DIR}/records`;
+const GATES_DIR = `${SCRIPT_IO_DIR}/gates`;
 
 export type ScriptKind = "POST-PROCESSING" | "QUEUE" | "SCAN" | "SCHEDULER" | "FEED";
 
@@ -55,7 +59,7 @@ function shellQuote(value: string): string {
 
 /** The recorder every fixture starts with. */
 function recorder(name: string): string {
-  return `record_dir=${WEAVER_RECORDS_DIR}
+  return `record_dir=${RECORDS_DIR}
 mkdir -p "$record_dir"
 record_id="$(date +%s)-$$-$(od -An -N4 -tu4 /dev/urandom | tr -d ' \\n')"
 {
@@ -75,8 +79,8 @@ mv "$record_dir/.$record_id" "$record_dir/$record_id.env"
 
 function gate(name: string): string {
   return `job_id="\${NZBNA_NZBID:-\${NZBPP_NZBID:-\${NZBNP_NZBNAME:-none}}}"
-mkdir -p ${WEAVER_GATES_DIR}
-gate=${WEAVER_GATES_DIR}/${name}-"$job_id"
+mkdir -p ${GATES_DIR}
+gate=${GATES_DIR}/${name}-"$job_id"
 mkfifo "$gate"
 read -r release < "$gate"
 rm -f "$gate"

@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeTuple;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use weaver_graph::{ByteRange, Give, MemberId, Segment, Shelf, SliceVerdict, Take};
+use weaver_graph::{ByteRange, Give, MemberId, PartsFault, Segment, Shelf, SliceVerdict, Take};
 
 // A run is folded eagerly inside its block, so ordered traffic needs one per
 // grid, and the pending bounds only bite on pathological interleavings.
@@ -394,7 +394,7 @@ pub(crate) struct Grid {
 
 impl Grid {
     // Each member's shelf of blocks, in the order the grid encodes them.
-    pub(crate) fn parts(&self, take: &mut Take) -> Result<(), String> {
+    pub(crate) fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.files
             .values()
             .try_for_each(|file| take.shelf(&file.blocks))
@@ -402,7 +402,7 @@ impl Grid {
 
     // The loads are counted again from the blocks given back, once per
     // block, so loads facts were written with stand for nothing.
-    pub(crate) fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    pub(crate) fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.load = Load::default();
         for (&(_, block_size), file) in &mut self.files {
             give.shelf(&mut file.blocks)?;

@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Aktivní"
+  },
+  "addPaused": {
+    "message": "Přidat pozastavené"
+  },
+  "added": {
+    "message": "Přidáno"
+  },
+  "address": {
+    "message": "Adresa Weaveru"
+  },
+  "addressMismatch": {
+    "message": "Weaver používá jinou adresu"
+  },
+  "alreadyAdded": {
+    "message": "Už přidáno"
+  },
+  "ask": {
+    "message": "Zeptat se…"
+  },
+  "askFirst": {
+    "message": "Zeptat se před odesláním"
+  },
+  "back": {
+    "message": "Zpět"
+  },
+  "browsing": {
+    "message": "Procházení I2P"
+  },
+  "browsingOff": {
+    "message": "Ve Weaveru vypnuto"
+  },
+  "cancel": {
+    "message": "Zrušit"
+  },
+  "cancelled": {
+    "message": "Zrušeno"
+  },
+  "catchClicks": {
+    "message": "Odesílat kliknutí na webech .i2p do Weaveru"
+  },
+  "catching": {
+    "message": "Zachytávání kliknutí"
+  },
+  "catchingNotLinked": {
+    "message": "Nepropojeno"
+  },
+  "catchingSwitchedOff": {
+    "message": "Vypnuto v nastavení"
+  },
+  "category": {
+    "message": "Kategorie"
+  },
+  "controlledElsewhere": {
+    "message": "Proxy je řízena odjinud"
+  },
+  "duplicateBlocked": {
+    "message": "Duplikát zablokován"
+  },
+  "edit": {
+    "message": "Upravit"
+  },
+  "extDescription": {
+    "message": "Weby I2P a stahování přes váš Weaver"
+  },
+  "failed": {
+    "message": "Selhalo"
+  },
+  "fetchFailed": {
+    "message": "Nepodařilo se načíst"
+  },
+  "fetching": {
+    "message": "Načítání"
+  },
+  "finished": {
+    "message": "Dokončeno"
+  },
+  "forbidden": {
+    "message": "Weaver to nepovolil"
+  },
+  "host": {
+    "message": "Hostitel"
+  },
+  "interrupted": {
+    "message": "Přerušeno"
+  },
+  "invalid": {
+    "message": "Neplatné"
+  },
+  "limit": {
+    "message": "Limit"
+  },
+  "link": {
+    "message": "Propojit"
+  },
+  "linkEnded": {
+    "message": "Weaver propojení ukončil"
+  },
+  "linked": {
+    "message": "Propojeno"
+  },
+  "linksOnPage": {
+    "message": "Odkazy na této stránce"
+  },
+  "loading": {
+    "message": "Načítání"
+  },
+  "loginRefused": {
+    "message": "Přihlášení odmítnuto"
+  },
+  "newPassword": {
+    "message": "Nové heslo"
+  },
+  "newPasswordConfirm": {
+    "message": "Stávající heslo přestane fungovat."
+  },
+  "noAnswer": {
+    "message": "Nedostupné"
+  },
+  "noLimit": {
+    "message": "Bez limitu"
+  },
+  "noLinks": {
+    "message": "Žádné odkazy"
+  },
+  "noRecent": {
+    "message": "Nic neodesláno"
+  },
+  "none": {
+    "message": "Žádná"
+  },
+  "notADownload": {
+    "message": "Není torrent ani NZB"
+  },
+  "notALink": {
+    "message": "Není odkaz ke stažení"
+  },
+  "notConfigured": {
+    "message": "Nenastaveno"
+  },
+  "notLinked": {
+    "message": "Nepropojeno s Weaverem"
+  },
+  "notListening": {
+    "message": "Nenaslouchá"
+  },
+  "notPausable": {
+    "message": "NZB nelze přidat pozastavené"
+  },
+  "notWeaver": {
+    "message": "Na této adrese není Weaver"
+  },
+  "notifyEnds": {
+    "message": "Upozornit, když stahování skončí nebo selže"
+  },
+  "off": {
+    "message": "Vypnuto"
+  },
+  "on": {
+    "message": "Zapnuto"
+  },
+  "options": {
+    "message": "Nastavení"
+  },
+  "otherDevicesOff": {
+    "message": "Ostatní zařízení jsou ve Weaveru vypnutá"
+  },
+  "pageUnreadable": {
+    "message": "Tuto stránku nelze přečíst"
+  },
+  "password": {
+    "message": "Heslo"
+  },
+  "pauseAll": {
+    "message": "Pozastavit Weaver"
+  },
+  "pauseFor": {
+    "message": "Pozastavit na"
+  },
+  "paused": {
+    "message": "Pozastaveno"
+  },
+  "permissionDenied": {
+    "message": "Přístup k webu nebyl povolen"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "Zařazeno"
+  },
+  "recent": {
+    "message": "Nedávné"
+  },
+  "redirectedAway": {
+    "message": "Přesměrováno na jiný web"
+  },
+  "refused": {
+    "message": "Odmítnuto"
+  },
+  "required": {
+    "message": "Povinné"
+  },
+  "resumeAll": {
+    "message": "Obnovit vše"
+  },
+  "resumesAt": {
+    "message": "Pokračuje"
+  },
+  "save": {
+    "message": "Uložit"
+  },
+  "saved": {
+    "message": "Uloženo"
+  },
+  "send": {
+    "message": "Odeslat"
+  },
+  "sendAll": {
+    "message": "Odeslat vše"
+  },
+  "sendPaused": {
+    "message": "Odeslat pozastavené"
+  },
+  "sendTab": {
+    "message": "Odeslat tuto kartu"
+  },
+  "sendToWeaver": {
+    "message": "Odeslat do Weaveru"
+  },
+  "sending": {
+    "message": "Odesílání"
+  },
+  "siteRefused": {
+    "message": "Web odmítl požadavek"
+  },
+  "speed": {
+    "message": "Rychlost"
+  },
+  "timedOut": {
+    "message": "Vypršel časový limit"
+  },
+  "tooLarge": {
+    "message": "Příliš velké"
+  },
+  "tooMany": {
+    "message": "Příliš mnoho najednou"
+  },
+  "torrentsOff": {
+    "message": "Torrenty jsou ve Weaveru vypnuté"
+  },
+  "unlink": {
+    "message": "Odpojit"
+  },
+  "unlinkedHereOnly": {
+    "message": "Odpojeno jen zde"
+  },
+  "username": {
+    "message": "Uživatelské jméno"
+  }
+}

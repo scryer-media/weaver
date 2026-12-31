@@ -16,10 +16,46 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use weaver_server_net::proxies::network_metrics::LegDialResult;
 use weaver_server_net::proxies::network_metrics::egress_counters;
+use weaver_tunnel::pipe::RungState;
 
 // The proxy-hop, DNS and ladder counters the tunnel engine keeps, re-exported
 // so the exporter reads them without depending on the engine itself.
 pub use weaver_tunnel::metrics as tunnel;
+
+/// Only the router's redacted, per-generation aggregates reach the exporter.
+pub mod i2p {
+    pub use weaver_i2p_router::{
+        Generation,
+        bootstrap::Skipped,
+        budget::{Class, Snapshot as Memory, Usage},
+        driver::{
+            BootstrapTotals, BuildRefusals, Diagnostics, Discard, Discards, DropReason, Drops,
+            EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, FragmentExpiries, LeaseSets,
+            MessageBytes, Reason, Ssu2Discard, Ssu2Discards, State, StreamEvents, VerifyFailures,
+        },
+        relay::Counters as RelayCounters,
+        tunnels::Snapshot as Builds,
+    };
+
+    /// The router's events as the host counted them.
+    pub mod events {
+        pub use crate::proxies::network_runtime::router::events::{
+            ASKED_BOUNDS, AskedHistogram, DURATION_BOUNDS_MS, Events, Histogram, RING, Role,
+            SIZE_BOUNDS_BYTES, Signal, SizeHistogram, admissions, build_results, dial_results,
+            garlic_events, lookup_results, tunnel_tests,
+        };
+        pub use weaver_i2p_router::events::{
+            AckMove, Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, DialEnd,
+            Direction, Event, Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseRefusal,
+            LeaseSet, LeaseSetType, LeaseSource, Link, LinkError, Lookup, LookupEnd, LookupKind,
+            LossRule, Missed, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf,
+            Pool, RecordSource, Refusal, Removal, Reseed, ResetCause, RouteFault, SendLimit,
+            SessionPhase, Side, Stall, Stream, StreamEnd, Termination, Transport, Trigger, Tunnel,
+        };
+    }
+
+    pub type Snapshot = (State, Option<Diagnostics>);
+}
 
 use super::{EgressHealth, LegHealthState, NetworkRuntime, ProxyKind};
 
@@ -98,11 +134,11 @@ impl RungStateLabel {
         }
     }
 
-    fn of(state: &str) -> Self {
+    fn of(state: RungState) -> Self {
         match state {
-            "COOLDOWN" => Self::Cooldown,
-            "FAILING" => Self::Failing,
-            _ => Self::Standby,
+            RungState::Cooldown => Self::Cooldown,
+            RungState::Failing => Self::Failing,
+            RungState::Standby => Self::Standby,
         }
     }
 }

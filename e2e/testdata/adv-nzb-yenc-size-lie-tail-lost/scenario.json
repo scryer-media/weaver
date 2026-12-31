@@ -21,6 +21,6 @@
     "group": "default",
     "outcome": "failed",
     "errorContains": "no file was delivered whole",
-    "failureKind": "unpack"
+    "failureCause": "missing_articles"
   }
 }

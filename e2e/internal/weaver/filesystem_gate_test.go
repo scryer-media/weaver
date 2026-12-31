@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/scryer-media/weaver/e2e/internal/containerengine"
 )
 
 func TestFilesystemGateManifestRetainsCleanupKind(t *testing.T) {
@@ -198,6 +200,100 @@ func TestFilesystemGateResultAndCleanup(t *testing.T) {
 				}
 			} else if created != removed || imageCreated != imageRemoved || !os.IsNotExist(stateErr) {
 				t.Fatalf("incomplete cleanup: container=%v/%v image=%v/%v state=%v", created, removed, imageCreated, imageRemoved, stateErr)
+			}
+		})
+	}
+}
+
+// The engine under test drops or outlives teardown calls. What it did with the
+// removal decides the teardown, not how the call ended.
+func TestFilesystemTeardownAsksOnceMoreAfterAnUnansweredCall(t *testing.T) {
+	const runID, id = "weaver-fs-fixture-teardown", "owned-container"
+	failed := func(cause containerengine.FailureCause) error {
+		return &containerengine.CommandError{Cause: cause, Err: errors.New("signal: killed")}
+	}
+	transport, deadline, other := containerengine.FailureTransport, containerengine.FailureDeadline, containerengine.FailureOther
+	always := func(cause containerengine.FailureCause) func(int) error {
+		return func(int) error { return failed(cause) }
+	}
+	first := func(cause containerengine.FailureCause) func(int) error {
+		return func(call int) error {
+			if call == 1 {
+				return failed(cause)
+			}
+			return nil
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// rm and ps answer their nth call; nil answers every call.
+		rm, ps func(call int) error
+		// removesAnyway is an engine that finishes a removal whose call failed.
+		removesAnyway bool
+		owner         string
+		rmCalls       int
+		wantLeft      bool
+		wantErr       bool
+	}{
+		{name: "removal killed at its deadline, removed on the second ask", rm: first(deadline), rmCalls: 2},
+		{name: "removal finished after its call was killed", rm: always(deadline), removesAnyway: true, rmCalls: 1},
+		{name: "removal dropped once", rm: first(transport), rmCalls: 2},
+		{name: "listing killed at its deadline", ps: first(deadline), rmCalls: 1},
+		{name: "container remains after the second ask", rm: always(deadline), rmCalls: 2, wantLeft: true, wantErr: true},
+		{name: "every removal dropped", rm: always(transport), rmCalls: 2 * (1 + containerengine.MaxTransientRetries), wantLeft: true, wantErr: true},
+		{name: "removal refused", rm: always(other), rmCalls: 1, wantLeft: true, wantErr: true},
+		{name: "listing never answered", ps: always(deadline), wantLeft: true, wantErr: true},
+		{name: "foreign owner on the second ask", ps: first(deadline), owner: "another-run", wantLeft: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runDir := t.TempDir()
+			state := filepath.Join(runDir, filesystemGateState)
+			if err := os.WriteFile(state, []byte(runID), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			present, calls := true, map[string]int{}
+			err := cleanupFilesystemGate(runDir, func(ctx context.Context, _ bool, args ...string) (string, error) {
+				if ctx.Err() != nil {
+					t.Fatalf("%v ran under a spent context", args)
+				}
+				calls[args[0]]++
+				switch args[0] {
+				case "ps":
+					if tc.ps != nil {
+						if err := tc.ps(calls["ps"]); err != nil {
+							return "", err
+						}
+					}
+					if present {
+						return id, nil
+					}
+				case "inspect":
+					if tc.owner != "" {
+						return tc.owner, nil
+					}
+					return runID, nil
+				case "rm":
+					if tc.rm != nil {
+						if err := tc.rm(calls["rm"]); err != nil {
+							present = present && !tc.removesAnyway
+							return "", err
+						}
+					}
+					present = false
+				case "image":
+				default:
+					t.Fatalf("unexpected engine command %v", args)
+				}
+				return "", nil
+			})
+			if (err != nil) != tc.wantErr || present != tc.wantLeft || calls["rm"] != tc.rmCalls {
+				t.Fatalf("error %v, container left %v, %d removals", err, present, calls["rm"])
+			}
+			if tc.wantErr && tc.ps == nil && !strings.Contains(err.Error(), id) {
+				t.Fatalf("the error does not name the container left: %v", err)
+			}
+			if _, stateErr := os.Stat(state); (stateErr == nil) != tc.wantErr {
+				t.Fatalf("ownership record after teardown: %v", stateErr)
 			}
 		})
 	}

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Context, Object, Result};
+use graphql_turbo::{Context, Object, Result};
 use weaver_server_core::posting::PostingService;
+use weaver_server_core::posting::{PostingRefusalCode, store::PostingCode};
 
-use async_graphql::Upload;
+use graphql_turbo::Upload;
 use weaver_server_core::MAX_TORRENT_FILE_BYTES;
 
 use super::types::{
@@ -16,6 +17,7 @@ use super::{
     required, torrent_error, torrent_request_of,
 };
 use crate::auth::{AdminGuard, ControlGuard, graphql_error};
+use crate::refusal_code::RefusalCode;
 
 #[derive(Default)]
 pub struct PostingMutation;
@@ -29,7 +31,7 @@ async fn changed(service: &PostingService, id: u64) -> Result<UploadJobGql> {
         .map(Into::into)
         .ok_or_else(|| {
             graphql_error(
-                weaver_server_core::jobs::model::POSTING_JOB_NOT_FOUND,
+                RefusalCode::Posting(PostingRefusalCode::Job(PostingCode::JobNotFound)),
                 format!("upload job {id} left before it was read"),
             )
         })
@@ -147,16 +149,18 @@ impl PostingMutation {
         let bytes = tokio::task::spawn_blocking(move || {
             use std::io::Read;
             let mut bytes = Vec::new();
-            upload
-                .into_read()
+            std::io::Cursor::new(upload.content)
                 .take(MAX_TORRENT_FILE_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)
                 .map(|_| bytes)
         })
         .await
-        .map_err(|error| graphql_error("INTERNAL", error.to_string()))?
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
         .map_err(|error| {
-            graphql_error("INTERNAL", format!("the upload could not be read: {error}"))
+            graphql_error(
+                RefusalCode::Internal,
+                format!("the upload could not be read: {error}"),
+            )
         })?;
         Ok(creator
             .add_tracker_copy(id, bytes)

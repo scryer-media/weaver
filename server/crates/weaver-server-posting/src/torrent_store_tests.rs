@@ -4,10 +4,11 @@
 // The upload store's torrent rows and its kind-scoped statements.
 
 use weaver_server_composition::Database;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::encryption::EncryptionKey;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 use weaver_server_posting_store::{
-    MAX_TORRENT_TRACKERS, MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError,
+    MAX_TORRENT_TRACKERS, MadeTorrent, NewUploadJob, PostingStore, Settle, StoreError, TorrentCode,
     TorrentJobFormat, TorrentOptions, TorrentTexts, UploadCounters, UploadKind, UploadStatus,
 };
 
@@ -33,6 +34,7 @@ fn job(kind: UploadKind) -> NewUploadJob {
         plan: vec![1],
         tags: Vec::new(),
         servers: Vec::new(),
+        password: None,
     }
 }
 
@@ -312,7 +314,7 @@ fn a_torrent_job_can_be_written_failed() {
             texts(),
             DAY_MS,
             (
-                "TORRENT_NO_FILES".to_owned(),
+                TorrentCode::NoFiles.into(),
                 "the source holds no files".to_owned(),
             ),
         )
@@ -321,7 +323,7 @@ fn a_torrent_job_can_be_written_failed() {
     let row = store.job(id).unwrap().unwrap();
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(row.settled_at, Some(DAY_MS));
-    assert_eq!(row.error_code.as_deref(), Some("TORRENT_NO_FILES"));
+    assert_eq!(row.error_code, Some(TorrentCode::NoFiles.into()));
     assert_eq!(row.error_text.as_deref(), Some("the source holds no files"));
     assert_eq!(store.load_state(id).unwrap(), None);
     assert_eq!(
@@ -329,7 +331,10 @@ fn a_torrent_job_can_be_written_failed() {
         None
     );
     assert_eq!(store.torrent(id).unwrap().unwrap().options, options());
-    assert_eq!(prune_settled(&store, 7, 10 * DAY_MS).unwrap(), 1);
+    assert_eq!(
+        prune_settled(&store, 7, 10 * DAY_MS, &mut Vec::new()).unwrap(),
+        1
+    );
     assert_eq!(store.job(id).unwrap(), None);
     assert_eq!(store.torrent_texts_of(id).unwrap(), None);
 }
@@ -372,7 +377,10 @@ fn remove_and_prune_take_the_torrent_row_and_give_its_file() {
     store
         .settle_torrent(failed, settled(UploadStatus::Failed, DAY_MS), None, None)
         .unwrap();
-    assert_eq!(prune_settled(&store, 7, 10 * DAY_MS).unwrap(), 2);
+    assert_eq!(
+        prune_settled(&store, 7, 10 * DAY_MS, &mut Vec::new()).unwrap(),
+        2
+    );
     assert_eq!(store.torrent(pruned).unwrap(), None);
     assert_eq!(store.torrent(failed).unwrap(), None);
     assert!(store.torrent_texts(&[pruned, failed]).unwrap().is_empty());
@@ -403,7 +411,7 @@ fn torrent_options_are_bounded() {
                 options(),
                 texts,
                 1,
-                (String::new(), String::new()),
+                (TorrentCode::NoFiles.into(), String::new()),
             ),
             Err(StoreError::TorrentOptions(_))
         ));
@@ -457,7 +465,7 @@ fn tracker_and_web_seed_urls_are_sealed_at_rest() {
             options(),
             secret.clone(),
             1,
-            ("CODE".to_owned(), "text".to_owned()),
+            (TorrentCode::NoFiles.into(), "text".to_owned()),
         )
         .unwrap();
     let bare = store
@@ -479,7 +487,7 @@ fn tracker_and_web_seed_urls_are_sealed_at_rest() {
 
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&datastore, "test.plain_urls", |tx| {
+        SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "UPDATE upload_torrent_texts SET trackers = {}, web_seeds = {}",
@@ -517,4 +525,28 @@ fn tracker_urls_need_the_key_that_is_kept() {
     assert_eq!(stored_urls(&db).len(), 1, "nothing was written");
     assert!(unkept.torrent_texts_of(id).is_err());
     assert_eq!(kept.torrent_texts_of(id).unwrap(), Some(texts()));
+}
+
+// More ids than one statement binds, most of them of no job.
+#[test]
+fn the_outlines_of_named_jobs_are_those_a_page_reads() {
+    let store = store();
+    let post = store.create(job(UploadKind::Usenet)).unwrap();
+    let left_out = store.create(job(UploadKind::Usenet)).unwrap();
+    let make = store
+        .create_torrent(job(UploadKind::Torrent), options(), texts())
+        .unwrap();
+    let mut page = store.outlines(0, 9).unwrap();
+    page.retain(|job| job.id != left_out);
+    assert_eq!(page.len(), 2);
+
+    let nobody = make + 1..make + 40_000;
+    let ids: Vec<u64> = [make].into_iter().chain(nobody).chain([post]).collect();
+    let mut named = store.outlines_of(&ids).unwrap();
+    named.sort_by_key(|job| job.id);
+    assert_eq!(named, page);
+
+    let reads = store.reads();
+    assert!(store.outlines_of(&[]).unwrap().is_empty());
+    assert_eq!(store.reads(), reads);
 }

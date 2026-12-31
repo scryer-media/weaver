@@ -925,6 +925,15 @@ impl<BufType: AsRef<[u8]>> TorrentMetaV1Info<BufType> {
     }
 
     pub fn validate(self) -> crate::core::Result<ValidatedTorrentMetaV1Info<BufType>> {
+        self.validate_for(NameRules::HOST)
+    }
+
+    /// [`Self::validate`] with the files named as `rules` have them, for a
+    /// folder that takes other names than the platform does.
+    pub fn validate_for(
+        self,
+        rules: NameRules,
+    ) -> crate::core::Result<ValidatedTorrentMetaV1Info<BufType>> {
         let version = self.meta_version();
         if version > 2 {
             return Err(Error::V2UnknownVersion(version));
@@ -991,7 +1000,7 @@ impl<BufType: AsRef<[u8]>> TorrentMetaV1Info<BufType> {
         let mut files = Vec::new();
         for (filename, len, padding) in listing {
             check_components(filename.iter_components_bytes())?;
-            paths.push(clean_path(&filename, NameRules::HOST)?);
+            paths.push(clean_path(&filename, rules)?);
             files.push((len, padding));
         }
         if paths.is_empty() {
@@ -1012,7 +1021,7 @@ impl<BufType: AsRef<[u8]>> TorrentMetaV1Info<BufType> {
                     })
             })
             .filter(|name| !name.is_empty())
-            .and_then(|name| sanitize_name_with(&name, NameRules::HOST));
+            .and_then(|name| sanitize_name_with(&name, rules));
 
         let validated = ValidatedTorrentMetaV1Info {
             encoding,
@@ -1679,6 +1688,40 @@ mod tests {
             ]),
             [".pad/7", ".pad/7.1"]
         );
+    }
+
+    #[test]
+    fn a_folder_of_windows_names_gives_its_files_names_it_keeps() {
+        let info = multi_file_info(vec![
+            file(&["a:b?.mkv"], 100, None),
+            file(&["extras. ", "nul.txt"], 200, None),
+            // One name once cleaned: the later file takes another.
+            file(&["a*b?.mkv"], 300, None),
+        ]);
+        let under = |rules| -> Vec<(String, u64)> {
+            info.clone()
+                .validate_for(rules)
+                .unwrap()
+                .iter_file_details_ext()
+                .map(|file| (file.details.filename.to_vec().join("/"), file.offset))
+                .collect()
+        };
+        let named = |names: [&str; 3]| -> Vec<(String, u64)> {
+            names
+                .map(str::to_owned)
+                .into_iter()
+                .zip([0, 100, 300])
+                .collect()
+        };
+        assert_eq!(
+            under(NameRules::PORTABLE),
+            named(["a:b?.mkv", "extras. /nul.txt", "a*b?.mkv"])
+        );
+        let windows = under(NameRules::WINDOWS);
+        assert_eq!(windows[0], ("a_b_.mkv".to_owned(), 0));
+        assert_eq!(windows[2], ("a_b_.1.mkv".to_owned(), 300));
+        assert!(windows[1].0.starts_with("extras/"), "{windows:?}");
+        assert_ne!(windows[1].0, "extras/nul.txt");
     }
 
     #[test]

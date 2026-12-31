@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 use weaver_graph::{ByteRange, VolumeIndex};
 
+use crate::span_end;
+
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Geometry {
     lengths: BTreeMap<u32, u64>,
@@ -28,10 +30,29 @@ impl Geometry {
         self.lengths.get(&volume.0) == Some(&length)
     }
 
+    // Where a volume starts in the container: `None` before every length
+    // ahead of it is known, and past what a position can say.
     pub(super) fn base(&self, volume: VolumeIndex) -> Option<u64> {
-        (0..volume.0)
-            .map(|earlier| self.lengths.get(&earlier))
-            .sum()
+        let base = (0..volume.0).try_fold(0u64, |base, earlier| {
+            base.checked_add(*self.lengths.get(&earlier)?)
+        })?;
+        span_end(base, 0)
+    }
+
+    // Whether every volume the lengths known place, from the first, lies
+    // where a position can say.
+    pub(super) fn fits(&self) -> bool {
+        let mut base = 0u64;
+        for (expected, (volume, length)) in (0..).zip(&self.lengths) {
+            if *volume != expected {
+                break;
+            }
+            let Some(end) = span_end(base, *length) else {
+                return false;
+            };
+            base = end;
+        }
+        true
     }
 
     // Where a disk's offset lies in the container.
@@ -41,7 +62,7 @@ impl Geometry {
 
     // The container's length, ending with the last volume.
     pub(super) fn total(&self, last: VolumeIndex) -> Option<u64> {
-        self.base(VolumeIndex(last.0 + 1))
+        self.base(last)?.checked_add(*self.lengths.get(&last.0)?)
     }
 
     // A container range as volume ranges, in order, as far as the lengths
@@ -52,7 +73,9 @@ impl Geometry {
             let Some(length) = self.lengths.get(&volume).copied() else {
                 return;
             };
-            let end = base + length;
+            let Some(end) = span_end(base, length) else {
+                return;
+            };
             if let Some(part) = range.intersect(ByteRange::new(base, end)) {
                 out.push((VolumeIndex(volume), part.shift(-(base as i64))));
             }
@@ -89,5 +112,22 @@ mod tests {
                 (VolumeIndex(2), ByteRange::new(0, 10)),
             ]
         );
+    }
+
+    #[test]
+    fn lengths_that_do_not_add_up_place_no_volume_past_them() {
+        let mut geometry = Geometry::default();
+        geometry.set(VolumeIndex(0), 10);
+        geometry.set(VolumeIndex(2), u64::MAX);
+        assert!(geometry.fits(), "a volume with no place yet adds nothing");
+        geometry.set(VolumeIndex(1), u64::MAX - 9);
+        assert!(!geometry.fits());
+        assert_eq!(geometry.base(VolumeIndex(1)), Some(10));
+        assert_eq!(geometry.base(VolumeIndex(2)), None);
+        assert_eq!(geometry.total(VolumeIndex(1)), None);
+        assert_eq!(geometry.total(VolumeIndex(u32::MAX)), None);
+        let mut out = Vec::new();
+        geometry.to_volumes(ByteRange::new(5, 30), &mut out);
+        assert_eq!(out, vec![(VolumeIndex(0), ByteRange::new(5, 10))]);
     }
 }

@@ -9,28 +9,121 @@
 // the stream; what each wake sends is what the bucket holds, so data leaves
 // at the window's rate whether an ACK, a timer or the writer woke it. The
 // bucket holds what the rate adds in one millisecond, the timer's step, so
-// a stream woken no more often than its timer still sends at that rate; it
-// holds no less than sixteen packets and no more than half the window, so
-// no instant sends the whole window at once.
+// a stream woken no more often than its timer still sends at that rate.
 //
-// libtorrent v2.0.15 does not pace: each ACK runs `while (send_pkt());`
-// (utp_stream.cpp:3023) and a write does the same (757, 779), so one pass
-// sends all the window has room for, in slow start what the ACK freed and
-// as much again (3290-3308). A receiver that drains its queue in lumps
-// then gets the window in lumps, which the bucket here spreads out.
+// The window does not say what the path holds: on a short path most of a
+// large window sits in the receiver's socket queue and overflows it. The
+// sender does not see that queue, so losses teach it: what may arrive within a
+// tick is held to a ceiling that doubles each round until a packet is lost,
+// falls when one is, and from then on rises by a packet a round. A round trip
+// under a tick puts its whole flight within one; a longer one spreads it, and
+// may have as many times more in flight.
+// Within the ceiling one instant releases a tick of the rate, at most half the
+// window and at least sixteen packets. libtorrent does not pace: each packet
+// it reads runs `while (send_pkt());` (v2.1.2 utp_stream.cpp:2995), one
+// datagram per call, so one pass sends all the window has room for
+// (3263-3283).
 
 use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::seq_nr::SeqNr;
+
 // The bucket fills at these multiples of the window per round trip, in
 // eighths.
 const SLOW_START_GAIN_8THS: u128 = 16;
 const AVOIDANCE_GAIN_8THS: u128 = 10;
-// The least packets the bucket holds.
+// The ceiling at first. Measured on a path of a few microseconds,
+// delivery is highest with 49 to 90 packets out.
+pub(crate) const FLIGHT_CEILING_PACKETS: usize = 64;
+// What a loss leaves of the flight it hit, in tenths: BBR.Beta
+// (draft-ietf-ccwg-bbr-07 section 2.8).
+const LOSS_TENTHS: usize = 7;
+// The least packets the bucket holds, and the least the ceiling falls to.
 pub(crate) const PACE_BURST_PACKETS: usize = 16;
 // The coarsest step at which the stream's timer wakes it.
 const PACE_TICK: Duration = Duration::from_millis(1);
+
+// How a round the ceiling held raises it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CeilingGrowth {
+    // No loss yet: to twice what it was.
+    Doubling,
+    // By a packet.
+    Additive,
+}
+
+// The most packets that may be in flight for each tick of the round trip,
+// learned from loss. A round ends when the first packet sent after it began is
+// acknowledged, and lasts a tick at least. Only a round in which the ceiling
+// held the flight raises it: any other says nothing of what a larger flight
+// would meet.
+#[derive(Debug)]
+struct FlightCeiling {
+    packets: usize,
+    growth: CeilingGrowth,
+    // The newest packet sent when the running loss episode lowered it. The
+    // episode ends once the peer has acknowledged all up to that one, resends
+    // of what was lost among them.
+    episode_end: Option<SeqNr>,
+    // When the round began, and the packet whose acknowledgement ends it.
+    round: Option<(Instant, SeqNr)>,
+    held: bool,
+}
+
+impl Default for FlightCeiling {
+    fn default() -> Self {
+        Self {
+            packets: FLIGHT_CEILING_PACKETS,
+            growth: CeilingGrowth::Doubling,
+            episode_end: None,
+            round: None,
+            held: false,
+        }
+    }
+}
+
+impl FlightCeiling {
+    fn begin_round(&mut self, now: Instant, highest_sent: SeqNr) {
+        self.round = Some((now, highest_sent + 1));
+        self.held = false;
+    }
+
+    // `flight` is the packets in flight per tick of the round trip that the
+    // lost one was sent into, itself among them.
+    fn on_loss(&mut self, now: Instant, flight: usize, acked: SeqNr, highest_sent: SeqNr) {
+        self.begin_round(now, highest_sent);
+        self.end_episode(acked);
+        if flight <= self.packets && self.episode_end.is_none() {
+            self.packets = (flight * LOSS_TENTHS / 10).max(PACE_BURST_PACKETS);
+            self.growth = CeilingGrowth::Additive;
+            self.episode_end = Some(highest_sent);
+        }
+    }
+
+    fn advance(&mut self, now: Instant, acked: SeqNr, highest_sent: SeqNr) {
+        self.end_episode(acked);
+        let Some((began, end)) = self.round else {
+            self.begin_round(now, highest_sent);
+            return;
+        };
+        if !acked.is_at_or_after(end) || now.saturating_duration_since(began) < PACE_TICK {
+            return;
+        }
+        if self.held {
+            self.packets = self.packets.saturating_add(match self.growth {
+                CeilingGrowth::Doubling => self.packets,
+                CeilingGrowth::Additive => 1,
+            });
+        }
+        self.begin_round(now, highest_sent);
+    }
+
+    fn end_episode(&mut self, acked: SeqNr) {
+        self.episode_end = self.episode_end.filter(|end| !acked.is_at_or_after(*end));
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Pacer {
@@ -41,6 +134,7 @@ pub(crate) struct Pacer {
     refilled_at: Option<Instant>,
     // The window, round trip and gain the last refill used.
     window: usize,
+    ceiling: FlightCeiling,
     srtt: Duration,
     gain_8ths: u128,
     mss: usize,
@@ -57,9 +151,55 @@ impl Pacer {
     }
 
     pub(crate) fn capacity(&self) -> usize {
-        let tick = usize::try_from(self.fill(PACE_TICK)).unwrap_or(usize::MAX);
-        let floor = PACE_BURST_PACKETS.saturating_mul(self.mss);
-        tick.min(self.window / 2).max(floor)
+        usize::try_from(self.fill(PACE_TICK))
+            .unwrap_or(usize::MAX)
+            .min(self.window / 2)
+            .max(PACE_BURST_PACKETS.saturating_mul(self.mss))
+    }
+
+    // The round trip, or a tick when that is longer.
+    fn spread_nanos(&self) -> u128 {
+        self.srtt.max(PACE_TICK).as_nanos()
+    }
+
+    /// The most that may be in flight, whatever the window.
+    pub(crate) fn flight_ceiling(&self) -> usize {
+        let per_tick = self.ceiling.packets.saturating_mul(self.mss) as u128;
+        let flight = per_tick.saturating_mul(self.spread_nanos()) / PACE_TICK.as_nanos();
+        usize::try_from(flight).unwrap_or(usize::MAX)
+    }
+
+    /// The ceiling, not the window or a want of data, kept a packet back.
+    pub(crate) fn on_ceiling_held(&mut self) {
+        self.ceiling.held = true;
+    }
+
+    /// A packet sent with `flight` bytes in flight, itself among them, was
+    /// lost. That lowers the ceiling, once per loss episode, unless the
+    /// flight was larger than it is now. `acked` is the last packet
+    /// acknowledged with all before it, `highest_sent` the newest sent.
+    pub(crate) fn on_loss(
+        &mut self,
+        now: Instant,
+        flight: usize,
+        acked: SeqNr,
+        highest_sent: SeqNr,
+    ) {
+        let per_tick = flight as u128 * PACE_TICK.as_nanos() / self.spread_nanos();
+        let packets = (per_tick as usize).div_ceil(self.mss.max(1));
+        self.ceiling.on_loss(now, packets, acked, highest_sent);
+    }
+
+    /// Raises the ceiling if a round that it held passed without a loss.
+    pub(crate) fn advance_round(&mut self, now: Instant, acked: SeqNr, highest_sent: SeqNr) {
+        self.ceiling.advance(now, acked, highest_sent);
+    }
+
+    // Tests that drive the machinery around the ceiling let this many packets
+    // out.
+    #[cfg(test)]
+    pub(crate) fn set_flight_ceiling(&mut self, packets: usize) {
+        self.ceiling.packets = packets;
     }
 
     /// Brings the budget up to `now` for a window of `window` bytes per
@@ -189,26 +329,118 @@ mod tests {
         assert_eq!(drain(&mut pacer), PACE_BURST_PACKETS);
     }
 
-    // On a short round trip the bucket holds a millisecond of the rate, so
-    // a stream woken once a millisecond keeps it; never more than half the
+    // However short the round trip, one instant releases at most half the
     // window.
     #[test]
-    fn a_fast_path_holds_a_tick_of_the_rate_up_to_half_the_window() {
+    fn an_instant_never_releases_more_than_half_the_window() {
         let now = Instant::now();
-        // 2000 packets per 10 ms in slow start: 400 a millisecond.
-        let srtt = Duration::from_millis(10);
-        let mut slower = pacer(now, 2000 * MSS, srtt, true);
-        slower.refill(now + Duration::from_millis(5), 2000 * MSS, srtt, MSS, true);
-        assert_eq!(drain(&mut slower), 400);
-        for srtt in [
-            Duration::from_millis(1),
-            Duration::from_micros(100),
-            Duration::ZERO,
-        ] {
-            let mut fast = pacer(now, 1000 * MSS, srtt, true);
-            fast.refill(now + Duration::from_millis(1), 1000 * MSS, srtt, MSS, true);
+        for srtt in [Duration::from_micros(100), Duration::ZERO] {
+            let mut fast = pacer(now, 1000 * MSS, srtt, false);
             assert_eq!(drain(&mut fast), 500, "srtt {srtt:?}");
         }
+    }
+
+    // On a longer round trip a tick of the rate bounds the instant.
+    #[test]
+    fn an_instant_releases_a_tick_of_the_rate() {
+        let now = Instant::now();
+        // 2000 packets per 10 ms in slow start: 400 a millisecond.
+        let mut slower = pacer(now, 2000 * MSS, Duration::from_millis(10), true);
+        assert_eq!(drain(&mut slower), 400);
+    }
+
+    // Rounds of `round` from `start`, each held by the ceiling, and the
+    // ceiling after each.
+    fn held_rounds(pacer: &mut Pacer, start: Instant, round: Duration) -> [usize; 3] {
+        [1u16, 2, 3].map(|n| {
+            pacer.on_ceiling_held();
+            pacer.advance_round(start + round * n.into(), n.into(), n.into());
+            pacer.ceiling.packets
+        })
+    }
+
+    fn at_rounds_start(start: Instant, srtt: Duration) -> Pacer {
+        let mut fast = pacer(start, 4000 * MSS, srtt, false);
+        fast.advance_round(start, 0.into(), 0.into());
+        fast
+    }
+
+    // Until a packet is lost, each round doubles the ceiling. A round ends
+    // with the ACK of the first packet sent in it, no sooner than a
+    // millisecond after it began.
+    #[test]
+    fn the_ceiling_doubles_each_round_until_a_loss() {
+        let start = Instant::now();
+        let round = Duration::from_millis(1);
+        let mut fast = at_rounds_start(start, round);
+        assert_eq!(fast.flight_ceiling(), FLIGHT_CEILING_PACKETS * MSS);
+        assert_eq!(held_rounds(&mut fast, start, round), [128, 256, 512]);
+        fast.on_ceiling_held();
+        fast.advance_round(start + round * 7 / 2, 4.into(), 9.into());
+        assert_eq!(fast.flight_ceiling(), 512 * MSS, "half a millisecond");
+        fast.advance_round(start + round * 9, 3.into(), 9.into());
+        assert_eq!(fast.flight_ceiling(), 512 * MSS, "its first not answered");
+        fast.advance_round(start + round * 9, 4.into(), 9.into());
+        assert_eq!(fast.flight_ceiling(), 1024 * MSS);
+    }
+
+    #[test]
+    fn a_round_the_ceiling_did_not_hold_leaves_it() {
+        let start = Instant::now();
+        let mut fast = at_rounds_start(start, Duration::from_millis(1));
+        fast.advance_round(start + Duration::from_millis(1), 1.into(), 1.into());
+        assert_eq!(fast.flight_ceiling(), FLIGHT_CEILING_PACKETS * MSS);
+    }
+
+    // The flight may be the ceiling for each tick of the round trip, and a
+    // loss leaves seven tenths of what each tick of it held.
+    #[test]
+    fn the_ceiling_counts_for_each_tick_of_the_round_trip() {
+        let now = Instant::now();
+        for (srtt_us, packets) in [(100, 64), (1_000, 64), (1_500, 96), (20_000, 1280)] {
+            let mut fast = pacer(now, 4000 * MSS, Duration::from_micros(srtt_us), false);
+            assert_eq!(fast.flight_ceiling(), packets * MSS, "{srtt_us} us");
+            fast.on_loss(now, (packets + 1) * MSS, 1.into(), 9.into());
+            assert_eq!(fast.ceiling.packets, FLIGHT_CEILING_PACKETS);
+            fast.on_loss(now, packets * MSS, 1.into(), 9.into());
+            assert_eq!(fast.ceiling.packets, 44, "{srtt_us} us");
+        }
+    }
+
+    // A loss leaves seven tenths of the flight it hit, once per episode, never
+    // under sixteen packets. The episode ends when all sent before the cut is
+    // acknowledged.
+    #[test]
+    fn each_loss_episode_lowers_the_ceiling_once() {
+        let now = Instant::now();
+        let mut fast = pacer(now, 1000 * MSS, Duration::from_millis(1), false);
+        let mut lose = |flight: usize, acked: u16, highest_sent: u16| {
+            fast.on_loss(now, flight * MSS, acked.into(), highest_sent.into());
+            fast.flight_ceiling() / MSS
+        };
+        assert_eq!(lose(65, 65_500, 20), 64, "sent into more than the ceiling");
+        assert_eq!(lose(60, 65_500, 20), 42);
+        assert_eq!(lose(40, 65_510, 50), 42, "the same episode");
+        assert_eq!(lose(40, 19, 60), 42, "one packet still out");
+        assert_eq!(lose(43, 20, 60), 42, "sent into more than the ceiling");
+        for (flight, acked, packets) in [(42, 20, 29), (29, 60, 20), (18, 100, 16), (16, 140, 16)] {
+            assert_eq!(lose(flight, acked, acked + 40), packets);
+        }
+    }
+
+    // After the first loss a round adds one packet, and a round with a loss
+    // adds none.
+    #[test]
+    fn after_a_loss_the_ceiling_rises_a_packet_a_round() {
+        let start = Instant::now();
+        let round = Duration::from_millis(1);
+        let mut fast = at_rounds_start(start, round);
+        fast.on_loss(start, 64 * MSS, 0.into(), 0.into());
+        assert_eq!(held_rounds(&mut fast, start, round), [45, 46, 47]);
+        fast.on_ceiling_held();
+        fast.on_loss(start + round * 4, 90 * MSS, 4.into(), 4.into());
+        fast.advance_round(start + round * 4, 5.into(), 5.into());
+        assert_eq!(fast.flight_ceiling(), 47 * MSS);
     }
 
     #[test]

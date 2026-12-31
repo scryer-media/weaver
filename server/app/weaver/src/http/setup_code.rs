@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use weaver_server_core::auth::service::verify_browser_csrf_token;
 use weaver_server_core::auth::{generate_setup_code, hash_api_key, normalize_setup_code};
-use weaver_server_core::security::{canonical_ip, ip_is_loopback};
+use weaver_server_core::security::{
+    DeviceSession, RuntimeSecurityConfig, canonical_ip, ip_is_loopback,
+};
 
 // Failures one client may make inside the window.
 const MAX_FAILURES: usize = 5;
@@ -33,10 +35,42 @@ const ENV_REQUIRE_SETUP_CODE: &str = "WEAVER_REQUIRE_SETUP_CODE";
 // so reaching the wizard is proof enough. Anything wider needs the code: a
 // container's `0.0.0.0`, a LAN address, or a reverse proxy relaying browsers
 // from elsewhere to a loopback listener.
-pub(super) fn setup_code_required(bind_address: IpAddr, behind_trusted_proxy: bool) -> bool {
+fn setup_code_required(bind_address: IpAddr, behind_trusted_proxy: bool) -> bool {
     let forced = std::env::var(ENV_REQUIRE_SETUP_CODE)
         .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
     forced || behind_trusted_proxy || !weaver_server_core::security::ip_is_loopback(bind_address)
+}
+
+// How an install with no administrator is set up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FirstSetup {
+    // By whoever has the code from the console.
+    Code,
+    // By a browser on this machine.
+    Open,
+    // By nobody: the Android app's own window is the owner already. Left
+    // open, setup would let any other app on the device make itself the
+    // administrator.
+    NotOffered,
+}
+
+pub(super) fn first_setup(security: &RuntimeSecurityConfig) -> FirstSetup {
+    if security.device_session_open() {
+        return FirstSetup::NotOffered;
+    }
+    let code = match security.device_session {
+        // A device session that did not open leaves the app no other proof.
+        DeviceSession::Unavailable | DeviceSession::Open { .. } => true,
+        DeviceSession::Off => setup_code_required(
+            security.http_bind_address,
+            !security.trusted_proxies.is_empty(),
+        ),
+    };
+    if code {
+        FirstSetup::Code
+    } else {
+        FirstSetup::Open
+    }
 }
 
 #[derive(Clone)]

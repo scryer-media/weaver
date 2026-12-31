@@ -6,6 +6,7 @@ import {
   RunProgress,
 } from "@/next/features/updates/use-application-upgrade";
 import { upgradeFailureKey } from "@/next/features/updates/application-upgrade";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import { SectionGroup } from "../components/section-group";
 import { PrimaryButton } from "../components/controls";
@@ -15,7 +16,9 @@ export function ApplicationUpgradeSection() {
   const t = useTranslate();
   const { status, installable, run, install, starting, startError } =
     useApplicationUpgrade();
-  if (!status) {
+  // The Android app's package is updated by the store or by hand: Weaver
+  // never upgrades itself there.
+  if (!status || androidApp() !== null) {
     return null;
   }
 

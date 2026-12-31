@@ -26,9 +26,9 @@ import {
   useSetupForm,
   type SetupEnvironment,
 } from "@/lib/setup-flow";
+import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "../components/chrome";
-import { useTouchLayout } from "../components/use-touch-layout";
 import {
   DangerButton,
   PrimaryButton,
@@ -51,14 +51,13 @@ export default function SetupPage({
   environment?: SetupEnvironment | null;
 }) {
   const form = useSetupForm(environment);
-  const touch = useTouchLayout();
 
   if (form.restart) {
     return (
       <SetupFrame>
         <SetupHeading
           title="Setup complete"
-          body="Your choices are saved. Weaver is still listening only on this machine until it restarts — restart it now, then open it at its network address."
+          body="Weaver listens only on this machine until it restarts."
         />
         <RestartActions
           supported={form.restart.supported}
@@ -72,11 +71,7 @@ export default function SetupPage({
     <SetupFrame>
       <SetupHeading
         title="Set up Weaver"
-        body={
-          form.authenticatedAccess || touch
-            ? undefined
-            : "Two decisions, changeable later in Settings → Security."
-        }
+        doc={{ href: SIGN_IN_DOC, label: "Read more" }}
       />
 
       {!form.authenticatedAccess ? (
@@ -89,7 +84,6 @@ export default function SetupPage({
               key={candidate.id}
               name="access-mode"
               title={candidate.title}
-              body={candidate.body}
               checked={form.mode === candidate.id}
               onSelect={() => form.setMode(candidate.id)}
             />
@@ -142,9 +136,8 @@ export default function SetupPage({
 
       {form.codeFieldShown ? (
         <FormField
-          label="One-time setup code"
+          label="One-time setup code, shown when Weaver started"
           htmlFor="setup-code"
-          help="Enter the code shown when Weaver started. It is accepted only while setup is pending."
         >
           <input
             id="setup-code"
@@ -169,8 +162,7 @@ export default function SetupPage({
             <Choice
               key={choice}
               name="bind"
-              title={BIND_CHOICES[choice].title}
-              body={BIND_CHOICES[choice].body}
+              title={BIND_CHOICES[choice]}
               checked={form.bindWide === (choice === "network")}
               onSelect={() => form.setBindWide(choice === "network")}
             />
@@ -195,7 +187,7 @@ export default function SetupPage({
         disabled={!form.canSubmit}
         className="w-full justify-center"
       >
-        {form.submitting ? "Setting up…" : "Finish setup"}
+        {form.submitting ? "Setting up…" : "Continue"}
       </PrimaryButton>
     </SetupFrame>
   );
@@ -254,6 +246,7 @@ export function SetupFrame({
       className={cn(
         "h-dvh overflow-y-auto bg-wv-app text-wv-fg",
         intro && "wv-setup-intro",
+        tvSafe("screen"),
       )}
     >
       <div className="mx-auto flex w-full max-w-[560px] flex-col gap-8 px-4 py-10 sm:px-6 sm:py-16">
@@ -286,18 +279,40 @@ export function SetupFrame({
   );
 }
 
+/** The documentation pages of the two steps before the walk. */
+export const SIGN_IN_DOC =
+  "https://www.scryer.media/weaver/docs/guides/signing-in/";
+export const SINGLE_SIGN_ON_DOC =
+  "https://www.scryer.media/weaver/docs/guides/single-sign-on/";
+
 export function SetupHeading({
   title,
   body,
+  doc,
 }: {
   title: string;
   body?: string;
+  /** The documentation page the step is about, and what its link says. */
+  doc?: { href: string; label: string };
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <h1 className="font-wv-title text-[19px] font-semibold text-wv-strong">
-        {title}
-      </h1>
+      <div className="flex items-baseline gap-3">
+        <h1 className="min-w-0 flex-1 font-wv-title text-[19px] font-semibold text-wv-strong">
+          {title}
+        </h1>
+        {doc ? (
+          <a
+            href={doc.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="setup-read-more"
+            className="flex-none text-[12px] whitespace-nowrap text-wv-muted underline-offset-2 hover:text-wv-fg hover:underline wv-touch:text-[14px]"
+          >
+            {doc.label}
+          </a>
+        ) : null}
+      </div>
       {body ? (
         <p className="text-[13px] leading-[1.55] text-wv-muted">{body}</p>
       ) : null}
@@ -308,12 +323,10 @@ export function SetupHeading({
 function FormField({
   label,
   htmlFor,
-  help,
   children,
 }: {
   label: string;
   htmlFor: string;
-  help?: string;
   children: ReactNode;
 }) {
   return (
@@ -325,11 +338,6 @@ function FormField({
         {label}
       </label>
       {children}
-      {help ? (
-        <span className="text-[11.5px] leading-[1.45] text-wv-muted">
-          {help}
-        </span>
-      ) : null}
     </div>
   );
 }
@@ -353,14 +361,12 @@ export function ErrorLine({ children }: { children: ReactNode }) {
 export function Choice({
   name,
   title,
-  body,
   checked,
   disabledReason,
   onSelect,
 }: {
   name: string;
   title: string;
-  body: string;
   checked: boolean;
   disabledReason?: string | null;
   onSelect: () => void;
@@ -400,7 +406,6 @@ export function Choice({
       </span>
       <span className="flex min-w-0 flex-col gap-1">
         <span className="text-[13px] font-medium text-wv-fg">{title}</span>
-        <span className="text-[12px] leading-[1.5] text-wv-muted">{body}</span>
         {disabledReason ? (
           <span className="text-[12px] leading-[1.5] text-wv-warn">
             {disabledReason}

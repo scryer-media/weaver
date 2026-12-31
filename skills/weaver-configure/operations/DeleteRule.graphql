@@ -1,0 +1,7 @@
+# Write. Deletes a rule with its texts, its matches and its action log.
+# What it did to jobs stays. It cannot be undone. Needs the operator's yes
+# naming the rule. Scope: ADMIN.
+# Variables: {"id": 1}
+mutation DeleteRule($id: Int!) {
+  deleteRule(id: $id)
+}

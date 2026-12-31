@@ -18,14 +18,14 @@ const MADE: &[u8] = b"d8:url-listl36:https://u:p@seed.test/f?token=SECRETe4:info
 fn upload_torrent_router(db: Database) -> Router {
     let api_key_cache = ApiKeyCache::default();
     for (id, key, scope) in [
-        (9_991, READ_KEY, "read"),
-        (9_992, CONTROL_KEY, "control"),
-        (9_993, ADMIN_KEY, "admin"),
+        (9_991, READ_KEY, CallerScope::Read),
+        (9_992, CONTROL_KEY, CallerScope::Control),
+        (9_993, ADMIN_KEY, CallerScope::Admin),
     ] {
         api_key_cache.upsert(ApiKeyAuthRow {
             key_hash: hash_api_key(key),
             id,
-            scope: scope.to_string(),
+            scope,
         });
     }
     let request_auth = RequestAuthContext {
@@ -34,6 +34,7 @@ fn upload_torrent_router(db: Database) -> Router {
         api_key_cache,
         session_token: SessionToken(Arc::new("browser-session-token".to_string())),
         security: Arc::new(weaver_server_core::security::RuntimeSecurityConfig::default()),
+        oauth: Default::default(),
     };
     Router::new()
         .route(
@@ -76,6 +77,7 @@ fn created_job(
                 plan: vec![0],
                 tags: Vec::new(),
                 servers: Vec::new(),
+                password: None,
             },
             TorrentOptions {
                 source_path: "/in/show".to_owned(),

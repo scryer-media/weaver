@@ -720,17 +720,8 @@ fn ci_rustflags_cover_supported_release_lanes() {
             ReleaseLane::Portable,
             "--cfg aes_armv8 -C target-feature=+crt-static -C linker=rust-lld",
         ),
-        (
-            "x86_64-apple-darwin",
-            ReleaseLane::Haswell,
-            "-C target-cpu=haswell",
-        ),
+        ("x86_64-apple-darwin", ReleaseLane::Portable, ""),
         ("x86_64-unknown-linux-musl", ReleaseLane::Portable, ""),
-        (
-            "x86_64-unknown-linux-musl",
-            ReleaseLane::Haswell,
-            "-C target-cpu=haswell",
-        ),
         (
             "x86_64-pc-windows-msvc",
             ReleaseLane::Portable,
@@ -760,11 +751,12 @@ fn ci_rustflags_reject_unsupported_lanes() {
             .contains("unsupported lane apple-m1 for rustflags target aarch64-unknown-linux-musl")
     );
 
-    let error = ci_rustflags_for_target("x86_64-apple-darwin", ReleaseLane::Portable).unwrap_err();
+    let error =
+        ci_rustflags_for_target("x86_64-unknown-linux-musl", ReleaseLane::CortexA76).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("unsupported lane portable for rustflags target x86_64-apple-darwin")
+            .contains("unsupported lane cortex-a76 for rustflags target x86_64-unknown-linux-musl")
     );
 }
 
@@ -795,11 +787,10 @@ fn local_rustflags_leave_x86_native_only() {
 #[test]
 fn verify_crypto_target_accepts_supported_release_targets() {
     for (target, lane) in [
-        ("x86_64-apple-darwin", ReleaseLane::Haswell),
+        ("x86_64-apple-darwin", ReleaseLane::Portable),
         ("aarch64-apple-darwin", ReleaseLane::Portable),
         ("aarch64-apple-darwin", ReleaseLane::AppleM1),
         ("x86_64-unknown-linux-musl", ReleaseLane::Portable),
-        ("x86_64-unknown-linux-musl", ReleaseLane::Haswell),
         ("aarch64-unknown-linux-musl", ReleaseLane::Portable),
         ("aarch64-unknown-linux-musl", ReleaseLane::CortexA76),
         ("x86_64-pc-windows-msvc", ReleaseLane::Portable),
@@ -822,18 +813,18 @@ fn verify_crypto_target_rejects_unsupported_targets() {
 
 #[test]
 fn verify_crypto_target_rejects_unsupported_lanes() {
-    let error = verify_crypto_target("x86_64-pc-windows-msvc", ReleaseLane::Haswell).unwrap_err();
+    let error = verify_crypto_target("x86_64-pc-windows-msvc", ReleaseLane::AppleM1).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("unsupported lane haswell for native crypto target x86_64-pc-windows-msvc")
+            .contains("unsupported lane apple-m1 for native crypto target x86_64-pc-windows-msvc")
     );
 
-    let error = verify_crypto_target("x86_64-apple-darwin", ReleaseLane::Portable).unwrap_err();
+    let error = verify_crypto_target("x86_64-apple-darwin", ReleaseLane::AppleM1).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("unsupported lane portable for native crypto target x86_64-apple-darwin")
+            .contains("unsupported lane apple-m1 for native crypto target x86_64-apple-darwin")
     );
 }
 

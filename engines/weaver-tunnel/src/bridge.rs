@@ -30,6 +30,9 @@ pub struct ConnectionOutcome {
     // The connection ended because its route went away under it, not
     // because the far side ended it. Kept for the connection's life.
     route_lost: AtomicBool,
+    // What the connection's kernel socket got of the send buffer it asked
+    // for, when it asked for one.
+    send_buffer: OnceLock<crate::send_buffer::SendBuffer>,
 }
 #[derive(Default)]
 struct OutcomeCallbacks {
@@ -61,6 +64,15 @@ impl ConnectionOutcome {
     // The bytes the connection's sockets reserved, by share.
     pub(crate) fn reservations(&self) -> Vec<crate::pipe::Reservation> {
         self.reserved.lock().expect("connection outcome").clone()
+    }
+    // The connection's kernel socket asked for a send buffer and got `sized`.
+    pub(crate) fn sized(&self, sized: crate::send_buffer::SendBuffer) {
+        let _ = self.send_buffer.set(sized);
+    }
+    // What the connection's kernel socket got of the send buffer it asked
+    // for, or `None` when it asked for none or has no kernel socket.
+    pub fn send_buffer(&self) -> Option<crate::send_buffer::SendBuffer> {
+        self.send_buffer.get().copied()
     }
     // The connection's stream holds its session busy through `hold`. Set
     // once, by the session's dial that made the connection.
@@ -279,16 +291,16 @@ impl Bridge {
             || credentials.0.len() > 255
             || credentials.1.len() > 255
         {
-            return Err(TunnelError::Engine("invalid bridge credentials".into()));
+            return Err(crate::HopFault::BridgeCredentials.engine());
         }
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .map_err(|_| TunnelError::Engine("could not bind proxy bridge".into()))?;
+            .map_err(|_| crate::HopFault::BridgeBind.engine())?;
         listener
             .set_nonblocking(true)
-            .map_err(|_| TunnelError::Engine("could not configure proxy bridge".into()))?;
+            .map_err(|_| crate::HopFault::BridgeConfigure.engine())?;
         let addr = listener
             .local_addr()
-            .map_err(|_| TunnelError::Engine("could not read proxy bridge address".into()))?;
+            .map_err(|_| crate::HopFault::BridgeAddress.engine())?;
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let stopped = shutdown.clone();
         let outcomes = Outcomes::default();

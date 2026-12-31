@@ -1,0 +1,16 @@
+# Write. Enables a rule: it acts at once on the jobs it matches.
+# revision, matches: as RuleEnableCounts gave them. Refused when either has
+# changed since. Needs the operator's yes on those counts. Scope: ADMIN.
+# Variables: {"id": 1, "revision": 1, "matches": 3}
+mutation ConfirmEnableRule($id: Int!, $revision: Int!, $matches: Int!) {
+  confirmEnableRule(id: $id, revision: $revision, matches: $matches) {
+    id
+    name
+    mode
+    revision
+    confirmed {
+      revision
+      matches
+    }
+  }
+}

@@ -209,8 +209,9 @@ pub fn dispatch(pipeline: &mut Pipeline) {
     pipeline.dispatch_downloads();
 }
 
-pub fn failed_post(pipeline: &Pipeline) -> Option<&str> {
-    pipeline.post_probes.dead.get(&JOB).map(String::as_str)
+pub fn failed_post(pipeline: &Pipeline) -> Option<String> {
+    let stop = pipeline.post_probes.dead.get(&JOB)?;
+    Some(stop.to_string())
 }
 
 pub async fn hear_one(pipeline: &mut Pipeline) {

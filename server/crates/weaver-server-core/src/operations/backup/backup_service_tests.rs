@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::{BackupFault, RestoreWarning};
 use super::*;
+use crate::history::event_kind::{EventKind, StoredEventKind};
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
 use crate::history::timeline::HistoryTimelineQueries;
@@ -18,6 +20,7 @@ use crate::tags::TagsQueries;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc as StdArc;
+use weaver_server_db::persistence::WriteLabel;
 
 use crate::JobHistoryRow;
 use crate::categories::CategoryConfig;
@@ -49,7 +52,7 @@ fn execute_sql(db: &Database, statements: Vec<&'static str>) {
     db.run_sql_blocking_local(move || async move {
         SqlRuntime::run_serialized_sqlite_connection(
             &store,
-            "backup test setup",
+            WriteLabel::Test,
             |mut connection| async move {
                 let mut conn = SqlConn::Sqlite(&mut connection);
                 for statement in statements {
@@ -158,6 +161,9 @@ fn sample_config() -> Config {
         servers: vec![],
         categories: vec![
             CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,
@@ -168,6 +174,9 @@ fn sample_config() -> Config {
                 aliases: String::new(),
             },
             CategoryConfig {
+                share_dest: None,
+                incomplete: Default::default(),
+                content_layout: None,
                 upload_cap: Default::default(),
                 seeding: None,
                 torrent_route: false,
@@ -201,11 +210,14 @@ fn sample_config() -> Config {
 fn populate_source_db(db: &Database) {
     db.save_config(&sample_config()).unwrap();
     db.insert_job_history(&JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: 41,
         job_hash: None,
         name: "Backup Fixture".into(),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,
@@ -408,7 +420,7 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
             .to_base64(),
         key_source: "test".into(),
     };
-    let secrets_bytes = serde_json::to_vec_pretty(&secrets).unwrap();
+    let secrets_bytes = weaver_json::to_vec_pretty(&secrets).unwrap();
     std::fs::write(
         unpacked.path().join("instance-secrets.json"),
         &secrets_bytes,
@@ -420,7 +432,7 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
     );
     std::fs::write(
         unpacked.path().join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest).unwrap(),
+        weaver_json::to_vec_pretty(&manifest).unwrap(),
     )
     .unwrap();
     // The archive writer renames its staging file over the destination, which
@@ -434,8 +446,10 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error, BackupServiceError::Validation(ref message)
-            if message.contains("encryption master key")),
+        matches!(
+            error,
+            BackupServiceError::Validation(BackupFault::DataNotOfItsKey(_))
+        ),
         "{error:?}"
     );
 }
@@ -710,7 +724,7 @@ async fn plaintext_archive_cannot_claim_the_bundle_v2_format() {
     source_db.save_config(&sample_config()).unwrap();
     let exported_db = root.path().join("backup.db");
     source_db.export_stable_state(&exported_db).unwrap();
-    let mut manifest: BackupManifest = serde_json::from_slice(&plain_test_manifest()).unwrap();
+    let mut manifest: BackupManifest = weaver_json::from_slice(&plain_test_manifest()).unwrap();
     manifest.format_version =
         super::manifest::BackupFormatVersion::Named(super::manifest::BACKUP_FORMAT_VERSION.into());
     let archive_path = root.path().join("ambiguous-v2.tar.zst");
@@ -738,7 +752,7 @@ async fn legacy_plaintext_archive_rejects_trailing_bytes() {
     source_db.save_config(&sample_config()).unwrap();
     let exported_db = root.path().join("backup.db");
     source_db.export_stable_state(&exported_db).unwrap();
-    let manifest: BackupManifest = serde_json::from_slice(&plain_test_manifest()).unwrap();
+    let manifest: BackupManifest = weaver_json::from_slice(&plain_test_manifest()).unwrap();
     let archive_path = root.path().join("legacy-trailing.tar.zst");
     archive::write_plain_archive(&archive_path, &manifest, &exported_db).unwrap();
     std::fs::OpenOptions::new()
@@ -793,7 +807,7 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
     let db = Database::open(&root.path().join("source.db")).unwrap();
     populate_source_db(&db);
     for sequence in 0..500_i64 {
-        db.insert_job_event(41, sequence, "DownloadStarted", "seed event", None)
+        db.insert_job_event(41, sequence, EventKind::DownloadStarted, "seed event", None)
             .unwrap();
     }
 
@@ -806,11 +820,14 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
             let job_id = 50_000 + inserted;
             writer_db
                 .insert_job_history(&JobHistoryRow {
+                    output_share: None,
+                    failure: None,
                     protocol: crate::jobs::Protocol::Nzb,
                     job_id,
                     job_hash: None,
                     name: format!("Concurrent Fixture {job_id}"),
-                    status: "complete".into(),
+                    status: crate::jobs::model::HistoryStatus::Complete,
+                    failure_cause: None,
                     error_message: None,
                     total_bytes: 1,
                     downloaded_bytes: 1,
@@ -829,7 +846,13 @@ async fn sqlite_export_snapshot_stays_closed_while_history_grows_concurrently() 
                 })
                 .unwrap();
             writer_db
-                .insert_job_event(job_id, 1, "DownloadStarted", "concurrent event", None)
+                .insert_job_event(
+                    job_id,
+                    1,
+                    EventKind::DownloadStarted,
+                    "concurrent event",
+                    None,
+                )
                 .unwrap();
             inserted += 1;
         }
@@ -928,18 +951,18 @@ async fn backup_waits_for_queued_database_writes_before_opening_its_snapshot() {
     let (started_tx, started_rx) = std::sync::mpsc::sync_channel(0);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
     source_db
-        .try_queue_write("backup_flush_gate", move |_db| {
+        .try_queue_write(WriteLabel::Test, move |_db| {
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
             Ok(())
         })
         .unwrap();
     source_db
-        .try_queue_write("backup_flush_event", move |db| {
+        .try_queue_write(WriteLabel::Test, move |db| {
             db.insert_job_event(
                 41,
                 99,
-                "backup_flush",
+                StoredEventKind::of_stored("backup_flush"),
                 "queued write reached the backup snapshot",
                 None,
             )
@@ -1139,7 +1162,7 @@ fn write_plain_test_archive_with_extra_entry(
 }
 
 fn plain_test_manifest() -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
+    weaver_json::to_vec(&weaver_json::json!({
         "format_version": 1,
         "scope": BACKUP_SCOPE,
         "created_at_epoch_ms": 0,
@@ -1572,6 +1595,7 @@ async fn a_restore_brings_back_posting_settings_and_routes_but_no_upload_job() {
             plan: vec![1],
             tags: vec!["posted".into()],
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     posting.start(job, 2, "/old/data/intermediate").unwrap();
@@ -2380,8 +2404,7 @@ async fn automatic_backup_key_is_encrypted_and_restored_with_settings() {
     assert!(
         inspect
             .warnings
-            .iter()
-            .any(|warning| warning.contains("automatic-backup schedule"))
+            .contains(&RestoreWarning::CarriesAutomaticSchedule)
     );
     service
         .update_auto_backup_settings(input(false, None, true))
@@ -2564,10 +2587,13 @@ async fn failed_automatic_backup_never_prunes_retained_ready_artifacts() {
 
 fn finished_job(job_id: u64) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
+        failure: None,
         job_id,
         job_hash: None,
         name: format!("job-{job_id}"),
-        status: "complete".into(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 10,
         downloaded_bytes: 10,
@@ -2829,4 +2855,37 @@ fn a_duplicate_candidates_attributes_travel_with_it() {
         candidate_attribute_rows(&restored),
         held(&[(51, 0, "b", "2"), (51, 1, "a", "1"), (51, 2, "b", "2")])
     );
+}
+
+#[tokio::test]
+async fn status_and_restore_wait_for_the_database_off_the_runtime() {
+    use weaver_server_db::persistence::executor::blocking_call_probe;
+
+    let db = open_temp_db();
+    let (service, _, _) = build_service(db.clone(), sample_config());
+
+    // This runtime has one thread: a wait on it would be recorded here.
+    blocking_call_probe::arm();
+    let status = service.status().await;
+    assert!(blocking_call_probe::take().is_empty());
+    assert!(status.is_ok());
+
+    populate_source_db(&db);
+    // A whole path as the host writes one, so the options are taken.
+    let data = tempfile::tempdir().unwrap();
+    blocking_call_probe::arm();
+    let refused = service
+        .restore_backup(
+            Path::new("no-such-archive"),
+            None,
+            RestoreOptions {
+                data_dir: data.path().to_string_lossy().into_owned(),
+                intermediate_dir: None,
+                complete_dir: None,
+                category_remaps: Vec::new(),
+            },
+        )
+        .await;
+    assert!(blocking_call_probe::take().is_empty());
+    assert!(matches!(refused, Err(BackupServiceError::NotPristine)));
 }

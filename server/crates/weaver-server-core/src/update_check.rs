@@ -20,8 +20,8 @@
 //   tags are ignored, and `update_available` is set only when the discovered
 //   version is strictly greater than the running one.
 
-use crate::settings::persistence::SettingsPersistenceQueries;
-use crate::settings::queries::SettingsQueries;
+mod store;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -32,7 +32,10 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::persistence::Database;
-use crate::proxies::{Consumer, FetchOptions, ProxyRuntime, read_body, routed_fetch};
+use crate::proxies::{
+    BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, read_body, routed_fetch,
+};
+use crate::script_runtimes::ScriptRuntimes;
 
 // Releases API for this project's public repository.
 //
@@ -49,19 +52,67 @@ const RELEASE_TAG_PREFIX: &str = "weaver-v";
 // Turns the release check off entirely when set to `0`.
 const ENV_UPDATE_CHECK: &str = "WEAVER_UPDATE_CHECK";
 
-// What the status reports while the check is switched off, so a deployment
-// that never polls is distinguishable from one whose polls keep failing.
-const DISABLED_NOTICE: &str = "release checks are turned off by WEAVER_UPDATE_CHECK=0";
+// Why this process does not poll for releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksOffReason {
+    // The operator set `WEAVER_UPDATE_CHECK=0`.
+    TurnedOffByEnvironment,
+    // The platform updates Weaver another way. On Android the app package is
+    // updated by the store or by hand, never prompted from inside Weaver.
+    NotOfferedOnPlatform,
+}
+
+impl ChecksOffReason {
+    // What the status reports while the check is off, so a deployment that
+    // never polls is distinguishable from one whose polls keep failing.
+    fn notice(self) -> &'static str {
+        match self {
+            Self::TurnedOffByEnvironment => {
+                "release checks are turned off by WEAVER_UPDATE_CHECK=0"
+            }
+            Self::NotOfferedOnPlatform => "release checks are not offered on this platform",
+        }
+    }
+}
+
+// Why the last check learned nothing new.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum UpdateCheckFault {
+    #[error("{}", .0.notice())]
+    Off(ChecksOffReason),
+    #[error("release API rate limit reached")]
+    RateLimited,
+    #[error("{0}")]
+    Endpoint(Arc<dyn std::error::Error + Send + Sync>),
+    #[error(transparent)]
+    Fetch(FetchFailure),
+    #[error("release API returned HTTP {0}")]
+    Status(reqwest::StatusCode),
+    #[error("release API {0}")]
+    Body(BodyError),
+    #[error("invalid release API response: {0}")]
+    Answer(Arc<weaver_json::JsonError>),
+}
+
+// Whether a process may poll for releases, from whether it runs on Android
+// and the value of `WEAVER_UPDATE_CHECK`. `None` means checks run.
+fn release_checks_off(is_android: bool, env_value: Option<&str>) -> Option<ChecksOffReason> {
+    if is_android {
+        return Some(ChecksOffReason::NotOfferedOnPlatform);
+    }
+    env_value
+        .is_some_and(|value| value == "0" || value.eq_ignore_ascii_case("false"))
+        .then_some(ChecksOffReason::TurnedOffByEnvironment)
+}
 
 // Whether this process may poll for releases at all. Read once, at startup:
 // an operator who turns the check off expects it to stay off for the run.
-fn release_checks_enabled() -> bool {
-    !std::env::var(ENV_UPDATE_CHECK)
-        .is_ok_and(|value| value == "0" || value.eq_ignore_ascii_case("false"))
+fn release_checks_off_here() -> Option<ChecksOffReason> {
+    release_checks_off(
+        cfg!(target_os = "android"),
+        std::env::var(ENV_UPDATE_CHECK).ok().as_deref(),
+    )
 }
-
-// Settings key holding the JSON-encoded [`PersistedUpdateState`].
-const UPDATE_CHECK_SETTING_KEY: &str = "update_check_state";
 
 // Steady-state gap between checks.
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -87,7 +138,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 // Snapshot of what the checker currently knows about available releases.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone)]
 pub struct UpdateStatus {
     pub current_version: String,
     pub latest_version: Option<String>,
@@ -97,7 +148,7 @@ pub struct UpdateStatus {
     pub checking: bool,
     pub last_checked_at_epoch_ms: Option<i64>,
     pub last_successful_check_at_epoch_ms: Option<i64>,
-    pub last_error: Option<String>,
+    pub last_error: Option<UpdateCheckFault>,
 }
 
 impl UpdateStatus {
@@ -114,27 +165,6 @@ impl UpdateStatus {
             last_error: None,
         }
     }
-}
-
-// The subset of [`UpdateStatus`] that survives a restart.
-//
-// Transient fields (`checking`, `last_error`) are deliberately excluded, and
-// `update_available` is recomputed against the running binary on load so an
-// upgraded install does not come back up still advertising the version it now
-// runs. The conditional-request validator rides along so a restart revalidates
-// with a `304` instead of spending a fresh rate-limit unit.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct PersistedUpdateState {
-    #[serde(default)]
-    latest_version: Option<String>,
-    #[serde(default)]
-    release_url: Option<String>,
-    #[serde(default)]
-    published_at_epoch_ms: Option<i64>,
-    #[serde(default)]
-    last_successful_check_at_epoch_ms: Option<i64>,
-    #[serde(default)]
-    etag: Option<String>,
 }
 
 // What a single fetch attempt produced.
@@ -169,7 +199,7 @@ pub(crate) trait ReleaseFetcher: Send + Sync + 'static {
     fn fetch_latest<'a>(
         &'a self,
         etag: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<FetchOutcome, String>>;
+    ) -> BoxFuture<'a, Result<FetchOutcome, UpdateCheckFault>>;
 }
 
 #[derive(Clone)]
@@ -183,8 +213,8 @@ struct UpdateCheckInner {
     status: watch::Sender<UpdateStatus>,
     // Conditional-request validator from the last successful fetch.
     etag: std::sync::Mutex<Option<String>>,
-    // Whether this process polls at all.
-    enabled: bool,
+    // Why this process does not poll, or `None` when it does.
+    off: Option<ChecksOffReason>,
     // Held for the length of one check, so the background loop and an
     // operator's "check now" never fetch at the same time.
     check_lock: tokio::sync::Mutex<()>,
@@ -192,6 +222,8 @@ struct UpdateCheckInner {
     // check is refused inside this window; the background loop already
     // sleeps through it.
     backoff_until: std::sync::Mutex<Option<tokio::time::Instant>>,
+    // How many passes the background loop has completed.
+    ticks: watch::Sender<u64>,
 }
 
 impl UpdateCheckService {
@@ -206,16 +238,32 @@ impl UpdateCheckService {
     }
 
     pub(crate) fn with_fetcher(db: Database, fetcher: Arc<dyn ReleaseFetcher>) -> Self {
-        Self::with_fetcher_enabled(db, fetcher, release_checks_enabled())
+        Self::with_fetcher_off(db, fetcher, release_checks_off_here())
     }
 
+    // `false` stands for the operator's `WEAVER_UPDATE_CHECK=0`.
+    #[cfg(test)]
     pub(crate) fn with_fetcher_enabled(
         db: Database,
         fetcher: Arc<dyn ReleaseFetcher>,
         enabled: bool,
     ) -> Self {
+        let off = (!enabled).then_some(ChecksOffReason::TurnedOffByEnvironment);
+        Self::with_fetcher_off(db, fetcher, off)
+    }
+
+    pub(crate) fn with_fetcher_off(
+        db: Database,
+        fetcher: Arc<dyn ReleaseFetcher>,
+        off: Option<ChecksOffReason>,
+    ) -> Self {
         let current_version = env!("CARGO_PKG_VERSION").to_string();
-        let persisted = load_persisted_state(&db);
+        // Where release checks are not offered, a release an earlier version's
+        // check recorded is not offered either.
+        let persisted = match off {
+            Some(ChecksOffReason::NotOfferedOnPlatform) => None,
+            Some(ChecksOffReason::TurnedOffByEnvironment) | None => store::load(&db),
+        };
         let mut status = UpdateStatus::initial(current_version);
         let mut etag = None;
 
@@ -231,9 +279,9 @@ impl UpdateCheckService {
             status.latest_version = persisted.latest_version;
         }
 
-        if !enabled {
+        if let Some(reason) = off {
             status.checking = false;
-            status.last_error = Some(DISABLED_NOTICE.to_string());
+            status.last_error = Some(UpdateCheckFault::Off(reason));
         }
 
         let (tx, _rx) = watch::channel(status);
@@ -243,9 +291,10 @@ impl UpdateCheckService {
                 fetcher,
                 status: tx,
                 etag: std::sync::Mutex::new(etag),
-                enabled,
+                off,
                 check_lock: tokio::sync::Mutex::new(()),
                 backoff_until: std::sync::Mutex::new(None),
+                ticks: watch::channel(0).0,
             }),
         }
     }
@@ -266,14 +315,22 @@ impl UpdateCheckService {
     // An operator who turned the check off gets nothing that exists only to
     // serve it — no release polling, and no upgrade-related network traffic.
     pub fn enabled(&self) -> bool {
-        self.inner.enabled
+        self.inner.off.is_none()
     }
 
-    pub fn start_background_loop(&self) -> JoinHandle<()> {
+    // Changes after every pass of the background loop, whatever it found, for
+    // work that runs on the same schedule. A check that is off never ticks.
+    pub fn ticks(&self) -> watch::Receiver<u64> {
+        self.inner.ticks.subscribe()
+    }
+
+    // Checks on a schedule, and with each check has `runtimes` look for
+    // updates of the script toolchains it installed.
+    pub fn start_background_loop(&self, runtimes: Option<ScriptRuntimes>) -> JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
-            if !service.inner.enabled {
-                tracing::info!("{DISABLED_NOTICE}");
+            if let Some(reason) = service.inner.off {
+                tracing::info!("{}", reason.notice());
                 return;
             }
             tokio::time::sleep(startup_delay()).await;
@@ -285,6 +342,10 @@ impl UpdateCheckService {
                         CHECK_INTERVAL
                     }
                 };
+                if let Some(runtimes) = &runtimes {
+                    runtimes.check().await;
+                }
+                service.inner.ticks.send_modify(|ticks| *ticks += 1);
                 tokio::time::sleep(wait.clamp(MIN_CHECK_INTERVAL, MAX_RETRY_AFTER)).await;
             }
         })
@@ -299,7 +360,7 @@ impl UpdateCheckService {
     // way the caller gets the current status, whose `last_error` says why
     // nothing new was learned.
     pub async fn check_now(&self) -> UpdateStatus {
-        if self.inner.enabled && !self.backing_off() {
+        if self.enabled() && !self.backing_off() {
             match self.inner.check_lock.try_lock() {
                 Ok(_guard) => {
                     if let Err(error) = self.check_once().await {
@@ -336,8 +397,8 @@ impl UpdateCheckService {
     //
     // The `Err` arm reports the fetch failure to the caller for logging; the
     // failure has already been folded into the published status by then.
-    pub(crate) async fn run_check(&self) -> Result<Option<Duration>, String> {
-        if !self.inner.enabled {
+    pub(crate) async fn run_check(&self) -> Result<Option<Duration>, UpdateCheckFault> {
+        if !self.enabled() {
             return Ok(None);
         }
         let _guard = self.inner.check_lock.lock().await;
@@ -349,7 +410,7 @@ impl UpdateCheckService {
 
     // One fetch and the status transition it produces. Callers hold
     // `check_lock`.
-    async fn check_once(&self) -> Result<Option<Duration>, String> {
+    async fn check_once(&self) -> Result<Option<Duration>, UpdateCheckFault> {
         self.publish(|status| status.checking = true);
 
         let etag = self
@@ -419,7 +480,7 @@ impl UpdateCheckService {
                 self.publish(|status| {
                     status.checking = false;
                     status.last_checked_at_epoch_ms = Some(now);
-                    status.last_error = Some("release API rate limit reached".to_string());
+                    status.last_error = Some(UpdateCheckFault::RateLimited);
                 });
                 Ok(retry_after)
             }
@@ -442,7 +503,7 @@ impl UpdateCheckService {
 
     fn persist(&self) {
         let status = self.inner.status.borrow().clone();
-        let state = PersistedUpdateState {
+        let state = store::Found {
             latest_version: status.latest_version,
             release_url: status.release_url,
             published_at_epoch_ms: status.published_at_epoch_ms,
@@ -454,34 +515,10 @@ impl UpdateCheckService {
                 .expect("update-check etag poisoned")
                 .clone(),
         };
-        let Ok(encoded) = serde_json::to_string(&state) else {
-            return;
-        };
-        // Best-effort: a settings-write failure must not take down the loop or
-        // discard the in-memory result.
-        if let Err(error) = self
-            .inner
-            .db
-            .set_setting(UPDATE_CHECK_SETTING_KEY, &encoded)
-        {
+        // Best-effort: a failed write must not take down the loop or discard
+        // the in-memory result.
+        if let Err(error) = store::save(&self.inner.db, state) {
             warn!(error = %error, "failed to persist release-check state");
-        }
-    }
-}
-
-fn load_persisted_state(db: &Database) -> Option<PersistedUpdateState> {
-    match db.get_setting(UPDATE_CHECK_SETTING_KEY) {
-        Ok(Some(raw)) => match serde_json::from_str(&raw) {
-            Ok(state) => Some(state),
-            Err(error) => {
-                warn!(error = %error, "ignoring unreadable persisted release-check state");
-                None
-            }
-        },
-        Ok(None) => None,
-        Err(error) => {
-            warn!(error = %error, "failed to read persisted release-check state");
-            None
         }
     }
 }
@@ -553,9 +590,10 @@ impl ReleaseFetcher for GithubReleaseFetcher {
     fn fetch_latest<'a>(
         &'a self,
         etag: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<FetchOutcome, String>> {
+    ) -> BoxFuture<'a, Result<FetchOutcome, UpdateCheckFault>> {
         Box::pin(async move {
-            let url = reqwest::Url::parse(&self.endpoint).map_err(|error| error.to_string())?;
+            let url = reqwest::Url::parse(&self.endpoint)
+                .map_err(|error| UpdateCheckFault::Endpoint(Arc::new(error)))?;
             let options = FetchOptions {
                 label: "Release check",
                 timeout: REQUEST_TIMEOUT,
@@ -579,7 +617,8 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                     }
                 },
             )
-            .await?;
+            .await
+            .map_err(UpdateCheckFault::Fetch)?;
             let status = response.status();
 
             if status == reqwest::StatusCode::NOT_MODIFIED {
@@ -591,7 +630,7 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                 });
             }
             if !status.is_success() {
-                return Err(format!("release API returned HTTP {status}"));
+                return Err(UpdateCheckFault::Status(status));
             }
 
             let etag = response
@@ -601,7 +640,7 @@ impl ReleaseFetcher for GithubReleaseFetcher {
                 .map(str::to_string);
             let body = read_body(response, MAX_RESPONSE_BYTES as u64)
                 .await
-                .map_err(|error| format!("release API {error}"))?;
+                .map_err(UpdateCheckFault::Body)?;
             let release = parse_release_payload(&body)?;
             Ok(FetchOutcome::Fetched { release, etag })
         })
@@ -659,23 +698,23 @@ pub(crate) fn retry_after_from_headers(headers: &reqwest::header::HeaderMap) -> 
 //
 // `Ok(None)` means "the payload is valid but describes nothing we would offer"
 // — a draft, a prerelease, or a tag that is not stable semver.
-pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, String> {
-    let payload: serde_json::Value = serde_json::from_slice(body)
-        .map_err(|error| format!("invalid release API response: {error}"))?;
+pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, UpdateCheckFault> {
+    let payload: weaver_json::Value =
+        weaver_json::from_slice(body).map_err(|error| UpdateCheckFault::Answer(Arc::new(error)))?;
 
     if payload
         .get("draft")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(weaver_json::Value::as_bool)
         .unwrap_or(false)
         || payload
             .get("prerelease")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(weaver_json::Value::as_bool)
             .unwrap_or(false)
     {
         return Ok(None);
     }
 
-    let Some(tag) = payload.get("tag_name").and_then(serde_json::Value::as_str) else {
+    let Some(tag) = payload.get("tag_name").and_then(weaver_json::Value::as_str) else {
         return Ok(None);
     };
     let Some(version) = parse_stable_version(tag) else {
@@ -684,11 +723,11 @@ pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, 
 
     let url = payload
         .get("html_url")
-        .and_then(serde_json::Value::as_str)
+        .and_then(weaver_json::Value::as_str)
         .map(str::to_string);
     let published_at_epoch_ms = payload
         .get("published_at")
-        .and_then(serde_json::Value::as_str)
+        .and_then(weaver_json::Value::as_str)
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
         .map(|value| value.timestamp_millis());
 

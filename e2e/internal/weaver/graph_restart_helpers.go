@@ -582,6 +582,43 @@ var rustStepReverses = map[string]rustStepReverse{
 	// back. The migration has no Rust step: this names the reverse of those
 	// statements.
 	"forget_signing_secret_v135": {Plan: func(schemaShape) []string { return nil }},
+	// Migration 189 lets a script instance wait for a rule. On SQLite it
+	// rebuilds the script tables in place to widen a check, and on
+	// PostgreSQL it swaps the constraint. The migration has no Rust step:
+	// this names the reverse of those statements.
+	"script_rule_trigger_v189": {Plan: func(schemaShape) []string { return nil }, Refuse: refuseRuleScriptsV189},
+	// Migration 191 lets the queue of script events and the stored runs
+	// carry what another handler is owed, in columns its SQL adds, and makes
+	// the queue's index again with the handler first. A row of another
+	// handler is one no older build wrote, and goes before the rewind drops
+	// the columns; the index is put back as migration 52 made it. The
+	// migration has no Rust step: this names the reverse of its statements.
+	"queue_handlers_v191": {
+		Tables:  []string{"script_event_queue", "script_outputs"},
+		Plan:    reverseQueueHandlersV191,
+		Restore: restoreQueueIndexV191,
+		Remakes: []string{"index script_event_queue_pending"},
+	},
+	// Migration 200 stores each value in one form. Its SQL renames the
+	// history column failure_kind, which migration 61 made, to
+	// failure_cause, and the rewind gives it its name back. The codes in it
+	// stay: the step, replayed, leaves a row that holds a code as it is. The
+	// column its SQL adds to the queue goes with the rewind. Every other
+	// value the step rewrites is left in the form it wrote, which the step
+	// reads and does not write again. On SQLite the SQL builds api_keys
+	// again to change a default; the table keeps its name and its rows.
+	"one_form_per_stored_value_v200": {Tables: []string{"job_history"}, Plan: reverseFailureCauseV200},
+	// Migration 203's SQL deletes the saved release of the I2P starter list.
+	// The I2P router came with migration 167, so a database from before it
+	// never held the key. The migration has no Rust step: this names the
+	// reverse of that statement.
+	"forget_i2p_starter_release_v203": {Plan: func(schemaShape) []string { return nil }},
+	// Migration 205 moves what the last release check found from a setting
+	// into a table its own SQL makes, and deletes the setting. The rewind
+	// drops the table, and leaves no setting: what a database holds before
+	// its first check answers. The migration has no Rust step: this names
+	// the reverse of that statement.
+	"release_check_from_settings_v205": {Plan: func(schemaShape) []string { return nil }},
 	// Migration 140 moves each torrent's metainfo and placed files from
 	// torrents into two tables its own SQL step makes. All three were made
 	// after the graph-engine migration, and the rewind drops them.
@@ -662,7 +699,129 @@ var sqlStepReverses = map[migrationStatement]string{
 	{159, "DROP TABLE IF EXISTS job_history_attributes"}:                                                                                                                                  "move_history_attributes_v159",
 	{159, "ALTER TABLE job_history DROP COLUMN metadata"}:                                                                                                                                 "move_history_attributes_v159",
 	{160, "ALTER TABLE semantic_duplicate_candidates DROP COLUMN source_metadata_json"}:                                                                                                   "move_candidate_attributes_v160",
+	{189, "ALTER TABLE script_instances DROP CONSTRAINT script_instances_trigger_kind_check"}:                                                                                             "script_rule_trigger_v189",
+	{189, "ALTER TABLE script_instances ADD CONSTRAINT script_instances_trigger_kind_check CHECK (trigger_kind IN ('post_processing', 'queue', 'scan', 'schedule', 'feed', 'rule'))"}:     "script_rule_trigger_v189",
+	{191, "DROP INDEX script_event_queue_pending"}:                                                                                                                                        "queue_handlers_v191",
+	{200, "ALTER TABLE job_history RENAME COLUMN failure_kind TO failure_cause"}:                                                                                                          "one_form_per_stored_value_v200",
+	{200, "DELETE FROM sqlite_sequence WHERE name = 'api_keys_v200'"}:                                                                                                                     "one_form_per_stored_value_v200",
+	{200, "INSERT INTO sqlite_sequence (name, seq) SELECT 'api_keys_v200', seq FROM sqlite_sequence WHERE name = 'api_keys'"}:                                                             "one_form_per_stored_value_v200",
+	{200, "ALTER TABLE api_keys ALTER COLUMN scope SET DEFAULT 'control'"}:                                                                                                                "one_form_per_stored_value_v200",
+	{203, "DELETE FROM settings WHERE key = 'i2p_starter_release'"}:                                                                                                                       "forget_i2p_starter_release_v203",
+	{205, "DELETE FROM settings WHERE key = 'update_check_state'"}:                                                                                                                        "release_check_from_settings_v205",
 	{147, "DROP TABLE graph_recovery"}:                                                                                                                                                    "drop_graph_recovery_v147",
+}
+
+// tableRebuild is a migration that rebuilds tables an earlier one made, in
+// place: SQLite changes a constraint or a default only by making the table
+// again under another name, copying its rows, dropping it and renaming the
+// copy, and its indexes go with the dropped table and are made again. The
+// tables and their indexes keep their names, so a rewind drops none of them.
+// Copies names each table by the name its copy is built under; Reverse names
+// the reverse in rustStepReverses that answers for what the rebuild changed.
+type tableRebuild struct {
+	Copies  map[string]string
+	Reverse string
+}
+
+// tableRebuilds is every migration that rebuilds earlier tables in place.
+var tableRebuilds = map[int]tableRebuild{
+	189: {
+		Copies: map[string]string{
+			"script_instances_new":           "script_instances",
+			"script_instance_inputs_new":     "script_instance_inputs",
+			"script_instance_categories_new": "script_instance_categories",
+			"feed_scripts_new":               "feed_scripts",
+			"script_outputs_new":             "script_outputs",
+		},
+		Reverse: "script_rule_trigger_v189",
+	},
+	200: {
+		Copies:  map[string]string{"api_keys_v200": "api_keys"},
+		Reverse: "one_form_per_stored_value_v200",
+	},
+}
+
+// rebuilds says whether the table is one the migration builds again.
+func (rebuild tableRebuild) rebuilds(table string) bool {
+	for _, rebuilt := range rebuild.Copies {
+		if rebuilt == table {
+			return true
+		}
+	}
+	return false
+}
+
+// covers says whether the statement is one step of rebuilding one of the
+// tables: making its copy, filling it, dropping the table, renaming the copy
+// to it, or making an index on it. Any other statement is not the rebuild's.
+func (rebuild tableRebuild) covers(statement string) bool {
+	if create := sqlCreateTable.FindStringSubmatch(statement); create != nil {
+		return rebuild.Copies[create[1]] != ""
+	}
+	if rename := sqlRenameTableFrom.FindStringSubmatch(statement); rename != nil {
+		return rebuild.Copies[rename[1]] == rename[2]
+	}
+	if drop := sqlDropTable.FindStringSubmatch(statement); drop != nil {
+		return rebuild.rebuilds(drop[1])
+	}
+	if index := sqlCreateIndexOn.FindStringSubmatch(statement); index != nil {
+		return rebuild.rebuilds(index[1])
+	}
+	if insert := sqlInsertInto.FindStringSubmatch(statement); insert != nil {
+		return rebuild.Copies[insert[1]] != ""
+	}
+	return false
+}
+
+// refuseRuleScriptsV189 names a script instance that waits for a rule: the
+// trigger migration 189 lets a table hold, and one an older build cannot
+// read. The rewind leaves the rebuilt tables as they are, since every value
+// an older build wrote passes the wider check and the migration, applied
+// again, rebuilds them the same way.
+func refuseRuleScriptsV189(db *stateConn) error {
+	tables, err := existingTables(db)
+	if err != nil {
+		return err
+	}
+	if !tables["script_instances"] {
+		return nil
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM script_instances WHERE trigger_kind = 'rule'`).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("the database stores %d script instances that wait for a rule, a trigger an older build cannot hold", count)
+	}
+	return nil
+}
+
+// handlerTablesV191 are the tables migration 191 gives a handler column.
+var handlerTablesV191 = []string{"script_event_queue", "script_outputs"}
+
+func reverseQueueHandlersV191(shape schemaShape) []string {
+	var statements []string
+	for _, table := range handlerTablesV191 {
+		if shape.Columns[table]["handler"] {
+			statements = append(statements, fmt.Sprintf(`DELETE FROM %s WHERE handler <> 'script'`, table))
+		}
+	}
+	return statements
+}
+
+func restoreQueueIndexV191(shape schemaShape) []string {
+	if !shape.Tables["script_event_queue"] {
+		return nil
+	}
+	return []string{`CREATE INDEX IF NOT EXISTS script_event_queue_pending ON script_event_queue(state, priority, seq)`}
+}
+
+func reverseFailureCauseV200(shape schemaShape) []string {
+	columns := shape.Columns["job_history"]
+	if !columns["failure_cause"] || columns["failure_kind"] {
+		return nil
+	}
+	return []string{`ALTER TABLE job_history RENAME COLUMN failure_cause TO failure_kind`}
 }
 
 // collapseSQL is a statement with each run of whitespace one space.
@@ -1072,11 +1231,16 @@ func restoreHistoryAttributesV159(shape schemaShape) []string {
 	return statements
 }
 
-// remadeByReverse says whether a reverse of one of the migration's Rust
-// steps puts back what the migration makes again.
+// remadeByReverse says whether a reverse of one of the migration's steps,
+// Rust or SQL, puts back what the migration makes again.
 func remadeByReverse(entry migrationEntry, made string) bool {
 	for _, step := range entry.Steps {
 		if step.Kind == "rust" && slices.Contains(rustStepReverses[step.HookID].Remakes, made) {
+			return true
+		}
+	}
+	for statement, reverse := range sqlStepReverses {
+		if statement.Version == entry.Version && slices.Contains(rustStepReverses[reverse].Remakes, made) {
 			return true
 		}
 	}
@@ -1357,6 +1521,8 @@ var (
 	sqlAddColumn          = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\b`)
 	sqlDropTable          = regexp.MustCompile(`(?is)^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(\w+)\s*$`)
 	sqlDropColumn         = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(\w+)\s+DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(\w+)\s*$`)
+	sqlCreateIndexOn      = regexp.MustCompile(`(?is)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\w+\s+ON\s+(\w+)\s*\(`)
+	sqlInsertInto         = regexp.MustCompile(`(?is)^INSERT\s+INTO\s+(\w+)\b`)
 	sqlRenameTableFrom    = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(\w+)\s+RENAME\s+TO\s+(\w+)\s*$`)
 	sqlRenameColumn       = regexp.MustCompile(`(?is)^ALTER\s+TABLE\s+(\w+)\s+RENAME\s+COLUMN\s+(\w+)\s+TO\s+(\w+)\s*$`)
 )
@@ -1488,6 +1654,11 @@ func readLaterMigrations(dir string, after int) (laterMigrations, error) {
 				if statement == "" {
 					continue
 				}
+				// A rebuild in place makes and drops nothing a rewind sees.
+				if rebuild, rebuilt := tableRebuilds[entry.Version]; rebuilt && rebuild.covers(statement) {
+					out.Hooks = appendNew(out.Hooks, rebuild.Reverse)
+					continue
+				}
 				if create := sqlCreateTable.FindStringSubmatch(statement); create != nil {
 					if !seenTable[create[1]] {
 						seenTable[create[1]] = true
@@ -1528,6 +1699,12 @@ func readLaterMigrations(dir string, after int) (laterMigrations, error) {
 						out.Hooks = appendNew(out.Hooks, reverse)
 						continue
 					}
+				}
+				// Dropping an index an earlier migration made writes to no
+				// table, and is undone only by a reverse that names it.
+				if reverse, known := sqlStepReverses[migrationStatement{entry.Version, collapseSQL(statement)}]; known && sqlDropIndex.MatchString(statement) {
+					out.Hooks = appendNew(out.Hooks, reverse)
+					continue
 				}
 				return laterMigrations{}, fmt.Errorf("migration %d has a statement the rewind cannot undo: %s", entry.Version, statement)
 			}
@@ -1635,6 +1812,9 @@ func earlierObjectRemade(dir string, entry migrationEntry, earlier map[string]bo
 			return "", false, err
 		}
 		for _, statement := range statements {
+			if rebuild, rebuilt := tableRebuilds[entry.Version]; rebuilt && rebuild.covers(statement) {
+				continue
+			}
 			if made := createdObject(statement); made != "" && earlier[made] && !remadeByReverse(entry, made) {
 				return made, true, nil
 			}

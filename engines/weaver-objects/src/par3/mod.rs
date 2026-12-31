@@ -39,8 +39,7 @@ use bytes::Bytes;
 use par3_rs::layout::{BlockLayout, FileLayout};
 use par3_rs::runtime::ExecutionOptions;
 use par3_rs::{
-    ChunkDescription, HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader, PacketType, Par3File,
-    Par3Set, ScanLimits,
+    HEADER_SIZE, MAGIC, Packet, PacketBody, PacketHeader, PacketType, Par3Set, ScanLimits,
 };
 use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::{MemberAccess, RepairOutcome, SetRuling, Unbound, UnboundReason};
@@ -50,6 +49,7 @@ use weaver_graph::{
 };
 
 use crate::elimination::{self, Length};
+use crate::kept::Stretches;
 use crate::par2::combine;
 use crate::past_hole::{Packets, Searched, Searches};
 use crate::recovery_volume::{self, Refusal, Shown};
@@ -106,9 +106,40 @@ enum Ruling {
     Undescribed { closed: usize, waiting: bool },
 }
 
+// What the headers a volume opens with show, read one after another from its
+// start through what arrived of its front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    // No packet header read whole.
+    Nothing,
+    // One that does not parse.
+    Broken,
+    // Headers, none of them a recovery packet's.
+    Packets,
+    // Headers up to a recovery packet's.
+    Recovery,
+}
+
+// The front of a volume, below `FRONT_CAP`.
+#[derive(Debug)]
+enum Front {
+    // The bytes of it that came, and no others: nothing is held for a hole.
+    Held(Stretches),
+    // Let go when the volume closed with no packet in it, which it then
+    // never holds; what its headers showed stays. Bytes that come again
+    // after that have the rest asked for again.
+    Released(Opening),
+}
+
+impl Default for Front {
+    fn default() -> Self {
+        Self::Held(Stretches::default())
+    }
+}
+
 #[derive(Debug, Default)]
 struct Volume {
-    front: Vec<u8>,
+    front: Front,
     arrived: Coverage,
     closed: bool,
     // The rows the volume's name says it carries. A volume is cut and named
@@ -129,12 +160,11 @@ impl Volume {
     // The packets the readable spans of the kept front hold, in order.
     fn front_packets(&self) -> Vec<Packet> {
         let mut packets = Vec::new();
+        let Front::Held(front) = &self.front else {
+            return packets;
+        };
         for span in readable(&self.arrived) {
-            let end = span.end.min(self.front.len() as u64);
-            if let Some(bytes) = usize::try_from(span.start)
-                .ok()
-                .and_then(|start| self.front.get(start..end as usize))
-            {
+            for (_, bytes) in front.within(span) {
                 scan(bytes, &mut packets);
             }
         }
@@ -158,21 +188,71 @@ impl Volume {
         if first.start != 0 {
             return true;
         }
-        let end = first.end.min(self.front.len() as u64);
+        match self.opening(first) {
+            Opening::Recovery => true,
+            Opening::Packets => self.named_rows.unwrap_or(0) > 0,
+            Opening::Nothing | Opening::Broken => false,
+        }
+    }
+
+    // The headers from the volume's start, through the first of its
+    // readable spans.
+    fn opening(&self, first: ByteRange) -> Opening {
+        let front = match &self.front {
+            Front::Held(front) => front,
+            Front::Released(opening) => return *opening,
+        };
+        let bytes = front
+            .within(first)
+            .next()
+            .filter(|(start, _)| *start == 0)
+            .map_or(&[][..], |(_, bytes)| bytes);
         let mut at = 0u64;
-        while at.saturating_add(HEADER_SIZE as u64) <= end {
-            let Ok(header) = PacketHeader::parse(&self.front[at as usize..end as usize], at) else {
-                return false;
+        while let Some(rest) = usize::try_from(at)
+            .ok()
+            .and_then(|at| bytes.get(at..))
+            .filter(|rest| rest.len() >= HEADER_SIZE)
+        {
+            let Ok(header) = PacketHeader::parse(rest, at) else {
+                return Opening::Broken;
             };
             if matches!(
                 header.packet_type,
                 PacketType::RecoveryData | PacketType::RecoveryExternalData
             ) {
-                return true;
+                return Opening::Recovery;
             }
             at = at.saturating_add(header.length);
         }
-        at > 0 && self.named_rows.unwrap_or(0) > 0
+        match at {
+            0 => Opening::Nothing,
+            _ => Opening::Packets,
+        }
+    }
+
+    // Lets the front of a volume that closed with no packet in it go.
+    fn release(&mut self) {
+        let first = readable(&self.arrived).into_iter().next();
+        self.front = Front::Released(first.map_or(Opening::Nothing, |first| self.opening(first)));
+    }
+
+    // Keeps bytes that came of the front. When it was let go, what arrived
+    // of it before them is not in hand: those ranges go onto `again`.
+    fn keep(&mut self, offset: u64, bytes: &[u8], again: &mut Vec<ByteRange>) {
+        match &mut self.front {
+            Front::Held(front) => front.put(offset, bytes),
+            Front::Released(_) => {
+                let front = ByteRange::new(0, FRONT_CAP as u64);
+                again.extend(
+                    readable(&self.arrived)
+                        .into_iter()
+                        .filter_map(|span| span.intersect(front)),
+                );
+                let mut kept = Stretches::default();
+                kept.put(offset, bytes);
+                self.front = Front::Held(kept);
+            }
+        }
     }
 }
 
@@ -500,6 +580,14 @@ impl Par3 {
         let sets = Arc::new(sets(all));
         fronts.sets = Some((changes, Arc::clone(&sets)));
         sets
+    }
+
+    // Whether the front of a volume, as `front_sets` last read it, holds no
+    // packet.
+    fn front_is_bare(&self, volume: VolumeIndex) -> bool {
+        let fronts = self.fronts.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = fronts.packets.get(volume.0 as usize);
+        read.is_some_and(|read| read.as_ref().is_some_and(|(_, found)| found.is_empty()))
     }
 
     fn coming(&self) -> bool {
@@ -861,11 +949,6 @@ fn cohorts(set: &Par3Set) -> u64 {
     }
 }
 
-// How many of `indices` the fullest of `cohorts` cohorts holds.
-fn most_in_a_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> u64 {
-    by_cohort(indices, cohorts).into_values().max().unwrap_or(0)
-}
-
 // How many of `indices` the emptiest of `cohorts` cohorts holds: none while
 // a cohort holds none.
 fn fewest_in_a_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> u64 {
@@ -883,25 +966,6 @@ fn by_cohort(indices: impl Iterator<Item = u64>, cohorts: u64) -> BTreeMap<u64, 
         *counts.entry(index % cohorts.max(1)).or_insert(0) += 1;
     }
     counts
-}
-
-// The whole blocks a file's chunks map, each as its range in the file and
-// its input block index.
-fn whole_blocks(file: &Par3File, size: u64) -> impl Iterator<Item = (ByteRange, u64)> + '_ {
-    let mut at = 0;
-    file.chunks().iter().flat_map(move |chunk| {
-        let start = at;
-        at += chunk.length();
-        let (count, first) = match chunk {
-            ChunkDescription::Protected {
-                length,
-                first_block_index: Some(first),
-                ..
-            } => (length / size, *first),
-            _ => (0, 0),
-        };
-        (0..count).map(move |step| (ByteRange::at(start + step * size, size), first + step))
-    })
 }
 
 // Every set the packets describe; a job of more sets than the limit has none.
@@ -926,33 +990,37 @@ impl Object for Par3 {
         &mut self,
         delivery: Delivery<'_>,
         _: &mut dyn FnMut(&Placement, &mut Vec<u8>) -> bool,
-        _out: &mut Vec<Emit>,
+        out: &mut Vec<Emit>,
     ) {
         let volume = self.volume(delivery.volume);
-        volume.arrived.write(delivery.range(), delivery.provenance);
         volume.held += 1;
-        let Ok(offset) = usize::try_from(delivery.offset) else {
-            return;
-        };
-        // Bytes past a hole are kept past zeroes, which no packet hash
-        // passes.
-        if offset >= FRONT_CAP {
-            return;
+        let room = (FRONT_CAP as u64).saturating_sub(delivery.offset);
+        let kept = usize::try_from(room)
+            .map_or(delivery.bytes.len(), |room| room.min(delivery.bytes.len()));
+        let mut again = Vec::new();
+        if room > 0 {
+            volume.changes += 1;
+            volume.keep(delivery.offset, &delivery.bytes[..kept], &mut again);
         }
-        volume.changes += 1;
-        let end = offset.saturating_add(delivery.bytes.len()).min(FRONT_CAP);
-        if end > volume.front.len() {
-            volume.front.resize(end, 0);
-        }
-        volume.front[offset..end].copy_from_slice(&delivery.bytes[..end - offset]);
+        volume.arrived.write(delivery.range(), delivery.provenance);
+        out.extend(again.into_iter().map(|range| Emit::Again {
+            volume: delivery.volume,
+            range,
+        }));
     }
 
     // A closed volume's front is all it brings: a set it describes that the
     // object did not know may place a member it could not before. Asked
-    // once per close, and said only when the sets grew.
+    // once per close, and said only when the sets grew. A front with a
+    // packet in it stays: the packets of several volumes may make one set,
+    // and are read together each time any front changes. One with none says
+    // nothing more, and its bytes go.
     fn volume_closed(&mut self, volume: VolumeIndex, out: &mut Vec<Emit>) {
         self.volume(volume).closed = true;
         let known = self.front_sets().len();
+        if self.front_is_bare(volume) {
+            self.volume(volume).release();
+        }
         if known > self.known_sets {
             self.known_sets = known;
             out.push(Emit::Learned);

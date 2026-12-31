@@ -8,7 +8,8 @@
 
 use weaver_server_composition::JobId;
 use weaver_server_composition::operations::{StorageRoot, recover_server_state};
-use weaver_server_pipeline::jobs::handle::{DISK_SPACE_WAIT_REASON, DISK_TOO_SMALL_WAIT_REASON};
+use weaver_server_disk::store::Location;
+use weaver_server_pipeline::jobs::wait_reason::WaitCode;
 use weaver_server_pipeline::pipeline::tests::{
     disk_start_fixture::*,
     history_fixture::database,
@@ -48,7 +49,11 @@ async fn slots_of(pipeline: &mut Pipeline, slots: u32) -> SchedulerHandle {
 }
 
 fn disk_space(need: u64, free: Option<u64>) -> (Option<String>, Option<u64>, Option<u64>) {
-    (Some(DISK_SPACE_WAIT_REASON.to_string()), Some(need), free)
+    (
+        Some(WaitCode::DiskSpace.as_str().to_string()),
+        Some(need),
+        free,
+    )
 }
 
 // The pause is taken and its slot let go, as two turns do.
@@ -89,7 +94,7 @@ async fn a_job_the_disk_could_never_hold_lets_a_smaller_one_start() {
     assert_eq!(
         shown(&pipeline, 1),
         (
-            Some(DISK_TOO_SMALL_WAIT_REASON.to_string()),
+            Some(WaitCode::DiskTooSmall.as_str().to_string()),
             Some(6 * GIB),
             Some(5 * GIB)
         )
@@ -200,7 +205,7 @@ async fn a_restart_promises_the_held_slots_before_any_other_start() {
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -355,7 +360,7 @@ async fn rows_too_large_for_the_disk_take_no_slot_look_and_no_booking_lock() {
     assert_eq!(
         shown(&pipeline, 1),
         (
-            Some(DISK_TOO_SMALL_WAIT_REASON.to_string()),
+            Some(WaitCode::DiskTooSmall.as_str().to_string()),
             Some(4 * GIB),
             Some(2 * GIB)
         )
@@ -539,7 +544,7 @@ async fn held_slots_restored_with_no_outline_are_promised_what_they_have_left() 
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -582,7 +587,7 @@ async fn a_restored_slot_is_promised_on_the_complete_disk_only_what_it_has_left(
     let recovered = recover_server_state(
         database(&pipeline),
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -695,7 +700,7 @@ async fn a_job_too_large_for_the_disk_does_not_hide_why_the_next_waits() {
     assert_eq!(
         shown(&pipeline, 1),
         (
-            Some(DISK_TOO_SMALL_WAIT_REASON.to_string()),
+            Some(WaitCode::DiskTooSmall.as_str().to_string()),
             Some(6 * GIB),
             Some(5 * GIB)
         )

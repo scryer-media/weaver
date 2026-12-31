@@ -7,9 +7,10 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use super::events::{EventContext, has_subscriber, run_event};
+use super::events::{About, EventContext, has_subscriber, run_event};
 use super::model::ScriptEventLabel;
 use super::runner::CompatibilityFacts;
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
 use weaver_server_ingest::ingest::submission_options::{SubmissionOptions, SubmitNzbError};
 use weaver_server_settings::settings::model::SharedConfig;
 
@@ -38,6 +39,7 @@ pub fn numeric_priority(value: &str) -> i64 {
 
 pub fn context(category: Option<String>, parameters: Vec<(String, String)>) -> EventContext {
     EventContext {
+        about: About::Other,
         job_id: None,
         event: ScriptEventLabel::Scan,
         category,
@@ -62,7 +64,7 @@ pub async fn enabled<D: PostprocDatabase>(
     let context = context(category.map(str::to_string), metadata.to_vec());
     tokio::task::spawn_blocking(move || has_subscriber(&db, &context))
         .await
-        .map_err(|error| weaver_server_db::persistence::StateError::Database(error.to_string()))?
+        .map_err(weaver_server_db::persistence::StateError::TaskEnded)?
 }
 
 pub struct ScannedSubmission {
@@ -122,7 +124,7 @@ pub async fn scan_reader<R: Read + Send + 'static, D: PostprocDatabase>(
         .await
         .expect("scan scratch admission is never closed");
     let scratch = tokio::task::spawn_blocking(move || {
-        std::fs::create_dir_all(&data_dir)?;
+        Disk::local().create_dir_all_blocking(&Location::local(&data_dir))?;
         let directory = tempfile::Builder::new()
             .prefix("script-scan-")
             .tempdir_in(data_dir)?;
@@ -130,7 +132,10 @@ pub async fn scan_reader<R: Read + Send + 'static, D: PostprocDatabase>(
             directory,
             _permit: permit,
         }));
-        let mut file = std::fs::File::create(scratch.path().join("input.nzb"))?;
+        let input = Location::local(scratch.path().join("input.nzb"));
+        let mut file = Disk::local()
+            .open_blocking(&input, OpenMode::Replace)?
+            .into_local()?;
         copy_scan_input(source, &mut file, MAX_SCAN_INPUT_BYTES)?;
         file.flush()?;
         Ok::<_, std::io::Error>(scratch)
@@ -206,25 +211,33 @@ pub async fn scan_reader<R: Read + Send + 'static, D: PostprocDatabase>(
         .into_owned();
     let results = run_event(db, &mut context, &run_id, None, None).await?;
     if let Some(result) = results.iter().find(|result| scan_run_incomplete(result)) {
-        return Err(SubmitNzbError::Save(std::io::Error::other(format!(
-            "scan script {} did not complete: {}",
-            result.label(),
-            result.status.as_str(),
-        ))));
-    }
-    let source = std::fs::File::open(&input).map_err(|error| {
-        SubmitNzbError::Save(if error.kind() == std::io::ErrorKind::NotFound {
-            tracing::warn!("NZB removed by scan script");
-            std::io::Error::other("removed by scan script")
-        } else {
-            error
-        })
-    })?;
-    if source.metadata().map_err(SubmitNzbError::Save)?.len() > MAX_SCAN_INPUT_BYTES {
         return Err(SubmitNzbError::Save(std::io::Error::other(
-            "rewritten NZB exceeds scan input limit",
+            ScanFault::Incomplete {
+                script: result.label().to_string(),
+                status: result.status,
+            },
         )));
     }
+    let source = Disk::local()
+        .open_blocking(&Location::local(&input), OpenMode::Read)
+        .map_err(|error| {
+            SubmitNzbError::Save(if error.cause() == Cause::NotFound {
+                tracing::warn!("NZB removed by scan script");
+                std::io::Error::other(ScanFault::Removed)
+            } else {
+                error.into()
+            })
+        })?;
+    let size = source
+        .len()
+        .map_err(|error| SubmitNzbError::Save(error.into()))?;
+    if size > MAX_SCAN_INPUT_BYTES {
+        return Err(SubmitNzbError::Save(std::io::Error::other(
+            ScanFault::RewrittenTooLarge,
+        )));
+    }
+    let source =
+        DiskFile::into_local(source).map_err(|error| SubmitNzbError::Save(error.into()))?;
     apply_scan_environment_changes(&mut context, &initial_env, &mut options);
     Ok(ScannedSubmission {
         source,
@@ -298,6 +311,23 @@ pub fn apply_scan_environment_changes(
     }
 }
 
+// Why an NZB did not come through its scan scripts. It travels inside the
+// I/O error the submission reports.
+#[derive(Debug, thiserror::Error)]
+pub enum ScanFault {
+    #[error("scan script {script} did not complete: {}", status.as_str())]
+    Incomplete {
+        script: String,
+        status: super::model::ScriptStatus,
+    },
+    #[error("removed by scan script")]
+    Removed,
+    #[error("rewritten NZB exceeds scan input limit")]
+    RewrittenTooLarge,
+    #[error("NZB exceeds scan input limit")]
+    TooLarge,
+}
+
 pub fn copy_scan_input(
     source: impl Read,
     target: &mut impl Write,
@@ -305,7 +335,7 @@ pub fn copy_scan_input(
 ) -> std::io::Result<()> {
     let length = std::io::copy(&mut source.take(limit + 1), target)?;
     if length > limit {
-        return Err(std::io::Error::other("NZB exceeds scan input limit"));
+        return Err(std::io::Error::other(ScanFault::TooLarge));
     }
     Ok(())
 }

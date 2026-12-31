@@ -3,9 +3,10 @@
 
 use crate::settings::queries::SettingsQueries;
 use weaver_server_base::jobs::ids::JobId;
-use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore};
+use weaver_server_db::persistence::{StateError, StoreFault};
 
 use weaver_server_jobs::jobs::job_id_reservation::NEXT_JOB_ID_SETTING_KEY;
 pub use weaver_server_jobs::jobs::job_id_reservation::reserve_next_job_id_tx;
@@ -54,7 +55,7 @@ impl SettingsPersistenceQueries for Database {
         let datastore = self.datastore();
         let update = update.clone();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_authenticated_network_access", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateAuthenticatedNetworkAccess, |tx| {
                 let update = update.clone();
                 Box::pin(async move {
                     if let Some(networks) = update.trusted_networks_json {
@@ -97,7 +98,7 @@ impl SettingsPersistenceQueries for Database {
                         "INSERT INTO settings (key, value) VALUES ({}, {}) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         &[
                             SqlArg::Text(weaver_server_base::security::SETTING_SECURITY_POLICY_REVISION.to_string()),
-                            SqlArg::Text(weaver_server_base::security::AUTHENTICATED_POLICY_REVISION.to_string()),
+                            SqlArg::Text(weaver_server_base::security::PolicyRevision::Authenticated.as_str().to_string()),
                         ],
                     ).await?;
                     Ok(())
@@ -138,7 +139,7 @@ impl SettingsPersistenceQueries for Database {
             Ok(())
         })?;
         self.get_setting(key)?
-            .ok_or_else(|| StateError::Database(format!("setting {key} was not stored")))
+            .ok_or_else(|| StateError::Database(StoreFault::SettingNotStored(key.to_owned())))
     }
 
     fn delete_setting(&self, key: &str) -> Result<(), StateError> {
@@ -195,7 +196,7 @@ impl SettingsPersistenceQueries for Database {
     fn reserve_next_job_id(&self) -> Result<JobId, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "reserve_next_job_id", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReserveNextJobId, |tx| {
                 Box::pin(async move {
                     let next_job_id = reserve_next_job_id_tx(tx).await?;
                     Ok(JobId(next_job_id))

@@ -18,11 +18,21 @@ use std::time::Duration;
 use weaver_torrent::network::{BoxFuture, DatagramSocket, Resolved, Resolver};
 use weaver_torrent::{ClientShape, Egress, HttpClients, HttpTarget, TorrentNaming};
 use weaver_tunnel::pipe::{
-    Capacity, DialError, Dialed, Dialer, Names, NamesSlot, Purpose, Resolution, Target, Transports,
+    Capacity, DialError, Dialed, Dialer, Names, NamesSlot, Purpose, Resolution, Target,
 };
 
 use crate::proxies::{PathBridge, TorrentLeg, TorrentScope};
+use crate::torrents::leg_fault::LegFault;
 use crate::torrents::net::{LegKind, LegNames, SeedBridge, tracker_client};
+
+/// Why a torrent has no naming to look anything up with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NoNaming {
+    #[error("the torrent's session is gone")]
+    SessionGone,
+    #[error("the torrent route's naming could not be built")]
+    NotBuilt,
+}
 
 /// How the torrents of one route look names up and ask over HTTP on a
 /// session's leg: a resolver and HTTP clients of their own.
@@ -43,7 +53,7 @@ impl ScopeNaming {
     }
 
     /// A naming that answers nothing, saying why.
-    pub(crate) fn refused(why: &'static str) -> Self {
+    pub(crate) fn refused(why: NoNaming) -> Self {
         let refused = Arc::new(Refused(why));
         Self::of(refused.clone(), refused)
     }
@@ -85,7 +95,7 @@ impl LegNaming {
         &self,
         scope: TorrentScope,
         names: Option<Arc<NamesSlot>>,
-    ) -> Result<ScopeNaming, String> {
+    ) -> Result<ScopeNaming, LegFault> {
         let Some(names) = names else {
             return Ok(self.session.clone());
         };
@@ -100,9 +110,13 @@ impl LegNaming {
             leg: self.dialer.clone(),
             names,
         });
+        // A leg that reaches I2P carries its HTTP on its I2P: no bridge.
         let (bridge, seeds) = match (&self.kind, &self.leg) {
-            (LegKind::Ladder, Some(leg)) => (
-                Some(leg.bridge_on(dialer.clone(), Purpose::TorrentHttp)?),
+            (LegKind::Ladder, Some(leg)) if leg.i2p().is_none() => (
+                Some(
+                    leg.bridge_on(dialer.clone(), Purpose::TorrentHttp)
+                        .map_err(LegFault::Route)?,
+                ),
                 Some(scoped_seeds(leg, &dialer)),
             ),
             _ => (None, None),
@@ -139,13 +153,15 @@ fn scoped_seeds(leg: &Arc<TorrentLeg>, dialer: &Arc<dyn Dialer>) -> SeedBridge {
     let dialer = Arc::clone(dialer);
     let started: Mutex<Option<PathBridge>> = Mutex::new(None);
     Arc::new(move || {
-        let leg = leg.upgrade().ok_or_else(|| "leg revoked".to_owned())?;
+        let leg = leg.upgrade().ok_or(LegFault::Revoked)?;
         // A panic while starting the bridge left it unstarted: start it.
         let mut started = started.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(bridge) = started.as_ref() {
             return Ok(bridge.clone());
         }
-        let bridge = leg.bridge_on(Arc::clone(&dialer), Purpose::TorrentWebSeed)?;
+        let bridge = leg
+            .bridge_on(Arc::clone(&dialer), Purpose::TorrentWebSeed)
+            .map_err(LegFault::Route)?;
         *started = Some(bridge.clone());
         Ok(bridge)
     })
@@ -190,6 +206,10 @@ impl Resolver for TorrentNames {
 }
 
 impl HttpClients for TorrentNames {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.now().0.http.i2p()
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,
@@ -232,14 +252,15 @@ struct Scoped {
 
 #[async_trait::async_trait]
 impl Dialer for Scoped {
+    // The leg's I2P: what the route names does not change where a dial ends.
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(&self, target: &Target) -> Result<Dialed, DialError> {
         Names::scope(self.names.get(), self.leg.dial(target)).await
     }
     async fn resolve(&self, host: &str) -> Result<Resolution, DialError> {
         Names::scope(self.names.get(), self.leg.resolve(host)).await
-    }
-    fn offers(&self) -> Transports {
-        self.leg.offers()
     }
     fn room(&self, purpose: &Purpose) -> Result<(), Vec<Arc<tokio::sync::Notify>>> {
         self.leg.room(purpose)
@@ -268,7 +289,7 @@ impl Dialer for Scoped {
 }
 
 // Answers nothing: every lookup and request fails, saying why.
-struct Refused(&'static str);
+struct Refused(NoNaming);
 
 impl Resolver for Refused {
     fn resolve<'a>(&'a self, _host: &'a str, _port: u16) -> BoxFuture<'a, io::Result<Resolved>> {
@@ -278,12 +299,16 @@ impl Resolver for Refused {
 }
 
 impl HttpClients for Refused {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         _target: Option<HttpTarget<'_>>,
         _shape: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
-        anyhow::bail!(self.0)
+        Err(self.0.into())
     }
 
     fn egress(&self, _to: SocketAddr) -> Egress {

@@ -35,7 +35,7 @@ impl Drop for EnvVarGuard {
 fn encrypt_decrypt_round_trip() {
     let key = EncryptionKey::generate();
     let plaintext = "secret-nntp-password";
-    let encrypted = encrypt_value(&key, plaintext).unwrap();
+    let encrypted = seal_value(&key, plaintext).unwrap();
 
     assert!(encrypted.starts_with(ENCRYPTED_PREFIX));
     assert_ne!(encrypted, plaintext);
@@ -56,7 +56,7 @@ fn plaintext_passthrough() {
 fn wrong_key_fails() {
     let key1 = EncryptionKey::generate();
     let key2 = EncryptionKey::generate();
-    let encrypted = encrypt_value(&key1, "secret").unwrap();
+    let encrypted = seal_value(&key1, "secret").unwrap();
     let result = decrypt_value(&key2, &encrypted);
     assert!(result.is_err());
 }
@@ -72,7 +72,7 @@ fn key_base64_round_trip() {
 #[test]
 fn empty_string_encrypts() {
     let key = EncryptionKey::generate();
-    let encrypted = encrypt_value(&key, "").unwrap();
+    let encrypted = seal_value(&key, "").unwrap();
     let decrypted = decrypt_value(&key, &encrypted).unwrap();
     assert_eq!(decrypted, "");
 }
@@ -87,28 +87,32 @@ fn is_encrypted_detection() {
 #[test]
 fn maybe_encrypt_none_returns_none() {
     let key = EncryptionKey::generate();
-    assert!(maybe_encrypt(Some(&key), &None).unwrap().is_none());
+    assert!(
+        encrypt_secret_for_write(Some(&key), &None)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
 fn maybe_encrypt_empty_returns_empty() {
     let key = EncryptionKey::generate();
     assert_eq!(
-        maybe_encrypt(Some(&key), &Some(String::new())).unwrap(),
+        encrypt_secret_for_write(Some(&key), &Some(String::new())).unwrap(),
         Some(String::new())
     );
 }
 
 #[test]
 fn maybe_encrypt_requires_key_for_plaintext() {
-    assert!(maybe_encrypt(None, &Some("my-password".to_string())).is_err());
+    assert!(encrypt_secret_for_write(None, &Some("my-password".to_string())).is_err());
 }
 
 #[test]
 fn maybe_encrypt_decrypt_round_trip() {
     let key = EncryptionKey::generate();
     let original = Some("my-password".to_string());
-    let encrypted = maybe_encrypt(Some(&key), &original).unwrap();
+    let encrypted = encrypt_secret_for_write(Some(&key), &original).unwrap();
     assert!(encrypted.as_ref().unwrap().starts_with(ENCRYPTED_PREFIX));
     let decrypted = maybe_decrypt(Some(&key), encrypted);
     assert_eq!(decrypted, original);
@@ -215,7 +219,14 @@ fn empty_existing_key_file_is_not_overwritten() {
 
     let error = ensure_encryption_key(Some(dir.path().to_path_buf())).unwrap_err();
 
-    assert!(error.contains("is empty"));
+    assert!(matches!(
+        &error,
+        MasterKeyFault::NotPersisted {
+            error: KeyStoreFault::FileEmpty(path),
+            ..
+        } if *path == key_path
+    ));
+    assert!(error.to_string().ends_with(" is empty"));
     assert_eq!(std::fs::read_to_string(key_path).unwrap(), "");
 }
 
@@ -229,7 +240,11 @@ fn missing_key_is_not_replaced_over_encrypted_state() {
 
     let error = ensure_encryption_key_for_state(Some(dir.path().to_path_buf()), true).unwrap_err();
 
-    assert!(error.contains("encrypted credentials exist"));
-    assert!(error.contains("refusing to generate a replacement key"));
+    assert!(matches!(error, MasterKeyFault::Lost));
+    assert_eq!(
+        error.to_string(),
+        "encrypted credentials exist but no encryption key is available; \
+         refusing to generate a replacement key"
+    );
     assert!(!key_path.exists());
 }

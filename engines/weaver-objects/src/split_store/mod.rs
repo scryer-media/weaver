@@ -38,7 +38,7 @@ use weaver_graph::{
     signs_a_head,
 };
 
-use crate::split;
+use crate::{span_end, split};
 
 // The one member: the file the pieces were cut from.
 const MEMBER: MemberId = MemberId(0);
@@ -79,6 +79,11 @@ pub struct SplitStore {
     // from its pieces until its first change counts them again.
     #[serde(skip)]
     starts: Option<Vec<u64>>,
+    // Whether the lengths the bound pieces declare put one of them where no
+    // position in the member can say, as `starts` was counted: the set is no
+    // file this store can hold, and is refused at the next word about it.
+    #[serde(skip)]
+    unheld: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,19 +255,29 @@ impl SplitStore {
     // `offset` from the pieces themselves.
     fn counted(&self, index: u32) -> Option<u64> {
         (0..index).try_fold(0u64, |at, before| {
-            Some(at + self.pieces.get(&before)?.declared?)
+            span_end(at, self.pieces.get(&before)?.declared?)
         })
     }
 
     // Every piece's start counted again: a piece was bound, sized or taken.
+    // A piece no position holds has no start, and nor has one after it.
     fn count_starts(&mut self) {
         let mut starts = vec![0u64];
         let mut at = 0u64;
+        self.unheld = false;
         for index in 0u32.. {
-            let Some(declared) = self.pieces.get(&index).and_then(|piece| piece.declared) else {
+            let Some(piece) = self.pieces.get(&index) else {
                 break;
             };
-            at += declared;
+            let Some(end) = span_end(at, piece.declared.unwrap_or(0)) else {
+                starts.pop();
+                self.unheld = true;
+                break;
+            };
+            if piece.declared.is_none() {
+                break;
+            }
+            at = end;
             starts.push(at);
         }
         self.starts = Some(starts);
@@ -282,8 +297,10 @@ impl SplitStore {
         if !self.contiguous() {
             return piece.placed;
         }
-        let declared = piece.declared.unwrap_or(u64::MAX);
-        let end = start.saturating_add(declared);
+        // No byte lies past the last position there is.
+        let room = u64::MAX - start;
+        let declared = piece.declared.map_or(room, |declared| declared.min(room));
+        let end = start + declared;
         self.awaiting
             .values()
             .filter_map(|awaited| Some(ByteRange::at(awaited.from?, awaited.until)))
@@ -377,10 +394,20 @@ impl SplitStore {
             .keys()
             .map(|&at| (at, self.offset(at)))
             .collect();
+        let mut was = Some(length);
         if let Some(piece) = self.pieces.get_mut(&index) {
-            piece.declared = Some(length);
+            std::mem::swap(&mut piece.declared, &mut was);
         }
         self.count_starts();
+        // A length that leaves a piece nowhere to go is not taken: the
+        // pieces go back read from where they were placed.
+        if self.unheld {
+            if let Some(piece) = self.pieces.get_mut(&index) {
+                piece.declared = was;
+            }
+            self.count_starts();
+            return out.push(Emit::Refuse(Why::Unsupported));
+        }
         for (at, start) in before.into_iter().rev() {
             let now = self.offset(at);
             let Some(piece) = self.pieces.get_mut(&at) else {
@@ -488,6 +515,8 @@ impl Object for SplitStore {
         self.settle(index, before, out);
         if refuted {
             out.push(Emit::Refuted);
+        } else if self.unheld {
+            out.push(Emit::Refuse(Why::Unsupported));
         }
     }
 
@@ -496,6 +525,9 @@ impl Object for SplitStore {
             return;
         };
         piece.closed = true;
+        if self.unheld {
+            return out.push(Emit::Refuse(Why::Unsupported));
+        }
         self.close_member(out);
     }
 
@@ -523,6 +555,9 @@ impl Object for SplitStore {
     // pieces go back to be lifted there (`Why::Scattered`). A member
     // never placed whole goes back as any store's does.
     fn quiet(&mut self, standing: &dyn Standing, out: &mut Vec<Emit>) {
+        if self.unheld {
+            return out.push(Emit::Refuse(Why::Unsupported));
+        }
         let scattered = standing.liftable();
         if self.contiguous() && !(scattered && self.pieces.len() == 1) {
             out.extend(crate::quiet::unplaced(standing, None).map(Emit::Refuse));
@@ -600,14 +635,17 @@ impl Object for SplitStore {
             let Some(length) = self.pieces.get(&index).and_then(|piece| piece.declared) else {
                 return Located::NotYet;
             };
-            let span = ByteRange::at(at, length);
+            let Some(end) = span_end(at, length) else {
+                return Located::NotYet;
+            };
+            let span = ByteRange::new(at, end);
             if let Some(part) = span.intersect(range).filter(|part| !part.is_empty()) {
                 out.push(Extent {
                     volume: VolumeIndex(index),
                     range: part.shift(-(at as i64)),
                 });
             }
-            at += length;
+            at = end;
         }
         Located::NotYet
     }

@@ -53,11 +53,13 @@ impl TorrentView {
             state,
             detail,
             stated,
+            stop_cause,
             disk_need_bytes,
             disk_free_bytes,
             route_reason,
             paused_by,
             category,
+            cross_seed,
             scope,
             private,
             forced,
@@ -91,6 +93,7 @@ impl TorrentView {
             completed_at_ms,
             storage_dir,
             files_dir,
+            move_to,
             queue_position,
             seeding_override,
             seeding_policy,
@@ -138,11 +141,13 @@ impl TorrentView {
         (
             source,
             state,
-            detail,
+            detail.as_ref().map(ToString::to_string),
             stated,
+            stop_cause,
             route_reason,
             paused_by,
             category,
+            cross_seed,
             scope,
         )
             .hash(hasher);
@@ -173,6 +178,7 @@ impl TorrentView {
             completed_at_ms,
             storage_dir,
             files_dir,
+            move_to,
             queue_position,
         )
             .hash(hasher);

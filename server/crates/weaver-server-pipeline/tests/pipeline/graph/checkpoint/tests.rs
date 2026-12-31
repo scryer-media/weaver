@@ -5,7 +5,9 @@ use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::{
     ByteRange, CoverageRecord, CryptRecord, Facts, Kind, MemberId, MemberRecord, NodeId,
@@ -387,14 +389,14 @@ fn a_snapshot_comes_back_from_the_database() {
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: std::path::PathBuf::from("/tmp/refuted"),
+        output_dir: Location::local(std::path::PathBuf::from("/tmp/refuted")),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -493,8 +495,12 @@ fn a_restore_removes_what_its_checkpoint_does_not_name() {
             article: None,
         });
     let restored = snapshot(&rows).unwrap();
-    crate::pipeline::graph::restore::sweep_unnamed(dir.path(), &restored, &rows.held_parts)
-        .unwrap();
+    crate::pipeline::graph::restore::sweep_unnamed(
+        &weaver_server_disk::store::Location::local(dir.path()),
+        &restored,
+        &rows.held_parts,
+    )
+    .unwrap();
     fn files(root: &std::path::Path, at: &std::path::Path, into: &mut Vec<String>) {
         for entry in std::fs::read_dir(root.join(at)).unwrap() {
             let entry = entry.unwrap();
@@ -532,7 +538,12 @@ fn a_restore_removes_leftover_decode_windows_only_in_its_own_folder() {
     }
     let rows = rows(&full());
     let restored = snapshot(&rows).unwrap();
-    crate::pipeline::graph::restore::sweep_unnamed(&job, &restored, &rows.held_parts).unwrap();
+    crate::pipeline::graph::restore::sweep_unnamed(
+        &weaver_server_disk::store::Location::local(&job),
+        &restored,
+        &rows.held_parts,
+    )
+    .unwrap();
     for name in &windows {
         assert!(!job.join(name).exists(), "{name} survived the restore");
         assert!(other.join(name).exists(), "{name} went from another folder");
@@ -553,8 +564,12 @@ fn a_restore_sweeps_inside_a_directory_its_checkpoint_names() {
     std::fs::write(dir.path().join("folder/deeper/late.bin"), b"bytes").unwrap();
     let rows = rows(&taken);
     let restored = snapshot(&rows).unwrap();
-    crate::pipeline::graph::restore::sweep_unnamed(dir.path(), &restored, &rows.held_parts)
-        .unwrap();
+    crate::pipeline::graph::restore::sweep_unnamed(
+        &weaver_server_disk::store::Location::local(dir.path()),
+        &restored,
+        &rows.held_parts,
+    )
+    .unwrap();
     assert!(dir.path().join("folder").is_dir());
     assert!(!dir.path().join("folder/obsolete.txt").exists());
     assert!(!dir.path().join("folder/deeper").exists());
@@ -587,8 +602,12 @@ fn a_restore_keeps_a_named_file_whose_directory_differs_in_case() {
     );
     let rows = rows(&taken);
     let restored = snapshot(&rows).unwrap();
-    crate::pipeline::graph::restore::sweep_unnamed(dir.path(), &restored, &rows.held_parts)
-        .unwrap();
+    crate::pipeline::graph::restore::sweep_unnamed(
+        &weaver_server_disk::store::Location::local(dir.path()),
+        &restored,
+        &rows.held_parts,
+    )
+    .unwrap();
     assert!(dir.path().join("Folder").is_dir());
     assert!(
         dir.path().join("Folder/b.bin").exists(),
@@ -611,15 +630,19 @@ fn a_restore_keeps_a_file_that_moved_before_its_checkpoint_said_so() {
     let restored = snapshot(&rows).unwrap();
     assert_eq!(
         crate::pipeline::graph::namespace::restored_at(
-            dir.path(),
+            &weaver_server_disk::store::Location::local(dir.path()),
             "set.par2",
             Some(waiting.as_str())
         )
         .unwrap(),
         "set.par2"
     );
-    crate::pipeline::graph::restore::sweep_unnamed(dir.path(), &restored, &rows.held_parts)
-        .unwrap();
+    crate::pipeline::graph::restore::sweep_unnamed(
+        &weaver_server_disk::store::Location::local(dir.path()),
+        &restored,
+        &rows.held_parts,
+    )
+    .unwrap();
     assert!(dir.path().join("set.par2").exists());
     assert!(!dir.path().join(&waiting).exists());
 
@@ -627,7 +650,7 @@ fn a_restore_keeps_a_file_that_moved_before_its_checkpoint_said_so() {
     std::fs::write(dir.path().join(&waiting), b"bytes").unwrap();
     assert_eq!(
         crate::pipeline::graph::namespace::restored_at(
-            dir.path(),
+            &weaver_server_disk::store::Location::local(dir.path()),
             "set.par2",
             Some(waiting.as_str())
         )
@@ -650,7 +673,14 @@ fn a_restore_inspection_error_stops_cleanup_before_any_file_is_removed() {
     )
     .unwrap();
 
-    assert!(crate::pipeline::graph::restore::sweep_unnamed(dir.path(), &taken, &[]).is_err());
+    assert!(
+        crate::pipeline::graph::restore::sweep_unnamed(
+            &weaver_server_disk::store::Location::local(dir.path()),
+            &taken,
+            &[]
+        )
+        .is_err()
+    );
     assert_eq!(
         std::fs::read(dir.path().join("set.par2")).unwrap(),
         b"destination"
@@ -1208,7 +1238,7 @@ fn restored(
         files,
         2,
         Storage {
-            working_dir: dir.to_owned(),
+            working_dir: weaver_server_disk::store::Location::local(dir.to_owned()),
             output: None,
             accountant: Arc::new(HoldsAccountant::new(HoldBudgets {
                 resident_limit: u64::MAX,
@@ -1312,14 +1342,14 @@ fn checkpoint_database() -> (crate::Database, weaver_server_base::jobs::ids::Job
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: "checkpoint".into(),
+        output_dir: weaver_server_disk::store::Location::local("checkpoint"),
         created_at: 1_700_000_000,
         category: None,
         metadata: Vec::new(),
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -1419,7 +1449,7 @@ async fn age_and_force_share_one_write_behind_an_in_flight_checkpoint() {
         let writer = pending.clone();
         let (entered, waiting) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
-        db.try_queue_write("held_graph_checkpoint", move |db| {
+        db.try_queue_write(WriteLabel::Test, move |db| {
             entered.send(()).unwrap();
             released.recv().unwrap();
             let whole = first.whole;
@@ -1511,7 +1541,7 @@ async fn a_change_held_behind_a_queued_write_is_written_once_its_writes_return()
     // queued behind what it runs.
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    db.try_queue_write("held_database_writer", move |_| {
+    db.try_queue_write(WriteLabel::Test, move |_| {
         entered.send(()).unwrap();
         released.recv().unwrap();
         Ok(())
@@ -1803,7 +1833,7 @@ async fn steps_take_no_checkpoint_each_while_an_old_change_cannot_be_written() {
     // The database's writer is busy, so the change's write waits queued.
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    db.try_queue_write("held_database_writer", move |_| {
+    db.try_queue_write(WriteLabel::Test, move |_| {
         entered.send(()).unwrap();
         released.recv().unwrap();
         Ok(())

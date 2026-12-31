@@ -83,7 +83,9 @@ pub(super) fn read(kept: &Kept, start: u64) -> Read {
     let mut at = start;
     let mut extended = Extended::default();
     loop {
-        let block = ByteRange::at(at, BLOCK);
+        let Some(block) = block_at(at) else {
+            return Read::Unsupported;
+        };
         let Some(header) = kept.read(block) else {
             return Read::Wait(ByteRange::new(start, block.end));
         };
@@ -106,8 +108,14 @@ pub(super) fn read(kept: &Kept, start: u64) -> Read {
         if size > EXTENSION_LIMIT {
             return Read::Unsupported;
         }
-        let data = ByteRange::at(block.end, size);
-        let end = block.end + padded(size);
+        let ends = block
+            .end
+            .checked_add(size)
+            .zip(padded(size).and_then(|padded| block.end.checked_add(padded)));
+        let Some((data_end, end)) = ends else {
+            return Read::Unsupported;
+        };
+        let data = ByteRange::new(block.end, data_end);
         let Some(bytes) = read_range(kept, data) else {
             return Read::Wait(ByteRange::new(start, end));
         };
@@ -125,11 +133,15 @@ pub(super) fn read(kept: &Kept, start: u64) -> Read {
 // A zero block ends the archive when another follows it; alone, it is
 // padding between entries. One inside an extension chain breaks the chain.
 fn zero(kept: &Kept, start: u64, at: u64) -> Read {
-    let block = ByteRange::at(at, BLOCK);
+    let Some(block) = block_at(at) else {
+        return Read::Unsupported;
+    };
     if at != start {
         return Read::Damaged(block);
     }
-    let next = ByteRange::at(block.end, BLOCK);
+    let Some(next) = block_at(block.end) else {
+        return Read::Unsupported;
+    };
     match kept.read(next) {
         None => Read::Wait(ByteRange::new(start, next.end)),
         Some(bytes) if is_zero(bytes) => Read::End(ByteRange::new(start, next.end)),
@@ -157,7 +169,9 @@ fn sparse(
     }
     let mut more = header[SPARSE_EXTENDED] == 1;
     while more {
-        let block = ByteRange::at(data, BLOCK);
+        let Some(block) = block_at(data) else {
+            return Read::Unsupported;
+        };
         let Some(extension) = kept.read(block) else {
             return Read::Wait(ByteRange::new(start, block.end));
         };
@@ -168,7 +182,9 @@ fn sparse(
 }
 
 pub(super) fn is_zero_block(kept: &Kept, at: u64) -> bool {
-    kept.read(ByteRange::at(at, BLOCK)).is_some_and(is_zero)
+    block_at(at)
+        .and_then(|block| kept.read(block))
+        .is_some_and(is_zero)
 }
 
 fn entry(header: &[u8], data: u64, extended: Extended, size: u64) -> Entry {
@@ -246,8 +262,15 @@ fn read_range(kept: &Kept, range: ByteRange) -> Option<&[u8]> {
     kept.read(range)
 }
 
-pub(super) fn padded(size: u64) -> u64 {
-    size.div_ceil(BLOCK) * BLOCK
+// A size with the padding that fills its last block, or `None` past what a
+// position can say.
+pub(super) fn padded(size: u64) -> Option<u64> {
+    size.checked_next_multiple_of(BLOCK)
+}
+
+// The block at `at`, or `None` where no position says its end.
+fn block_at(at: u64) -> Option<ByteRange> {
+    Some(ByteRange::new(at, at.checked_add(BLOCK)?))
 }
 
 fn is_zero(block: &[u8]) -> bool {

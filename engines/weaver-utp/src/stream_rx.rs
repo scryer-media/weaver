@@ -84,9 +84,20 @@ mod msgq {
             }
         }
 
-        #[cfg(test)]
         pub fn len_bytes(&self) -> usize {
             self.len_bytes
+        }
+
+        pub fn capacity(&self) -> usize {
+            self.capacity
+        }
+
+        // Whether the stream's end, or an error, is queued.
+        pub fn ends(&self) -> bool {
+            matches!(
+                self.queue.back(),
+                Some(UserRxMessage::Eof | UserRxMessage::Error(_))
+            )
         }
 
         pub fn window(&self) -> usize {
@@ -330,6 +341,15 @@ impl UtpStreamReadHalf {
         Poll::Pending
     }
 
+    /// The reader is not woken for data until `bytes` are queued, the
+    /// stream ends or fails, or the window has no room for another packet
+    /// of the remote's: a read still takes what is queued. The mark is at
+    /// most half the queue, so the remote can always send what reaches it.
+    pub fn set_read_mark(&mut self, bytes: usize) {
+        let mut g = self.shared.locked.lock();
+        g.mark = bytes.clamp(1, (g.queue.capacity() / 2).max(1));
+    }
+
     #[cfg(test)]
     pub async fn read_all_available(&mut self) -> std::io::Result<Vec<u8>> {
         let mut buf = vec![0u8; 2 * 1024 * 1024];
@@ -383,6 +403,8 @@ struct UserRxSharedLocked {
     queue: MsgQueue,
     dispatcher_waker: Option<Waker>,
     reader_waker: Option<Waker>,
+    // The bytes queued before data wakes the reader.
+    mark: usize,
 }
 
 struct UserRxShared {
@@ -433,6 +455,7 @@ impl UserRx {
                 queue: MsgQueue::new(max_rx_bytes.get()),
                 reader_dropped: false,
                 vsock_closed: false,
+                mark: 1,
             }),
         });
         let read_half = UtpStreamReadHalf {
@@ -532,7 +555,13 @@ impl UserRx {
             remaining_rx_window -= len;
             flushed_packets += 1;
         }
-        let waker = if flushed_packets > 0 {
+        // Data short of the reader's mark leaves it asleep, unless the
+        // stream ended or the remote has no room left to send the rest.
+        let waker = if flushed_packets > 0
+            && (g.queue.len_bytes() >= g.mark
+                || g.queue.ends()
+                || remaining_rx_window < self.max_incoming_payload.get())
+        {
             g.reader_waker.take()
         } else {
             None
@@ -1023,6 +1052,100 @@ mod tests {
             rx.add_remove_test(msg(954, b"a"), 953).await.unwrap(),
             AssemblerAddRemoveResult::Unavailable
         ));
+    }
+
+    /// A waker that counts its wakes.
+    #[derive(Default)]
+    struct Wakes(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Wakes {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    impl Wakes {
+        fn count(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    // The dispatcher hands the reader the packets in order.
+    async fn flush(rx: &mut UserRx) {
+        poll_fn(|cx| Poll::Ready(rx.flush(cx).unwrap())).await;
+    }
+
+    // Polls `read` once with `wakes` as its waker: the bytes it read.
+    fn read_once(
+        read: &mut UtpStreamReadHalf,
+        wakes: &std::sync::Arc<Wakes>,
+        buf: &mut [u8],
+    ) -> Poll<usize> {
+        let waker = std::task::Waker::from(wakes.clone());
+        let mut cx = std::task::Context::from_waker(&waker);
+        std::pin::Pin::new(read)
+            .poll_read_vectored(&mut cx, &mut [std::io::IoSliceMut::new(buf)])
+            .map(Result::unwrap)
+    }
+
+    /// Payloads in order wake a reader only once its mark is queued, and a
+    /// read then takes them all; a mark past half the queue waits for half.
+    #[tokio::test]
+    async fn the_reader_is_woken_at_its_mark() {
+        setup_test_logging();
+        for (capacity, mark, wake_at) in [(64 * 1024, 4000, 4), (8000, 1 << 20, 4)] {
+            let (mut rx, mut read) = user_rx(capacity);
+            read.set_read_mark(mark);
+            let wakes = std::sync::Arc::new(Wakes::default());
+            let mut buf = vec![0u8; 16 * 1024];
+            assert!(read_once(&mut read, &wakes, &mut buf).is_pending());
+            for seq in 1..=wake_at {
+                rx.add_remove_test(msg(seq, &[seq as u8; 1000]), 0)
+                    .await
+                    .unwrap();
+                flush(&mut rx).await;
+                let woken = if seq == wake_at { 1 } else { 0 };
+                assert_eq!(
+                    wakes.count(),
+                    woken,
+                    "{capacity} {mark}: after {seq} payloads"
+                );
+            }
+            assert_eq!(
+                read_once(&mut read, &wakes, &mut buf),
+                Poll::Ready(1000 * wake_at as usize)
+            );
+        }
+    }
+
+    /// The end of the stream wakes a reader short of its mark.
+    #[tokio::test]
+    async fn the_end_wakes_a_reader_below_its_mark() {
+        setup_test_logging();
+        let (mut rx, mut read) = user_rx(64 * 1024);
+        read.set_read_mark(4000);
+        let wakes = std::sync::Arc::new(Wakes::default());
+        let mut buf = vec![0u8; 16 * 1024];
+        assert!(read_once(&mut read, &wakes, &mut buf).is_pending());
+        rx.add_remove_test(msg(1, &[1; 1000]), 0).await.unwrap();
+        flush(&mut rx).await;
+        assert_eq!(wakes.count(), 0);
+        let fin = UtpMessage::new_test(
+            crate::raw::UtpHeader {
+                htype: crate::raw::Type::Fin,
+                seq_nr: 2.into(),
+                ..Default::default()
+            },
+            &[],
+        );
+        rx.add_remove_test(fin, 0).await.unwrap();
+        flush(&mut rx).await;
+        assert_eq!(wakes.count(), 1);
+        assert_eq!(read_once(&mut read, &wakes, &mut buf), Poll::Ready(1000));
+        assert_eq!(read_once(&mut read, &wakes, &mut buf), Poll::Ready(0));
     }
 
     fn user_rx(capacity_bytes: usize) -> (UserRx, UtpStreamReadHalf) {

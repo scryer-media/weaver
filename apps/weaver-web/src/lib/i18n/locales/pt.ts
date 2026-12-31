@@ -58,6 +58,7 @@ const pt: LocaleDictionary = {
   "status.postProcessing": "Pós-processamento",
   "status.awaitingQueueScripts": "Aguardando os scripts de fila",
   "status.moving": "Movendo",
+  "status.sending": "Enviando para o compartilhamento",
   "status.complete": "Concluído",
   "status.failed": "Falhou",
   "status.paused": "Pausado",
@@ -67,6 +68,7 @@ const pt: LocaleDictionary = {
   "phase.repairing": "Reparando",
   "phase.extracting": "Extraindo",
   "phase.moving": "Movendo",
+  "phase.sending": "Enviando para o compartilhamento",
 
   // Actions
   "action.pause": "Pausar",
@@ -90,7 +92,8 @@ const pt: LocaleDictionary = {
   "upload.priorityHigh": "Alta",
   "upload.removeFile": "Remover Arquivo",
   "upload.rejected": "O envio foi rejeitado pelo servidor.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "O envio preparado expirou. Adicione o arquivo novamente.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "Cota de saída",

@@ -41,6 +41,7 @@ fn sender(first_seq_nr: u16, remote_next_seq_nr: u16, capacity: usize) -> (TestV
         env,
     );
     t.vsock.congestion_controller.set_window(capacity);
+    t.vsock.pacer.set_flight_ceiling(capacity / MSS);
     (t, remote)
 }
 
@@ -231,6 +232,7 @@ async fn a_full_reservation_window_resumes_after_ack_before_sending_fin() {
     assert_eq!(t.vsock.state, VirtualSocketState::Established);
 
     t.vsock.congestion_controller.set_window(total);
+    t.vsock.pacer.set_flight_ceiling(total);
     t.send_msg(
         UtpHeader {
             ack_nr: SeqNr(FIRST) + 1,

@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use weaver_server_jobs::jobs::error::{ConflictCause, InternalFault};
 
 use crate::jobs::class::{ByProtocol, JobClasses, PipelineClass};
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 
 use crate::jobs::error::SchedulerError;
@@ -214,6 +216,25 @@ impl SharedPipelineState {
                 .filter(|job| !job.status.finished())
                 .collect(),
         })
+    }
+
+    // How many articles download lanes hold for each queued job that has any
+    // on a lane, under `mode`: each count is an atomic the lanes keep, read
+    // under the read lock [`Self::metrics_jobs`] takes. A job no lane holds an
+    // article of has no entry, so there are at most as many as lanes.
+    pub fn lane_held_articles(&self, mode: crate::settings::PerJobSeries) -> Vec<(JobId, u64)> {
+        use crate::settings::PerJobSeries;
+        match mode {
+            PerJobSeries::Off => Vec::new(),
+            PerJobSeries::All | PerJobSeries::Active => self.queue.read(|inner| {
+                inner
+                    .jobs
+                    .iter()
+                    .map(|row| (row.id, row.counters.lane_held_articles()))
+                    .filter(|(_, held)| *held > 0)
+                    .collect()
+            }),
+        }
     }
 
     // The names every queued job is known by in memory, by job id, for the
@@ -1518,6 +1539,12 @@ impl SchedulerHandle {
         self.state.metrics_jobs(mode)
     }
 
+    // How many articles download lanes hold, by job (reads from shared state,
+    // no channel round-trip). See [`SharedPipelineState::lane_held_articles`].
+    pub fn lane_held_articles(&self, mode: crate::settings::PerJobSeries) -> Vec<(JobId, u64)> {
+        self.state.lane_held_articles(mode)
+    }
+
     // The names every queued job is known by in memory (reads from shared
     // state, no channel round-trip). See
     // [`SharedPipelineState::diagnostic_queue_names`].
@@ -1776,10 +1803,9 @@ impl SchedulerHandle {
                 .iter_mut()
                 .find(|row| row.id == job_id && row.report.post_processing_cancellable)
             else {
-                return Change::unchanged(Err(SchedulerError::Conflict(format!(
-                    "job {} has no queued or active post-processing attempt",
-                    job_id.0
-                ))));
+                return Change::unchanged(Err(SchedulerError::Conflict(
+                    ConflictCause::NoPostProcessing(job_id),
+                )));
             };
             row.intents.cancel_post_processing = true;
             row.intents.seq += 1;
@@ -1814,7 +1840,23 @@ impl SchedulerHandle {
         &self,
         bandwidth: crate::proxies::Bandwidth,
     ) -> Result<(), SchedulerError> {
-        self.send_bandwidth(bandwidth, true).await
+        self.state.queue.write_intent(|inner| {
+            let split_changed = inner.globals.bandwidth.split != bandwidth.split;
+            inner.globals.bandwidth = bandwidth;
+            // An operator's edit is in force at once: the schedule's rate
+            // gives way until its next rule fires. A split the operator sets
+            // gives way to no scheduled one until the next split rule fires;
+            // editing the limits alone leaves a scheduled split in force.
+            inner.globals.scheduled_bandwidth = None;
+            if split_changed {
+                inner.globals.scheduled_split = None;
+            }
+            Change::changed(())
+        });
+        if let Some(runtime) = self.proxy_runtime() {
+            runtime.network.update_i2p_bandwidth(Some(bandwidth), None);
+        }
+        Ok(())
     }
 
     // Save the global bandwidth limits as the operator's edit: the store,
@@ -1849,38 +1891,6 @@ impl SchedulerHandle {
         };
         self.save_bandwidth(db, config, bandwidth).await?;
         Ok(bandwidth)
-    }
-
-    // Load the saved global bandwidth limits, as a configuration reload
-    // does. A scheduled limit in force still applies under them.
-    pub async fn restore_bandwidth(
-        &self,
-        bandwidth: crate::proxies::Bandwidth,
-    ) -> Result<(), SchedulerError> {
-        self.send_bandwidth(bandwidth, false).await
-    }
-
-    async fn send_bandwidth(
-        &self,
-        bandwidth: crate::proxies::Bandwidth,
-        replaces_schedule: bool,
-    ) -> Result<(), SchedulerError> {
-        self.state.queue.write_intent(|inner| {
-            let split_changed = inner.globals.bandwidth.split != bandwidth.split;
-            inner.globals.bandwidth = bandwidth;
-            // An operator's edit is in force at once: the schedule's rate
-            // gives way until its next rule fires. A split the operator sets
-            // gives way to no scheduled one until the next split rule fires;
-            // editing the limits alone leaves a scheduled split in force.
-            if replaces_schedule {
-                inner.globals.scheduled_bandwidth = None;
-                if split_changed {
-                    inner.globals.scheduled_split = None;
-                }
-            }
-            Change::changed(())
-        });
-        Ok(())
     }
 
     pub async fn set_max_concurrent_nzbs(
@@ -1965,6 +1975,9 @@ impl SchedulerHandle {
                             inner.globals.scheduled_bandwidth = Some(scheduled);
                             Change::changed(())
                         });
+                        if let Some(runtime) = self.proxy_runtime() {
+                            runtime.network.update_i2p_bandwidth(None, Some(scheduled));
+                        }
                         tracing::info!(?scheduled, "schedule: set speed limit");
                     }
                     None => tracing::warn!(
@@ -2136,11 +2149,7 @@ impl SchedulerHandle {
         let client: Box<dyn std::any::Any + Send> = Box::new(client);
         let client = client
             .downcast::<weaver_nntp::client::NntpClient>()
-            .map_err(|_| {
-                SchedulerError::Internal(
-                    "invalid NNTP runtime client supplied for activation".into(),
-                )
-            })?;
+            .map_err(|_| SchedulerError::Internal(InternalFault::NntpClientForeign))?;
         // A rebuild the pipeline has not taken yet is superseded; its client
         // leaves the lock with the write and is dropped after it.
         let (activation, _superseded) = self.state.queue.write_intent(|inner| {
@@ -2187,12 +2196,19 @@ impl SchedulerHandle {
     pub async fn update_runtime_paths(
         &self,
         data_dir: PathBuf,
-        intermediate_dir: PathBuf,
-        complete_dir: PathBuf,
+        intermediate_dir: Location,
+        complete_dir: Location,
     ) -> Result<(), SchedulerError> {
-        tokio::fs::create_dir_all(&data_dir).await?;
-        tokio::fs::create_dir_all(&intermediate_dir).await?;
-        tokio::fs::create_dir_all(&complete_dir).await?;
+        for dir in [
+            Location::local(&data_dir),
+            intermediate_dir.clone(),
+            complete_dir.clone(),
+        ] {
+            Disk::local()
+                .create_dir_all(dir)
+                .await
+                .map_err(std::io::Error::from)?;
+        }
         self.state.queue.write_intent(|inner| {
             inner.globals.runtime_paths = Some(crate::pipeline::queue::RuntimePaths {
                 data: data_dir,

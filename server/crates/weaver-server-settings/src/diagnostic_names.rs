@@ -765,13 +765,17 @@ pub mod reference {
         fn diagnostic_seed_sql(&self, sql: String) -> Result<(), StateError> {
             let datastore = self.datastore();
             self.run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "diagnostic_seed_sql", |tx| {
-                    let sql = sql.clone();
-                    Box::pin(async move {
-                        tx.execute(&sql, &[]).await?;
-                        Ok(())
-                    })
-                })
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    weaver_server_db::persistence::WriteLabel::Test,
+                    |tx| {
+                        let sql = sql.clone();
+                        Box::pin(async move {
+                            tx.execute(&sql, &[]).await?;
+                            Ok(())
+                        })
+                    },
+                )
                 .await
             })
         }
@@ -781,20 +785,24 @@ pub mod reference {
             let datastore = self.datastore();
             let rows = std::sync::Arc::new(rows);
             self.run_sql_blocking(async move {
-                SqlRuntime::run_in_transaction(&datastore, "diagnostic_seed_nzbs", |tx| {
-                    let rows = rows.clone();
-                    Box::pin(async move {
-                        for (id, nzb) in rows.iter() {
-                            tx.execute(
-                                "INSERT INTO job_nzbs (job_id, nzb_zstd) VALUES ({}, {})
+                SqlRuntime::run_in_transaction(
+                    &datastore,
+                    weaver_server_db::persistence::WriteLabel::Test,
+                    |tx| {
+                        let rows = rows.clone();
+                        Box::pin(async move {
+                            for (id, nzb) in rows.iter() {
+                                tx.execute(
+                                    "INSERT INTO job_nzbs (job_id, nzb_zstd) VALUES ({}, {})
                                  ON CONFLICT(job_id) DO UPDATE SET nzb_zstd = excluded.nzb_zstd",
-                                &[SqlArg::I64(*id as i64), SqlArg::Bytes(nzb.clone())],
-                            )
-                            .await?;
-                        }
-                        Ok(())
-                    })
-                })
+                                    &[SqlArg::I64(*id as i64), SqlArg::Bytes(nzb.clone())],
+                                )
+                                .await?;
+                            }
+                            Ok(())
+                        })
+                    },
+                )
                 .await
             })
         }

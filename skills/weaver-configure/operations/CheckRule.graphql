@@ -1,0 +1,35 @@
+# Checks a rule and writes its form as text. Stores nothing, does nothing.
+# source: a model or a rego text, one of them. refusal says what is wrong;
+# rows count from 0, lines and columns from 1. Scope: ADMIN.
+# Variables: {"source": {"model": {"join": "ALL",
+#   "conditions": [{"field": "PRIVATE", "comparison": "IS_TRUE"}],
+#   "outputs": [{"name": "ADD_TAGS", "values": ["private"]}]}}}
+mutation CheckRule($source: RuleSourceInput!) {
+  checkRule(source: $source) {
+    passed
+    rego
+    reads {
+      fields
+      facts
+    }
+    refusal {
+      diagnostics {
+        code
+        line
+        column
+        text
+      }
+      form {
+        conditions {
+          row
+          problem
+        }
+        outputs {
+          row
+          problem
+        }
+        whole
+      }
+    }
+  }
+}

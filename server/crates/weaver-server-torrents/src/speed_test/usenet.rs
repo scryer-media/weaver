@@ -14,11 +14,31 @@ use weaver_nntp::transfer::{ServerTransferControl, ServerTransferRegistry, Trans
 use weaver_nntp::{NntpError, ServerSet};
 use weaver_tunnel::pipe::Dialer;
 
+use super::failure::SpeedTestFailure;
 use super::http::TestArticle;
 use super::progress::{LegRecorder, Progress, RecordingDialer};
 use super::runner::Stop;
 use crate::pipeline::download::acquire_owned_lane_through_contention;
 use weaver_server_base::operations::metrics::PipelineMetrics;
+
+// Why a leg's connection ended, where the run's failure has no variant for
+// it.
+#[derive(Debug, thiserror::Error)]
+enum LaneFault {
+    #[error("could not start a connection thread: {0}")]
+    Thread(std::io::Error),
+    // The server's, by name. An egress's is a variant of the run's failure.
+    #[error("server {0} has used its download quota")]
+    ServerQuotaUsed(String),
+    #[error("{0}")]
+    Nntp(NntpError),
+}
+
+impl From<LaneFault> for SpeedTestFailure {
+    fn from(fault: LaneFault) -> Self {
+        Self::other(fault)
+    }
+}
 
 // One leg of a Usenet run.
 pub(crate) struct UsenetLeg {
@@ -154,11 +174,7 @@ pub(crate) async fn run(
                     worker.run();
                 });
             if let Err(error) = spawned {
-                progress.end_leg_connection(
-                    leg.position,
-                    leg.egress,
-                    format!("could not start a connection thread: {error}"),
-                );
+                progress.end_leg_connection(leg.position, leg.egress, LaneFault::Thread(error));
             }
         }
     }
@@ -210,22 +226,23 @@ impl Worker {
             };
             let declared = u64::from(article.bytes);
             let mut permits = Vec::new();
-            for (control, holder) in [
-                (&self.server_control, format!("server {}", self.server_name)),
-                (&self.egress_control, format!("egress {}", self.egress)),
-            ] {
-                let Some(control) = control else { continue };
-                match control.try_reserve(declared) {
-                    Ok(permit) => permits.push(permit),
-                    Err(_) => {
-                        progress.end_leg_connection(
-                            leg,
-                            self.egress,
-                            format!("{holder} has used its download quota"),
-                        );
-                        return;
-                    }
-                }
+            if let Some(control) = &self.server_control {
+                let Ok(permit) = control.try_reserve(declared) else {
+                    let used = LaneFault::ServerQuotaUsed(self.server_name.clone());
+                    progress.end_leg_connection(leg, self.egress, used);
+                    return;
+                };
+                permits.push(permit);
+            }
+            if let Some(control) = &self.egress_control {
+                let Ok(permit) = control.try_reserve(declared) else {
+                    let used = SpeedTestFailure::EgressQuotaUsed {
+                        egress: self.egress,
+                    };
+                    progress.end_leg_connection(leg, self.egress, used);
+                    return;
+                };
+                permits.push(permit);
             }
             let fetched = self.fetch(&mut lane, &article);
             // A stop during the fetch wins over its answer.
@@ -253,7 +270,7 @@ impl Worker {
                 }
                 Err(DecodedBodyError::Nntp(error)) => {
                     progress.usenet.failed.fetch_add(1, Ordering::Relaxed);
-                    progress.end_leg_connection(leg, self.egress, error.to_string());
+                    progress.end_leg_connection(leg, self.egress, LaneFault::Nntp(error));
                     progress.counted();
                     return;
                 }
@@ -357,13 +374,14 @@ impl Worker {
                         Some(route) if !error.is_route_capacity() => route,
                         _ => error,
                     };
-                    if let BlockingBodyLaneAcquireError::RouteCapacity(route) = &error
+                    if let BlockingBodyLaneAcquireError::RouteCapacity(NntpError::Route(route)) =
+                        &error
                         && self.stop.is_stopped()
                     {
                         self.booking.progress.end_leg_connection(
                             self.booking.leg,
                             self.egress,
-                            route.to_string(),
+                            LaneFault::Nntp(NntpError::Route(route.clone())),
                         );
                     }
                     return Err(error);
@@ -470,6 +488,9 @@ mod dial_error_tests {
 
     #[async_trait::async_trait]
     impl Dialer for FullRoute {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(
             &self,
             _: &weaver_tunnel::pipe::Target,
@@ -611,8 +632,9 @@ mod dial_error_tests {
         assert_eq!(progress.connections_per_leg(), vec![1]);
         let full = weaver_tunnel::pipe::DialError::AtCapacity(Default::default()).to_string();
         match progress.first_failure() {
-            Some(crate::speed_test::failure::SpeedTestFailure::Other(told)) => {
-                assert!(told.contains(&full), "{told}")
+            Some(SpeedTestFailure::Other(told)) => {
+                assert!(told.is::<LaneFault>());
+                assert!(told.to_string().contains(&full), "{told}")
             }
             other => panic!("{other:?}"),
         }

@@ -176,7 +176,7 @@ windows="server/app/weaver/resources/windows"
 # wanted later.
 emit "$MARK_COLOR" 32 100 none "$web/favicon-light-32.png"
 emit "$MARK_COLOR" 32 100 none "$web/favicon-dark-32.png"
-emit_icon "$MARK_COLOR" "$web/favicon.ico" 16 32 48 64 128 256
+emit_icon "$MARK_COLOR" "$web/favicon.ico" 16 32 48
 
 # The installed-app icons sit on a plate because a home screen or app launcher
 # composites them over wallpaper, where a transparent mark would disappear.
@@ -199,14 +199,6 @@ for size in 180 167 152 120; do
   emit "$MARK_COLOR" "$size" 80 "#323232" "$web/apple-touch-icon-$size.png"
 done
 cp "$destination/$web/apple-touch-icon-180.png" "$destination/$web/apple-touch-icon.png"
-emit "$MARK_COLOR" 192 80 "#b9b9b9" "$web/app-icon-light-192.png"
-emit "$MARK_COLOR" 512 80 "#b9b9b9" "$web/app-icon-light-512.png"
-cp "$destination/$web/app-icon-light-192.png" "$destination/$web/icon-192.png"
-cp "$destination/$web/app-icon-light-512.png" "$destination/$web/icon-512.png"
-
-# The unplated master, kept for anywhere the mark is placed by hand.
-emit_to "$MARK_COLOR" 1024 100 none "$work/master.png"
-magick "$work/master.png" -trim +repage -strip "$destination/$web/favicon.webp"
 
 # --- the macOS menu bar -----------------------------------------------------
 #

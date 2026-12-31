@@ -195,7 +195,7 @@ fn bounded_password_candidates<'a>(
     candidates
 }
 
-// Every `X-DNZB-Password` value on an indexer's NZB response, in the order
+// Every `X-DNZB-Password` value on the response an NZB came in, in the order
 // received. The header is repeatable and each occurrence is one password; a
 // value is never split on commas, because a password may contain one. Header
 // names are case-insensitive, which `HeaderMap` already guarantees. A value
@@ -210,8 +210,8 @@ pub fn dnzb_header_passwords(headers: &http::HeaderMap) -> Vec<String> {
         .collect()
 }
 
-// Some indexers put a protection flag such as `-1` in `X-DNZB-Password`
-// instead of a password. Indexer-sourced header values only.
+// Some sites put a protection flag such as `-1` in `X-DNZB-Password`
+// instead of a password. Response header values only.
 fn is_password_protection_marker(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),

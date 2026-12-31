@@ -7,6 +7,7 @@
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlTx, max_rows_for_tx};
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 
 pub async fn delete_job_history_bundles_tx(
     tx: &mut SqlTx<'_>,
@@ -23,7 +24,7 @@ pub async fn delete_job_history_bundles_tx(
     let ids = job_ids
         .iter()
         .map(|job_id| {
-            i64::try_from(job_id.0).map_err(|_| StateError::Database("job id is too large".into()))
+            i64::try_from(job_id.0).map_err(|_| StateError::from(JobStoreFault::IdTooLarge))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut deleted = Vec::new();
@@ -65,15 +66,17 @@ pub async fn delete_job_history_bundles_tx(
             )
             .await?;
         }
+        super::cross_seed_sources::clear_tx(tx, &present).await?;
         weaver_server_jobs::jobs::child_rows::delete_script_state_rows_tx(tx, &present).await?;
         tx.execute(
             &format!("DELETE FROM job_history WHERE job_id IN ({placeholders})"),
             &args,
         )
         .await?;
-        // The stored NZB goes with the history row, unless the job is in the
-        // queue again.
+        // The stored NZB and the list of files on a share go with the history
+        // row, unless the job is in the queue again.
         weaver_server_jobs::jobs::nzb_persistence::delete_unowned_job_nzbs_tx(tx, &present).await?;
+        weaver_server_jobs::jobs::child_rows::delete_unowned_sent_files_tx(tx, &present).await?;
         deleted.extend(present.into_iter().map(|id| JobId(id as u64)));
     }
     Ok(deleted)

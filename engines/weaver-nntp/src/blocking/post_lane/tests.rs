@@ -1025,9 +1025,9 @@ fn every_error() -> Vec<NntpError> {
     };
     let errors = vec![
         NntpError::Route(Arc::new(weaver_tunnel::pipe::DialError::Skipped(
-            "route down".into(),
+            weaver_tunnel::Skip::RouteChanged,
         ))),
-        NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Tls(tokio_rustls::rustls::Error::HandshakeNotComplete),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
@@ -1035,7 +1035,7 @@ fn every_error() -> Vec<NntpError> {
             code: crate::types::StatusCode::new(299),
             message: "odd".into(),
         },
-        NntpError::MalformedResponse("bad".into()),
+        NntpError::MalformedResponse(crate::ResponseFault::NoBodyLine),
         NntpError::ServerDisconnectedMidBody,
         NntpError::TruncatedMultilineBody,
         NntpError::MalformedMultilineTerminator,
@@ -1272,6 +1272,9 @@ struct CountedRoute {
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for CountedRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,
@@ -1321,6 +1324,9 @@ struct RefusingRoute;
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for RefusingRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         _: &weaver_tunnel::pipe::Target,

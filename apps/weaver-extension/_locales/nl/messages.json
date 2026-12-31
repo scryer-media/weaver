@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Actief"
+  },
+  "addPaused": {
+    "message": "Gepauzeerd toevoegen"
+  },
+  "added": {
+    "message": "Toegevoegd"
+  },
+  "address": {
+    "message": "Weaver-adres"
+  },
+  "addressMismatch": {
+    "message": "Weaver gebruikt een ander adres"
+  },
+  "alreadyAdded": {
+    "message": "Al toegevoegd"
+  },
+  "ask": {
+    "message": "Vragen…"
+  },
+  "askFirst": {
+    "message": "Vragen voor het sturen"
+  },
+  "back": {
+    "message": "Terug"
+  },
+  "browsing": {
+    "message": "Browsen via I2P"
+  },
+  "browsingOff": {
+    "message": "Uit in Weaver"
+  },
+  "cancel": {
+    "message": "Annuleren"
+  },
+  "cancelled": {
+    "message": "Geannuleerd"
+  },
+  "catchClicks": {
+    "message": "Klikken op .i2p-sites naar Weaver sturen"
+  },
+  "catching": {
+    "message": "Klikken opvangen"
+  },
+  "catchingNotLinked": {
+    "message": "Niet gekoppeld"
+  },
+  "catchingSwitchedOff": {
+    "message": "Uitgeschakeld"
+  },
+  "category": {
+    "message": "Categorie"
+  },
+  "controlledElsewhere": {
+    "message": "De proxy wordt elders beheerd"
+  },
+  "duplicateBlocked": {
+    "message": "Duplicaat geblokkeerd"
+  },
+  "edit": {
+    "message": "Bewerken"
+  },
+  "extDescription": {
+    "message": "I2P-sites en downloads via je Weaver"
+  },
+  "failed": {
+    "message": "Mislukt"
+  },
+  "fetchFailed": {
+    "message": "Kon niet worden opgehaald"
+  },
+  "fetching": {
+    "message": "Ophalen"
+  },
+  "finished": {
+    "message": "Voltooid"
+  },
+  "forbidden": {
+    "message": "Niet toegestaan door Weaver"
+  },
+  "host": {
+    "message": "Host"
+  },
+  "interrupted": {
+    "message": "Onderbroken"
+  },
+  "invalid": {
+    "message": "Niet geldig"
+  },
+  "limit": {
+    "message": "Limiet"
+  },
+  "link": {
+    "message": "Koppelen"
+  },
+  "linkEnded": {
+    "message": "Weaver heeft de koppeling beëindigd"
+  },
+  "linked": {
+    "message": "Gekoppeld"
+  },
+  "linksOnPage": {
+    "message": "Links op deze pagina"
+  },
+  "loading": {
+    "message": "Laden"
+  },
+  "loginRefused": {
+    "message": "Aanmelding geweigerd"
+  },
+  "newPassword": {
+    "message": "Nieuw wachtwoord"
+  },
+  "newPasswordConfirm": {
+    "message": "Het huidige wachtwoord werkt dan niet meer."
+  },
+  "noAnswer": {
+    "message": "Onbereikbaar"
+  },
+  "noLimit": {
+    "message": "Geen limiet"
+  },
+  "noLinks": {
+    "message": "Geen links"
+  },
+  "noRecent": {
+    "message": "Niets verstuurd"
+  },
+  "none": {
+    "message": "Geen"
+  },
+  "notADownload": {
+    "message": "Geen torrent of NZB"
+  },
+  "notALink": {
+    "message": "Geen downloadlink"
+  },
+  "notConfigured": {
+    "message": "Niet ingesteld"
+  },
+  "notLinked": {
+    "message": "Niet gekoppeld aan een Weaver"
+  },
+  "notListening": {
+    "message": "Luistert niet"
+  },
+  "notPausable": {
+    "message": "Een NZB kan niet gepauzeerd worden toegevoegd"
+  },
+  "notWeaver": {
+    "message": "Geen Weaver op dit adres"
+  },
+  "notifyEnds": {
+    "message": "Melden wanneer een download klaar is of mislukt"
+  },
+  "off": {
+    "message": "Uit"
+  },
+  "on": {
+    "message": "Aan"
+  },
+  "options": {
+    "message": "Instellingen"
+  },
+  "otherDevicesOff": {
+    "message": "Andere apparaten staan uit in Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Deze pagina kan niet worden gelezen"
+  },
+  "password": {
+    "message": "Wachtwoord"
+  },
+  "pauseAll": {
+    "message": "Weaver pauzeren"
+  },
+  "pauseFor": {
+    "message": "Pauzeren voor"
+  },
+  "paused": {
+    "message": "Gepauzeerd"
+  },
+  "permissionDenied": {
+    "message": "Toegang tot de site niet toegestaan"
+  },
+  "port": {
+    "message": "Poort"
+  },
+  "queued": {
+    "message": "In wachtrij"
+  },
+  "recent": {
+    "message": "Recent"
+  },
+  "redirectedAway": {
+    "message": "Omgeleid naar een andere site"
+  },
+  "refused": {
+    "message": "Geweigerd"
+  },
+  "required": {
+    "message": "Verplicht"
+  },
+  "resumeAll": {
+    "message": "Alles hervatten"
+  },
+  "resumesAt": {
+    "message": "Hervat"
+  },
+  "save": {
+    "message": "Opslaan"
+  },
+  "saved": {
+    "message": "Opgeslagen"
+  },
+  "send": {
+    "message": "Sturen"
+  },
+  "sendAll": {
+    "message": "Alles sturen"
+  },
+  "sendPaused": {
+    "message": "Gepauzeerd sturen"
+  },
+  "sendTab": {
+    "message": "Dit tabblad sturen"
+  },
+  "sendToWeaver": {
+    "message": "Naar Weaver sturen"
+  },
+  "sending": {
+    "message": "Versturen"
+  },
+  "siteRefused": {
+    "message": "Geweigerd door de site"
+  },
+  "speed": {
+    "message": "Snelheid"
+  },
+  "timedOut": {
+    "message": "Time-out"
+  },
+  "tooLarge": {
+    "message": "Te groot"
+  },
+  "tooMany": {
+    "message": "Te veel tegelijk"
+  },
+  "torrentsOff": {
+    "message": "Torrents staan uit in Weaver"
+  },
+  "unlink": {
+    "message": "Ontkoppelen"
+  },
+  "unlinkedHereOnly": {
+    "message": "Alleen hier ontkoppeld"
+  },
+  "username": {
+    "message": "Gebruikersnaam"
+  }
+}

@@ -318,10 +318,46 @@ impl Peer {
     ) {
         let mut single = Vec::new();
         let mut closing = false;
+        // Once the torrent is finished, only the last admitted path is
+        // used. A refusal seen as it finishes falls back to that path.
+        let hash = self.dest.hash;
+        let last_path = |addr: SocketAddr, admitted: Option<SocketAddr>| {
+            admitted == Some(addr)
+                && run
+                    .session
+                    .upgrade()
+                    .is_some_and(|s| s.may_reach(addr.ip()).is_ok() && !s.refuses_port(addr.port()))
+        };
+        let permitted = |addr: SocketAddr, admitted: Option<SocketAddr>| {
+            if finish.is_cancelled() {
+                last_path(addr, admitted)
+            } else {
+                run.permitted(hash, addr) || (finish.is_cancelled() && last_path(addr, admitted))
+            }
+        };
         loop {
-            run.packets.take().await;
+            {
+                // Keep taking input while waiting in line for a send turn.
+                let turn = run.packets.take();
+                tokio::pin!(turn);
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = &mut turn => break,
+                        Some(packet) = rx.recv() => self.arrive(run, packet, &permitted).await,
+                    }
+                }
+            }
             if self.dest.stop.is_cancelled() || run.stop.is_cancelled() {
                 break;
+            }
+            // Take what has already arrived before sending a batch. These
+            // packets acknowledge the last one, and the dispatcher can fill
+            // the queue again while this batch leaves. Later arrivals wait
+            // for the next batch, so a steady stream cannot stop sending.
+            for _ in 0..rx.len() {
+                let Ok(packet) = rx.try_recv() else { break };
+                self.arrive(run, packet, &permitted).await;
             }
             if !closing && (finish.is_cancelled() || self.channel.shutdown.is_cancelled()) {
                 if self.slots.is_some() {
@@ -334,23 +370,6 @@ impl Peer {
                 self.closed_here = !matches!(core.state(), State::Closing | State::Closed(_));
                 core.close(Instant::now());
             }
-            // Once the torrent is finished, only the last admitted path is
-            // used. A refusal seen as it finishes falls back to that path.
-            let hash = self.dest.hash;
-            let last_path = |addr: SocketAddr, admitted: Option<SocketAddr>| {
-                admitted == Some(addr)
-                    && run.session.upgrade().is_some_and(|s| {
-                        s.may_reach(addr.ip()).is_ok() && !s.refuses_port(addr.port())
-                    })
-            };
-            let permitted = |addr: SocketAddr, admitted: Option<SocketAddr>| {
-                if finish.is_cancelled() {
-                    last_path(addr, admitted)
-                } else {
-                    run.permitted(hash, addr)
-                        || (finish.is_cancelled() && last_path(addr, admitted))
-                }
-            };
             let mut full = true;
             {
                 let port = self.port.clone();
@@ -432,14 +451,22 @@ impl Peer {
                 _ = self.channel.shutdown.cancelled(), if !closing => {},
                 _ = self.channel.changed.notified() => {},
                 _ = timer => self.channel.core.lock().timeout(Instant::now()),
-                Some(packet) = rx.recv() => {
-                    if let Some(addr) = Allowed::check(packet.from, |a| permitted(a, self.marked)) {
-                        self.receive(run, packet, addr).await;
-                    } else {
-                        self.metrics.drop_packet(&self.metrics.drops.address_policy);
-                    }
-                }
+                Some(packet) = rx.recv() => self.arrive(run, packet, &permitted).await,
             }
+        }
+    }
+
+    /// Hand one queued packet to the core if its source is still permitted.
+    async fn arrive(
+        &mut self,
+        run: &Run,
+        packet: Packet,
+        permitted: &impl Fn(SocketAddr, Option<SocketAddr>) -> bool,
+    ) {
+        if let Some(addr) = Allowed::check(packet.from, |a| permitted(a, self.marked)) {
+            self.receive(run, packet, addr).await;
+        } else {
+            self.metrics.drop_packet(&self.metrics.drops.address_policy);
         }
     }
 

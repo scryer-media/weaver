@@ -18,7 +18,7 @@ use weaver_server_pipeline::pipeline::tests::direct_store::{
 use weaver_server_pipeline::pipeline::tests::engines::depth::stored as sevenz_of;
 use weaver_server_pipeline::pipeline::tests::engines::zip::{delivered, stored};
 
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::harness::{Outcome, Post, Scenario, kinds, par2_volumes_sliced, payload, run};
 

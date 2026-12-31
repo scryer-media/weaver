@@ -106,6 +106,7 @@ use super::shared::{
 };
 use super::windows_process;
 use crate::windows_startup::{register_startup, startup_enabled, unregister_startup};
+use weaver_server_disk::store::{Disk, Location};
 
 const MUTEX_NAMESPACE: &str = "Global\\ScryerMedia.Weaver.Desktop.v1.Tray.";
 const WEAVER_ICON_RESOURCE_ID: usize = 1;
@@ -712,7 +713,10 @@ fn uninstall_cleanup() {
     // that could not be removed would otherwise be unreadable after a
     // reinstall, and the server refuses to start rather than replace a lost
     // key.
-    if profile_dir.join("weaver.db").exists() {
+    if Disk::local()
+        .exists_blocking(&Location::local(profile_dir.join("weaver.db")))
+        .unwrap_or(false)
+    {
         eprintln!("Weaver: the database is still present, keeping its Credential Manager key");
         return;
     }
@@ -949,12 +953,14 @@ impl TrayState {
     fn create_app_window(&mut self, tray_window: HWND) -> Result<(), String> {
         self.register_app_window_class()?;
         let user_data_folder = self.supervisor.profile_dir().join(WEBVIEW_USER_DATA_DIR);
-        std::fs::create_dir_all(&user_data_folder).map_err(|error| {
-            format!(
-                "failed to create the WebView2 profile at {}: {error}",
-                user_data_folder.display()
-            )
-        })?;
+        Disk::local()
+            .create_dir_all_blocking(&Location::local(user_data_folder.as_path()))
+            .map_err(|error| {
+                format!(
+                    "failed to create the WebView2 profile at {}: {error}",
+                    user_data_folder.display()
+                )
+            })?;
 
         let window = create_app_window(APP_WINDOW_WIDTH, APP_WINDOW_HEIGHT, "Weaver")?;
         let url = shared::app_url(self.supervisor.port());
@@ -1023,7 +1029,7 @@ impl TrayState {
             return false;
         };
         if let OpenTarget::File(path) = &target
-            && !path.is_file()
+            && !shared::is_plain_file(path)
         {
             return false;
         }
@@ -2918,12 +2924,14 @@ mod smoke {
         let url = shared::app_url(port);
 
         let user_data_folder = std::env::temp_dir().join("weaver-webview-smoke");
-        std::fs::create_dir_all(&user_data_folder).unwrap_or_else(|error| {
-            fail(&format!(
-                "failed to create the smoke user data folder at {}: {error}",
-                user_data_folder.display()
-            ))
-        });
+        Disk::local()
+            .create_dir_all_blocking(&Location::local(user_data_folder.as_path()))
+            .unwrap_or_else(|error| {
+                fail(&format!(
+                    "failed to create the smoke user data folder at {}: {error}",
+                    user_data_folder.display()
+                ))
+            });
 
         // The smoke test owns its whole thread, so it may create the webview
         // with the pumping helper: there is no other state on this thread for

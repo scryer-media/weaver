@@ -11,8 +11,8 @@
 #                        and refuses to run without all four.
 #   --bundle             Also build the Android App Bundle that Google Play
 #                        takes, signed with the same key as the APKs.
-#   --beta <n>           Name the app's version <version>-beta.<n>. It installs
-#                        over the last beta, and the release over it.
+#   --beta <n>           Name the app's version <version>-beta.<n>, n from 1 to
+#                        98. It installs over the last beta, and the release over it.
 #   --abi <abi>          arm64-v8a or armeabi-v7a; repeat for both (default both).
 #   --prebuilt <dir>     Use <dir>/<abi>/libweaver.so instead of building the
 #                        server; the web UI is then not built either.
@@ -52,7 +52,7 @@ while (($#)); do
         --release) variant=release ;;
         --bundle) bundle=1 ;;
         --beta)
-            [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || { echo "--beta needs a number" >&2; exit 2; }
+            [[ ${2:-} =~ ^[1-9][0-9]?$ && $2 -le 98 ]] || { echo "--beta needs a number from 1 to 98" >&2; exit 2; }
             gradle_flags+=("-PweaverBeta=$2"); shift ;;
         --abi) abis+=("${2:?--abi needs a value}"); shift ;;
         --prebuilt) prebuilt=${2:?--prebuilt needs a directory}; shift ;;

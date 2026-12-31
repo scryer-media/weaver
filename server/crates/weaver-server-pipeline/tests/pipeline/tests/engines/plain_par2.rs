@@ -9,9 +9,9 @@ use super::harness::{
     without_slice_checksums,
 };
 use super::recovery_fixtures::plain_par2::covered;
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 fn claims_all(claims: &std::collections::BTreeMap<String, Claim>, expected: Claim) -> bool {
     !claims.is_empty() && claims.values().all(|claim| *claim == expected)
@@ -229,7 +229,7 @@ async fn a_lost_recovery_article_short_of_blocks_fails_as_repair() {
         .lost(2, lost);
     let graph = run(&scenario).await;
     assert!(graph.refetched().is_empty());
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
 
     let view = graph.graph();
@@ -348,7 +348,7 @@ async fn a_par2_set_short_of_blocks_announces_no_repair_and_fails() {
         .damaged(0, 1)
         .damaged(0, 2);
     let graph = run(&scenario).await;
-    assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Repair));
+    assert_eq!(graph.failure_cause, Some(JobFailureCode::RepairFailed));
     assert_eq!(
         graph.graph().outcomes,
         vec![Some(RepairOutcome::Impossible {
@@ -378,8 +378,8 @@ async fn zeroed_slices_in_clean_articles_short_of_par2_recovery_fail_as_repair()
     let graph = run(&Scenario::new(posts)).await;
     assert!(graph.refetched().is_empty());
     assert_eq!(
-        graph.failure_kind,
-        Some(HistoryFailureKind::Repair),
+        graph.failure_cause,
+        Some(JobFailureCode::RepairFailed),
         "{:?}",
         graph.failure
     );

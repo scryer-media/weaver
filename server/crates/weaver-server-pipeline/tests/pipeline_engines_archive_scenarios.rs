@@ -9,7 +9,8 @@ mod pipeline {
     mod tests {
         use weaver_server_pipeline::pipeline::tests::{
             direct_store, single_member_rar4_old_numbering_set,
-            single_recovery_volume_for_rar4_set, with_rar4_header_crcs,
+            single_member_rar4_old_numbering_set_ending, single_recovery_volume_for_rar4_set,
+            with_rar4_header_crcs,
         };
         mod engines {
             use weaver_server_pipeline::pipeline::tests::engines::{

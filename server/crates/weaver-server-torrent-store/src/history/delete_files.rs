@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::torrents::history_persistence::HistoryFile;
 use crate::torrents::history_persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
+use crate::torrents::history_persistence::{HistoryFile, HistoryList};
 use crate::torrents::live::ProtocolLiveAmong;
 use crate::torrents::queries::TorrentDatabase;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_db::persistence::ConflictFault;
+use weaver_server_disk::store::{Cause, Disk, Location};
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
-use weaver_server_history::history::job_history_queries::HistoryQueries;
-use weaver_server_history::history::output_files::OutputFileListing;
+use weaver_server_history::history::job_history_queries::{HistoryQueries, SentFileAt, SentFiles};
+use weaver_server_history::history::output_files::{OutputFile, OutputFileListing};
 use weaver_server_history::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_history::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
+use weaver_server_jobs::jobs::error::InternalFault;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsScriptStartsInternalQueries;
@@ -26,12 +28,106 @@ pub trait DeleteFilesDatabase: PostprocDatabase + TorrentDatabase {}
 
 impl<D: PostprocDatabase + TorrentDatabase> DeleteFilesDatabase for D {}
 
+// Why a job's files were left where they are, or their entry unmarked, when
+// its archive was asked for. Its words are the result's message.
+#[derive(Debug, thiserror::Error)]
+enum NotArchived {
+    #[error(
+        "the torrent is still live and its files are its own; remove the torrent to remove them"
+    )]
+    TorrentLive,
+    #[error("{path} is not managed by Weaver: {source}")]
+    WorkingDirRefused {
+        path: Location,
+        source: Box<weaver_server_jobs::jobs::error::SchedulerError>,
+    },
+    #[error("left {}: not managed by Weaver", listed(.0))]
+    LeftInPlace(Vec<Location>),
+    #[error("{0}")]
+    ScriptsNotStopped(weaver_server_db::persistence::StateError),
+    #[error(
+        "'{dir}' cannot be reached: neither it nor the folder holding it is there; nothing was removed"
+    )]
+    Unreachable { dir: Named },
+    #[error("could not inspect '{dir}': {source}; nothing was removed")]
+    NotInspected { dir: Named, source: std::io::Error },
+    #[error("could not read the files on the share: {0}; nothing was removed")]
+    ShareUnread(weaver_server_db::persistence::StateError),
+    #[error("could not record the files before removing them: {0}; nothing was removed")]
+    Unrecorded(weaver_server_db::persistence::StateError),
+    #[error("{0}")]
+    NotRemoved(weaver_server_jobs::jobs::error::SchedulerError),
+    #[error(
+        "the files were removed but the entry could not be marked archived: {0}; archiving again marks it"
+    )]
+    NotMarked(weaver_server_db::persistence::StateError),
+}
+
+impl NotArchived {
+    fn result(&self) -> weaver_server_jobs::jobs::control::ArchiveHistoryResult {
+        use weaver_server_jobs::jobs::control::ArchiveHistoryOutcome as Outcome;
+        let outcome = match self {
+            Self::TorrentLive | Self::WorkingDirRefused { .. } | Self::LeftInPlace(_) => {
+                Outcome::NotManaged
+            }
+            Self::ScriptsNotStopped(_)
+            | Self::Unreachable { .. }
+            | Self::NotInspected { .. }
+            | Self::ShareUnread(_)
+            | Self::Unrecorded(_)
+            | Self::NotRemoved(_)
+            | Self::NotMarked(_) => Outcome::Failed,
+        };
+        weaver_server_jobs::jobs::control::ArchiveHistoryResult::new(
+            outcome,
+            None,
+            Some(self.to_string()),
+        )
+    }
+}
+
+fn listed(dirs: &[Location]) -> String {
+    dirs.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// A recorded folder as a message names it: nothing where none is recorded.
+#[derive(Debug)]
+struct Named(Option<Location>);
+
+impl std::fmt::Display for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(dir) => dir.fmt(f),
+            None => Ok(()),
+        }
+    }
+}
+
+// An output folder that is the job's own and did not go. Carried in the
+// `io::Error` under the kind the system gave.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to remove '{dir}': {source}")]
+struct OutputNotRemoved {
+    dir: Location,
+    source: std::io::Error,
+}
+
+impl From<OutputNotRemoved> for std::io::Error {
+    fn from(fault: OutputNotRemoved) -> Self {
+        let kind = fault.source.kind();
+        Self::new(kind, fault)
+    }
+}
+
 // One job's working directories a history delete will remove, and the ones
 // it will leave on disk because their ownership marker no longer matches.
 #[derive(Debug, Default)]
 struct JobCleanupDirs {
-    owned: BTreeSet<PathBuf>,
-    left_in_place: Vec<PathBuf>,
+    owned: BTreeSet<Location>,
+    left_in_place: Vec<Location>,
 }
 
 pub async fn retry_script_stop_wait<F, W>(
@@ -47,12 +143,11 @@ where
             Ok(()) => return Ok(()),
             Err(error) => {
                 if attempt == 6 {
-                    return Err(weaver_server_db::persistence::StateError::Conflict(
-                        format!(
-                            "could not confirm scripts stopped for job {} after seven attempts: {error}",
-                            job_id.0
-                        ),
-                    ));
+                    return Err(ConflictFault::ScriptsNotStopped {
+                        job: job_id.0,
+                        error: Box::new(error),
+                    }
+                    .into());
                 }
                 warn!(job_id = job_id.0, %error, "could not confirm scripts stopped; retrying history cleanup barrier");
                 tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
@@ -65,9 +160,9 @@ where
 impl JobCleanupDirs {
     async fn admit(
         &mut self,
-        intermediate_dir: &std::path::Path,
+        intermediate_dir: &Location,
         job_id: JobId,
-        path: PathBuf,
+        path: Location,
     ) -> Result<(), weaver_server_jobs::jobs::error::SchedulerError> {
         let judged = weaver_server_jobs::jobs::working_dir::prepare_history_working_dir(
             intermediate_dir,
@@ -98,15 +193,15 @@ impl JobCleanupDirs {
     // never taken for a working directory: it goes, if at all, as an output
     // folder, on its own marker.
     async fn plan(
-        intermediate_dir: &std::path::Path,
+        intermediate_dir: &Location,
         job_id: JobId,
-        recorded: Option<&std::path::Path>,
-        marked: Vec<PathBuf>,
-        destinations: &[PathBuf],
+        recorded: Option<&Location>,
+        marked: Vec<Location>,
+        destinations: &[Location],
     ) -> Result<
         Self,
         (
-            PathBuf,
+            Location,
             Box<weaver_server_jobs::jobs::error::SchedulerError>,
         ),
     > {
@@ -128,13 +223,13 @@ impl JobCleanupDirs {
     // marker stopped matching between the two looks.
     async fn remove(
         self,
-        intermediate_dir: &std::path::Path,
+        intermediate_dir: &Location,
         job_id: JobId,
     ) -> Result<RemovedWorkingDirs, weaver_server_jobs::jobs::error::SchedulerError> {
         let mut left_in_place = self.left_in_place;
         let mut removed = 0;
         for dir in self.owned {
-            let root = intermediate_dir.to_path_buf();
+            let root = intermediate_dir.clone();
             let target = dir.clone();
             let removal = tokio::task::spawn_blocking(move || {
                 weaver_server_jobs::jobs::working_dir::remove_job_working_dir(
@@ -148,7 +243,7 @@ impl JobCleanupDirs {
             match removal {
                 Ok(weaver_server_jobs::jobs::working_dir::HistoryWorkingDir::Owned) => {
                     removed += 1;
-                    info!(dir = %dir.display(), "removed historical intermediate directory");
+                    info!(dir = %dir, "removed historical intermediate directory");
                 }
                 Ok(weaver_server_jobs::jobs::working_dir::HistoryWorkingDir::LeftInPlace) => {
                     left_in_place.push(dir);
@@ -160,7 +255,7 @@ impl JobCleanupDirs {
                             error.kind(),
                             format!(
                                 "failed to remove historical intermediate directory '{}': {error}",
-                                dir.display()
+                                dir
                             ),
                         ),
                     ));
@@ -176,7 +271,7 @@ impl JobCleanupDirs {
 
 struct RemovedWorkingDirs {
     removed: usize,
-    left_in_place: Vec<PathBuf>,
+    left_in_place: Vec<Location>,
 }
 
 // What a history cleanup found at a job's recorded output directory before
@@ -200,18 +295,17 @@ enum OutputDirProof {
 // A directory a history delete may remove: a direct child of the
 // intermediate root, never the root itself or anything deeper.
 fn cleanupable_history_output_dir(
-    intermediate_dir: &std::path::Path,
-    output_dir: &std::path::Path,
-) -> Option<PathBuf> {
+    intermediate_dir: &Location,
+    output_dir: &Location,
+) -> Option<Location> {
     output_dir
         .strip_prefix(intermediate_dir)
-        .ok()
         .filter(|suffix| {
             let mut components = suffix.components();
             matches!(components.next(), Some(std::path::Component::Normal(_)))
                 && components.next().is_none()
         })
-        .map(|_| output_dir.to_path_buf())
+        .map(|_| output_dir.clone())
 }
 
 // The recorded folder as the job's working directory: a direct child of the
@@ -219,26 +313,25 @@ fn cleanupable_history_output_dir(
 // folder, one whose parent is a destination root (as when the complete
 // folder is the intermediate one).
 pub fn working_dir_on_record(
-    intermediate_dir: &std::path::Path,
-    recorded: &std::path::Path,
-    destinations: &[PathBuf],
-) -> Option<PathBuf> {
-    cleanupable_history_output_dir(intermediate_dir, recorded).filter(|dir| {
-        !destinations.iter().any(|root| root == dir) && !is_delivery_dir(dir, destinations)
-    })
+    intermediate_dir: &Location,
+    recorded: &Location,
+    destinations: &[Location],
+) -> Option<Location> {
+    cleanupable_history_output_dir(intermediate_dir, recorded)
+        .filter(|dir| !destinations.contains(dir) && !is_delivery_dir(dir, destinations))
 }
 
 // Whether `dir` sits directly in one of `destinations`, where jobs deliver.
-pub(crate) fn is_delivery_dir(dir: &std::path::Path, destinations: &[PathBuf]) -> bool {
-    dir.parent()
-        .is_some_and(|parent| destinations.iter().any(|root| root == parent))
+pub(crate) fn is_delivery_dir(dir: &Location, destinations: &[Location]) -> bool {
+    dir.above()
+        .is_some_and(|parent| destinations.iter().any(|folder| parent == *folder))
 }
 
 // What a removed output folder held: its first `keep` files in listing
 // order and its totals, links neither listed nor followed. A folder that
 // cannot be read gives no record; the removal goes ahead as it would.
-async fn record_output_files(dir: &std::path::Path, keep: usize) -> Option<OutputFileListing> {
-    let path = dir.to_path_buf();
+async fn record_output_files(dir: &Location, keep: usize) -> Option<OutputFileListing> {
+    let path = dir.clone();
     match tokio::task::spawn_blocking(move || {
         weaver_server_history::history::output_files::list_output_files(&path, keep)
     })
@@ -247,56 +340,96 @@ async fn record_output_files(dir: &std::path::Path, keep: usize) -> Option<Outpu
         Ok(Ok(listing)) => Some(listing),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
         Ok(Err(error)) => {
-            warn!(dir = %dir.display(), %error, "could not record the files of an output directory before removing it");
+            warn!(dir = %dir, %error, "could not record the files of an output directory before removing it");
             None
         }
         Err(error) => {
-            warn!(dir = %dir.display(), %error, "the output directory record task failed");
+            warn!(dir = %dir, %error, "the output directory record task failed");
             None
         }
     }
 }
 
-// Whether `dir` is there and proven `job_id`'s: a marker naming the job, or
-// a legacy marker when `legacy_ok` says no other job records the folder.
-async fn prove_output_dir(dir: &std::path::Path, job_id: JobId, legacy_ok: bool) -> OutputDirProof {
-    let path = dir.to_path_buf();
-    let proof = tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let parent_there = path
-                .parent()
-                .is_some_and(|parent| std::fs::metadata(parent).is_ok_and(|meta| meta.is_dir()));
-            if parent_there {
-                OutputDirProof::Absent
-            } else {
-                OutputDirProof::Unreachable
-            }
-        }
-        Err(error) => OutputDirProof::Failed(error),
-        Ok(_) => {
-            if weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
-                .is_some_and(|owner| owner.admits(job_id, legacy_ok))
-            {
-                OutputDirProof::Owned
-            } else {
-                OutputDirProof::NotManaged
-            }
-        }
+// What a job put on its share, for the record its archive keeps: its first
+// `keep` files and the totals of all of them. `None` when nothing is listed
+// for it. The share itself is not asked and keeps its files.
+async fn record_sent_files<D: DeleteFilesDatabase>(
+    db: &D,
+    job_id: JobId,
+    keep: usize,
+) -> Result<Option<OutputFileListing>, weaver_server_db::persistence::StateError> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(totals) = db.sent_file_totals(job_id.0)? else {
+            return Ok(None);
+        };
+        let files = db
+            .list_sent_files(job_id.0, SentFiles::All, 0, keep)?
+            .into_iter()
+            .map(|SentFileAt { file, .. }| OutputFile {
+                name: file
+                    .rel_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                rel_path: file.rel_path,
+                size_bytes: file.size_bytes,
+            })
+            .collect();
+        Ok(Some(OutputFileListing {
+            files,
+            total_count: totals.count,
+            total_bytes: totals.bytes,
+        }))
     })
     .await
-    .unwrap_or_else(|error| OutputDirProof::Failed(std::io::Error::other(error)));
+    .map_err(weaver_server_db::persistence::StateError::TaskEnded)?
+}
+
+// Whether `dir` is there and proven `job_id`'s: a marker naming the job, or
+// a legacy marker when `legacy_ok` says no other job records the folder.
+async fn prove_output_dir(dir: &Location, job_id: JobId, legacy_ok: bool) -> OutputDirProof {
+    let path = dir.clone();
+    let proof =
+        tokio::task::spawn_blocking(move || match Disk::local().stat_entry_blocking(&path) {
+            Err(error) if error.cause() == Cause::NotFound => {
+                let parent_there = path.above().is_some_and(|parent| {
+                    Disk::local()
+                        .stat_blocking(parent)
+                        .is_ok_and(|stat| stat.is_folder())
+                });
+                if parent_there {
+                    OutputDirProof::Absent
+                } else {
+                    OutputDirProof::Unreachable
+                }
+            }
+            Err(error) => OutputDirProof::Failed(error.into()),
+            Ok(_) => {
+                if weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
+                    .is_some_and(|owner| owner.admits(job_id, legacy_ok))
+                {
+                    OutputDirProof::Owned
+                } else {
+                    OutputDirProof::NotManaged
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|error| OutputDirProof::Failed(std::io::Error::other(error)));
     match &proof {
         OutputDirProof::NotManaged => warn!(
-            dir = %dir.display(),
+            dir = %dir,
             job_id = job_id.0,
             "refusing recursive cleanup of an output directory without a Weaver ownership marker of the job"
         ),
         OutputDirProof::Unreachable => warn!(
-            dir = %dir.display(),
+            dir = %dir,
             "neither the output directory nor the folder holding it is reachable"
         ),
         OutputDirProof::Failed(error) => warn!(
-            dir = %dir.display(),
+            dir = %dir,
             error = %error,
             "could not inspect complete output directory before cleanup"
         ),
@@ -313,28 +446,36 @@ enum OutputDirRemoval {
     Absent,
     // Its marker stopped proving it the job's before the removal ran.
     NotManaged,
+    // A torrent has files in it.
+    Held,
 }
 
 // Removes an output directory `prove_output_dir` proved the job's, proving
-// it again on the blocking thread first, the marker last.
-async fn remove_proven_output_dir(
-    dir: &std::path::Path,
+// it again on the blocking thread first, the marker last. One a torrent has
+// files in, as when it was added where the job delivered, stays whole.
+async fn remove_proven_output_dir<D: DeleteFilesDatabase>(
+    db: &D,
+    dir: &Location,
     job_id: JobId,
     legacy_ok: bool,
 ) -> std::io::Result<OutputDirRemoval> {
-    let path = dir.to_path_buf();
+    let path = dir.clone();
+    let db = db.clone();
     let removal = tokio::task::spawn_blocking(move || {
-        match std::fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        match Disk::local().stat_entry_blocking(&path) {
+            Err(error) if error.cause() == Cause::NotFound => {
                 return Ok(OutputDirRemoval::Absent);
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
         if !weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
             .is_some_and(|owner| owner.admits(job_id, legacy_ok))
         {
             return Ok(OutputDirRemoval::NotManaged);
+        }
+        if crate::torrents::shared::torrent_in(&db, &path) {
+            return Ok(OutputDirRemoval::Held);
         }
         weaver_server_jobs::jobs::working_dir::remove_owned_output_dir(&path)
             .map(|()| OutputDirRemoval::Removed)
@@ -343,15 +484,19 @@ async fn remove_proven_output_dir(
     .map_err(std::io::Error::other)?;
     match &removal {
         Ok(OutputDirRemoval::Removed) => {
-            debug!(dir = %dir.display(), "removed complete output directory");
+            debug!(dir = %dir, "removed complete output directory");
         }
         Ok(OutputDirRemoval::NotManaged) => warn!(
-            dir = %dir.display(),
+            dir = %dir,
             "an output directory stopped carrying the job's ownership marker; cleanup leaves it"
+        ),
+        Ok(OutputDirRemoval::Held) => info!(
+            dir = %dir,
+            "an output directory stays: a torrent has files in it"
         ),
         Ok(OutputDirRemoval::Absent) => {}
         Err(error) => warn!(
-            dir = %dir.display(),
+            dir = %dir,
             error = %error,
             "failed to remove complete output directory"
         ),
@@ -361,12 +506,62 @@ async fn remove_proven_output_dir(
 
 // Proves and removes a job's recorded output directory for a delete with
 // files. What came of it is logged; a delete does not report it.
-async fn delete_owned_output_dir(dir: &std::path::Path, job_id: JobId, legacy_ok: bool) {
+async fn delete_owned_output_dir<D: DeleteFilesDatabase>(
+    db: &D,
+    dir: &Location,
+    job_id: JobId,
+    legacy_ok: bool,
+) {
     if matches!(
         prove_output_dir(dir, job_id, legacy_ok).await,
         OutputDirProof::Owned
     ) {
-        let _ = remove_proven_output_dir(dir, job_id, legacy_ok).await;
+        let _ = remove_proven_output_dir(db, dir, job_id, legacy_ok).await;
+    }
+}
+
+// What became of the local folder of a job whose files are all somewhere
+// else now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveredCopy {
+    Removed,
+    Absent,
+    Kept(CopyKept),
+}
+
+// Why such a folder is still here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyKept {
+    // It carries no marker naming the job, so it is not known to be its own.
+    NotProvenOwned,
+    // Neither it nor the folder that would hold it can be reached.
+    Unreachable,
+    // A torrent has files in it.
+    Held,
+    // Reading or removing it failed; some of it may be gone.
+    Failed,
+}
+
+// Removes the folder `job_id` delivered into, on the proof a history delete
+// asks for: a marker naming this very job. A folder with any other marker, or
+// none, stays whole, and so does one a torrent has files in.
+pub async fn remove_delivered_copy<D: DeleteFilesDatabase>(
+    db: &D,
+    dir: &Location,
+    job_id: JobId,
+) -> DeliveredCopy {
+    match prove_output_dir(dir, job_id, false).await {
+        OutputDirProof::Absent => DeliveredCopy::Absent,
+        OutputDirProof::Unreachable => DeliveredCopy::Kept(CopyKept::Unreachable),
+        OutputDirProof::NotManaged => DeliveredCopy::Kept(CopyKept::NotProvenOwned),
+        OutputDirProof::Failed(_) => DeliveredCopy::Kept(CopyKept::Failed),
+        OutputDirProof::Owned => match remove_proven_output_dir(db, dir, job_id, false).await {
+            Ok(OutputDirRemoval::Removed) => DeliveredCopy::Removed,
+            Ok(OutputDirRemoval::Absent) => DeliveredCopy::Absent,
+            Ok(OutputDirRemoval::NotManaged) => DeliveredCopy::Kept(CopyKept::NotProvenOwned),
+            Ok(OutputDirRemoval::Held) => DeliveredCopy::Kept(CopyKept::Held),
+            Err(_) => DeliveredCopy::Kept(CopyKept::Failed),
+        },
     }
 }
 
@@ -438,23 +633,23 @@ async fn shared_output_dirs<D: DeleteFilesDatabase>(
     tokio::task::spawn_blocking(move || lookup_db.shared_output_dirs(&dirs))
         .await
         .map_err(|error| {
-            weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
-                "failed to join output folder lookup task: {error}"
-            ))
+            weaver_server_jobs::jobs::error::SchedulerError::Internal(
+                InternalFault::OutputFolderLookup(error),
+            )
         })?
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)
 }
 
-fn legacy_ok(shared: &BTreeSet<String>, dir: &std::path::Path) -> bool {
-    !shared.contains::<str>(&dir.to_string_lossy())
+fn legacy_ok(shared: &BTreeSet<String>, dir: &Location) -> bool {
+    !shared.contains(&dir.to_string())
 }
 
 // The job's staging directories on disk now, under each of `roots`.
-async fn present_staging_dirs(staging_roots: &[PathBuf], job_id: JobId) -> Vec<PathBuf> {
+async fn present_staging_dirs(staging_roots: &[Location], job_id: JobId) -> Vec<Location> {
     let mut staged = Vec::new();
     for root in staging_roots {
         let staging = weaver_server_jobs::jobs::working_dir::staging_dir_for(root, job_id);
-        if tokio::fs::symlink_metadata(&staging).await.is_ok() {
+        if Disk::local().stat_entry(staging.clone()).await.is_ok() {
             staged.push(staging);
         }
     }
@@ -469,19 +664,19 @@ async fn present_staging_dirs(staging_roots: &[PathBuf], job_id: JobId) -> Vec<P
 // scan: whether or not the class is running.
 async fn scan_marked_dirs<D: DeleteFilesDatabase>(
     db: &D,
-    intermediate_dir: &std::path::Path,
+    intermediate_dir: &Location,
     job_ids: &BTreeSet<JobId>,
 ) -> Result<
-    (BTreeMap<JobId, Vec<PathBuf>>, BTreeSet<JobId>),
+    (BTreeMap<JobId, Vec<Location>>, BTreeSet<JobId>),
     weaver_server_jobs::jobs::error::SchedulerError,
 > {
-    let root = intermediate_dir.to_path_buf();
+    let root = intermediate_dir.clone();
     let mut owners = job_ids.clone();
     let db = db.clone();
     match tokio::task::spawn_blocking(move || {
         let ids = owners.iter().copied().collect::<Vec<_>>();
         let live = weaver_server_jobs::jobs::model::Protocol::live_among(&db, &ids)
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
+            .map_err(std::io::Error::other)?;
         owners.retain(|job_id| !live.contains(job_id));
         weaver_server_jobs::jobs::working_dir::job_working_dirs(&root, &owners)
             .map(|marked| (marked, live))
@@ -491,7 +686,7 @@ async fn scan_marked_dirs<D: DeleteFilesDatabase>(
         Ok(Ok(marked)) => Ok(marked),
         Ok(Err(error)) => Err(weaver_server_jobs::jobs::error::SchedulerError::Io(error)),
         Err(error) => Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-            format!("failed to join working directory lookup task: {error}"),
+            InternalFault::WorkingDirLookup(error),
         )),
     }
 }
@@ -503,7 +698,7 @@ async fn scan_marked_dirs<D: DeleteFilesDatabase>(
 async fn listed_files<D: DeleteFilesDatabase>(
     db: &D,
     job_ids: Vec<JobId>,
-) -> Result<BTreeMap<JobId, Vec<HistoryFile>>, weaver_server_jobs::jobs::error::SchedulerError> {
+) -> Result<BTreeMap<JobId, HistoryList>, weaver_server_jobs::jobs::error::SchedulerError> {
     if job_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -511,55 +706,245 @@ async fn listed_files<D: DeleteFilesDatabase>(
     tokio::task::spawn_blocking(move || db.torrent_history_lists(&job_ids))
         .await
         .map_err(|error| {
-            weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
-                "failed to join history files lookup task: {error}"
-            ))
+            weaver_server_jobs::jobs::error::SchedulerError::Internal(
+                InternalFault::HistoryFilesLookup(error),
+            )
         })?
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)
 }
 
-// What the live torrents hold under the folders of the listed jobs of one
-// call, read once for all of them (`LiveHeld::under`). A read that fails leaves
-// every listed file of the call where it is.
-async fn live_held<D: DeleteFilesDatabase>(
+// What a removal of the listed jobs' files leaves where it is, but for what
+// others list.
+#[derive(Default)]
+struct Staying {
+    // What the live torrents hold under the folders of the jobs that list a
+    // folder to go whole.
+    held: crate::torrents::service::LiveHeld,
+    // The folders that stay, however empty.
+    protected: crate::torrents::protected::Protected,
+}
+
+// Why what stays was not read.
+#[derive(Debug, thiserror::Error)]
+enum StayingUnread {
+    #[error("{0}")]
+    Read(weaver_server_db::persistence::StateError),
+    #[error("{0}")]
+    TaskEnded(tokio::task::JoinError),
+}
+
+// `Staying` for the listed jobs of one call, read once for all of them. A
+// read of what is held that fails leaves every listed file of the call where
+// it is.
+async fn staying<D: DeleteFilesDatabase>(
     db: &D,
-    listed: &BTreeMap<JobId, (PathBuf, Vec<HistoryFile>)>,
-) -> Result<std::sync::Arc<crate::torrents::service::LiveHeld>, String> {
+    intermediate_dir: &Location,
+    staging_roots: &[Location],
+    listed: &BTreeMap<JobId, Listed>,
+) -> Result<std::sync::Arc<Staying>, StayingUnread> {
+    use crate::torrents::protected::{Protected, Roots};
+    use crate::torrents::service::LiveHeld;
     if listed.is_empty() {
         return Ok(Default::default());
     }
     let dirs = listed
         .values()
-        .map(|(dir, _)| dir.clone())
+        .filter(|listed| listed.files.iter().any(|file| file.whole))
+        .flat_map(|listed| [listed.dir.clone(), listed.base.clone()])
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
+    let emptied = listed
+        .values()
+        .flat_map(|listed| {
+            let files = listed.files.iter();
+            files
+                .filter_map(|file| {
+                    let mut folder = Location::from_text(&file.path);
+                    folder.pop().then_some(folder)
+                })
+                .chain([listed.dir.clone(), listed.base.clone()])
+        })
+        .collect::<BTreeSet<_>>();
     let db = db.clone();
-    match tokio::task::spawn_blocking(move || crate::torrents::service::LiveHeld::under(&db, &dirs))
-        .await
-    {
-        Ok(Ok(held)) => Ok(std::sync::Arc::new(held)),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(error) => Err(error.to_string()),
+    let work = intermediate_dir.clone();
+    // The complete folder is the first of them.
+    let complete = staging_roots.first().cloned();
+    let complete = complete.unwrap_or_else(|| Location::local(""));
+    let read = tokio::task::spawn_blocking(move || {
+        let held = match dirs.is_empty() {
+            true => LiveHeld::default(),
+            false => LiveHeld::under(&db, &dirs)?,
+        };
+        let roots = Roots {
+            complete: &complete,
+            work: &work,
+        };
+        let protected = Protected::read(&db, roots, &[], emptied);
+        Ok::<_, weaver_server_db::persistence::StateError>(Staying { held, protected })
+    });
+    match read.await {
+        Ok(Ok(staying)) => Ok(std::sync::Arc::new(staying)),
+        Ok(Err(error)) => Err(StayingUnread::Read(error)),
+        Err(error) => Err(StayingUnread::TaskEnded(error)),
     }
 }
 
-// Removes the files a torrent's job listed under `dir`, the folder its row
-// records, while its marker names the job, leaving what a live torrent
-// holds (`remove_history_files`).
+// The jobs of `listed` of whose files it is not known which another torrent
+// has too, each with why.
+async fn unsettled_files<D: DeleteFilesDatabase>(
+    db: &D,
+    intermediate_dir: &Location,
+    rows: &BTreeMap<JobId, Option<String>>,
+    listed: &BTreeMap<JobId, HistoryList>,
+) -> Result<
+    BTreeMap<JobId, weaver_server_jobs::jobs::error::FilesUnsettled>,
+    weaver_server_jobs::jobs::error::SchedulerError,
+> {
+    use crate::torrents::shared::{Doubt, Left, history_shared};
+    use weaver_server_jobs::jobs::error::FilesUnsettled;
+    let left: Vec<Left> = listed
+        .iter()
+        .filter(|(_, list)| !list.files.is_empty())
+        .filter_map(|(job_id, list)| {
+            let dir = rows.get(job_id)?.as_deref()?;
+            Some(Listed::of(Location::from_text(dir), list.clone(), intermediate_dir).left(*job_id))
+        })
+        .collect();
+    if left.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut unsettled = BTreeMap::new();
+        let shared = history_shared(&db, &left);
+        for (left, shared) in left.iter().zip(shared) {
+            if let Err(doubt) = shared {
+                let job_id = left.job_id;
+                warn!(job_id = job_id.0, %doubt, "a removed torrent's entry stays: another torrent may list its files");
+                let why = match doubt {
+                    Doubt::NotIndexed(_) => FilesUnsettled::Indexing,
+                    Doubt::LookupFailed(_) | Doubt::TooMany | Doubt::Misplaced => {
+                        FilesUnsettled::Unread
+                    }
+                };
+                unsettled.insert(job_id, why);
+            }
+        }
+        unsettled
+    })
+    .await
+    .map_err(|error| {
+ weaver_server_jobs::jobs::error::SchedulerError::Internal(InternalFault::SharedFilesLookup(error))
+})
+}
+
+// Which torrents share the files the jobs of one call list, asked for a run
+// of them at a time right before their files go.
+#[derive(Default)]
+struct SharedFiles {
+    // What the last run asked came to, for those of it still to go.
+    read: BTreeMap<JobId, Result<crate::torrents::shared::Shared, crate::torrents::shared::Doubt>>,
+}
+
+// How many jobs one question asks for: few enough that no answer is old when
+// its files go.
+const SHARED_AT_ONCE: usize = 64;
+
+impl SharedFiles {
+    // Something was waited for: what was read before is asked again.
+    fn waited(&mut self) {
+        self.read.clear();
+    }
+
+    // What others share of `job_id`'s files, one of `listed`; `rest` is the
+    // jobs whose turn comes after it.
+    async fn of<D: DeleteFilesDatabase>(
+        &mut self,
+        db: &D,
+        job_id: JobId,
+        rest: &[u64],
+        listed: &BTreeMap<JobId, Listed>,
+    ) -> std::io::Result<Result<crate::torrents::shared::Shared, crate::torrents::shared::Doubt>>
+    {
+        if let Some(read) = self.read.remove(&job_id) {
+            return Ok(read);
+        }
+        let left: Vec<_> = std::iter::once(job_id)
+            .chain(rest.iter().copied().map(JobId).filter(|id| *id != job_id))
+            .filter_map(|id| Some(listed.get(&id)?.left(id)))
+            .take(SHARED_AT_ONCE)
+            .collect();
+        let db = db.clone();
+        self.read = tokio::task::spawn_blocking(move || {
+            let shared = crate::torrents::shared::history_shared(&db, &left);
+            left.iter().map(|left| left.job_id).zip(shared).collect()
+        })
+        .await
+        .map_err(std::io::Error::other)?;
+        Ok(self
+            .read
+            .remove(&job_id)
+            .unwrap_or_else(|| Ok(Default::default())))
+    }
+}
+
+// Removes the files a torrent's job listed, whoever made them, leaving what
+// a live torrent holds (`remove_history_files`), and what one lists, which
+// is that one's from then on (`shared::remove_unshared`). What another entry
+// lists goes. While it is not known what others list, everything stays, not
+// managed.
 async fn remove_listed_files(
     job_id: JobId,
-    intermediate_dir: &std::path::Path,
-    dir: PathBuf,
-    files: Vec<HistoryFile>,
-    held: std::sync::Arc<crate::torrents::service::LiveHeld>,
+    intermediate_dir: &Location,
+    listed: Listed,
+    shared: Result<crate::torrents::shared::Shared, crate::torrents::shared::Doubt>,
+    staying: std::sync::Arc<Staying>,
 ) -> std::io::Result<crate::torrents::service::ListedRemoval> {
-    let intermediate = intermediate_dir.to_path_buf();
+    let intermediate = intermediate_dir.clone();
+    let Listed { dir, base, files } = listed;
+    let shared = match shared {
+        Ok(shared) => shared,
+        Err(doubt) => {
+            warn!(job_id = job_id.0, %doubt, "a removed torrent's listed files stay: another torrent may list them");
+            return Ok(crate::torrents::service::ListedRemoval {
+                removed: 0,
+                not_managed: vec![base],
+            });
+        }
+    };
     tokio::task::spawn_blocking(move || {
-        crate::torrents::service::remove_history_files(job_id, &intermediate, &dir, &files, &held)
+        crate::torrents::shared::remove_unshared(job_id, &base, files, &shared, |files| {
+            crate::torrents::service::remove_history_files(
+                job_id,
+                &intermediate,
+                &dir,
+                &base,
+                files,
+                &staying.held,
+                &staying.protected,
+            )
+        })
     })
     .await
     .map_err(std::io::Error::other)
+}
+
+// `remove_listed_files` of the job whose `turn` it is, one of `listed`, which
+// it is taken from; what others share of its files is `shares`' to say.
+async fn remove_shared_apart<D: DeleteFilesDatabase>(
+    db: &D,
+    intermediate_dir: &Location,
+    (job_id, rest): (JobId, &[u64]),
+    listed: &mut BTreeMap<JobId, Listed>,
+    shares: &mut SharedFiles,
+    staying: std::sync::Arc<Staying>,
+) -> std::io::Result<crate::torrents::service::ListedRemoval> {
+    let shared = shares.of(db, job_id, rest, listed).await?;
+    let Some(listed) = listed.remove(&job_id) else {
+        return Ok(Default::default());
+    };
+    remove_listed_files(job_id, intermediate_dir, listed, shared, staying).await
 }
 
 // History deletion owns persistence and files independently of the pipeline.
@@ -572,8 +957,8 @@ async fn remove_listed_files(
 // removed, and the batch outcome.
 pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     db: &D,
-    intermediate_dir: &std::path::Path,
-    staging_roots: &[PathBuf],
+    intermediate_dir: &Location,
+    staging_roots: &[Location],
     job_ids: BTreeSet<JobId>,
     delete_files: bool,
     duplicate_identity: DuplicateIdentityOnDelete,
@@ -610,7 +995,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
             return (
                 BTreeSet::new(),
                 Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!("failed to join history lookup task: {error}"),
+                    InternalFault::HistoryLookup(error),
                 )),
             );
         }
@@ -639,23 +1024,36 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
         BTreeMap::new()
     };
     let mut listed_dirs = BTreeMap::new();
+    // Read before any row goes: an entry is all that says its files are
+    // Weaver's to remove.
+    let mut unsettled = match unsettled_files(db, intermediate_dir, &rows, &listed).await {
+        Ok(unsettled) => unsettled,
+        Err(error) => return (BTreeSet::new(), Err(error)),
+    };
 
     let mut cleanup = BTreeMap::new();
     let mut delete_ids = Vec::with_capacity(job_ids.len());
     for job_id in job_ids {
+        if let Some(why) = unsettled.remove(&job_id) {
+            refused.insert(
+                job_id,
+                weaver_server_jobs::jobs::error::SchedulerError::FilesUnsettled(why),
+            );
+            continue;
+        }
         let recorded = rows
             .get(&job_id)
             .cloned()
             .flatten()
             .filter(|_| !live.contains(&job_id))
-            .map(PathBuf::from);
+            .map(|dir| Location::from_text(&dir));
         // A job that lists its files is a torrent's: its folder is where its
         // files are, theirs, and what goes of it is what it lists.
-        let (recorded, files) = take_listed(recorded, listed.remove(&job_id));
+        let (recorded, files) = take_listed(recorded, listed.remove(&job_id), intermediate_dir);
         let planned = JobCleanupDirs::plan(
             intermediate_dir,
             job_id,
-            recorded.as_deref(),
+            recorded.as_ref(),
             marked.remove(&job_id).unwrap_or_default(),
             staging_roots,
         )
@@ -686,10 +1084,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     // when no other job records the same folder.
     let shared = match shared_output_dirs(
         db,
-        output_dirs
-            .values()
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .collect(),
+        output_dirs.values().map(|dir| dir.to_string()).collect(),
     )
     .await
     {
@@ -697,27 +1092,29 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
         Err(error) => return (BTreeSet::new(), Err(error)),
     };
 
+    // What stays in a job's folder is kept once nothing here knows the job,
+    // so its folder says that before its row goes.
+    let kept: Vec<(JobId, Location)> = delete_ids
+        .iter()
+        .filter(|id| !live.contains(id))
+        .filter_map(|id| Some((*id, Location::from_text(rows.get(id)?.as_ref()?))))
+        .collect();
     let delete_db = db.clone();
     let delete_set = delete_ids.clone();
     match tokio::task::spawn_blocking(move || {
+        for (job_id, dir) in &kept {
+            crate::torrents::service::finish_dir(dir, *job_id);
+        }
         delete_db.delete_job_histories(&delete_set, duplicate_identity)
     })
     .await
     {
         Ok(Ok(_)) => {}
-        Ok(Err(weaver_server_db::persistence::StateError::Conflict(message))) => {
-            return (
-                BTreeSet::new(),
-                Err(weaver_server_jobs::jobs::error::SchedulerError::Conflict(
-                    message,
-                )),
-            );
-        }
         Ok(Err(error)) => {
             return (
                 BTreeSet::new(),
                 Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!("failed to delete history bundles: {error}"),
+                    InternalFault::HistoryBundles(error),
                 )),
             );
         }
@@ -725,7 +1122,7 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
             return (
                 BTreeSet::new(),
                 Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!("failed to join history delete task: {error}"),
+                    InternalFault::HistoryDeleteTask(error),
                 )),
             );
         }
@@ -759,46 +1156,56 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
         }
         stopped.push((job_id, dirs));
     }
-    let held = live_held(db, &listed_dirs).await;
-    if let Err(error) = &held {
+    let staying = staying(db, intermediate_dir, staging_roots, &listed_dirs).await;
+    if let Err(error) = &staying {
         warn!(%error, "could not read what live torrents hold; deleted torrents' files stay");
     }
     // A script a job gained since its barrier above stops before the job's
     // files go. Nothing is read again unless a script has started since.
     let removal_order: Vec<u64> = stopped.iter().map(|(id, _)| id.0).collect();
+    let mut shares = SharedFiles::default();
     for (turn, (job_id, dirs)) in stopped.into_iter().enumerate() {
-        if scripted.waits(db, &removal_order[turn..]).await
-            && let Err(error) = retry_script_stop_wait(job_id, || {
+        if scripted.waits(db, &removal_order[turn..]).await {
+            shares.waited();
+            if let Err(error) = retry_script_stop_wait(job_id, || {
                 weaver_server_postproc::post_processing::events::wait_for_job_events_stopped(
                     db, job_id.0,
                 )
             })
             .await
-        {
-            deleted.insert(
-                job_id,
-                Err(weaver_server_jobs::jobs::error::SchedulerError::State(
-                    error,
-                )),
-            );
-            continue;
+            {
+                deleted.insert(
+                    job_id,
+                    Err(weaver_server_jobs::jobs::error::SchedulerError::State(
+                        error,
+                    )),
+                );
+                continue;
+            }
         }
         match dirs.remove(intermediate_dir, job_id).await {
             Ok(RemovedWorkingDirs { left_in_place, .. }) => {
                 // A delete reports only what it left of the working
                 // directories; the output directory's fate is logged.
                 if let Some(dir) = output_dirs.get(&job_id) {
-                    delete_owned_output_dir(dir, job_id, legacy_ok(&shared, dir)).await;
+                    delete_owned_output_dir(db, dir, job_id, legacy_ok(&shared, dir)).await;
                 }
-                if let Some((dir, files)) = listed_dirs.remove(&job_id)
-                    && let Ok(held) = &held
+                if let Ok(staying) = &staying
+                    && listed_dirs.contains_key(&job_id)
                 {
-                    match remove_listed_files(job_id, intermediate_dir, dir, files, held.clone())
-                        .await
-                    {
+                    let gone = remove_shared_apart(
+                        db,
+                        intermediate_dir,
+                        (job_id, &removal_order[turn..]),
+                        &mut listed_dirs,
+                        &mut shares,
+                        staying.clone(),
+                    )
+                    .await;
+                    match gone {
                         Ok(listed) if !listed.not_managed.is_empty() => info!(
                             job_id = job_id.0,
-                            left = ?listed.not_managed,
+                            left = ?listed.not_managed.iter().map(Location::to_string).collect::<Vec<_>>(),
                             "a deleted torrent's files stay where nothing proves Weaver may remove them"
                         ),
                         Ok(_) => {}
@@ -845,11 +1252,11 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
 // which the next sweep's scan finds, and false when a category folder could
 // not be searched for its staging, which the next sweep tries again.
 pub async fn sweep_failed_job_files(
-    intermediate_dir: &std::path::Path,
-    staging_roots: &[PathBuf],
+    intermediate_dir: &Location,
+    staging_roots: &[Location],
     job_id: JobId,
-    recorded: Option<PathBuf>,
-    marked: Vec<PathBuf>,
+    recorded: Option<Location>,
+    marked: Vec<Location>,
 ) -> Result<bool, weaver_server_jobs::jobs::error::SchedulerError> {
     let dirs = JobCleanupDirs {
         owned: marked.into_iter().collect(),
@@ -859,7 +1266,7 @@ pub async fn sweep_failed_job_files(
     for dir in &left_in_place {
         warn!(
             job_id = job_id.0,
-            dir = %dir.display(),
+            dir = %dir,
             "a failed job's working directory stopped matching its marker; housekeeping leaves it"
         );
     }
@@ -868,16 +1275,16 @@ pub async fn sweep_failed_job_files(
         weaver_server_jobs::jobs::working_dir::remove_job_staging_checked(staging_roots, job_id)
             .await?;
     for staging in staged {
-        info!(dir = %staging.display(), "removed a failed job's staging directory");
+        info!(dir = %staging, "removed a failed job's staging directory");
     }
     let Some(recorded) = recorded else {
         return Ok(checked);
     };
-    let (root, destinations) = (intermediate_dir.to_path_buf(), staging_roots.to_vec());
+    let (root, destinations) = (intermediate_dir.clone(), staging_roots.to_vec());
     tokio::task::spawn_blocking(move || {
-        match std::fs::symlink_metadata(&recorded) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(error),
+        match Disk::local().stat_entry_blocking(&recorded) {
+            Err(error) if error.cause() == Cause::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
         // Still there. A delivery folder, or one outside the intermediate
@@ -890,12 +1297,12 @@ pub async fn sweep_failed_job_files(
             Some(owner) => debug!(
                 job_id = job_id.0,
                 owner = owner.0,
-                dir = %dir.display(),
+                dir = %dir,
                 "a failed job's recorded folder belongs to another job; housekeeping leaves it"
             ),
             None => warn!(
                 job_id = job_id.0,
-                dir = %dir.display(),
+                dir = %dir,
                 "a failed job's recorded folder does not carry its marker; housekeeping leaves it, and removing the entry's files takes it"
             ),
         }
@@ -930,8 +1337,8 @@ pub async fn sweep_failed_job_files(
 // retry finds their folders gone and the record kept in step 4 still there.
 pub async fn archive_history<D: DeleteFilesDatabase>(
     db: &D,
-    intermediate_dir: &std::path::Path,
-    staging_roots: &[PathBuf],
+    intermediate_dir: &Location,
+    staging_roots: &[Location],
     job_ids: BTreeSet<JobId>,
     now: i64,
     keep: usize,
@@ -948,14 +1355,15 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
     let states = tokio::task::spawn_blocking(move || lookup_db.list_job_history_file_states(&ids))
         .await
         .map_err(|error| {
-            weaver_server_jobs::jobs::error::SchedulerError::Internal(format!(
-                "failed to join history lookup task: {error}"
+            weaver_server_jobs::jobs::error::SchedulerError::Internal(InternalFault::HistoryLookup(
+                error,
             ))
         })?
         .map_err(weaver_server_jobs::jobs::error::SchedulerError::State)?;
 
     let mut outcomes = BTreeMap::new();
     let mut pending = BTreeMap::new();
+    let mut on_share = BTreeSet::new();
     for job_id in job_ids {
         match states.get(&job_id) {
             None => {
@@ -969,7 +1377,16 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                     );
                 }
                 None => {
-                    pending.insert(job_id, state.output_dir.clone().map(PathBuf::from));
+                    if state.output_share.is_some() {
+                        on_share.insert(job_id);
+                    }
+                    pending.insert(
+                        job_id,
+                        state
+                            .output_dir
+                            .clone()
+                            .map(|dir| Location::from_text(&dir)),
+                    );
                 }
             },
         }
@@ -992,24 +1409,17 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         // A torrent still live holds its files: its entry is not archived,
         // and keeps no stamp, until the torrent goes.
         if live.contains(&job_id) {
-            outcomes.insert(
-                job_id,
-                Archive::new(
-                    Outcome::NotManaged,
-                    None,
-                    Some("the torrent is still live and its files are its own; remove the torrent to remove them".to_owned()),
-                ),
-            );
+            outcomes.insert(job_id, NotArchived::TorrentLive.result());
             continue;
         }
-        let (recorded, files) = take_listed(recorded, listed.remove(&job_id));
+        let (recorded, files) = take_listed(recorded, listed.remove(&job_id), intermediate_dir);
         if let Some(files) = files {
             listed_dirs.insert(job_id, files);
         }
         match JobCleanupDirs::plan(
             intermediate_dir,
             job_id,
-            recorded.as_deref(),
+            recorded.as_ref(),
             marked.remove(&job_id).unwrap_or_default(),
             staging_roots,
         )
@@ -1018,17 +1428,10 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             Ok(dirs) => planned.push((job_id, recorded, dirs)),
             // A working directory that refuses leaves the whole job as it
             // is, as it refuses a delete.
-            Err((path, error)) => {
+            Err((path, source)) => {
                 outcomes.insert(
                     job_id,
-                    Archive::new(
-                        Outcome::NotManaged,
-                        None,
-                        Some(format!(
-                            "{} is not managed by Weaver: {error}",
-                            path.display()
-                        )),
-                    ),
+                    NotArchived::WorkingDirRefused { path, source }.result(),
                 );
             }
         }
@@ -1039,7 +1442,7 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         planned
             .iter()
             .filter_map(|(_, recorded, _)| recorded.as_ref())
-            .map(|dir| dir.to_string_lossy().into_owned())
+            .map(|dir| dir.to_string())
             .collect(),
     )
     .await?;
@@ -1058,19 +1461,16 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             })
             .await
         {
-            outcomes.insert(
-                job_id,
-                Archive::new(Outcome::Failed, None, Some(error.to_string())),
-            );
+            outcomes.insert(job_id, NotArchived::ScriptsNotStopped(error).result());
             continue;
         }
-        let output = match recorded.as_deref() {
+        let output = match recorded.as_ref() {
             None => OutputDirProof::Absent,
             // One of the job's own working directories goes with them.
             Some(dir) if dirs.owned.contains(dir) => OutputDirProof::Absent,
             Some(dir) => prove_output_dir(dir, job_id, legacy_ok(&shared, dir)).await,
         };
-        let listed = match (&output, recorded.as_deref()) {
+        let listed = match (&output, recorded.as_ref()) {
             (OutputDirProof::Owned, Some(dir)) => Some(dir),
             (_, Some(dir)) if dirs.owned.contains(dir) => Some(dir),
             _ => None,
@@ -1079,39 +1479,44 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
             OutputDirProof::Unreachable => {
                 outcomes.insert(
                     job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "'{}' cannot be reached: neither it nor the folder holding it is there; nothing was removed",
-                            recorded
-                                .as_deref()
-                                .map_or_default(|dir| dir.display().to_string())
-                        )),
-                    ),
+                    NotArchived::Unreachable {
+                        dir: Named(recorded),
+                    }
+                    .result(),
                 );
                 continue;
             }
             OutputDirProof::Failed(error) => {
                 outcomes.insert(
                     job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "could not inspect '{}': {error}; nothing was removed",
-                            recorded
-                                .as_deref()
-                                .map_or_default(|dir| dir.display().to_string())
-                        )),
-                    ),
+                    NotArchived::NotInspected {
+                        dir: Named(recorded),
+                        source: error,
+                    }
+                    .result(),
                 );
                 continue;
             }
             output => {
-                if let Some(dir) = listed
-                    && let Some(listing) = record_output_files(dir, keep).await
-                {
+                // A job on a share is listed as it was sent: its folder here
+                // is gone.
+                let sent = if on_share.contains(&job_id) {
+                    match record_sent_files(db, job_id, keep).await {
+                        Ok(sent) => sent,
+                        Err(error) => {
+                            outcomes.insert(job_id, NotArchived::ShareUnread(error).result());
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let listing = match (sent, listed) {
+                    (Some(sent), _) => Some(sent),
+                    (None, Some(dir)) => record_output_files(dir, keep).await,
+                    (None, None) => None,
+                };
+                if let Some(listing) = listing {
                     records.push((job_id, listing));
                 }
                 proven.push((job_id, recorded, dirs, output));
@@ -1126,12 +1531,11 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         let recorded =
             tokio::task::spawn_blocking(move || record_db.record_archived_history_files(&kept))
                 .await
-                .map_err(|error| {
-                    weaver_server_db::persistence::StateError::Database(error.to_string())
-                })
+                .map_err(weaver_server_db::persistence::StateError::TaskEnded)
                 .and_then(|result| result);
         if let Err(error) = recorded {
             warn!(%error, "could not keep the record of output folders before removing them");
+            let unkept = NotArchived::Unrecorded(error);
             let unrecorded = records
                 .iter()
                 .map(|(job_id, _)| *job_id)
@@ -1140,32 +1544,28 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                 if !unrecorded.contains(job_id) {
                     return true;
                 }
-                outcomes.insert(
-                    *job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "could not record the files before removing them: {error}; nothing was removed"
-                        )),
-                    ),
-                );
+                outcomes.insert(*job_id, unkept.result());
                 false
             });
         }
     }
 
-    let held = live_held(db, &listed_dirs).await;
+    // One failure answers for every job listed.
+    let staying = staying(db, intermediate_dir, staging_roots, &listed_dirs)
+        .await
+        .map_err(std::sync::Arc::new);
     // A script that started after a job's barrier in step 3, such as one a
     // mark queued while later jobs were listed, stops before the job's files
     // go. Nothing is read again unless a script has started since.
     let removal_order: Vec<u64> = proven.iter().map(|(id, ..)| id.0).collect();
+    let mut shares = SharedFiles::default();
     let mut stamp = Vec::new();
     for (turn, (job_id, recorded, dirs, output)) in proven.into_iter().enumerate() {
         #[cfg(any(test, feature = "test-support"))]
         archive_removals::run(archive_removals::Step::Turn(job_id));
-        if scripted.waits(db, &removal_order[turn..]).await
-            && let Err(error) = retry_script_stop_wait(job_id, || {
+        if scripted.waits(db, &removal_order[turn..]).await {
+            shares.waited();
+            if let Err(error) = retry_script_stop_wait(job_id, || {
                 #[cfg(any(test, feature = "test-support"))]
                 archive_removals::run(archive_removals::Step::Wait(job_id));
                 weaver_server_postproc::post_processing::events::wait_for_job_events_stopped(
@@ -1173,32 +1573,40 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                 )
             })
             .await
-        {
-            outcomes.insert(
-                job_id,
-                Archive::new(Outcome::Failed, None, Some(error.to_string())),
-            );
-            continue;
+            {
+                outcomes.insert(job_id, NotArchived::ScriptsNotStopped(error).result());
+                continue;
+            }
         }
         let removal = remove_job_files(
+            db,
             intermediate_dir,
             staging_roots,
-            job_id,
-            recorded.as_deref(),
-            dirs,
-            output,
+            ProvenJob {
+                job_id,
+                recorded,
+                output,
+                dirs,
+            },
             &shared,
         )
         .await;
-        let removal = match (removal, listed_dirs.remove(&job_id)) {
-            (Ok(mut removal), Some((dir, files))) => match &held {
-                Ok(held) => {
-                    match remove_listed_files(job_id, intermediate_dir, dir, files, held.clone())
-                        .await
-                    {
-                        Ok(listed) => {
-                            removal.removed += listed.removed;
-                            for left in listed.not_managed {
+        let removal = match (removal, listed_dirs.contains_key(&job_id)) {
+            (Ok(mut removal), true) => match &staying {
+                Ok(staying) => {
+                    let gone = remove_shared_apart(
+                        db,
+                        intermediate_dir,
+                        (job_id, &removal_order[turn..]),
+                        &mut listed_dirs,
+                        &mut shares,
+                        staying.clone(),
+                    )
+                    .await;
+                    match gone {
+                        Ok(gone) => {
+                            removal.removed += gone.removed;
+                            for left in gone.not_managed {
                                 if !removal.not_managed.contains(&left) {
                                     removal.not_managed.push(left);
                                 }
@@ -1211,27 +1619,16 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
                     }
                 }
                 Err(error) => Err(weaver_server_jobs::jobs::error::SchedulerError::Internal(
-                    format!(
-                        "could not read what live torrents hold: {error}; nothing listed was removed"
-                    ),
+                    InternalFault::LiveTorrentsUnread(Box::new(error.clone())),
                 )),
             },
             (removal, _) => removal,
         };
         let outcome = match removal {
-            Err(error) => Archive::new(Outcome::Failed, None, Some(error.to_string())),
-            Ok(JobFilesRemoval { not_managed, .. }) if !not_managed.is_empty() => Archive::new(
-                Outcome::NotManaged,
-                None,
-                Some(format!(
-                    "left {}: not managed by Weaver",
-                    not_managed
-                        .iter()
-                        .map(|dir| dir.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )),
-            ),
+            Err(error) => NotArchived::NotRemoved(error).result(),
+            Ok(JobFilesRemoval { not_managed, .. }) if !not_managed.is_empty() => {
+                NotArchived::LeftInPlace(not_managed).result()
+            }
             Ok(JobFilesRemoval { removed, .. }) => {
                 stamp.push(job_id);
                 let outcome = if removed > 0 {
@@ -1251,23 +1648,13 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         let result =
             tokio::task::spawn_blocking(move || stamp_db.stamp_history_archived(&stamped, now))
                 .await
-                .map_err(|error| {
-                    weaver_server_db::persistence::StateError::Database(error.to_string())
-                })
+                .map_err(weaver_server_db::persistence::StateError::TaskEnded)
                 .and_then(|result| result);
         if let Err(error) = result {
             warn!(%error, "could not mark history entries archived");
+            let unmarked = NotArchived::NotMarked(error);
             for job_id in stamp {
-                outcomes.insert(
-                    job_id,
-                    Archive::new(
-                        Outcome::Failed,
-                        None,
-                        Some(format!(
-                            "the files were removed but the entry could not be marked archived: {error}; archiving again marks it"
-                        )),
-                    ),
-                );
+                outcomes.insert(job_id, unmarked.result());
             }
         }
     }
@@ -1317,55 +1704,103 @@ struct JobFilesRemoval {
     removed: usize,
     // Directories of the job left on disk because nothing proves Weaver
     // manages them.
-    not_managed: Vec<PathBuf>,
+    not_managed: Vec<Location>,
+}
+
+// What a torrent's job lists, by where it is: `dir`, the folder its row
+// records, and `base`, the one its files are under (`history_base`), which
+// is another where they went to a folder of others' beside it.
+struct Listed {
+    dir: Location,
+    base: Location,
+    files: Vec<HistoryFile>,
+}
+
+impl Listed {
+    fn of(dir: Location, list: HistoryList, intermediate_dir: &Location) -> Self {
+        let HistoryList { files, root } = list;
+        let base =
+            crate::torrents::service::history_base(&dir, root.as_ref(), &files, intermediate_dir);
+        Self { dir, base, files }
+    }
+
+    // Its files, to ask who else lists them.
+    fn left(&self, job_id: JobId) -> crate::torrents::shared::Left {
+        crate::torrents::shared::Left {
+            job_id,
+            dir: self.base.clone(),
+            paths: self
+                .files
+                .iter()
+                .map(|file| Location::from_text(&file.path))
+                .collect(),
+        }
+    }
+}
+
+// A job's recorded folder and the files its row lists: with a list, the
+// folder is where those files are, and is no folder of the job's to prove or
+// take; only what the list names goes.
+fn take_listed(
+    recorded: Option<Location>,
+    list: Option<HistoryList>,
+    intermediate_dir: &Location,
+) -> (Option<Location>, Option<Listed>) {
+    match (recorded, list) {
+        (Some(dir), Some(list)) => (None, Some(Listed::of(dir, list, intermediate_dir))),
+        (recorded, _) => (recorded, None),
+    }
+}
+
+// A job with what was found to be its own on disk.
+struct ProvenJob {
+    job_id: JobId,
+    // The output directory its row names, and what it proved to be.
+    recorded: Option<Location>,
+    output: OutputDirProof,
+    dirs: JobCleanupDirs,
 }
 
 // One job's part of an archive, once its directories are proven and
 // its scripts have stopped: its working directories, its recorded output
 // directory when proven the job's, and its staging directories.
-// A job's recorded folder and the files its row lists: with a list, the
-// folder is where those files are, and is no folder of the job's to prove or
-// take; only what the list names under it goes.
-fn take_listed(
-    recorded: Option<PathBuf>,
-    files: Option<Vec<HistoryFile>>,
-) -> (Option<PathBuf>, Option<(PathBuf, Vec<HistoryFile>)>) {
-    match (recorded, files) {
-        (Some(dir), Some(files)) => (None, Some((dir, files))),
-        (recorded, _) => (recorded, None),
-    }
-}
-
-async fn remove_job_files(
-    intermediate_dir: &std::path::Path,
-    staging_roots: &[PathBuf],
-    job_id: JobId,
-    recorded: Option<&std::path::Path>,
-    dirs: JobCleanupDirs,
-    output: OutputDirProof,
+async fn remove_job_files<D: DeleteFilesDatabase>(
+    db: &D,
+    intermediate_dir: &Location,
+    staging_roots: &[Location],
+    job: ProvenJob,
     shared: &BTreeSet<String>,
 ) -> Result<JobFilesRemoval, weaver_server_jobs::jobs::error::SchedulerError> {
+    let ProvenJob {
+        job_id,
+        recorded,
+        output,
+        dirs,
+    } = job;
     let RemovedWorkingDirs {
         mut removed,
         left_in_place: mut not_managed,
     } = dirs.remove(intermediate_dir, job_id).await?;
-    let leave = |dir: &std::path::Path, not_managed: &mut Vec<PathBuf>| {
+    let leave = |dir: &Location, not_managed: &mut Vec<Location>| {
         if !not_managed.iter().any(|left| left == dir) {
-            not_managed.push(dir.to_path_buf());
+            not_managed.push(dir.clone());
         }
     };
-    match (output, recorded) {
+    match (output, recorded.as_ref()) {
         (OutputDirProof::Owned, Some(dir)) => {
-            match remove_proven_output_dir(dir, job_id, legacy_ok(shared, dir)).await {
+            match remove_proven_output_dir(db, dir, job_id, legacy_ok(shared, dir)).await {
                 Ok(OutputDirRemoval::Removed) => removed += 1,
                 Ok(OutputDirRemoval::Absent) => {}
-                Ok(OutputDirRemoval::NotManaged) => leave(dir, &mut not_managed),
+                Ok(OutputDirRemoval::NotManaged | OutputDirRemoval::Held) => {
+                    leave(dir, &mut not_managed)
+                }
                 Err(error) => {
                     return Err(weaver_server_jobs::jobs::error::SchedulerError::Io(
-                        std::io::Error::new(
-                            error.kind(),
-                            format!("failed to remove '{}': {error}", dir.display()),
-                        ),
+                        OutputNotRemoved {
+                            dir: dir.clone(),
+                            source: error,
+                        }
+                        .into(),
                     ));
                 }
             }
@@ -1380,4 +1815,48 @@ async fn remove_job_files(
         removed,
         not_managed,
     })
+}
+
+#[cfg(test)]
+mod not_archived_tests {
+    use weaver_server_jobs::jobs::control::ArchiveHistoryOutcome as Outcome;
+
+    use super::*;
+
+    // The message an archive's result gives a client.
+    #[test]
+    fn a_refused_archive_gives_its_words() {
+        let dir = || Location::local("/a/b");
+        for (fault, outcome, words) in [
+            (
+                NotArchived::TorrentLive,
+                Outcome::NotManaged,
+                "the torrent is still live and its files are its own; remove the torrent to remove them",
+            ),
+            (
+                NotArchived::LeftInPlace(vec![dir(), Location::local("/c")]),
+                Outcome::NotManaged,
+                "left /a/b, /c: not managed by Weaver",
+            ),
+            (
+                NotArchived::Unreachable {
+                    dir: Named(Some(dir())),
+                },
+                Outcome::Failed,
+                "'/a/b' cannot be reached: neither it nor the folder holding it is there; nothing was removed",
+            ),
+            (
+                NotArchived::NotInspected {
+                    dir: Named(None),
+                    source: std::io::Error::other("it failed"),
+                },
+                Outcome::Failed,
+                "could not inspect '': it failed; nothing was removed",
+            ),
+        ] {
+            let result = fault.result();
+            assert_eq!(result.outcome, outcome);
+            assert_eq!(result.message.as_deref(), Some(words));
+        }
+    }
 }

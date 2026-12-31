@@ -25,6 +25,10 @@ pub enum Refusal {
     /// added again once that removal ends.
     #[error("the torrent is still being removed as job {}; add it again once its removal ends", .0.0)]
     Removing(weaver_server_base::jobs::ids::JobId),
+    /// A file of it is one this other job is being removed with: it may be
+    /// added once that removal ends.
+    #[error("its files are being removed with job {}; add it again once that removal ends", .0.0)]
+    FilesLeaving(weaver_server_base::jobs::ids::JobId),
 }
 
 fn extension(name: &str) -> Option<&str> {

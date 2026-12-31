@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::refusal_code::RefusalCode;
 pub use weaver_server_core::operations::{
     BackupArtifact, BackupInspectResult, BackupManifest, BackupService, BackupServiceError,
     BackupStatus, CategoryRemapInput, CategoryRemapRequirement, RestoreOptions, RestoreReport,
@@ -18,22 +19,23 @@ pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::Statu
         | BackupServiceError::SchemaMismatch { .. }
         | BackupServiceError::MissingCategoryRemaps(_)
         | BackupServiceError::KeyIncompatible(_)
-        | BackupServiceError::Validation(_) => axum::http::StatusCode::BAD_REQUEST,
+        | BackupServiceError::Validation(_)
+        | BackupServiceError::Seal(_) => axum::http::StatusCode::BAD_REQUEST,
         BackupServiceError::Io(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
 // The GraphQL code of a backup failure: the same kinds the /api status names.
-pub(crate) fn backup_error(error: BackupServiceError) -> async_graphql::Error {
+pub(crate) fn backup_error(error: BackupServiceError) -> graphql_turbo::Error {
     let code = match backup_error_status_code(&error) {
-        axum::http::StatusCode::CONFLICT => "CONFLICT",
-        axum::http::StatusCode::BAD_REQUEST => "INVALID_INPUT",
-        _ => "INTERNAL",
+        axum::http::StatusCode::CONFLICT => RefusalCode::Conflict,
+        axum::http::StatusCode::BAD_REQUEST => RefusalCode::InvalidInput,
+        _ => RefusalCode::Internal,
     };
     crate::auth::graphql_error(code, error.to_string())
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 #[graphql(name = "BackupInfo")]
 pub struct BackupInfoGql {
     pub filename: String,
@@ -43,19 +45,19 @@ pub struct BackupInfoGql {
     pub source_weaver_version: String,
     pub source_engine: String,
     pub encrypted: bool,
-    pub row_counts: async_graphql::Json<std::collections::BTreeMap<String, u64>>,
+    pub row_counts: graphql_turbo::Json<std::collections::BTreeMap<String, u64>>,
     pub trigger: BackupTriggerGql,
     pub status: BackupArtifactStatusGql,
     pub error: Option<String>,
 }
 
-#[derive(async_graphql::Enum, Clone, Copy, PartialEq, Eq)]
+#[derive(graphql_turbo::Enum, Clone, Copy, PartialEq, Eq)]
 #[graphql(name = "BackupTrigger")]
 pub enum BackupTriggerGql {
     Manual,
     Auto,
 }
-#[derive(async_graphql::Enum, Clone, Copy, PartialEq, Eq)]
+#[derive(graphql_turbo::Enum, Clone, Copy, PartialEq, Eq)]
 #[graphql(name = "BackupArtifactStatus")]
 pub enum BackupArtifactStatusGql {
     Creating,
@@ -74,7 +76,7 @@ impl From<weaver_server_core::operations::backup::BackupInfo> for BackupInfoGql 
             source_weaver_version: info.source_weaver_version,
             source_engine: info.source_engine,
             encrypted: info.encrypted,
-            row_counts: async_graphql::Json(info.row_counts),
+            row_counts: graphql_turbo::Json(info.row_counts),
             error: info.error,
             trigger: match info.trigger {
                 BackupTrigger::Manual => BackupTriggerGql::Manual,
@@ -89,7 +91,7 @@ impl From<weaver_server_core::operations::backup::BackupInfo> for BackupInfoGql 
     }
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 #[graphql(name = "BackupSettings")]
 pub struct BackupSettingsGql {
     pub custom_backup_path: Option<String>,
@@ -103,7 +105,7 @@ impl From<weaver_server_core::operations::backup::BackupSettings> for BackupSett
         }
     }
 }
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 #[graphql(name = "AutoBackupSettings")]
 pub struct AutoBackupSettingsGql {
     pub enabled: bool,
@@ -121,7 +123,7 @@ impl From<weaver_server_core::operations::backup::AutoBackupSettings> for AutoBa
         }
     }
 }
-#[derive(async_graphql::InputObject)]
+#[derive(graphql_turbo::InputObject)]
 #[graphql(name = "AutoBackupSettingsInput")]
 pub struct AutoBackupSettingsInputGql {
     pub enabled: bool,
@@ -134,6 +136,7 @@ pub struct AutoBackupSettingsInputGql {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weaver_server_core::operations::backup::{BackupFault, BackupIoFault};
 
     // The GraphQL code follows the /api status of each kind; the sentence
     // is unchanged.
@@ -144,18 +147,18 @@ mod tests {
             (BackupServiceError::NotPristine, "CONFLICT"),
             (BackupServiceError::InvalidPassword, "INVALID_INPUT"),
             (
-                BackupServiceError::Validation("bad".into()),
+                BackupServiceError::Validation(BackupFault::ArchiveTooLarge),
                 "INVALID_INPUT",
             ),
-            (BackupServiceError::Io("disk".into()), "INTERNAL"),
+            (BackupServiceError::Io(BackupIoFault::TimedOut), "INTERNAL"),
         ];
         for (error, code) in cases {
             let message = error.to_string();
             let refused = backup_error(error);
             assert_eq!(refused.message, message);
             assert_eq!(
-                refused.extensions.as_ref().and_then(|ext| ext.get("code")),
-                Some(&async_graphql::Value::from(code))
+                refused.extensions().get("code"),
+                Some(&graphql_turbo::Value::from(code))
             );
         }
     }

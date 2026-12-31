@@ -5,7 +5,9 @@
 // what recovery was fetched, read off the live report and the history row
 // the job leaves.
 
-use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, par3_set, payload, run};
+use super::harness::{
+    ARTICLE, Outcome, Post, Scenario, par2_set, par2_volumes_sliced, par3_set, payload, run,
+};
 use super::rar::with_par2;
 use super::restart::{Down, run_restarting_at};
 use crate::JobHistoryRow;
@@ -210,6 +212,61 @@ async fn an_extracted_rar_set_accounts_every_byte() {
     assert_eq!(graph.files["lantern beacon/beacon.bin"], body);
     assert_accounted(&scenario, &graph, 0);
     assert!(history(&graph).optional_recovery_downloaded_bytes > 0);
+}
+
+// A file of twenty articles beside a PAR2 set of `blocks` blocks, `bad` of its
+// articles sent by its only server in a form that does not decode. No server
+// said one is gone, so the feed never gives the post up; the row still says
+// where its health stands against what its recovery can cover.
+async fn undecodable(blocks: u32, bad: u32) -> crate::jobs::handle::JobInfo {
+    // Large enough that the set's own packets are a small part of the post.
+    const FRAMED: usize = 16 * ARTICLE;
+    let data = payload(20 * FRAMED, 80);
+    let mut posts = vec![Post::plain("lantern.bin", data.clone())];
+    if blocks > 0 {
+        let named = [("lantern.bin", data.as_slice())];
+        posts.extend(par2_volumes_sliced(
+            "lantern",
+            &named,
+            FRAMED as u64,
+            blocks,
+            1,
+        ));
+    }
+    let scenario = (1..=bad).fold(Scenario::new(posts).framed(FRAMED), |scenario, ordinal| {
+        scenario.headerless_on(0, ordinal, 0)
+    });
+    let graph = run(&scenario).await;
+    let report = graph.graph().report.clone().expect("the job was reported");
+    assert_eq!(report.failed_bytes, u64::from(bad) * FRAMED as u64);
+    assert_eq!(report.feed_stop, None, "the feed gave nothing up");
+    report
+}
+
+#[tokio::test]
+async fn decode_failures_past_recovery_put_the_row_below_its_critical_health() {
+    // With no recovery at all the line is 850: four of twenty is past it,
+    // three is on it.
+    let past = undecodable(0, 4).await;
+    assert_eq!((past.health, past.critical_health), (800, Some(850)));
+    let on = undecodable(0, 3).await;
+    assert_eq!((on.health, on.critical_health), (850, Some(850)));
+
+    // With recovery the line is what the set draws.
+    let past = undecodable(4, 12).await;
+    assert!(Some(past.health) < past.critical_health, "{past:?}");
+    let covered = undecodable(4, 2).await;
+    assert!(covered.critical_health.is_some(), "{covered:?}");
+    assert!(
+        Some(covered.health) >= covered.critical_health,
+        "{covered:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_job_that_lost_nothing_has_no_critical_health() {
+    let report = undecodable(2, 0).await;
+    assert_eq!((report.health, report.critical_health), (1000, None));
 }
 
 // How often the run timed `stage`.

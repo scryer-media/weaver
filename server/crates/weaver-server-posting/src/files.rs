@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The files a posting job owns: its staging folder under the intermediate
-// folder, and the NZB it wrote under the data folder. Every call here blocks
+// The files a posting job owns: its staging folder, and the NZB it wrote
+// under the data folder. Every call here blocks
 // on the filesystem; callers on the async runtime make it from a blocking
 // task.
 
@@ -10,8 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use weaver_posting::PAR3_WORK_DIR;
+use weaver_server_disk::store::{Cause, Disk, DiskCursor, EntryKind, Location, OpenMode};
 
-// A job's staging folder.
+// A job's staging folder under `intermediate`.
 pub fn staging_dir(intermediate: &Path, id: u64) -> PathBuf {
     intermediate.join("posting").join(id.to_string())
 }
@@ -64,21 +65,26 @@ pub(crate) fn write_atomic_by(
     data_dir: &Path,
     path: &Path,
     nzb: &[u8],
-    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+    write: impl FnOnce(&mut DiskCursor, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<(String, u64, [u8; 32])> {
     let parent = path.parent().unwrap_or(data_dir);
-    std::fs::create_dir_all(parent)?;
+    let disk = Disk::local();
+    disk.create_dir_all_blocking(&Location::local(parent))?;
     let mut temp_name = path.file_name().unwrap_or_default().to_os_string();
     temp_name.push(".part");
-    let temp = parent.join(temp_name);
+    let temp = Location::local(parent.join(temp_name));
     // A write cut short leaves no temporary file behind: the job records
     // no path for it, so nothing else would delete it.
-    let written = std::fs::File::create(&temp).and_then(|mut file| {
+    let written = || -> std::io::Result<()> {
+        let mut file = disk.open_blocking(&temp, OpenMode::Replace)?.cursor(0);
         write(&mut file, nzb)?;
-        file.sync_all()
-    });
-    if let Err(error) = written.and_then(|()| std::fs::rename(&temp, path)) {
-        let _ = std::fs::remove_file(&temp);
+        file.file().sync()?.noted(&temp);
+        // Closed first: an open file is not renamed on every platform.
+        drop(file);
+        Ok(disk.rename_blocking(&temp, &Location::local(path))?)
+    };
+    if let Err(error) = written() {
+        let _ = disk.remove_file_blocking(&temp);
         return Err(error);
     }
     Ok((
@@ -90,9 +96,9 @@ pub(crate) fn write_atomic_by(
 
 // Delete a file the job wrote; one already gone is not an error.
 pub fn delete_file(path: &Path) {
-    match std::fs::remove_file(path) {
+    match Disk::local().remove_file_blocking(&Location::local(path)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "could not delete a posting file");
         }
@@ -116,9 +122,9 @@ pub fn delete_staged(staging: &Path, names: &[String]) {
 // wrote for the job; one not there is fine.
 pub fn remove_par3_work(staging: &Path) {
     let work = staging.join(PAR3_WORK_DIR);
-    match std::fs::remove_dir_all(&work) {
+    match Disk::local().remove_dir_all_blocking(&Location::local(&work)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => {
             tracing::warn!(path = %work.display(), %error, "could not delete a PAR3 work folder");
         }
@@ -151,18 +157,20 @@ pub fn is_par2_stage_name(name: &str) -> bool {
 // and nothing else. A folder not yet made is fine.
 pub fn remove_recovery_residue(staging: &Path) {
     remove_par3_work(staging);
-    let entries = match std::fs::read_dir(staging) {
+    let entries = match Disk::local().list_blocking(&Location::local(staging)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) if error.cause() == Cause::NotFound => return,
         Err(error) => {
             tracing::warn!(path = %staging.display(), %error, "could not read a posting staging folder");
             return;
         }
     };
     for entry in entries.flatten() {
-        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-        if is_file && entry.file_name().to_str().is_some_and(is_par2_stage_name) {
-            delete_file(&entry.path());
+        let is_file = entry
+            .kind_blocking()
+            .is_ok_and(|kind| kind == EntryKind::File);
+        if is_file && entry.name().to_str().is_some_and(is_par2_stage_name) {
+            delete_file(&staging.join(entry.name()));
         }
     }
 }
@@ -171,9 +179,9 @@ pub fn remove_recovery_residue(staging: &Path) {
 // left in its staging folder, and its NZBs. None existing is fine. Links in
 // the folder are removed, never followed.
 pub fn clear_leftovers(staging: &Path, nzbs: &[PathBuf]) {
-    match std::fs::remove_dir_all(staging) {
+    match Disk::local().remove_dir_all_blocking(&Location::local(staging)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => {
             tracing::warn!(path = %staging.display(), %error, "could not clear a posting staging folder left before");
         }
@@ -185,9 +193,9 @@ pub fn clear_leftovers(staging: &Path, nzbs: &[PathBuf]) {
 
 // Remove a job's staging folder when it is empty.
 pub fn remove_if_empty(staging: &Path) {
-    match std::fs::remove_dir(staging) {
+    match Disk::local().remove_dir_blocking(&Location::local(staging)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => {
             tracing::debug!(path = %staging.display(), %error, "posting staging folder kept");
         }

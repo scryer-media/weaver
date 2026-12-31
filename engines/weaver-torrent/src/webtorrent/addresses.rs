@@ -484,6 +484,9 @@ mod tests {
         fn egress(&self, _: SocketAddr) -> Egress {
             self.0
         }
+        fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
     }
 
     #[test]

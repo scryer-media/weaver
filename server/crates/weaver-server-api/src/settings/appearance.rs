@@ -2,8 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::{Arc, Mutex};
+use weaver_server_db::persistence::store_fault::StoreFault;
 
-use async_graphql::{Enum, InputObject, MaybeUndefined, SimpleObject};
+use graphql_turbo::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
@@ -142,7 +143,7 @@ impl AppearanceStore {
     pub fn load(db: &Database) -> Result<Self, StateError> {
         let appearance: WebAppearance = db
             .get_setting(KEY)?
-            .and_then(|value| serde_json::from_str(&value).ok())
+            .and_then(|value| weaver_json::from_str(&value).ok())
             .unwrap_or_default();
         Ok(Self {
             saved: watch::Sender::new(appearance),
@@ -162,7 +163,7 @@ impl AppearanceStore {
         let _writer = self
             .writer
             .lock()
-            .map_err(|_| StateError::Database("appearance writer unavailable".into()))?;
+            .map_err(|_| StateError::Database(StoreFault::AppearanceWriterGone))?;
         let saved = self.current();
         let mut progress_colors = saved.progress_colors.clone();
         if let Some(changes) = input.progress_colors {
@@ -179,11 +180,45 @@ impl AppearanceStore {
             progress_colors,
         };
         if next != saved {
-            let value = serde_json::to_string(&next)
-                .map_err(|error| StateError::Database(error.to_string()))?;
+            let value = weaver_json::to_string(&next)
+                .map_err(|error| StateError::Database(error.into()))?;
             db.set_setting(KEY, &value)?;
             self.saved.send_replace(next.clone());
         }
         Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_appearance_is_stored_as_the_text_it_was_before() {
+        let db = Database::open_in_memory().unwrap();
+        let store = AppearanceStore::load(&db).unwrap();
+        let change = |stage, color| WebProgressColorChange {
+            palette: WebPalette::Amber,
+            stage,
+            color: Some(color),
+        };
+        let saved = store
+            .save(
+                &db,
+                WebAppearanceInput {
+                    palette: Some(WebPalette::Phosphor),
+                    mode: None,
+                    accent: MaybeUndefined::Value(WebAccent::Rose),
+                    progress_colors: Some(vec![
+                        change(WebProgressStage::Failed, WebProgressColor::Red),
+                        change(WebProgressStage::Paused, WebProgressColor::Grey),
+                    ]),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            db.get_setting(KEY).unwrap(),
+            serde_json::to_string(&saved).ok()
+        );
     }
 }

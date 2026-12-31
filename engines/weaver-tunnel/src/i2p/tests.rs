@@ -2,12 +2,14 @@ use std::sync::Arc;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::contract::dial_fault;
 use super::fixture::{SamBridgeDouble, SamCommand, Scripted, destination};
 use super::*;
 use crate::{
     TunnelError, TunnelProvider,
-    pipe::{Inbound, PeerIdentity, PortForwarding},
+    pipe::{DialError, Inbound, PeerIdentity, PortForwarding},
 };
+use weaver_i2p_proto::session::{Fault, NameFault, Protocol, RouterFault};
 
 const BRIDGE_HOST: &str = "127.0.0.1";
 const BRIDGE_PORT: u16 = 7656;
@@ -57,6 +59,27 @@ fn commands_like(bridge: &SamBridgeDouble, prefix: &str) -> Vec<String> {
     })
 }
 
+// How a session that failed failed, as the error carries it.
+fn session_fault(error: &TunnelError) -> Option<Fault> {
+    let crate::HopFault::I2pSessionFailed { fault, .. } = crate::HopFault::of(error)? else {
+        return None;
+    };
+    Some(*fault)
+}
+
+// Whether `error` is an unreachable bridge, or a session held back after one.
+fn bridge_unreachable(error: &TunnelError) -> bool {
+    if let Some(crate::HopFault::I2pRetryLater {
+        last: Some(last), ..
+    }) = crate::HopFault::of(error)
+    {
+        return bridge_unreachable(last);
+    }
+    matches!(
+        crate::HopFault::of(error),
+        Some(crate::HopFault::I2pBridgeUnreachable { .. })
+    )
+}
 #[test]
 fn i2p_base64_uses_dash_and_tilde() {
     // Standard base64 of these bytes is "+//+".
@@ -111,16 +134,16 @@ fn a_destination_hashes_to_its_b32_name() {
     let host = "y7oyormm55jvgxlerssqufiocx3u7ntnhgcmb3udsyaol64ps7la.b32.i2p";
     assert_eq!(destination.hash().b32_host(), host);
     assert_eq!(
-        DestinationHash::from_b32_host(&host.to_uppercase()),
+        crate::i2p::hash_of_b32_host(&host.to_uppercase()),
         Some(destination.hash())
     );
     assert_eq!(
         Destination::from_base64(destination.as_base64()).unwrap(),
         destination
     );
-    // Logs see the start of the name, never the destination.
+    // Logs see neither the name nor the destination.
     let shown = format!("{destination:?}");
-    assert!(shown.contains("y7oyormm"), "{shown}");
+    assert!(!shown.contains("y7oyormm"), "{shown}");
     assert!(!shown.contains(destination.as_base64()), "{shown}");
 }
 
@@ -280,52 +303,6 @@ async fn a_stream_carries_bytes_both_ways_and_the_acceptor_learns_the_hash() {
 }
 
 #[tokio::test]
-async fn names_are_looked_up_at_the_router() {
-    let bridge = SamBridgeDouble::new();
-    let tracker = destination(77);
-    bridge.add_name("tracker.i2p", tracker.clone());
-    let leg = leg(&bridge);
-    leg.prepare().await.unwrap();
-
-    assert_eq!(leg.lookup("Tracker.I2P").await.unwrap(), tracker);
-    assert_eq!(leg.lookup("tracker.i2p").await.unwrap(), tracker);
-    // Nothing is cached: each lookup asks.
-    assert_eq!(
-        commands_like(&bridge, "NAMING LOOKUP NAME=tracker.i2p").len(),
-        2
-    );
-    // A `.b32.i2p` name resolves too.
-    assert_eq!(
-        leg.lookup(&tracker.hash().b32_host()).await.unwrap(),
-        tracker
-    );
-
-    // A failure leaves the session up.
-    for _ in 0..2 {
-        assert!(matches!(
-            leg.lookup("missing.i2p").await,
-            Err(TunnelError::Dial { .. })
-        ));
-    }
-    assert_eq!(
-        commands_like(&bridge, "NAMING LOOKUP NAME=missing.i2p").len(),
-        2
-    );
-    assert!(leg.local_destination().is_some());
-
-    // An answer that does not hash to the `.b32.i2p` name asked is refused.
-    let forged = destination(5).hash().b32_host();
-    bridge.add_name(&forged, destination(6));
-    assert!(leg.lookup(&forged).await.is_err());
-    assert!(leg.lookup(&forged).await.is_err());
-    assert_eq!(
-        commands_like(&bridge, &format!("NAMING LOOKUP NAME={forged}")).len(),
-        2
-    );
-    leg.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_host_that_is_not_i2p_is_refused_with_nothing_sent() {
     let bridge = SamBridgeDouble::new();
     let leg = leg(&bridge);
@@ -346,11 +323,14 @@ async fn a_host_that_is_not_i2p_is_refused_with_nothing_sent() {
             "x=y.i2p",
         ] {
             assert!(
-                matches!(leg.dial(host, 80).await, Err(TunnelError::Dial { .. })),
+                matches!(
+                    dial_fault(&leg.dial(host, 80).await),
+                    Some(Fault::Name(NameFault::Invalid))
+                ),
                 "{host:?}"
             );
         }
-        let long = format!("{}.i2p", "a".repeat(MAX_NAME));
+        let long = format!("{}.i2p", "a".repeat(weaver_i2p_proto::session::MAX_NAME));
         assert!(leg.dial(&long, 80).await.is_err());
         assert_eq!(
             bridge.state(|state| (state.connects().len(), state.commands().len())),
@@ -366,7 +346,11 @@ async fn an_over_long_line_fails_the_connection() {
     bridge.script(SamCommand::Hello, Scripted::Raw(vec![b'A'; MAX_LINE + 1]));
     let leg = leg(&bridge);
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains("longer than"), "{error}");
+    assert_eq!(
+        session_fault(&error),
+        Some(Fault::Router(RouterFault::Protocol(Protocol::LineTooLong))),
+        "{error}"
+    );
     assert!(leg.local_destination().is_none());
 
     // A line of exactly the cap is read (and, not being a reply, refused
@@ -379,7 +363,11 @@ async fn an_over_long_line_fails_the_connection() {
         .prepare()
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("malformed"), "{error}");
+    assert_eq!(
+        session_fault(&error),
+        Some(Fault::Router(RouterFault::Protocol(Protocol::Malformed))),
+        "{error}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -430,11 +418,9 @@ async fn a_dropped_session_fails_closed_until_prepared_again() {
     dialer.session_ended().await;
     listener.session_ended().await;
 
-    // Nothing is accepted or looked up, and nothing reaches the bridge,
-    // until a prepare. A dial prepares for itself.
+    // Nothing is accepted, and nothing reaches the bridge, until a prepare. A dial prepares for itself.
     let before = connects(&bridge);
     assert!(dialer.local_destination().is_none());
-    assert!(dialer.lookup("other.i2p").await.is_err());
     assert!(Inbound::listen(&listener, 0, false).await.is_err());
     assert_eq!(connects(&bridge), before);
     // The listener outlives the session: its accept waits for the next
@@ -478,7 +464,11 @@ async fn a_failed_session_backs_off_before_trying_again() {
     }
     let leg = leg(&bridge);
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains("I2P_ERROR"), "{error}");
+    assert_eq!(
+        session_fault(&error),
+        Some(Fault::Router(RouterFault::Sam(SamResult::I2pError))),
+        "{error}"
+    );
     assert_eq!(connects(&bridge), 2);
     // The bridge kept its end open; the leg closed its own.
     bridge
@@ -518,8 +508,7 @@ async fn a_bridge_that_refuses_the_hybrid_type_is_asked_without_it_from_then_on(
     let leg = leg(&bridge);
     let mut state = leg.session_state();
     leg.prepare().await.unwrap();
-    let session = up(&mut state).await;
-    assert!(!session.hybrid_requested);
+    up(&mut state).await;
     assert_eq!(connects(&bridge), 2);
 
     leg.retire().await;
@@ -527,7 +516,7 @@ async fn a_bridge_that_refuses_the_hybrid_type_is_asked_without_it_from_then_on(
         .wait_for(|state| state.session_ids().is_empty())
         .await;
     leg.prepare().await.unwrap();
-    assert!(!up(&mut state).await.hybrid_requested);
+    up(&mut state).await;
     let creates = commands_like(&bridge, "SESSION CREATE");
     assert_eq!(creates.len(), 3);
     assert!(creates[0].contains(" i2cp.leaseSetEncType=6,4 "));
@@ -547,7 +536,7 @@ async fn a_bridge_that_closes_on_the_hybrid_type_is_asked_without_it_from_then_o
     let leg = leg(&bridge);
     let mut state = leg.session_state();
     leg.prepare().await.unwrap();
-    assert!(!up(&mut state).await.hybrid_requested);
+    up(&mut state).await;
     assert_eq!(connects(&bridge), 2);
 
     leg.retire().await;
@@ -555,7 +544,7 @@ async fn a_bridge_that_closes_on_the_hybrid_type_is_asked_without_it_from_then_o
         .wait_for(|state| state.session_ids().is_empty())
         .await;
     leg.prepare().await.unwrap();
-    assert!(!up(&mut state).await.hybrid_requested);
+    up(&mut state).await;
     let creates = commands_like(&bridge, "SESSION CREATE");
     assert_eq!(creates.len(), 3);
     assert!(
@@ -597,7 +586,7 @@ async fn a_close_on_the_list_without_the_hybrid_type_fails_the_session() {
     tokio::time::advance(retry(1)).await;
     let mut state = leg.session_state();
     leg.prepare().await.unwrap();
-    assert!(!up(&mut state).await.hybrid_requested);
+    up(&mut state).await;
     let creates = commands_like(&bridge, "SESSION CREATE");
     assert_eq!(creates.len(), 3);
     assert!(
@@ -722,6 +711,45 @@ async fn datagrams_are_refused() {
     leg.shutdown().await;
 }
 
+// On the leg's seam, a SAM leg refuses a datagram port with the seam's
+// typed cause and asks the bridge nothing for it: a UDP tracker on I2P is
+// never carried by an external router.
+#[tokio::test]
+async fn the_seam_refuses_a_datagram_port_typed() {
+    use weaver_i2p_proto::session::{DatagramKind, DatagramKinds, Unsupported};
+
+    let bridge = SamBridgeDouble::new();
+    let leg = leg(&bridge);
+    leg.prepare().await.unwrap();
+    let asked = bridge.state(|state| (state.connects().len(), state.commands().len()));
+    let raw = DatagramKinds::NONE.with(DatagramKind::Raw);
+    let refused = I2pLeg::bind_datagrams(&leg, 6880, raw).await.err();
+    assert!(matches!(
+        refused,
+        Some(DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(
+            DatagramKind::Raw
+        ))))
+    ));
+    // Nor does it take Datagram1, for a DHT: the kind asked for is named.
+    let signed = DatagramKinds::NONE.with(DatagramKind::Datagram1);
+    let refused = I2pLeg::bind_datagrams(&leg, 6880, signed).await.err();
+    assert!(matches!(
+        refused,
+        Some(DialError::I2p(Fault::Unsupported(Unsupported::Datagrams(
+            DatagramKind::Datagram1
+        ))))
+    ));
+    // It lists no kind, sent or taken: the I2P DHT runs on the built-in
+    // router alone.
+    let capabilities = leg.capabilities();
+    assert!(capabilities.sends.is_empty() && capabilities.takes.is_empty());
+    assert_eq!(
+        bridge.state(|state| (state.connects().len(), state.commands().len())),
+        asked
+    );
+    leg.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_refused_stream_is_the_destinations_failure() {
     let bridge = SamBridgeDouble::new();
@@ -730,10 +758,9 @@ async fn a_refused_stream_is_the_destinations_failure() {
     // A destination with no accept waiting cannot be reached.
     let nobody = destination(99);
     bridge.add_name("nobody.i2p", nobody);
-    assert!(matches!(
-        leg.dial("nobody.i2p", 80).await,
-        Err(TunnelError::Dial { .. })
-    ));
+    assert!(
+        dial_fault(&leg.dial("nobody.i2p", 80).await).is_some_and(|fault| fault.is_destinations())
+    );
     // The session stays up.
     assert!(leg.local_destination().is_some());
     leg.shutdown().await;
@@ -750,8 +777,6 @@ fn replies_are_read_as_libtorrent_reads_them() {
     assert_eq!(reply.value(), Some("abc~-"));
     let quoted = Reply::parse("NAMING REPLY VALUE=\"a b\" RESULT=OK", ("NAMING", "REPLY")).unwrap();
     assert_eq!(quoted.value(), Some("a b"));
-    // A reply with no RESULT succeeds, as libtorrent's does.
-    assert!(Reply::parse("HELLO REPLY VERSION=3.1", ("HELLO", "REPLY")).is_ok());
     assert!(matches!(
         Reply::parse("HELLO REPLY RESULT=OK", ("STREAM", "STATUS")),
         Err(SamError::Malformed)
@@ -775,6 +800,102 @@ fn replies_are_read_as_libtorrent_reads_them() {
             Err(SamError::Refused(got)) => assert_eq!(got, expected, "{result}"),
             _ => panic!("{result} refused"),
         }
+    }
+}
+
+// Every reply the specification defines with a RESULT must carry exactly
+// one: a reply with none, or with a second, fails instead of passing for
+// OK, and a second fails even when the first refused.
+#[test]
+fn a_reply_carries_exactly_one_result() {
+    use super::sam::{Reply, SamError};
+    for (words, fields) in [
+        (("HELLO", "REPLY"), "VERSION=3.1"),
+        (("SESSION", "STATUS"), "DESTINATION=abc"),
+        (("STREAM", "STATUS"), "MESSAGE=\"a b\""),
+        (("NAMING", "REPLY"), "NAME=ME VALUE=abc"),
+    ] {
+        let kind = format!("{} {}", words.0, words.1);
+        let missing = format!("{kind} {fields}");
+        assert!(
+            matches!(Reply::parse(&missing, words), Err(SamError::NoResult)),
+            "{kind} without RESULT"
+        );
+        for twice in [
+            format!("{kind} RESULT=OK {fields} RESULT=OK"),
+            format!("{kind} RESULT=OK RESULT=I2P_ERROR {fields}"),
+            format!("{kind} RESULT=I2P_ERROR {fields} RESULT=OK"),
+        ] {
+            assert!(
+                matches!(Reply::parse(&twice, words), Err(SamError::SecondResult)),
+                "{twice}"
+            );
+        }
+        let present = format!("{kind} RESULT=OK {fields}");
+        assert!(Reply::parse(&present, words).is_ok(), "{kind} with RESULT");
+        let refused = format!("{kind} {fields} RESULT=I2P_ERROR");
+        assert!(
+            matches!(
+                Reply::parse(&refused, words),
+                Err(SamError::Refused(SamResult::I2pError))
+            ),
+            "{kind} refused"
+        );
+    }
+    // A STREAM STATUS where an accepted peer's line belongs is the bridge's
+    // failure, with or without its RESULT.
+    for line in ["STREAM STATUS", "STREAM STATUS RESULT=OK RESULT=OK"] {
+        assert!(super::sam::accepted_peer(line).is_err(), "{line}");
+    }
+}
+
+// A failed STREAM CONNECT says what the bridge answered of the open; any
+// other failure is the bridge's.
+#[test]
+fn a_failed_open_names_the_bridges_cause() {
+    use super::sam::SamError;
+    use weaver_i2p_proto::session::{Protocol, RouterFault, Unreached};
+    let router = |fault| Fault::Router(fault);
+    for (error, open) in [
+        (
+            SamError::Refused(SamResult::LeasesetNotFound),
+            Fault::Unreached(Unreached::NotFound),
+        ),
+        (
+            SamError::Refused(SamResult::NoVersion),
+            router(RouterFault::Sam(SamResult::NoVersion)),
+        ),
+        (
+            SamError::Destination(DestinationError::Malformed),
+            router(RouterFault::Protocol(Protocol::NotADestination)),
+        ),
+        (SamError::CommandTooLong, Fault::Name(NameFault::TooLong)),
+        (
+            SamError::Closed,
+            router(RouterFault::Protocol(Protocol::Closed)),
+        ),
+        (
+            SamError::Io(std::io::ErrorKind::ConnectionReset.into()),
+            router(RouterFault::Transport(std::io::ErrorKind::ConnectionReset)),
+        ),
+        (
+            SamError::TooLong,
+            router(RouterFault::Protocol(Protocol::LineTooLong)),
+        ),
+        (
+            SamError::Malformed,
+            router(RouterFault::Protocol(Protocol::Malformed)),
+        ),
+        (
+            SamError::NoResult,
+            router(RouterFault::Protocol(Protocol::Malformed)),
+        ),
+        (
+            SamError::SecondResult,
+            router(RouterFault::Protocol(Protocol::Malformed)),
+        ),
+    ] {
+        assert_eq!(error.open_fault(), open, "{error}");
     }
 }
 
@@ -838,7 +959,7 @@ async fn the_session_private_keys_are_never_kept_or_shown() {
 }
 
 #[tokio::test]
-async fn a_whole_destination_is_dialled_without_a_lookup() {
+async fn a_whole_destination_is_opened_without_a_lookup_and_is_never_a_host() {
     let bridge = SamBridgeDouble::new();
     let (dialer, listener) = (leg(&bridge), leg(&bridge));
     dialer.prepare().await.unwrap();
@@ -846,15 +967,20 @@ async fn a_whole_destination_is_dialled_without_a_lookup() {
     let them = listener.local_destination().unwrap();
     let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     assert!(them.as_base64().len() >= FULL_DESTINATION);
-    for host in [
-        them.as_base64().to_owned(),
-        format!("{}.i2p", them.as_base64()),
-        format!("{}.I2P", them.as_base64()),
-    ] {
+    for _ in 0..2 {
         bridge
             .wait_for(|state| state.waiting_accepts(them.hash()) == 1)
             .await;
-        let mut outgoing = dialer.dial(&host, 0).await.unwrap();
+        let opened = I2pLeg::open(
+            &dialer,
+            crate::i2p::Peer::Destination(&them),
+            0,
+            crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
+        )
+        .await
+        .unwrap();
+        let mut outgoing = opened.stream.into_tunnel();
         outgoing.write_all(b"x").await.unwrap();
         let (accepted, peer) = listening.accept_identified().await.unwrap();
         assert_eq!(peer, Some(PeerIdentity::I2p(dialer.local_hash().unwrap())));
@@ -870,12 +996,15 @@ async fn a_whole_destination_is_dialled_without_a_lookup() {
         commands_like(&bridge, "NAMING LOOKUP")
     );
 
-    // A host as long as a destination that is not one is refused unsent.
+    // A destination is opened by what it is, never dialled as a host: one
+    // given as a host, and a host as long as one, is refused unsent.
     bridge
         .wait_for(|state| state.waiting_accepts(them.hash()) == 1)
         .await;
     let before = bridge.state(|state| (state.connects().len(), state.commands().len()));
     for host in [
+        them.as_base64().to_owned(),
+        format!("{}.i2p", them.as_base64()),
         "A".repeat(FULL_DESTINATION + 1),
         "A".repeat(FULL_DESTINATION + 4),
         format!("{}.i2p", "A".repeat(600)),
@@ -883,7 +1012,10 @@ async fn a_whole_destination_is_dialled_without_a_lookup() {
         format!("{}!", &them.as_base64()[..FULL_DESTINATION]),
     ] {
         assert!(
-            matches!(dialer.dial(&host, 0).await, Err(TunnelError::Dial { .. })),
+            matches!(
+                dial_fault(&dialer.dial(&host, 0).await),
+                Some(Fault::Name(_))
+            ),
             "{}",
             host.len()
         );
@@ -894,8 +1026,15 @@ async fn a_whole_destination_is_dialled_without_a_lookup() {
     huge.extend_from_slice(&[0; 0x1000]);
     let huge = Destination::from_bytes(&huge).unwrap();
     assert!(matches!(
-        dialer.connect(&huge).await,
-        Err(TunnelError::Dial { .. })
+        I2pLeg::open(
+            &dialer,
+            crate::i2p::Peer::Destination(&huge),
+            0,
+            crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE
+        )
+        .await,
+        Err(DialError::I2p(Fault::Name(NameFault::TooLong)))
     ));
     assert_eq!(
         bridge.state(|state| (state.connects().len(), state.commands().len())),
@@ -926,27 +1065,6 @@ async fn an_accepted_peer_line_may_carry_ports() {
     let (_, identity) = listening.accept_identified().await.unwrap();
     assert_eq!(identity, Some(PeerIdentity::I2p(peer.hash())));
     listener.shutdown().await;
-}
-
-#[tokio::test]
-async fn lookups_wait_their_turn_and_fail_alone() {
-    let bridge = SamBridgeDouble::new();
-    bridge.add_name("a.i2p", destination(50));
-    bridge.add_name("b.i2p", destination(51));
-    let leg = leg(&bridge);
-    leg.prepare().await.unwrap();
-    let (a, missing, b) = tokio::join!(
-        leg.lookup("a.i2p"),
-        leg.lookup("missing.i2p"),
-        leg.lookup("b.i2p")
-    );
-    assert_eq!(a.unwrap(), destination(50));
-    assert_eq!(b.unwrap(), destination(51));
-    assert!(matches!(missing, Err(TunnelError::Dial { .. })));
-    // All went over the one control connection, which stays up.
-    assert_eq!(connects(&bridge), 1);
-    assert!(leg.local_destination().is_some());
-    leg.shutdown().await;
 }
 
 #[tokio::test]
@@ -983,51 +1101,33 @@ async fn a_new_session_publishes_its_new_destination() {
 async fn quoted_replies_are_read() {
     let bridge = SamBridgeDouble::new();
     bridge.set_quoted(true);
-    let tracker = destination(8);
-    bridge.add_name("tracker.i2p", tracker.clone());
     let leg = leg(&bridge);
     leg.prepare().await.unwrap();
     assert_eq!(leg.local_hash(), Some(destination(1).hash()));
-    assert_eq!(leg.lookup("tracker.i2p").await.unwrap(), tracker);
     leg.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_lookup_answer_without_a_value_is_never_the_name() {
+async fn a_session_told_no_destination_of_its_own_does_not_come_up() {
     for reply in [
-        "NAMING REPLY RESULT=OK NAME=tracker.i2p",
-        "NAMING REPLY RESULT=OK NAME=tracker.i2p VALUE=",
-        "NAMING REPLY RESULT=OK NAME=tracker.i2p VALUE=\"\"",
+        "NAMING REPLY RESULT=OK NAME=ME",
+        "NAMING REPLY RESULT=OK NAME=ME VALUE=",
+        "NAMING REPLY RESULT=OK NAME=ME VALUE=\"\"",
     ] {
         let bridge = SamBridgeDouble::new();
         let leg = leg(&bridge);
-        leg.prepare().await.unwrap();
         bridge.script(SamCommand::NamingLookup, Scripted::Line(reply.into()));
-        assert!(leg.lookup("tracker.i2p").await.is_err(), "{reply}");
-        // Nothing was cached for it.
-        bridge.add_name("tracker.i2p", destination(9));
-        leg.session_ended().await;
-        leg.prepare().await.unwrap();
-        assert_eq!(leg.lookup("tracker.i2p").await.unwrap(), destination(9));
-        leg.shutdown().await;
+        assert_eq!(
+            session_fault(&leg.prepare().await.unwrap_err()),
+            Some(Fault::Router(RouterFault::Protocol(Protocol::Malformed))),
+            "{reply}"
+        );
+        assert!(leg.local_destination().is_none());
     }
-    // Nor is the session's own destination taken from one.
-    let bridge = SamBridgeDouble::new();
-    let leg = leg(&bridge);
-    bridge.script(
-        SamCommand::NamingLookup,
-        Scripted::Line("NAMING REPLY RESULT=OK NAME=ME".into()),
-    );
-    assert!(leg.prepare().await.is_err());
-    assert!(leg.local_destination().is_none());
 }
 
 #[tokio::test]
-async fn a_lookup_answer_that_is_not_a_destination_fails_that_lookup() {
-    let bridge = SamBridgeDouble::new();
-    bridge.add_name("good.i2p", destination(60));
-    let leg = leg(&bridge);
-    leg.prepare().await.unwrap();
+async fn a_session_told_something_else_for_its_destination_does_not_come_up() {
     let short = base64_encode(&[7u8; 386]);
     let long_cert = {
         let mut bytes = base64_decode(destination(61).as_base64()).unwrap();
@@ -1035,16 +1135,21 @@ async fn a_lookup_answer_that_is_not_a_destination_fails_that_lookup() {
         base64_encode(&bytes)
     };
     for value in ["not+i2p/base64", short.as_str(), long_cert.as_str()] {
+        let bridge = SamBridgeDouble::new();
+        let leg = leg(&bridge);
         bridge.script(
             SamCommand::NamingLookup,
-            Scripted::Line(format!("NAMING REPLY RESULT=OK NAME=bad.i2p VALUE={value}")),
+            Scripted::Line(format!("NAMING REPLY RESULT=OK NAME=ME VALUE={value}")),
         );
-        assert!(leg.lookup("bad.i2p").await.is_err(), "{value}");
+        assert_eq!(
+            session_fault(&leg.prepare().await.unwrap_err()),
+            Some(Fault::Router(RouterFault::Protocol(
+                Protocol::NotADestination
+            ))),
+            "{value}"
+        );
+        assert!(leg.local_destination().is_none());
     }
-    // The session is still up and answers the next.
-    assert_eq!(leg.lookup("good.i2p").await.unwrap(), destination(60));
-    assert_eq!(connects(&bridge), 1);
-    leg.shutdown().await;
 }
 
 #[tokio::test]
@@ -1056,8 +1161,8 @@ async fn a_refused_hello_leaves_nothing_behind() {
     bridge
         .wait_for(|state| state.closed_after_refusal() == 1)
         .await;
-    // No session: a lookup fails at once, unsent.
-    assert!(leg.lookup("tracker.i2p").await.is_err());
+    // No session, and nothing was sent past the refusal.
+    assert!(leg.local_destination().is_none());
     assert!(commands_like(&bridge, "NAMING LOOKUP").is_empty());
 }
 
@@ -1074,55 +1179,34 @@ async fn a_refused_hello_does_not_block_the_next_session() {
 }
 
 #[tokio::test]
-async fn queued_lookups_fail_when_the_control_connection_ends() {
+async fn a_held_dial_fails_when_the_session_is_dropped() {
     let bridge = SamBridgeDouble::new();
-    for name in ["a.i2p", "b.i2p", "c.i2p"] {
-        bridge.add_name(name, destination(70));
-    }
     let leg = leg(&bridge);
     leg.prepare().await.unwrap();
-    // The first lookup is answered by the bridge closing the connection.
-    bridge.script(SamCommand::NamingLookup, Scripted::Raw(Vec::new()));
-    let (a, b, c) = tokio::join!(
-        leg.lookup("a.i2p"),
-        leg.lookup("b.i2p"),
-        leg.lookup("c.i2p")
-    );
-    assert!(a.is_err() && b.is_err() && c.is_err(), "{a:?} {b:?} {c:?}");
-    leg.session_ended().await;
-    assert!(leg.local_destination().is_none());
-    // With no session, a lookup fails at once.
-    assert!(leg.lookup("a.i2p").await.is_err());
+    bridge.script(SamCommand::StreamConnect, Scripted::Hold);
+    let held = held_dial(&bridge, &leg).await;
+    bridge.drop_sessions();
+    assert!(held.await.unwrap().is_err());
 }
 
-#[tokio::test]
-async fn a_held_lookup_fails_when_the_session_is_dropped() {
-    let bridge = SamBridgeDouble::new();
-    let leg = leg(&bridge);
-    leg.prepare().await.unwrap();
-    bridge.script(SamCommand::NamingLookup, Scripted::Hold);
+// A dial the bridge was asked for and does not answer.
+async fn held_dial(
+    bridge: &SamBridgeDouble,
+    leg: &I2pTunnelProvider,
+) -> tokio::task::JoinHandle<Result<Box<dyn crate::TunnelStream>, TunnelError>> {
     let held = tokio::spawn({
         let leg = leg.clone();
-        async move { leg.lookup("slow.i2p").await }
-    });
-    let queued = tokio::spawn({
-        let leg = leg.clone();
-        async move {
-            // Behind the held one on the control connection.
-            leg.lookup("other.i2p").await
-        }
+        async move { leg.dial("slow.i2p", 80).await }
     });
     bridge
         .wait_for(|state| {
             state
                 .commands()
                 .iter()
-                .any(|line| line == "NAMING LOOKUP NAME=slow.i2p")
+                .any(|line| line.ends_with("DESTINATION=slow.i2p"))
         })
         .await;
-    bridge.drop_sessions();
-    assert!(held.await.unwrap().is_err());
-    assert!(queued.await.unwrap().is_err());
+    held
 }
 
 #[tokio::test]
@@ -1131,19 +1215,8 @@ async fn a_late_end_of_a_replaced_session_leaves_the_new_one_alone() {
     let leg = leg(&bridge);
     leg.prepare().await.unwrap();
     let old = bridge.state(|state| state.session_ids());
-    bridge.script(SamCommand::NamingLookup, Scripted::Hold);
-    let held = tokio::spawn({
-        let leg = leg.clone();
-        async move { leg.lookup("slow.i2p").await }
-    });
-    bridge
-        .wait_for(|state| {
-            state
-                .commands()
-                .iter()
-                .any(|line| line == "NAMING LOOKUP NAME=slow.i2p")
-        })
-        .await;
+    bridge.script(SamCommand::StreamConnect, Scripted::Hold);
+    let held = held_dial(&bridge, &leg).await;
     // Replacing the session closes the old control connection.
     leg.retire().await;
     bridge
@@ -1151,59 +1224,66 @@ async fn a_late_end_of_a_replaced_session_leaves_the_new_one_alone() {
         .await;
     leg.prepare().await.unwrap();
     let new = up(&mut leg.session_state()).await;
-    // The old session's lookup ends, and nothing of it reaches the new one.
+    // The old session's dial ends, and nothing of it reaches the new one.
     assert!(held.await.unwrap().is_err());
     assert_eq!(*leg.session_state().borrow(), SessionState::Up(new.clone()));
     assert_eq!(leg.local_destination(), Some(new.destination.clone()));
-    bridge.add_name("next.i2p", destination(80));
-    assert_eq!(leg.lookup("next.i2p").await.unwrap(), destination(80));
-    leg.shutdown().await;
-}
-
-#[tokio::test]
-async fn an_over_long_lookup_fails_alone() {
-    let bridge = SamBridgeDouble::new();
-    bridge.add_name("bar.i2p", destination(90));
-    let leg = leg(&bridge);
-    leg.prepare().await.unwrap();
-    let long = format!("{}.i2p", "a".repeat(2000));
-    let (long, bar) = tokio::join!(leg.lookup(&long), leg.lookup("bar.i2p"));
-    assert!(matches!(long, Err(TunnelError::Dial { .. })));
-    assert_eq!(bar.unwrap(), destination(90));
-    assert!(commands_like(&bridge, "NAMING LOOKUP NAME=aaaa").is_empty());
-    assert!(leg.local_destination().is_some());
     leg.shutdown().await;
 }
 
 #[tokio::test]
 async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_not() {
-    for (code, unreachable) in [
-        ("PEER_NOT_FOUND", true),
-        ("LEASESET_NOT_FOUND", true),
-        ("NOVERSION", false),
-        ("DUPLICATED_DEST", false),
-        ("DUPLICATED_ID", false),
+    use weaver_i2p_proto::session::{RouterFault, SamResult, Unreached};
+    for (code, fault) in [
+        ("PEER_NOT_FOUND", Fault::Unreached(Unreached::NotFound)),
+        ("LEASESET_NOT_FOUND", Fault::Unreached(Unreached::NotFound)),
+        ("CANT_REACH_PEER", Fault::Unreached(Unreached::Unanswered)),
+        ("TIMEOUT", Fault::Unreached(Unreached::Unanswered)),
+        ("KEY_NOT_FOUND", Fault::Name(NameFault::Unknown)),
+        (
+            "NOVERSION",
+            Fault::Router(RouterFault::Sam(SamResult::NoVersion)),
+        ),
+        (
+            "DUPLICATED_DEST",
+            Fault::Router(RouterFault::Sam(SamResult::DuplicatedDest)),
+        ),
+        (
+            "DUPLICATED_ID",
+            Fault::Router(RouterFault::Sam(SamResult::DuplicatedId)),
+        ),
     ] {
         let bridge = SamBridgeDouble::new();
         let leg = leg(&bridge);
         leg.prepare().await.unwrap();
         bridge.script(SamCommand::StreamConnect, Scripted::Result(code.into()));
-        let Err(error) = leg.dial(&destination(9).hash().b32_host(), 80).await else {
-            panic!("{code} dialled");
+        let opened = I2pLeg::open(
+            &leg,
+            crate::i2p::Peer::Hash(destination(9).hash()),
+            80,
+            crate::i2p::session::Caller::SHARED,
+            crate::i2p::session::FirstBytes::NONE,
+        )
+        .await;
+        let Err(DialError::I2p(said)) = opened else {
+            panic!("{code} was not refused by the router");
         };
+        assert_eq!(said, fault, "{code}");
         assert_eq!(
-            matches!(error, TunnelError::Dial { .. }),
-            unreachable,
-            "{code}: {error}"
+            said.is_destinations(),
+            matches!(fault, Fault::Unreached(_) | Fault::Name(_))
         );
-        assert!(error.to_string().contains(code), "{error}");
         leg.shutdown().await;
     }
     // A bridge that does not speak 3.1, or will not create the session,
     // fails the session.
-    for (command, code) in [
-        (SamCommand::Hello, "NOVERSION"),
-        (SamCommand::SessionCreate, "DUPLICATED_DEST"),
+    for (command, code, result) in [
+        (SamCommand::Hello, "NOVERSION", SamResult::NoVersion),
+        (
+            SamCommand::SessionCreate,
+            "DUPLICATED_DEST",
+            SamResult::DuplicatedDest,
+        ),
     ] {
         let bridge = SamBridgeDouble::new();
         // A refused create is asked again without the hybrid type.
@@ -1211,8 +1291,11 @@ async fn unreachable_peers_are_the_destinations_failure_and_bridge_faults_are_no
             bridge.script(command, Scripted::Result(code.into()));
         }
         let error = leg(&bridge).prepare().await.unwrap_err();
-        assert!(matches!(error, TunnelError::Engine(_)), "{error}");
-        assert!(error.to_string().contains(code), "{error}");
+        assert_eq!(
+            session_fault(&error),
+            Some(Fault::Router(RouterFault::Sam(result))),
+            "{code}: {error}"
+        );
     }
 }
 
@@ -1224,23 +1307,9 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
     listener.prepare().await.unwrap();
     let them = listener.local_destination().unwrap();
     bridge.add_name("site.i2p", them.clone());
-    // The control connection is busy with a lookup that is never answered.
-    bridge.script(SamCommand::NamingLookup, Scripted::Hold);
-    let held = tokio::spawn({
-        let dialer = dialer.clone();
-        async move { dialer.lookup("slow.i2p").await }
-    });
-    bridge
-        .wait_for(|state| {
-            state
-                .commands()
-                .iter()
-                .any(|line| line == "NAMING LOOKUP NAME=slow.i2p")
-        })
-        .await;
 
     // Three accepts wait, and three dials go at once, each on its own
-    // connection, none behind the held lookup.
+    // connection.
     let listening = Inbound::listen(&listener, 0, false).await.unwrap();
     let mut accepted = Vec::new();
     let accepting = tokio::spawn(async move {
@@ -1249,19 +1318,33 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
         }
         accepted
     });
+    // Two by host, and a whole destination opened as one.
     let dials = [
-        "Site.I2P".to_string(),
-        them.hash().b32_host(),
-        format!("{}.i2p", them.as_base64()),
+        Some("Site.I2P".to_string()),
+        Some(them.hash().b32_host()),
+        None,
     ];
     let mut opened = Vec::new();
-    for (index, host) in dials.iter().enumerate() {
+    for (index, host) in dials.into_iter().enumerate() {
         bridge
             .wait_for(|state| state.waiting_accepts(them.hash()) == 1)
             .await;
         let dialer = dialer.clone();
-        let host = host.clone();
-        opened.push(tokio::spawn(async move { dialer.dial(&host, 80).await }));
+        let them = them.clone();
+        opened.push(tokio::spawn(async move {
+            match host {
+                Some(host) => dialer.dial(&host, 80).await.map(drop).is_ok(),
+                None => I2pLeg::open(
+                    &dialer,
+                    crate::i2p::Peer::Destination(&them),
+                    80,
+                    crate::i2p::session::Caller::SHARED,
+                    crate::i2p::session::FirstBytes::NONE,
+                )
+                .await
+                .is_ok(),
+            }
+        }));
         bridge
             .wait_for(|state| {
                 state
@@ -1274,7 +1357,7 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
             .await;
     }
     for dial in opened {
-        dial.await.unwrap().unwrap();
+        assert!(dial.await.unwrap());
     }
     let peers = accepting.await.unwrap();
     assert!(
@@ -1294,17 +1377,27 @@ async fn names_are_dialled_by_the_router_in_parallel_with_no_lookup() {
             them.as_base64().to_owned(),
         ]
     );
-    // The only lookups were the two sessions' own and the held one.
-    assert_eq!(commands_like(&bridge, "NAMING LOOKUP").len(), 3);
-    assert!(!held.is_finished());
+    // The only lookups were the two sessions' own.
+    assert_eq!(commands_like(&bridge, "NAMING LOOKUP").len(), 2);
 
     // A dial by hash names its `.b32.i2p` address.
     listener.shutdown().await;
-    let error = match dialer.connect_hash(them.hash()).await {
+    let error = match I2pLeg::open(
+        &dialer,
+        crate::i2p::Peer::Hash(them.hash()),
+        0,
+        crate::i2p::session::Caller::SHARED,
+        crate::i2p::session::FirstBytes::NONE,
+    )
+    .await
+    {
         Ok(_) => panic!("the listener is gone"),
         Err(error) => error,
     };
-    assert!(matches!(error, TunnelError::Dial { .. }), "{error}");
+    assert!(
+        matches!(&error, DialError::I2p(fault) if fault.is_destinations()),
+        "{error}"
+    );
     assert!(
         commands_like(&bridge, "STREAM CONNECT")
             .last()
@@ -1528,12 +1621,20 @@ async fn a_dial_brings_the_session_up_and_a_session_coming_up_says_so() {
     let Some(unready) = leg.unready() else {
         panic!("a session coming up is not ready");
     };
-    assert!(unready.to_string().contains(SESSION_CREATING), "{unready}");
+    assert!(
+        matches!(
+            crate::HopFault::of(&unready),
+            Some(crate::HopFault::I2pSessionCreating { .. })
+        ),
+        "{unready}"
+    );
     bridge.set_hold_sessions(false);
     // No one is at the name: the dial reached the router, which said so.
-    let Err(TunnelError::Dial { .. }) = dialing.await.unwrap() else {
-        panic!("the dial did not reach the router");
-    };
+    let dialed = dialing.await.unwrap();
+    assert!(
+        dial_fault(&dialed).is_some_and(|fault| fault.is_destinations()),
+        "the dial did not reach the router"
+    );
     assert!(leg.unready().is_none());
     assert!(leg.local_destination().is_some());
     assert_eq!(commands_like(&bridge, "STREAM CONNECT").len(), 1);
@@ -1546,10 +1647,12 @@ async fn an_unreachable_bridge_is_named_as_one_and_a_whole_destination_is_never_
     let bridge = SamBridgeDouble::new();
     bridge.set_reachable(false);
     let leg = leg(&bridge);
+    // The first attempt is refused as unreachable, and so is the one held
+    // back after it.
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains(BRIDGE_UNREACHABLE), "{error}");
+    assert!(bridge_unreachable(&error), "{error}");
     let error = leg.prepare().await.unwrap_err();
-    assert!(error.to_string().contains(BRIDGE_UNREACHABLE), "{error}");
+    assert!(bridge_unreachable(&error), "{error}");
 
     bridge.set_reachable(true);
     tokio::time::advance(retry(2)).await;

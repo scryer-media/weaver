@@ -105,7 +105,7 @@ struct SealedTunnel {
 impl AccountTunnel {
     // The tunnel as the account row seals it, tagged with its format.
     pub fn to_sealed_json(&self) -> String {
-        serde_json::to_string(&SealedTunnel {
+        weaver_json::to_string(&SealedTunnel {
             format: ACCOUNT_TUNNEL_FORMAT,
             tunnel: self.clone(),
         })
@@ -113,7 +113,7 @@ impl AccountTunnel {
     }
     // None for a format this build does not read, or a damaged value.
     pub fn from_sealed_json(json: &str) -> Option<Self> {
-        serde_json::from_str::<SealedTunnel>(json)
+        weaver_json::from_str::<SealedTunnel>(json)
             .ok()
             .filter(|sealed| sealed.format == ACCOUNT_TUNNEL_FORMAT)
             .map(|sealed| sealed.tunnel)

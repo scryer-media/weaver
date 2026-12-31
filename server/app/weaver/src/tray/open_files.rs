@@ -22,12 +22,11 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use weaver_server_disk::store::{Disk, DiskError, Location, OpenMode};
 
 /// The largest file the tray reads. The page refuses more than this in one
 /// open message, so a larger file could not be handed over anyway.
@@ -105,7 +104,7 @@ pub(crate) enum OpenRefusal {
     NotAFile,
     TooLarge,
     QueueFull,
-    Read(std::io::Error),
+    Read(DiskError),
 }
 
 impl fmt::Display for OpenRefusal {
@@ -180,21 +179,24 @@ pub(crate) fn read_open_file(path: &Path) -> Result<OpenedItem, OpenRefusal> {
         .ok_or(OpenRefusal::NotSupported)?;
     // Checked before opening, so a pipe or device is never opened, and again
     // on the open file, so the path cannot be swapped in between.
-    let metadata = std::fs::metadata(path).map_err(OpenRefusal::Read)?;
-    if !metadata.is_file() {
+    let disk = Disk::local();
+    let at = Location::local(path);
+    let stat = disk.stat_blocking(&at).map_err(OpenRefusal::Read)?;
+    if !stat.is_plain_file() {
         return Err(OpenRefusal::NotAFile);
     }
-    if metadata.len() > MAX_OPEN_FILE_BYTES {
+    if stat.len > MAX_OPEN_FILE_BYTES {
         return Err(OpenRefusal::TooLarge);
     }
-    let file = File::open(path).map_err(OpenRefusal::Read)?;
-    let opened = file.metadata().map_err(OpenRefusal::Read)?;
-    if !opened.is_file() {
+    let file = disk
+        .open_blocking(&at, OpenMode::Read)
+        .map_err(OpenRefusal::Read)?;
+    let opened = file.stat().map_err(OpenRefusal::Read)?;
+    if !opened.is_plain_file() {
         return Err(OpenRefusal::NotAFile);
     }
-    let mut bytes = Vec::with_capacity(opened.len().min(MAX_OPEN_FILE_BYTES) as usize);
-    file.take(MAX_OPEN_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
+    let bytes = file
+        .read_up_to(MAX_OPEN_FILE_BYTES + 1)
         .map_err(OpenRefusal::Read)?;
     if bytes.len() as u64 > MAX_OPEN_FILE_BYTES {
         return Err(OpenRefusal::TooLarge);
@@ -249,14 +251,14 @@ impl PendingOpens {
 /// `parseOpenMessage` reads.
 pub(crate) fn open_message_json(item: &OpenedItem) -> String {
     let entry = match item {
-        OpenedItem::File { name, bytes } => serde_json::json!({
+        OpenedItem::File { name, bytes } => weaver_json::json!({
             "kind": "file",
             "name": name,
             "base64": BASE64_STANDARD.encode(bytes),
         }),
-        OpenedItem::Magnet(link) => serde_json::json!({ "kind": "link", "uri": link }),
+        OpenedItem::Magnet(link) => weaver_json::json!({ "kind": "link", "uri": link }),
     };
-    serde_json::json!({ "type": "open", "items": [entry] }).to_string()
+    weaver_json::json!({ "type": "open", "items": [entry] }).to_string()
 }
 
 /// What the page asks of the tray.
@@ -276,13 +278,13 @@ pub(crate) fn parse_page_message(text: &str) -> Option<PageMessage> {
     if text.len() > MAX_PAGE_MESSAGE_BYTES {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let value: weaver_json::Value = weaver_json::from_str(text).ok()?;
     let object = value.as_object()?;
     match object.get("type")?.as_str()? {
         "ready" => Some(PageMessage::Ready),
         "makeDefault" => match object.get("torrents")? {
-            serde_json::Value::Bool(true) => Some(PageMessage::MakeDefaultAll),
-            serde_json::Value::Bool(false) => Some(PageMessage::MakeDefaultUsenet),
+            weaver_json::Value::Bool(true) => Some(PageMessage::MakeDefaultAll),
+            weaver_json::Value::Bool(false) => Some(PageMessage::MakeDefaultUsenet),
             _ => None,
         },
         _ => None,
@@ -421,7 +423,7 @@ mod tests {
         assert!(!is_magnet_link("magnet:xt=urn:btih:abc"));
         assert!(!is_magnet_link("magnet:?xt=urn:btih:abc def"));
         assert!(!is_magnet_link("magnet:?xt=urn:btih:abc\u{7}"));
-        assert!(!is_magnet_link("https://indexer.invalid/a.torrent"));
+        assert!(!is_magnet_link("https://files.invalid/a.torrent"));
         let longest = format!("magnet:?{}", "a".repeat(MAX_MAGNET_LENGTH - 8));
         assert!(is_magnet_link(&longest));
         assert!(!is_magnet_link(&format!("{longest}a")));
@@ -577,6 +579,7 @@ mod tests {
             bytes: b"<nzb/>".to_vec(),
         });
         let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message, value.to_string());
         assert_eq!(value["type"], "open");
         let items = value["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
@@ -589,6 +592,7 @@ mod tests {
 
         let message = open_message_json(&OpenedItem::Magnet(MAGNET.to_string()));
         let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message, value.to_string());
         assert_eq!(
             value,
             serde_json::json!({

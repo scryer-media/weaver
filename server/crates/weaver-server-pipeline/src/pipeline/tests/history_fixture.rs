@@ -4,6 +4,7 @@
 use super::*;
 use crate::ArchiveHistoryResult;
 use crate::history::queries::HistoryQueries;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 
 pub const NOW: i64 = 1_800_000_000;
@@ -30,24 +31,28 @@ pub fn owned_output_dir(complete_dir: &Path, name: &str, job_id: JobId) -> PathB
     let dir = complete_dir.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("lantern.mkv"), b"delivered").unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_output_dir(&dir, job_id).unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_output_dir(&Location::local(&dir), job_id).unwrap();
     dir
 }
 
 pub fn marked_working_dir(intermediate_dir: &Path, name: &str, job_id: JobId) -> PathBuf {
     let dir = intermediate_dir.join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_working_dir(intermediate_dir, &dir, job_id)
-        .unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_working_dir(
+        &Location::local(intermediate_dir),
+        &Location::local(&dir),
+        job_id,
+    )
+    .unwrap();
     std::fs::write(dir.join("lantern.par2"), b"left").unwrap();
     dir
 }
 
 pub fn staging_dir(complete_dir: &Path, job_id: JobId) -> PathBuf {
-    let staging = crate::pipeline::queue::staging_dir_for(complete_dir, job_id);
+    let staging = crate::pipeline::queue::staging_dir_for(&Location::local(complete_dir), job_id);
     crate::pipeline::queue::make_staging_dir(&staging, job_id).unwrap();
     std::fs::write(staging.join("lantern.mkv"), b"staged").unwrap();
-    staging
+    staging.into_local().unwrap()
 }
 
 // The record an archive kept of an entry's files: its rows, then the totals
@@ -172,8 +177,12 @@ pub async fn marked_sweep_working_dir(
 ) -> PathBuf {
     let dir = intermediate_dir.join(name);
     tokio::fs::create_dir_all(&dir).await.unwrap();
-    crate::jobs::working_dir::mark_weaver_owned_working_dir(intermediate_dir, &dir, job_id)
-        .unwrap();
+    crate::jobs::working_dir::mark_weaver_owned_working_dir(
+        &Location::local(intermediate_dir),
+        &Location::local(&dir),
+        job_id,
+    )
+    .unwrap();
     tokio::fs::write(dir.join("lantern.part01.rar"), b"kept")
         .await
         .unwrap();
@@ -182,7 +191,7 @@ pub async fn marked_sweep_working_dir(
 
 pub fn history_row_finished_at(
     job_id: JobId,
-    status: &str,
+    status: crate::jobs::model::HistoryStatus,
     output_dir: PathBuf,
     completed_at: i64,
 ) -> crate::JobHistoryRow {
@@ -229,11 +238,17 @@ pub async fn sweep_job_files(
 }
 
 pub fn staging_dir_for(root: &Path, id: JobId) -> PathBuf {
-    crate::pipeline::queue::staging_dir_for(root, id)
+    crate::pipeline::queue::staging_dir_for(&Location::local(root), id)
+        .into_local()
+        .unwrap()
 }
 
 pub fn make_staging_dir(path: &Path, id: JobId) -> std::io::Result<()> {
-    crate::pipeline::queue::make_staging_dir(path, id)
+    crate::pipeline::queue::make_staging_dir(&Location::local(path), id)
+}
+
+fn locations(paths: &[PathBuf]) -> Vec<Location> {
+    paths.iter().map(Location::local).collect()
 }
 
 pub struct SweepPage(crate::pipeline::queue::SweepPlaces);
@@ -244,13 +259,19 @@ impl SweepPage {
     }
     pub fn read(marked: Vec<(JobId, PathBuf)>, unreadable: usize) -> Self {
         Self(crate::pipeline::queue::SweepPlaces::new(Some(
-            &crate::jobs::working_dir::RootScan { marked, unreadable },
+            &crate::jobs::working_dir::RootScan {
+                marked: marked
+                    .into_iter()
+                    .map(|(id, dir)| (id, Location::local(dir)))
+                    .collect(),
+                unreadable,
+            },
         )))
     }
-    pub fn parents(&self) -> &std::collections::HashMap<PathBuf, bool> {
+    pub fn parents(&self) -> &std::collections::HashMap<Location, bool> {
         &self.0.parents
     }
-    pub fn waiting(&self) -> &BTreeMap<PathBuf, usize> {
+    pub fn waiting(&self) -> &BTreeMap<Location, usize> {
         &self.0.waiting
     }
     pub async fn sweep(
@@ -263,7 +284,15 @@ impl SweepPage {
         let queue = pipeline.shared_state.queue.clone();
         let resources = queue.resources.get().cloned().unwrap();
         queue
-            .sweep_failed_page(&resources, staging_roots, &mut self.0, finished_by, page)
+            .sweep_failed_page(
+                &resources,
+                &locations(staging_roots),
+                &mut self.0,
+                finished_by,
+                page.into_iter()
+                    .map(|(id, dir)| (id, dir.map(Location::local)))
+                    .collect(),
+            )
             .await
     }
 }
@@ -313,7 +342,13 @@ impl SweepJob {
         marked: Vec<PathBuf>,
     ) -> Option<JobId> {
         self.queue
-            .sweep_failed_job(&self.resources, roots, id, recorded, marked)
+            .sweep_failed_job(
+                &self.resources,
+                &locations(roots),
+                id,
+                recorded.map(Location::local),
+                locations(&marked),
+            )
             .await
     }
     pub fn warned(&self, id: JobId) -> bool {
@@ -353,21 +388,31 @@ pub async fn admit_job(
     .unwrap();
     let dir = prepared.working_dir.clone();
     pipeline.install_prepared_add(id, prepared);
-    dir
+    dir.into_local().unwrap()
 }
 pub async fn clear_restart_artifacts(
     pipeline: &Pipeline,
     id: JobId,
     dir: &Path,
 ) -> Result<(), crate::SchedulerError> {
-    crate::pipeline::queue::clear_restart_artifacts(&pipeline.admission_resources(), id, dir).await
+    crate::pipeline::queue::clear_restart_artifacts(
+        &pipeline.admission_resources(),
+        id,
+        &Location::local(dir),
+    )
+    .await
 }
 pub async fn clear_left_working_dirs(
     root: &Path,
     id: JobId,
     dir: &Path,
 ) -> Result<(), crate::SchedulerError> {
-    crate::pipeline::queue::clear_left_working_dirs(root, id, dir).await
+    crate::pipeline::queue::clear_left_working_dirs(
+        &Location::local(root),
+        id,
+        &Location::local(dir),
+    )
+    .await
 }
 pub fn start_history_delete(
     pipeline: &Pipeline,
@@ -404,7 +449,7 @@ pub fn hold_database_writer(pipeline: &Pipeline) -> std::sync::mpsc::Sender<()> 
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     pipeline
         .db
-        .try_queue_write("test_hold_database_writer", move |_db| {
+        .try_queue_write(WriteLabel::Test, move |_db| {
             let _ = release_rx.recv();
             Ok(())
         })
@@ -447,6 +492,7 @@ pub fn installed_staging_dir(pipeline: &Pipeline, id: JobId) -> Option<PathBuf> 
         .jobs
         .get(&id)
         .and_then(|state| state.staging_dir.clone())
+        .map(|dir| dir.into_local().unwrap())
 }
 pub fn is_finalizing_download(pipeline: &Pipeline, id: JobId) -> bool {
     pipeline.jobs_finalizing_download.contains(&id)

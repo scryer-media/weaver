@@ -23,8 +23,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use async_graphql::parser::types::{BaseType, TypeKind, TypeSystemDefinition};
-use async_graphql::{Request, Value as GqlValue};
+use graphql_turbo::parser::types::{BaseType, TypeKind, TypeSystemDefinition};
+use graphql_turbo::{Request, Value as GqlValue};
 use weaver_server_api::WeaverSchema;
 use weaver_server_api::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
@@ -58,19 +58,70 @@ fn named_type(base: &BaseType) -> String {
     }
 }
 
+// Why the served schema has no shape to select from.
+#[derive(Debug)]
+pub(super) enum ShapeFault {
+    Unbuilt(weaver_server_api::SchemaError),
+    Unparsed(graphql_turbo::parser::Error),
+    NoQueryType(String),
+}
+
+impl std::fmt::Display for ShapeFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unbuilt(error) => write!(f, "could not build the schema: {error}"),
+            Self::Unparsed(error) => write!(f, "could not parse the schema: {error}"),
+            Self::NoQueryType(name) => write!(f, "the schema declares no `{name}` type"),
+        }
+    }
+}
+
+// Why one root field was not read.
+#[derive(Debug)]
+pub(super) enum FieldFault {
+    Unknown(String),
+    NeedsArguments(String),
+    NotSelectable(String),
+    NoData(String),
+    // The schema's own errors, one per path.
+    Refused(Vec<String>),
+    NotRepresentable {
+        field: String,
+        error: weaver_json::JsonError,
+    },
+}
+
+impl std::fmt::Display for FieldFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unknown(field) => write!(f, "`{field}` is not a query field"),
+            Self::NeedsArguments(field) => {
+                write!(f, "`{field}` cannot be read without arguments")
+            }
+            Self::NotSelectable(field) => write!(f, "`{field}` is not a selectable query field"),
+            Self::NoData(field) => write!(f, "`{field}` returned no data"),
+            Self::Refused(errors) => f.write_str(&errors.join("; ")),
+            Self::NotRepresentable { field, error } => {
+                write!(f, "`{field}` result is not representable: {error}")
+            }
+        }
+    }
+}
+
 impl SchemaShape {
     // The shape of the schema this binary serves, parsed once.
-    pub(super) fn current() -> Result<&'static Self, String> {
-        static SHAPE: OnceLock<Result<SchemaShape, String>> = OnceLock::new();
+    pub(super) fn current() -> Result<&'static Self, &'static ShapeFault> {
+        static SHAPE: OnceLock<Result<SchemaShape, ShapeFault>> = OnceLock::new();
         SHAPE
-            .get_or_init(|| Self::from_sdl(&weaver_server_api::export_schema_sdl()))
+            .get_or_init(|| {
+                let sdl = weaver_server_api::export_schema_sdl().map_err(ShapeFault::Unbuilt)?;
+                Self::from_sdl(&sdl)
+            })
             .as_ref()
-            .map_err(Clone::clone)
     }
 
-    fn from_sdl(sdl: &str) -> Result<Self, String> {
-        let document = async_graphql::parser::parse_schema(sdl)
-            .map_err(|error| format!("could not parse the schema: {error}"))?;
+    fn from_sdl(sdl: &str) -> Result<Self, ShapeFault> {
+        let document = graphql_turbo::parser::parse_schema(sdl).map_err(ShapeFault::Unparsed)?;
 
         let mut objects = HashMap::new();
         let mut query_type = "Query".to_string();
@@ -104,7 +155,7 @@ impl SchemaShape {
         }
 
         if !objects.contains_key(&query_type) {
-            return Err(format!("the schema declares no `{query_type}` type"));
+            return Err(ShapeFault::NoQueryType(query_type));
         }
         Ok(Self {
             objects,
@@ -189,18 +240,18 @@ pub(super) fn root_query(
     shape: &SchemaShape,
     field: &str,
     arguments: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, FieldFault> {
     let root = shape
         .root_field(field)
-        .ok_or_else(|| format!("`{field}` is not a query field"))?;
+        .ok_or_else(|| FieldFault::Unknown(field.to_owned()))?;
     if root.requires_argument && arguments.is_none() {
         // Asking anyway would send a query the schema rejects outright, losing
         // the whole file instead of recording one honest error.
-        return Err(format!("`{field}` cannot be read without arguments"));
+        return Err(FieldFault::NeedsArguments(field.to_owned()));
     }
     let selection = shape
         .root_selection(field)
-        .ok_or_else(|| format!("`{field}` is not a selectable query field"))?;
+        .ok_or_else(|| FieldFault::NotSelectable(field.to_owned()))?;
     let arguments = arguments.map_or_default(|arguments| format!("({arguments})"));
     Ok(format!(
         "query WeaverDiagnostics {{ {field}{arguments} {selection} }}"
@@ -225,7 +276,7 @@ pub(super) fn field_count(query: &str) -> usize {
 
 // Runs one root field and returns its value plus any field-level errors.
 //
-// Field-level errors do not discard the read: async-graphql still returns the
+// Field-level errors do not discard the read: the library still returns the
 // data it resolved, and the errors are handed back so the caller can record
 // them beside a mostly-complete payload.
 pub(super) async fn run_root_field(
@@ -235,31 +286,35 @@ pub(super) async fn run_root_field(
     identity: CallerIdentity,
     field: &str,
     arguments: Option<&str>,
-) -> Result<(serde_json::Value, Vec<String>), String> {
+) -> Result<(weaver_json::Value, Vec<String>), FieldFault> {
     let query = root_query(shape, field, arguments)?;
     // A bundle is read by people other than the admin who made it: no
-    // job's RSS link or id goes into it.
+    // job's RSS link or id goes into it, and no part of a rule's text.
     let response = schema
         .execute(
             Request::new(query)
                 .data(scope)
                 .data(identity)
-                .data(weaver_server_api::HideRssLinks),
+                .data(weaver_server_api::HideRssLinks)
+                .data(weaver_server_api::rules::types::HideRuleText),
         )
         .await;
     let errors: Vec<String> = response.errors.iter().map(ToString::to_string).collect();
 
     if matches!(response.data, GqlValue::Null) {
         return Err(if errors.is_empty() {
-            format!("`{field}` returned no data")
+            FieldFault::NoData(field.to_owned())
         } else {
-            errors.join("; ")
+            FieldFault::Refused(errors)
         });
     }
 
-    let data = serde_json::to_value(&response.data)
-        .map_err(|error| format!("`{field}` result is not representable: {error}"))?;
-    let value = data.get(field).cloned().unwrap_or(serde_json::Value::Null);
+    let data =
+        weaver_json::to_value(&response.data).map_err(|error| FieldFault::NotRepresentable {
+            field: field.to_owned(),
+            error,
+        })?;
+    let value = data.get(field).cloned().unwrap_or(weaver_json::Value::Null);
     Ok((value, errors))
 }
 

@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use weaver_server_disk::store::Location;
 
 use tracing::warn;
 use weaver_graph::{ByteRange, Segment, VolumeIndex};
@@ -23,7 +24,7 @@ use crate::pipeline::graph::engine::{Heard, Hears, Said};
 use crate::pipeline::graph::job::{GraphError, GraphJob, RootFile, Storage};
 use crate::pipeline::graph::limits;
 use crate::pipeline::post_health::GivenUp;
-use crate::pipeline::{DecodedChunk, Pipeline};
+use crate::pipeline::{DecodedChunk, Pipeline, SegmentTerminalState};
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 
 // The priority a window volume is raised to: ahead of every article at the
@@ -48,10 +49,7 @@ impl Pipeline {
     pub(crate) fn admit_graph_job(
         &mut self,
         job_id: JobId,
-        volumes: &[(
-            std::path::PathBuf,
-            Arc<weaver_server_disk::operations::disk::volume::Volume>,
-        )],
+        volumes: &crate::pipeline::graph::disk::ReadVolumes,
         adopted: &std::collections::HashSet<SegmentId>,
     ) {
         // Read before the job is borrowed, in the order they are tried, each
@@ -81,9 +79,9 @@ impl Pipeline {
         };
         let storage = Storage {
             working_dir: state.working_dir.clone(),
-            output: state.staging_dir.clone().map(|dir| {
+            output: state.staging_dir.as_ref().map(|dir| {
                 (
-                    dir,
+                    dir.clone(),
                     self.storage_capacity
                         .reader(crate::operations::StorageRoot::Complete),
                 )
@@ -113,7 +111,7 @@ impl Pipeline {
                 &self.volume_probes,
                 job_id.0,
                 &state.working_dir,
-                state.staging_dir.as_deref(),
+                state.staging_dir.as_ref(),
                 &self.volume_buffers,
                 volumes,
             )),
@@ -152,7 +150,9 @@ impl Pipeline {
         let moves = graph.sample();
         apply_moves(state, &moves);
         // The articles a run before a restart lost are given up as this
-        // run's are, each weighed as the post declares it.
+        // run's are, each weighed as the post declares it, and the ones its
+        // feed abandoned are abandoned still.
+        let verdict = self.post_probes.verdicts.get(&job_id);
         let given_up = self
             .given_up
             .entry(job_id)
@@ -163,9 +163,11 @@ impl Pipeline {
                 .files
                 .get(volume.0 as usize)
                 .is_some_and(|file| file.role.counts_toward_health());
+            let abandoned =
+                verdict.is_some_and(|verdict| verdict.abandoned_article(volume.0, ordinal));
             given_up.give_up(
                 segment(job_id, volume, ordinal),
-                None,
+                abandoned.then_some(SegmentTerminalState::Abandoned),
                 if counts { bytes } else { 0 },
             );
         }
@@ -173,7 +175,7 @@ impl Pipeline {
         // terminal edge keeps it during a run: a restored job that had lost
         // articles reports the failed bytes and health it reported before
         // the stop, not none.
-        state.failed_bytes = state.failed_bytes.max(given_up.bytes());
+        state.failed_bytes = state.failed_bytes.max(given_up.failed_bytes());
         // A job restored mid-phase takes up that phase's stage clock again.
         let reported = graph.reported_phase();
         self.released_remaining.remove(&job_id);
@@ -408,12 +410,12 @@ impl Pipeline {
         if let Heard::CheckpointBlocked {
             control,
             revision,
-            error,
+            fault,
         } = &said.heard
             && (self.graph_jobs.contains_key(&job_id)
                 || self.retiring_graph_jobs.contains_key(&job_id))
         {
-            self.pause_graph_checkpoint(job_id, control, *revision, error);
+            self.pause_graph_checkpoint(job_id, control, *revision, fault);
             return;
         }
         if matches!(said.heard, Heard::DiskReturned) {
@@ -676,7 +678,7 @@ impl Pipeline {
                 return;
             }
             warn!(job_id = job_id.0, error = %error, "graph job step failed");
-            self.fail_job_on_extraction_error(job_id, error.to_extraction());
+            self.fail_job_on_extraction_error(job_id, error.into_extraction());
             return;
         }
         self.wake_repair_waiters();
@@ -788,7 +790,7 @@ impl Pipeline {
     // folder it waits on, what it owes there that must fit above the
     // reserve before it goes on, what the cached reading shows free, and
     // the reserve.
-    fn say_disk_wait(&self, job_id: JobId, wait: &limits::DiskWait, dir: &std::path::Path) {
+    fn say_disk_wait(&self, job_id: JobId, wait: &limits::DiskWait, dir: &Location) {
         use crate::support::human_bytes;
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         DISK_WAITS_SAID.with(|said| said.set(said.get() + 1));
@@ -803,7 +805,7 @@ impl Pipeline {
             job_id = job_id.0,
             job = name,
             disk,
-            folder = %dir.display(),
+            folder = %dir,
             owes = %human_bytes(wait.owes),
             free = %wait.free.map_or_else(|| "unknown".to_owned(), human_bytes),
             reserve = %human_bytes(wait.reserve),

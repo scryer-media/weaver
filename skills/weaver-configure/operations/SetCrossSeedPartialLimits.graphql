@@ -1,0 +1,20 @@
+# Write. Sets what a PARTIAL match of a cross-seed may lack.
+# percent, 0 to 10: the most of its content that may be missing. bytes, 0 to
+# 1073741824: the most it downloads by itself; one that lacks more waits to be
+# resumed. Left out, either stays as it is. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"percent": 2, "bytes": 52428800}
+mutation SetCrossSeedPartialLimits($percent: Int, $bytes: Int) {
+  updateSettings(
+    input: {
+      torrent: {
+        crossSeedPartialMaxMissingPercent: $percent
+        crossSeedPartialMaxMissingBytes: $bytes
+      }
+    }
+  ) {
+    torrent {
+      crossSeedPartialMaxMissingPercent
+      crossSeedPartialMaxMissingBytes
+    }
+  }
+}

@@ -44,6 +44,7 @@ query TorrentDetail($id: Int!) {
       status
       updating
       message
+      i2pCause
       fails
       seeders
       leechers

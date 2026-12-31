@@ -12,6 +12,8 @@ pub enum JobPhase {
     Repairing,
     Extracting,
     Moving,
+    // Bytes the share has confirmed, of those the job sends there.
+    Sending,
 }
 
 #[derive(Debug, Default)]

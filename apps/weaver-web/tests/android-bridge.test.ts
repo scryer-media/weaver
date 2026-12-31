@@ -8,6 +8,7 @@ import {
   OPEN_MAX_BYTES,
   androidFormOf,
   appearanceMessage,
+  parseLanAddress,
   parseOpenMessage,
   sanitizeFileName,
 } from "../src/lib/android-bridge.ts";
@@ -43,7 +44,7 @@ test("an open message gives its links and files", () => {
       type: "open",
       items: [
         { kind: "link", uri: " magnet:?xt=urn:btih:abc " },
-        { kind: "link", uri: "https://indexer.invalid/get/1.nzb" },
+        { kind: "link", uri: "https://files.invalid/get/1.nzb" },
         { kind: "file", name: "a/Show.nzb", base64: base64("<nzb/>") },
       ],
     }),
@@ -51,7 +52,7 @@ test("an open message gives its links and files", () => {
   assert.ok(items);
   assert.deepEqual(items.slice(0, 2), [
     { kind: "link", uri: "magnet:?xt=urn:btih:abc" },
-    { kind: "link", uri: "https://indexer.invalid/get/1.nzb" },
+    { kind: "link", uri: "https://files.invalid/get/1.nzb" },
   ]);
   const file = items[2]!;
   assert.equal(file.kind, "file");
@@ -157,4 +158,15 @@ test("the appearance message carries every token as #rrggbb and the scheme", () 
     ),
     null,
   );
+});
+
+test("the device's address is an IPv4 address or none", () => {
+  const answer = (address: unknown) =>
+    parseLanAddress(JSON.stringify({ type: "lanAddress", id: 4, address }));
+  assert.deepEqual(answer("192.168.1.42"), { id: 4, address: "192.168.1.42" });
+  for (const other of [null, "", "192.168.1", "192.168.1.256", "evil.test", 7])
+    assert.deepEqual(answer(other), { id: 4, address: null });
+  assert.equal(parseLanAddress('{"type":"saved","id":4}'), null);
+  assert.equal(parseLanAddress('{"type":"lanAddress"}'), null);
+  assert.equal(parseLanAddress("not json"), null);
 });

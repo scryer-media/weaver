@@ -1,4 +1,4 @@
-# Every category: name, own folder and aliases. Scope: ADMIN.
+# Every category: name, own folder, aliases and SMB share destination. Scope: ADMIN.
 # Variables: none.
 query ListCategories {
   categories {
@@ -6,5 +6,9 @@ query ListCategories {
     name
     destDir
     aliases
+    shareDest {
+      shareId
+      folder
+    }
   }
 }

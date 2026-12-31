@@ -14,7 +14,7 @@ use crate::core::net::{HttpClients, Resolver};
 use parking_lot::Mutex;
 use tracing::{debug, debug_span};
 
-use crate::{Error, peer_connection::AnswerBacklog};
+use crate::Error;
 
 use super::{
     peer::{PeerRx, PeerTx},
@@ -181,16 +181,19 @@ impl TorrentStateLive {
             sent_dht_port: AtomicBool::new(false),
             let_go_in_upload_mode: AtomicU64::new(0),
             pex_started: AtomicBool::new(false),
+            heard_i2p_dht: AtomicBool::new(false),
+            sent_i2p_dht_port: AtomicBool::new(false),
             flow_control: Mutex::new(PeerFlowControl::new(self.max_request_window())),
             state: self.clone(),
             tx,
-            answers: AnswerBacklog::default(),
             counters,
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.cancellation_token.child_token(),
             client_name_and_version: self.shared.client_name_and_version().to_owned(),
         };
@@ -219,7 +222,8 @@ impl TorrentStateLive {
         )
         .allowing_idna(allow_idna)
         .reaching(&hosts)
-        .counting(counts.clone());
+        .counting(counts.clone())
+        .for_caller(self.shared.caller());
         let res = tokio::select! {
             r = handler.task_peer_chunk_requester() => r,
             r = connection.run(&*handler, rx) => r,

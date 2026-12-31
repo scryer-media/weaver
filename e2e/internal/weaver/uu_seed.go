@@ -83,7 +83,7 @@ type uuArticle struct {
 
 // seedUUArticles posts every article the plan describes and returns the NZB
 // <file> elements that describe them, along with the total decoded payload
-// size the indexer is told about.
+// size its listing is given.
 func seedUUArticles(
 	host, port string,
 	scenario *Scenario,

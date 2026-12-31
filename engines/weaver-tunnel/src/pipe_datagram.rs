@@ -38,7 +38,7 @@ impl SessionDatagrams {
 pub(super) fn tunnel_error(error: DialError) -> TunnelError {
     match error {
         DialError::Fatal(error) => error,
-        error => TunnelError::Engine(error.to_string()),
+        error => crate::HopFault::from(error).engine(),
     }
 }
 
@@ -62,10 +62,7 @@ impl DatagramTransport for SessionDatagrams {
     async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, TunnelError> {
         match self.0.resolve(host).await.map_err(tunnel_error)? {
             Resolution::Addresses(addresses) => Ok(addresses),
-            Resolution::Unresolved => Err(TunnelError::Engine(format!(
-                "proxy {} cannot resolve names",
-                self.0.id
-            ))),
+            Resolution::Unresolved => Err(crate::HopFault::CannotResolve(self.0.id).engine()),
         }
     }
 
@@ -85,10 +82,7 @@ impl SessionDatagrams {
     ) -> Result<Arc<dyn DatagramSocket>, TunnelError> {
         let session = &self.0;
         let Some(provider) = session.resolver.as_ref() else {
-            return Err(TunnelError::Engine(format!(
-                "proxy {} cannot carry datagrams",
-                session.id
-            )));
+            return Err(crate::HopFault::CannotCarryDatagrams(session.id).engine());
         };
         let (provider, activity, capacity, sockets) = match super::identity::claim(session).await {
             Some(lent) => (lent.resolver, lent.activity, None, lent.sockets),

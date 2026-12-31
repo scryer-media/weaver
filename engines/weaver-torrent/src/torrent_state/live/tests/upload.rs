@@ -236,17 +236,18 @@ async fn a_fast_peer_that_chokes_us_keeps_our_requests_until_it_rejects_one() {
     h.deliver(&peer, (taken, CHUNK_SIZE)).await;
     assert_eq!(h.missing_chunks(taken), vec![2, 3]);
 
-    // One Reject gives back both pieces and every request, the delivered
-    // chunks kept.
+    // One Reject gives back its piece and every request for it, the
+    // delivered chunks kept.
     (&peer)
         .on_received_message(Message::Reject(request(taken, 2)))
         .await
         .unwrap();
-    assert_eq!(h.inflight_count(&peer), 0);
-    assert_eq!(h.queued_pieces(), vec![0, 1]);
+    assert_eq!(h.inflight_count(&peer), CHUNKS_PER_PIECE as usize);
+    assert_eq!(h.queued_pieces(), vec![taken]);
     assert_eq!(h.missing_chunks(taken), vec![2, 3]);
 
-    // The Rejects for the rest answer requests we no longer wait for.
+    // Of the rest, the first for the other piece gives that back, and the
+    // others answer requests we no longer wait for.
     let mut rest = chunks(other, 0..CHUNKS_PER_PIECE);
     rest.insert((taken, 3 * CHUNK_SIZE));
     for (index, begin) in rest {
@@ -255,6 +256,8 @@ async fn a_fast_peer_that_chokes_us_keeps_our_requests_until_it_rejects_one() {
             .await
             .unwrap();
     }
+    assert_eq!(h.inflight_count(&peer), 0);
+    assert_eq!(h.queued_pieces(), vec![0, 1]);
     // One more answers nothing we asked for.
     assert!(
         (&peer)
@@ -469,6 +472,10 @@ async fn a_piece_we_may_not_finish_while_choked_goes_back_and_an_allowed_fast_on
     );
     assert_eq!(h.queued_pieces(), vec![taken]);
     assert_eq!(h.inflight_count(&peer), 1);
+    // The request taken back, 17 bytes, counted as an answer until the
+    // writer's queue was read past it.
+    let answers = peer.tx.answers();
+    assert_eq!(answers.most() - answers.held(), 17);
 }
 
 #[tokio::test]
@@ -1142,7 +1149,7 @@ async fn a_request_we_cannot_serve_is_rejected_on_a_fast_connection() {
             .await
             .unwrap();
         match rx.try_recv() {
-            Ok(WriterRequest::Answer(crate::peer_connection::Answer::Reject(r))) => {
+            Ok(WriterRequest::Answer(Answer::Reject(r))) => {
                 assert_eq!(
                     (r.index, r.begin, r.length),
                     (asked.index, asked.begin, asked.length)
@@ -1235,7 +1242,8 @@ async fn choking_a_peer_starts_its_count_of_unservable_requests_again() {
 fn told_have(rx: &mut PeerRx) -> Vec<u32> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|r| match r {
-            WriterRequest::Message(Message::Have(i)) => Some(i),
+            WriterRequest::Message(Message::Have(i))
+            | WriterRequest::Answer(Answer::SuperSeed(i)) => Some(i),
             _ => None,
         })
         .collect()
@@ -1354,7 +1362,8 @@ async fn an_uninterested_peer_is_handed_another_piece_after_ten_seconds() {
     assert_eq!(handed.len(), 2);
 
     let mut idle: Task<'_> = Box::pin(peer.time_out_idle());
-    let WriterRequest::Message(Message::Have(next)) = next_queued(&mut idle, &mut rx).await else {
+    let WriterRequest::Answer(Answer::SuperSeed(next)) = next_queued(&mut idle, &mut rx).await
+    else {
         panic!("expected a HAVE");
     };
     assert!(tokio::time::Instant::now() - start > Duration::from_secs(10));
@@ -1543,7 +1552,7 @@ async fn turning_super_seeding_on_tells_the_connected_peers_nothing() {
     assert_eq!(rx.try_recv().ok().map(sent), Some(Sent::Reject(0, 0)));
 
     let mut idle: Task<'_> = Box::pin(idle_peer.time_out_idle());
-    let WriterRequest::Message(Message::Have(next)) = next_queued(&mut idle, &mut idle_rx).await
+    let WriterRequest::Answer(Answer::SuperSeed(next)) = next_queued(&mut idle, &mut idle_rx).await
     else {
         panic!("expected a HAVE");
     };
@@ -1806,7 +1815,7 @@ async fn a_torrent_set_to_super_seed_super_seeds_once_it_becomes_a_seed() {
     assert_eq!(rx.try_recv().ok().map(sent), Some(Sent::Reject(1, 0)));
 
     let mut idle: Task<'_> = Box::pin(idle_peer.time_out_idle());
-    let WriterRequest::Message(Message::Have(next)) = next_queued(&mut idle, &mut idle_rx).await
+    let WriterRequest::Answer(Answer::SuperSeed(next)) = next_queued(&mut idle, &mut idle_rx).await
     else {
         panic!("expected a HAVE");
     };
@@ -1822,4 +1831,62 @@ async fn a_torrent_set_to_super_seed_super_seeds_once_it_becomes_a_seed() {
         .await
         .unwrap();
     assert_eq!(told_have(&mut late_rx).len(), 2);
+}
+
+// A super-seed tells a peer of its next piece once the peer reports the last
+// (libtorrent `peer_connection::incoming_have`), so a piece that verifies is
+// reported to the peer that sent it, at once. Read from what a peer shaped as
+// a super-seed receives: Have None, then a HAVE for one piece at a time.
+#[tokio::test]
+async fn a_super_seeding_peer_hears_of_its_piece_as_soon_as_it_verifies() {
+    let h = Harness::new("super_seeding_peer").await;
+    let (peer, mut rx) = h.new_peer("127.0.0.1:6881");
+    h.speak_fast(&peer);
+    assert_eq!(opened_with(&peer), Shown::HaveNone);
+    // Another peer has every piece, and one's connection has yet to open.
+    let (seed, mut seed_rx) = h.peer("127.0.0.2:6881");
+    opened_with(&seed);
+    let (opening, mut opening_rx) = h.new_peer("127.0.0.3:6881");
+    // A web seed is sent no HAVE (libtorrent `web_connection_base`).
+    let (_web_seed, mut web_seed_rx, _link) = h.web_seed();
+    (&peer)
+        .on_received_message(Message::HaveNone)
+        .await
+        .unwrap();
+    for shown in 0..PIECES {
+        (&peer)
+            .on_received_message(Message::Have(shown))
+            .await
+            .unwrap();
+        h.take(&peer, shown);
+        for chunk in 0..CHUNKS_PER_PIECE {
+            assert_eq!(told_have(&mut rx), [] as [u32; 0]);
+            h.send(&peer, (shown, chunk), false).await.unwrap();
+        }
+        assert!(h.have(shown));
+        assert_eq!(told_have(&mut rx), [shown]);
+        assert_eq!(told_have(&mut seed_rx), [shown]);
+        assert_eq!(told_have(&mut opening_rx), [] as [u32; 0]);
+        assert_eq!(told_have(&mut web_seed_rx), [] as [u32; 0]);
+    }
+    // The bitfield it opens with holds them.
+    let mut all = peer::empty_bitfield(PIECES);
+    all[..PIECES as usize].fill(true);
+    assert_eq!(
+        opened_with(&opening),
+        Shown::Bitfield(all.as_raw_slice().to_vec())
+    );
+}
+
+#[tokio::test]
+async fn a_piece_that_fails_its_check_is_reported_to_no_peer() {
+    let h = Harness::new("no_have_for_a_bad_piece").await;
+    let (peer, mut rx) = h.peer("127.0.0.1:6881");
+    opened_with(&peer);
+    h.take(&peer, 0);
+    for chunk in 0..CHUNKS_PER_PIECE {
+        h.send(&peer, (0, chunk), chunk == 0).await.unwrap();
+    }
+    assert!(!h.have(0));
+    assert_eq!(told_have(&mut rx), [] as [u32; 0]);
 }

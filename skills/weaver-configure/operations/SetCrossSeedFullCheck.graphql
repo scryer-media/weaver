@@ -1,0 +1,12 @@
+# Write. Switches the check of every piece before a cross-seed seeds on or off.
+# Off, one that lacks nothing seeds at once, on the proof it was added by. On,
+# it seeds once every piece was read and checked. Those already here stay as
+# they are. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"enabled": true}
+mutation SetCrossSeedFullCheck($enabled: Boolean!) {
+  updateSettings(input: { torrent: { crossSeedFullCheck: $enabled } }) {
+    torrent {
+      crossSeedFullCheck
+    }
+  }
+}

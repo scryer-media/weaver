@@ -122,7 +122,6 @@ const data: NetworkingData = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 1,
     notes: [],
   },
   servers: [],

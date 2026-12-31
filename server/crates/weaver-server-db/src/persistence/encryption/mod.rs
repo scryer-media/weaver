@@ -9,6 +9,7 @@
 
 pub(crate) mod keystore;
 
+pub mod fault;
 mod key_file;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -22,6 +23,8 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 use std::path::PathBuf;
+
+pub use fault::{KeyFault, KeyStoreFault, MasterKeyFault, RestoreKeyFault};
 
 const ENCRYPTED_PREFIX: &str = "enc:v1:";
 const NONCE_LEN: usize = 12;
@@ -44,15 +47,12 @@ impl std::fmt::Debug for EncryptionKey {
 }
 
 impl EncryptionKey {
-    pub fn from_base64(encoded: &str) -> Result<Self, String> {
+    pub fn from_base64(encoded: &str) -> Result<Self, KeyFault> {
         let decoded = STANDARD
             .decode(encoded.trim())
-            .map_err(|e| format!("invalid base64: {e}"))?;
+            .map_err(KeyFault::NotBase64)?;
         if decoded.len() != 32 {
-            return Err(format!(
-                "encryption key must be exactly 32 bytes, got {}",
-                decoded.len()
-            ));
+            return Err(KeyFault::Length(decoded.len()));
         }
         let mut bytes = [0u8; 32];
         bytes.copy_from_slice(&decoded);
@@ -90,7 +90,7 @@ impl EncryptionKey {
     // the master key as input key material and an empty salt. The same key
     // and label give the same bytes; another label gives an unrelated key,
     // and none of them is the master key or tells anything of it.
-    pub fn derive_key(&self, info: &[u8]) -> Result<[u8; 32], String> {
+    pub fn derive_key(&self, info: &[u8]) -> Result<[u8; 32], SealFault> {
         use aws_lc_rs::hkdf;
 
         let mut derived = [0u8; 32];
@@ -98,58 +98,86 @@ impl EncryptionKey {
             .extract(&self.key_bytes)
             .expand(&[info], hkdf::HKDF_SHA256)
             .and_then(|okm| okm.fill(&mut derived))
-            .map_err(|_| "key derivation failed".to_string())?;
+            .map_err(|_| SealFault::Derivation)?;
         Ok(derived)
     }
 }
 
-// Encrypt a plaintext string. Returns `enc:v1:<base64(nonce || ciphertext || tag)>`.
-pub fn encrypt_value(key: &EncryptionKey, plaintext: &str) -> Result<String, String> {
-    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes)
-        .map_err(|e| format!("failed to create cipher: {e}"))?;
+// Why a secret was not sealed or not opened, by cause.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum SealFault {
+    #[error("encryption key is required to store secrets")]
+    NoKey,
+    #[error("failed to create cipher: Invalid Length")]
+    KeyLength,
+    #[error("failed to generate nonce: {0}")]
+    NoRandomBytes(getrandom::Error),
+    #[error("failed to create nonce: could not convert slice to array")]
+    NonceLength,
+    #[error("encryption failed: {0}")]
+    Cipher(aes_gcm::Error),
+    #[error("key derivation failed")]
+    Derivation,
+    #[error("not an encrypted value")]
+    NotSealed,
+    #[error("invalid base64 in encrypted value: {0}")]
+    NotBase64(base64::DecodeError),
+    #[error("encrypted value too short")]
+    TooShort,
+    #[error("invalid nonce: could not convert slice to array")]
+    StoredNonce,
+    // The key is not the one it was sealed under, or its bytes changed.
+    #[error("decryption failed (wrong key or corrupted data)")]
+    Unopened,
+    #[error("decrypted value is not valid UTF-8: {0}")]
+    NotText(std::string::FromUtf8Error),
+}
 
+// The nonce, then the ciphertext and its tag.
+fn sealed_parts(key: &EncryptionKey, plaintext: &[u8]) -> Result<Vec<u8>, SealFault> {
+    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes).map_err(|_| SealFault::KeyLength)?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
-    getrandom::fill(&mut nonce_bytes).map_err(|e| format!("failed to generate nonce: {e}"))?;
-    let nonce = Nonce::try_from(nonce_bytes.as_slice())
-        .map_err(|e| format!("failed to create nonce: {e}"))?;
-
+    getrandom::fill(&mut nonce_bytes).map_err(SealFault::NoRandomBytes)?;
+    let nonce = Nonce::try_from(nonce_bytes.as_slice()).map_err(|_| SealFault::NonceLength)?;
     let ciphertext = cipher
-        .encrypt(&nonce, plaintext.as_bytes())
-        .map_err(|e| format!("encryption failed: {e}"))?;
+        .encrypt(&nonce, plaintext)
+        .map_err(SealFault::Cipher)?;
+    let mut sealed = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    sealed.extend_from_slice(&nonce_bytes);
+    sealed.extend_from_slice(&ciphertext);
+    Ok(sealed)
+}
 
-    let mut combined = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-    combined.extend_from_slice(&nonce_bytes);
-    combined.extend_from_slice(&ciphertext);
+// Encrypt a plaintext string. Returns `enc:v1:<base64(nonce || ciphertext || tag)>`.
+pub fn seal_value(key: &EncryptionKey, plaintext: &str) -> Result<String, SealFault> {
+    let sealed = sealed_parts(key, plaintext.as_bytes())?;
+    Ok(format!("{ENCRYPTED_PREFIX}{}", STANDARD.encode(sealed)))
+}
 
-    Ok(format!("{ENCRYPTED_PREFIX}{}", STANDARD.encode(&combined)))
+// The plaintext of a nonce, a ciphertext and its tag.
+fn opened_parts(key: &EncryptionKey, sealed: &[u8]) -> Result<Vec<u8>, SealFault> {
+    if sealed.len() < NONCE_LEN + 16 {
+        // 16 = GCM tag length
+        return Err(SealFault::TooShort);
+    }
+    let (nonce_bytes, ciphertext) = sealed.split_at(NONCE_LEN);
+    let nonce = Nonce::try_from(nonce_bytes).map_err(|_| SealFault::StoredNonce)?;
+    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes).map_err(|_| SealFault::KeyLength)?;
+    cipher
+        .decrypt(&nonce, ciphertext)
+        .map_err(|_| SealFault::Unopened)
 }
 
 // Decrypt a stored value. If it doesn't have the `enc:v1:` prefix, return as-is (plaintext passthrough).
-pub fn decrypt_value(key: &EncryptionKey, stored: &str) -> Result<String, String> {
+pub fn decrypt_value(key: &EncryptionKey, stored: &str) -> Result<String, SealFault> {
     let Some(encoded) = stored.strip_prefix(ENCRYPTED_PREFIX) else {
         return Ok(stored.to_string());
     };
 
     let combined = STANDARD
         .decode(encoded.trim())
-        .map_err(|e| format!("invalid base64 in encrypted value: {e}"))?;
-
-    if combined.len() < NONCE_LEN + 16 {
-        // 16 = GCM tag length
-        return Err("encrypted value too short".to_string());
-    }
-
-    let (nonce_bytes, ciphertext) = combined.split_at(NONCE_LEN);
-    let nonce = Nonce::try_from(nonce_bytes).map_err(|e| format!("invalid nonce: {e}"))?;
-
-    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes)
-        .map_err(|e| format!("failed to create cipher: {e}"))?;
-
-    let plaintext = cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "decryption failed (wrong key or corrupted data)".to_string())?;
-
-    String::from_utf8(plaintext).map_err(|e| format!("decrypted value is not valid UTF-8: {e}"))
+        .map_err(SealFault::NotBase64)?;
+    String::from_utf8(opened_parts(key, &combined)?).map_err(SealFault::NotText)
 }
 
 // What a value encrypted as bytes starts with: `enc:b1:`, then the nonce,
@@ -158,42 +186,23 @@ pub fn decrypt_value(key: &EncryptionKey, stored: &str) -> Result<String, String
 pub const ENCRYPTED_BYTES_PREFIX: &[u8] = b"enc:b1:";
 
 // Encrypt bytes to bytes: `enc:b1:` || nonce || ciphertext || tag. The same
-// cipher and key as [`encrypt_value`], without its base64, for a value kept
+// cipher and key as [`seal_value`], without its base64, for a value kept
 // in a binary column.
-pub fn encrypt_bytes(key: &EncryptionKey, plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes)
-        .map_err(|e| format!("failed to create cipher: {e}"))?;
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    getrandom::fill(&mut nonce_bytes).map_err(|e| format!("failed to generate nonce: {e}"))?;
-    let nonce = Nonce::try_from(nonce_bytes.as_slice())
-        .map_err(|e| format!("failed to create nonce: {e}"))?;
-    let ciphertext = cipher
-        .encrypt(&nonce, plaintext)
-        .map_err(|e| format!("encryption failed: {e}"))?;
-    let mut stored =
-        Vec::with_capacity(ENCRYPTED_BYTES_PREFIX.len() + NONCE_LEN + ciphertext.len());
+pub fn encrypt_bytes(key: &EncryptionKey, plaintext: &[u8]) -> Result<Vec<u8>, SealFault> {
+    let sealed = sealed_parts(key, plaintext)?;
+    let mut stored = Vec::with_capacity(ENCRYPTED_BYTES_PREFIX.len() + sealed.len());
     stored.extend_from_slice(ENCRYPTED_BYTES_PREFIX);
-    stored.extend_from_slice(&nonce_bytes);
-    stored.extend_from_slice(&ciphertext);
+    stored.extend_from_slice(&sealed);
     Ok(stored)
 }
 
 // Decrypt what [`encrypt_bytes`] stored. One of any other shape is an
 // error, never a panic.
-pub fn decrypt_bytes(key: &EncryptionKey, stored: &[u8]) -> Result<Vec<u8>, String> {
+pub fn decrypt_bytes(key: &EncryptionKey, stored: &[u8]) -> Result<Vec<u8>, SealFault> {
     let Some(combined) = stored.strip_prefix(ENCRYPTED_BYTES_PREFIX) else {
-        return Err("not an encrypted value".to_string());
+        return Err(SealFault::NotSealed);
     };
-    if combined.len() < NONCE_LEN + 16 {
-        return Err("encrypted value too short".to_string());
-    }
-    let (nonce_bytes, ciphertext) = combined.split_at(NONCE_LEN);
-    let nonce = Nonce::try_from(nonce_bytes).map_err(|e| format!("invalid nonce: {e}"))?;
-    let cipher = Aes256Gcm::new_from_slice(&key.key_bytes)
-        .map_err(|e| format!("failed to create cipher: {e}"))?;
-    cipher
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "decryption failed (wrong key or corrupted data)".to_string())
+    opened_parts(key, combined)
 }
 
 // A value's keyed digest: HMAC-SHA256 under a key derived from the instance
@@ -220,29 +229,12 @@ pub fn is_encrypted(value: &str) -> bool {
     value.starts_with(ENCRYPTED_PREFIX)
 }
 
-// Encrypt a value if it's not already encrypted. Returns as-is if already encrypted or empty/None.
-pub fn maybe_encrypt(
-    key: Option<&EncryptionKey>,
-    value: &Option<String>,
-) -> Result<Option<String>, String> {
-    let Some(v) = value.as_deref() else {
-        return Ok(None);
-    };
-    if v.is_empty() || is_encrypted(v) {
-        return Ok(Some(v.to_string()));
-    }
-    let Some(key) = key else {
-        return Err("encryption key is required to store secrets".to_string());
-    };
-    encrypt_value(key, v).map(Some)
-}
-
 // Encrypt a secret for new writes. Plaintext compatibility is read-only: callers
 // that store new secrets should fail if no encryption key is available.
 pub fn encrypt_secret_for_write(
     key: Option<&EncryptionKey>,
     value: &Option<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, SealFault> {
     let Some(v) = value.as_deref() else {
         return Ok(None);
     };
@@ -250,9 +242,9 @@ pub fn encrypt_secret_for_write(
         return Ok(Some(v.to_string()));
     }
     let Some(key) = key else {
-        return Err("encryption key is required to store secrets".to_string());
+        return Err(SealFault::NoKey);
     };
-    encrypt_value(key, v).map(Some)
+    seal_value(key, v).map(Some)
 }
 
 // Decrypt a value if it's encrypted. Returns as-is if not encrypted or empty/None.
@@ -285,7 +277,7 @@ pub fn maybe_decrypt(key: Option<&EncryptionKey>, value: Option<String>) -> Opti
 // 2. Platform keystores (Docker secret, OS keychain, key file)
 // 3. Generate and create a key in a writable platform store, without overwriting
 // 4. Auto-generate an in-memory ephemeral key when no store supports creation
-pub fn ensure_encryption_key(data_dir: Option<PathBuf>) -> Result<EncryptionKey, String> {
+pub fn ensure_encryption_key(data_dir: Option<PathBuf>) -> Result<EncryptionKey, MasterKeyFault> {
     ensure_encryption_key_for_state(data_dir, false)
 }
 
@@ -305,7 +297,7 @@ pub fn key_store_description(data_dir: Option<PathBuf>) -> String {
 // Manager. Only the desktop app's uninstaller should call this: every secret
 // encrypted under the key is unreadable afterwards.
 #[cfg(target_os = "windows")]
-pub fn delete_windows_credential_key(data_dir: &std::path::Path) -> Result<(), String> {
+pub fn delete_windows_credential_key(data_dir: &std::path::Path) -> Result<(), KeyStoreFault> {
     use keystore::KeyStore as _;
     windows::WindowsCredentialManager::for_data_dir(Some(data_dir)).delete_key()
 }
@@ -316,14 +308,13 @@ pub fn delete_windows_credential_key(data_dir: &std::path::Path) -> Result<(), S
 pub fn ensure_encryption_key_for_state(
     data_dir: Option<PathBuf>,
     encrypted_credentials_exist: bool,
-) -> Result<EncryptionKey, String> {
+) -> Result<EncryptionKey, MasterKeyFault> {
     // 1. Env var explicit override. Non-interactive tooling and profiling
     // should be able to avoid platform keychain prompts entirely.
     if let Ok(env_key) = std::env::var("WEAVER_ENCRYPTION_KEY") {
         let trimmed = env_key.trim().to_string();
         if !trimmed.is_empty() {
-            let key = EncryptionKey::from_base64(&trimmed)
-                .map_err(|e| format!("invalid WEAVER_ENCRYPTION_KEY: {e}"))?;
+            let key = EncryptionKey::from_base64(&trimmed).map_err(MasterKeyFault::Variable)?;
             tracing::info!("using encryption master key from WEAVER_ENCRYPTION_KEY");
             return Ok(key);
         }
@@ -335,27 +326,27 @@ pub fn ensure_encryption_key_for_state(
     for store in &stores {
         match store.get_key() {
             Ok(Some(key_b64)) => {
-                let key = EncryptionKey::from_base64(&key_b64)
-                    .map_err(|e| format!("invalid key in {}: {e}", store.name()))?;
+                let key = EncryptionKey::from_base64(&key_b64).map_err(|error| {
+                    MasterKeyFault::Stored {
+                        store: store.name(),
+                        error,
+                    }
+                })?;
                 tracing::info!("using encryption master key from {}", store.name());
                 return Ok(key);
             }
             Ok(None) => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed to read encryption key from {}: {e}",
-                    store.name()
-                ));
+            Err(error) => {
+                return Err(MasterKeyFault::Unread {
+                    store: store.name(),
+                    error,
+                });
             }
         }
     }
 
     if encrypted_credentials_exist {
-        return Err(
-            "encrypted credentials exist but no encryption key is available; refusing to \
-             generate a replacement key"
-                .to_string(),
-        );
+        return Err(MasterKeyFault::Lost);
     }
 
     // 3. Persist a generated key only in stores with safe create-only semantics.
@@ -366,17 +357,21 @@ pub fn ensure_encryption_key_for_state(
     for store in &stores {
         match store.create_key_if_absent(&encoded) {
             Ok(Some(persisted)) => {
-                let key = EncryptionKey::from_base64(&persisted)
-                    .map_err(|e| format!("invalid generated key in {}: {e}", store.name()))?;
+                let key = EncryptionKey::from_base64(&persisted).map_err(|error| {
+                    MasterKeyFault::Generated {
+                        store: store.name(),
+                        error,
+                    }
+                })?;
                 tracing::info!("persisted encryption master key in {}", store.name());
                 return Ok(key);
             }
             Ok(None) => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed to persist generated encryption key in {}: {e}",
-                    store.name()
-                ));
+            Err(error) => {
+                return Err(MasterKeyFault::NotPersisted {
+                    store: store.name(),
+                    error,
+                });
             }
         }
     }
@@ -414,7 +409,7 @@ pub fn backup_key_source_name(data_dir: Option<PathBuf>, current_key: &Encryptio
 pub fn validate_restore_encryption_key(
     data_dir: Option<PathBuf>,
     restored_key: &str,
-) -> Result<String, String> {
+) -> Result<String, RestoreKeyFault> {
     let restored = EncryptionKey::from_base64(restored_key)?.to_base64();
     if let Ok(value) = std::env::var("WEAVER_ENCRYPTION_KEY")
         && !value.trim().is_empty()
@@ -422,7 +417,7 @@ pub fn validate_restore_encryption_key(
         return if value.trim() == restored {
             Ok("WEAVER_ENCRYPTION_KEY (matched)".into())
         } else {
-            Err("WEAVER_ENCRYPTION_KEY does not match the backup key".into())
+            Err(RestoreKeyFault::VariableDiffers)
         };
     }
 
@@ -435,7 +430,7 @@ pub fn validate_restore_encryption_key(
             return if existing.trim() == restored {
                 Ok(format!("{} (matched)", store.name()))
             } else {
-                Err(format!("{} does not match the backup key", store.name()))
+                Err(RestoreKeyFault::StoreDiffers(store.name()))
             };
         }
     }
@@ -443,13 +438,13 @@ pub fn validate_restore_encryption_key(
         .iter()
         .find(|store| store.can_replace())
         .map(|store| format!("{} (create)", store.name()))
-        .ok_or_else(|| "no persistent Weaver-managed encryption keystore is available".to_string())
+        .ok_or(RestoreKeyFault::NoStore)
 }
 
 pub fn promote_restore_encryption_key(
     data_dir: Option<PathBuf>,
     restored_key: &str,
-) -> Result<EncryptionKey, String> {
+) -> Result<EncryptionKey, RestoreKeyFault> {
     let restored = EncryptionKey::from_base64(restored_key)?;
     let encoded = restored.to_base64();
     if let Ok(value) = std::env::var("WEAVER_ENCRYPTION_KEY")
@@ -458,7 +453,7 @@ pub fn promote_restore_encryption_key(
         if value.trim() == encoded {
             return Ok(restored);
         }
-        return Err("WEAVER_ENCRYPTION_KEY does not match the backup key".into());
+        return Err(RestoreKeyFault::VariableDiffers);
     }
 
     let stores = keystore::platform_keystores(data_dir);
@@ -470,10 +465,7 @@ pub fn promote_restore_encryption_key(
             if store.replace_key(&encoded)? {
                 return Ok(restored);
             }
-            return Err(format!(
-                "{} is externally managed and does not match",
-                store.name()
-            ));
+            return Err(RestoreKeyFault::StoreExternal(store.name()));
         }
     }
     for store in &stores {
@@ -481,7 +473,7 @@ pub fn promote_restore_encryption_key(
             return Ok(restored);
         }
     }
-    Err("no persistent Weaver-managed encryption keystore is available".into())
+    Err(RestoreKeyFault::NoStore)
 }
 
 #[cfg(test)]

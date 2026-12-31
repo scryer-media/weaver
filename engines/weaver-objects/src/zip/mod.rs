@@ -128,7 +128,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
     ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId,
-    Object, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
+    Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
 };
 use zeroize::Zeroizing;
 
@@ -144,6 +144,11 @@ use map::{Map, Out};
 // The one envelope: container coordinates, for every byte that belongs to no
 // member.
 const ENVELOPE: u32 = 0;
+
+// The most an entry with no data of its own may declare or leave before the
+// next header: it is kept in memory as envelope, to be handed back. A
+// directory's or an empty file's is a few bytes.
+const ENVELOPE_LIMIT: u64 = 1 << 20;
 
 // Its facts are all of it but its bids, which a restart makes again: the
 // directory or how far the walk got, the bytes it kept and what it said.
@@ -214,11 +219,11 @@ impl Durable for Zip {
     //    again gives, until it takes over.
     const VERSION: u16 = 8;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.grid.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.grid.restore_parts(give)
     }
 
@@ -428,6 +433,9 @@ impl Zip {
         };
         self.last_disk = Some(disk);
         self.geometry.set(VolumeIndex(disk), length);
+        if !self.geometry.fits() {
+            return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+        }
         self.stale = true;
     }
 
@@ -837,6 +845,10 @@ impl Object for Zip {
             return;
         };
         if self.geometry.set(disk, length) {
+            // Lengths that do not add up place no volume past them.
+            if !self.gone && !self.geometry.fits() {
+                return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
+            }
             self.stale = true;
             self.settle(out);
         }

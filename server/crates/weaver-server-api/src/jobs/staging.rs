@@ -7,18 +7,20 @@ use std::io::{
 };
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use weaver_server_db::persistence::store_fault::StoreTask;
 
-use async_graphql::UploadValue;
+use graphql_turbo::UploadValue;
 use weaver_nzb::Nzb;
 
 use crate::auth::CallerIdentity;
+use crate::refusal_code::RefusalCode;
 use weaver_server_core::MAX_TORRENT_FILE_BYTES;
 use weaver_server_core::auth::generate_api_key;
 use weaver_server_core::ingest::classify::{
     SUBMISSION_TEXT_LIMIT_BYTES, magnet_too_long, oversized_magnet,
 };
 use weaver_server_core::ingest::{
-    Kind, PreparedPersistedNzb, StagedSubmissionPreparation, SubmitNzbError,
+    Kind, PreparedPersistedNzb, StagedSubmissionPreparation, SubmissionInvalid, SubmitNzbError,
     XZ_DECODER_MEMORY_LIMIT_BYTES, bzip2_multistream_decoder, classify, nzb_to_submission_spec,
     parse_and_hash_persisted_nzb_bytes, persist_decoded_nzb_reader_to_zstd, xz_multistream_decoder,
 };
@@ -74,9 +76,10 @@ impl StagedUploadEntry {
         })
         .await
         .map_err(|error| {
-            SubmitNzbError::State(weaver_server_core::StateError::Database(format!(
-                "staged submission preparation worker panicked: {error}"
-            )))
+            SubmitNzbError::State(weaver_server_core::StateError::task_ended(
+                StoreTask::SubmissionPreparation,
+                error,
+            ))
         })??;
         self.preparation = Some(preparation);
         Ok(())
@@ -200,9 +203,10 @@ impl StagedUploadManager {
         })
         .await
         .map_err(|error| {
-            SubmitNzbError::State(weaver_server_core::StateError::Database(format!(
-                "staged submission preparation worker panicked: {error}"
-            )))
+            SubmitNzbError::State(weaver_server_core::StateError::task_ended(
+                StoreTask::SubmissionPreparation,
+                error,
+            ))
         })?;
         let display_name = preparation.spec.name.clone();
         let total_files = preparation.spec.files.len() as u32;
@@ -460,14 +464,21 @@ pub(crate) fn is_upload_too_large(error: &Error) -> bool {
 // An upload refused, worded as it stands: past its size limit it is too
 // large, a failure to keep it or a pipeline answer keeps its own code, and
 // anything else is bad input.
-pub(crate) fn upload_refusal(error: SubmitNzbError) -> async_graphql::Error {
+pub(crate) fn upload_refusal(error: SubmitNzbError) -> graphql_turbo::Error {
     let code = match &error {
-        SubmitNzbError::Upload(io) if is_upload_too_large(io) => "UPLOAD_TOO_LARGE",
-        SubmitNzbError::Save(_) => "INTERNAL",
-        SubmitNzbError::Fetch(_) => "FETCH_FAILED",
+        SubmitNzbError::Upload(io) if is_upload_too_large(io) => RefusalCode::UploadTooLarge,
+        SubmitNzbError::Save(_) => RefusalCode::Internal,
+        SubmitNzbError::Fetch(_) => RefusalCode::FetchFailed,
         SubmitNzbError::State(state) => crate::observability::state_code(state),
         SubmitNzbError::Scheduler(scheduler) => crate::observability::scheduler_code(scheduler),
-        _ => "INVALID_INPUT",
+        SubmitNzbError::Parse(_)
+        | SubmitNzbError::Empty
+        | SubmitNzbError::Upload(_)
+        | SubmitNzbError::NotXml
+        | SubmitNzbError::Invalid(_)
+        | SubmitNzbError::InvalidCategory(_)
+        | SubmitNzbError::DuplicateBlocked { .. }
+        | SubmitNzbError::IdempotencyConflict { .. } => RefusalCode::InvalidInput,
     };
     crate::auth::graphql_error(code, error.to_string())
 }
@@ -516,7 +527,7 @@ pub(crate) fn normalize_uploaded_nzb_reader(
     let limits = RuntimeSecurityConfig::from_env_or_default_for_tests();
     let named = detect_upload_encoding(&upload);
     let source = LimitedReader::new(
-        upload.into_read(),
+        Cursor::new(upload.content),
         limits.nzb_upload_limit_bytes,
         "NZB upload",
     );
@@ -564,7 +575,7 @@ pub(crate) async fn classify_upload(
         && encoding_from_magic(&upload.content) == UploadEncoding::Plain
     {
         if oversized_magnet(&upload.content) {
-            return Err(SubmitNzbError::Invalid(magnet_too_long()));
+            return Err(SubmissionInvalid::MagnetTooLong.into());
         }
         return Ok((classify(&upload.content), None));
     }
@@ -579,7 +590,7 @@ pub(crate) async fn classify_upload(
         classify_decoded_upload(reader, MAX_TORRENT_FILE_BYTES as u64, retain_decoded).map_err(
             |error| match error.get_ref() {
                 Some(inner) if inner.is::<MagnetTooLong>() => {
-                    SubmitNzbError::Invalid(magnet_too_long())
+                    SubmissionInvalid::MagnetTooLong.into()
                 }
                 _ => SubmitNzbError::Upload(error),
             },
@@ -698,12 +709,8 @@ mod tests {
 
     use lzma_turbo::{LzmaEncProps, XzWriter};
 
-    fn code_of(error: &async_graphql::Error) -> Option<async_graphql::Value> {
-        error
-            .extensions
-            .as_ref()
-            .and_then(|ext| ext.get("code"))
-            .cloned()
+    fn code_of(error: &graphql_turbo::Error) -> Option<graphql_turbo::Value> {
+        error.extensions().get("code").cloned()
     }
 
     // An upload past its limit is too large; a failure to keep it is a fault;
@@ -716,7 +723,7 @@ mod tests {
         assert_eq!(refused.message, message);
         assert_eq!(
             code_of(&refused),
-            Some(async_graphql::Value::from("UPLOAD_TOO_LARGE"))
+            Some(graphql_turbo::Value::from("UPLOAD_TOO_LARGE"))
         );
 
         let cases = [
@@ -731,7 +738,7 @@ mod tests {
                 "INTERNAL",
             ),
             (
-                SubmitNzbError::Fetch("connection refused".into()),
+                weaver_server_core::ingest::NzbFetchFault::Empty.into(),
                 "FETCH_FAILED",
             ),
         ];
@@ -739,7 +746,7 @@ mod tests {
             let message = error.to_string();
             let refused = upload_refusal(error);
             assert_eq!(refused.message, message);
-            assert_eq!(code_of(&refused), Some(async_graphql::Value::from(code)));
+            assert_eq!(code_of(&refused), Some(graphql_turbo::Value::from(code)));
         }
     }
 
@@ -917,13 +924,17 @@ mod tests {
         let over = link(SUBMISSION_TEXT_LIMIT_BYTES + 1);
         for content in [over.as_bytes().to_vec(), gzip(over.as_bytes())] {
             for retain_decoded in [true, false] {
-                let Err(SubmitNzbError::Invalid(message)) =
+                let Err(SubmitNzbError::Invalid(refused)) =
                     classify_upload(&upload(content.clone()), retain_decoded).await
                 else {
                     panic!("a magnet past the bound was not refused as invalid");
                 };
-                assert_eq!(message, magnet_too_long());
-                assert!(message.contains(&SUBMISSION_TEXT_LIMIT_BYTES.to_string()));
+                assert_eq!(refused, SubmissionInvalid::MagnetTooLong);
+                assert!(
+                    refused
+                        .to_string()
+                        .contains(&SUBMISSION_TEXT_LIMIT_BYTES.to_string())
+                );
             }
         }
         let at = link(SUBMISSION_TEXT_LIMIT_BYTES);

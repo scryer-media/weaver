@@ -3,6 +3,11 @@
 
 use super::*;
 
+// The NEON kernel. A raw call that enters between lines starts in the dense
+// loop without the general kernel's set-up: a call that is ordinary windows
+// to its end, as a network read of article data mostly is, never enters the
+// general kernel. Where the dense loop stops, the general kernel takes the
+// rest.
 #[cfg(target_arch = "aarch64")]
 pub(super) unsafe fn decode_kernel_neon(
     input: &[u8],
@@ -11,6 +16,198 @@ pub(super) unsafe fn decode_kernel_neon(
     dot_unstuffing: bool,
     preserve_pending: bool,
     search_end: bool,
+) -> Result<KernelOutcome, YencError> {
+    const WIDTH: usize = 64;
+
+    let mut src = 0usize;
+    let mut dst = 0usize;
+    let mut dense_first = true;
+    if dot_unstuffing
+        && input.len() > WIDTH * 2
+        && output.len() >= input.len()
+        && matches!(state.state, DecoderState::None | DecoderState::Eq)
+    {
+        let esc = (state.state == DecoderState::Eq) as u64;
+        let (s, d, esc, left) = unsafe {
+            if search_end {
+                neon64_dense_front::<true>(input, output, esc)
+            } else {
+                neon64_dense_front::<false>(input, output, esc)
+            }
+        };
+        (src, dst) = (s, d);
+        // The dense loop leaves no line open on a dot or an end sequence.
+        state.state = if esc != 0 {
+            DecoderState::Eq
+        } else {
+            DecoderState::None
+        };
+        dense_first = left != DenseFront::Sparse;
+        if left == DenseFront::Done {
+            let mode = DecodeStepMode {
+                dot_unstuffing,
+                preserve_pending,
+                search_end,
+            };
+            return neon64_drain(input, output, state, mode, src, dst);
+        }
+    }
+    let rest = unsafe {
+        decode_kernel_neon_general(
+            &input[src..],
+            &mut output[dst..],
+            state,
+            dot_unstuffing,
+            preserve_pending,
+            search_end,
+            dense_first,
+        )
+    }
+    .map_err(|err| match err {
+        YencError::MalformedEscape(at) => YencError::MalformedEscape(at + src),
+        other => other,
+    })?;
+    Ok(KernelOutcome {
+        consumed: src + rest.consumed,
+        written: dst + rest.written,
+        end: rest.end,
+    })
+}
+
+// The windows of a raw call through the dense loop while the data stays
+// dense (the general kernel's mode decision, made here at the same points),
+// and, when they reach the last whole window, the bytes after it. Returns the
+// bytes consumed and written, whether the next byte is escaped, and where it
+// stopped.
+//
+// SAFETY (caller): more than 128 input bytes, and the output as long as the
+// input.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn neon64_dense_front<const SEARCH_END: bool>(
+    input: &[u8],
+    output: &mut [u8],
+    mut esc: u64,
+) -> (usize, usize, u64, DenseFront) {
+    const WIDTH: usize = 64;
+    // The span of whole windows, as the general kernel takes it.
+    let span = (input.len() - (WIDTH - 1 + 4)).div_ceil(WIDTH) * WIDTH;
+    let sp = input.as_ptr().add(span);
+    let table = compact_table_16();
+    let out_base = output.as_mut_ptr();
+    let mut i = -(span as isize);
+    let mut out = out_base;
+    let mut mark_i = i;
+    let mut mark_out = out;
+    let mut decide_at = i.saturating_add(NEON64_FIRST_DECISION);
+    let left = loop {
+        let stop = decide_at.min(0);
+        (i, out, esc) = neon64_dense_run::<SEARCH_END>(sp, i, stop, out, esc, table);
+        if i == 0 {
+            break DenseFront::Done;
+        }
+        if i != stop {
+            break DenseFront::Window;
+        }
+        // The mode decision of the general kernel.
+        let seen = (i - mark_i) as usize;
+        let written = out.offset_from(mark_out) as usize;
+        if !neon64_stays_dense(seen, written) {
+            break DenseFront::Sparse;
+        }
+        mark_i = i;
+        mark_out = out;
+        decide_at = i + NEON64_DECISION;
+    };
+    let src = (span as isize + i) as usize;
+    let dst = out.offset_from(out_base) as usize;
+    if left == DenseFront::Done
+        && let Some((src, dst, esc)) =
+            neon64_dense_finish::<SEARCH_END>(input, output, src, dst, esc, table)
+    {
+        return (src, dst, esc, left);
+    }
+    (src, dst, esc, left)
+}
+
+// Where the dense front stopped.
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DenseFront {
+    // At the last whole window: what is left is the scalar drain's.
+    Done,
+    // At a window the dense loop does not take.
+    Window,
+    // At a mode decision that found few bytes removed.
+    Sparse,
+}
+
+// The bytes after the last whole window (4 to 67 of them, from `src`), as
+// the end of one window with the bytes before `src` dropped: the window that
+// ends the input, or, when that one has a `=`, CR or LF in its last three
+// bytes, the window that ends three bytes short (an ordinary window is
+// settled by the three bytes after it). Returns the new `src` and `dst` and
+// whether the next byte is escaped, or `None` when neither window is
+// ordinary.
+//
+// SAFETY (caller): `src >= 64`, `4 <= input.len() - src <= 67`, and `esc` is
+// whether the byte at `src` is escaped, with no line open on a dot or an end
+// sequence there.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn neon64_dense_finish<const SEARCH_END: bool>(
+    input: &[u8],
+    output: &mut [u8],
+    src: usize,
+    dst: usize,
+    esc: u64,
+    table: &[[u8; 16]; 32768],
+) -> Option<(usize, usize, u64)> {
+    const WIDTH: usize = 64;
+    let len = input.len();
+    if dst + WIDTH > output.len() {
+        return None;
+    }
+    let out_base = output.as_mut_ptr();
+    let mut took = None;
+    if src + WIDTH >= len {
+        took = neon64_dense_tail::<SEARCH_END>(
+            input.as_ptr().add(len - WIDTH),
+            src + WIDTH - len,
+            esc,
+            true,
+            out_base.add(dst),
+            table,
+        )
+        .map(|t| (t, len));
+    }
+    if took.is_none() {
+        let at = len - 3 - WIDTH;
+        took = neon64_dense_tail::<SEARCH_END>(
+            input.as_ptr().add(at),
+            src - at,
+            esc,
+            false,
+            out_base.add(dst),
+            table,
+        )
+        .map(|t| (t, len - 3));
+    }
+    took.map(|((out, esc), end)| (end, out.offset_from(out_base) as usize, esc))
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+unsafe fn decode_kernel_neon_general(
+    input: &[u8],
+    output: &mut [u8],
+    state: &mut KernelState,
+    dot_unstuffing: bool,
+    preserve_pending: bool,
+    search_end: bool,
+    dense_first: bool,
 ) -> Result<KernelOutcome, YencError> {
     const WIDTH: usize = 64;
 
@@ -79,10 +276,16 @@ pub(super) unsafe fn decode_kernel_neon(
         // the `::<false>` instantiation sees the untouched full buffers.
         let outcome = if search_end {
             unsafe {
-                decode_kernel_neon64_raw::<true>(&input[src..], &mut output[dst..], state, mode)
+                decode_kernel_neon64_raw::<true>(
+                    &input[src..],
+                    &mut output[dst..],
+                    state,
+                    mode,
+                    dense_first,
+                )
             }
         } else {
-            unsafe { decode_kernel_neon64_raw::<false>(input, output, state, mode) }
+            unsafe { decode_kernel_neon64_raw::<false>(input, output, state, mode, dense_first) }
         }
         .map_err(|err| match err {
             // Offsets reported by the sliced kernel are chunk-relative.
@@ -198,6 +401,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
     output: &mut [u8],
     state: &mut KernelState,
     mode: DecodeStepMode,
+    dense_first: bool,
 ) -> Result<KernelOutcome, YencError> {
     use std::arch::aarch64::*;
     const WIDTH: usize = 64;
@@ -246,46 +450,14 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
         2 => vsetq_lane_u8::<1>(2, zero),
         _ => zero,
     };
+    // Whether `next_mask_mix` holds a carried dot, as a scalar the loop can
+    // branch on.
+    let mut mix_live = entry_next_mask != 0;
 
     // Set when the SEARCH_END probe aborts a window (oracle `len += i; break;`):
     // the window is left unconsumed and the exit state comes from the
     // no-backtrack rule instead of the trailing-bytes lookback.
     let mut broke = false;
-
-    // Carry-forward end-candidate state (SEARCH_END only), set only by the
-    // Neoverse-N1 assembly span below; the Rust loop decides a straddling
-    // `\r\n=y` in the window that holds its `\r` (see its no-dot arm), so on
-    // every other core this stays 0. A `\r\n=y` control sequence whose `\r`
-    // sits in the last three bytes of a window is classified by that span and
-    // re-tested against the next window's first bytes at the top of the
-    // following iteration, before that window is emitted:
-    //   window ended `\r\n=` → needs `y`    → resumes in CrLfEq
-    //   window ended `\r\n`  → needs `=y`   → resumes in CrLf
-    //   window ended `\r`    → needs `\n=y` → resumes in Cr
-    //
-    // The classification is deliberately byte-literal, matching the vector
-    // probe it replaces: an `=`-escaped `\r` still opens a line here, because
-    // `Eq` + `\r` transitions to `Cr` (scalar.rs; rapidyenc does the same), so
-    // `=\r\n=y` IS a terminator. Vetoing escaped tail bytes was tried and the
-    // C-oracle differential caught it. The other two shapes cannot involve an
-    // escaped byte at all: `\n` at 63 escaped forces `=` at 62 (so byte 62 is
-    // not `\r`), and `=` at 63 escaped forces `=` at 62 (not `\n`).
-    //
-    // The tag is a single bit at the position of the opening `\r` — bit
-    // 61/62/63 — which lets the loop-top dispatch be `cbz` + two `tbnz`
-    // instead of three equality compares LLVM would hoist above the zero test.
-    // (A packed (mask, expected-word) carry compared against one unaligned
-    // `u32` load of the next window's head was also tried: it re-introduces a
-    // scalar load from `input` into the loop body, which has to be ordered
-    // against the output stores, and measured worse — realshape tax 1.194x ->
-    // 1.307x.)
-    //
-    // Invariant: the carry is consumed-and-cleared at the top of every
-    // iteration, so the classification below always writes into a zero.
-    const PEND_EQ: u64 = 1 << 61; // `\r\n=` seen; needs `y`
-    const PEND_CRLF: u64 = 1 << 62; // `\r\n` seen; needs `=y`
-    const PEND_CR: u64 = 1 << 63; // `\r` seen; needs `\n=y`
-    let mut pending_tail: u64 = 0;
 
     // Negative induction + running pointers — the oracle's loop shape
     // (`for(i = -len; i; i += 64)`, decoder_neon64.cc:62), and the NEON twin of
@@ -314,102 +486,58 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
     let mut out = out_base;
     let mut i: isize = -(span as isize);
 
-    // On Neoverse-N1 the SEARCH_END = false span runs the frozen assembly
-    // kernel (see `n1_span` at the end of this file); it consumes the whole
-    // span (`i` -> 0), so the Rust loop below no-ops at runtime and the shared
-    // exit glue takes over unchanged. Every other core — Apple silicon in
-    // particular — keeps the Rust loop.
-    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-    if !SEARCH_END && i != 0 && n1_span::engaged() {
-        n1_span::span(
-            sp,
-            &mut i,
-            &mut out,
-            &mut esc_first,
-            entry_next_mask,
-            table.as_ptr() as *const u8,
-        );
-    }
+    // Window mode. A window with no `=`, CR or LF can be stored without
+    // compaction, but on article data whether a window is that clean depends
+    // on where the escapes fall: about one window in five, at random, which
+    // the branch predictor cannot learn on data it has not seen. In `dense`
+    // mode there is no clean test: `neon64_dense_run` compacts every ordinary
+    // window, which decodes a clean one to the same bytes, and returns at a
+    // window it leaves to the body below. The mode follows the data (see
+    // `neon64_stays_dense`).
+    let mut dense = dense_first;
+    let mut mark_i = i;
+    let mut mark_out = out;
+    let mut decide_at = i.saturating_add(if dense_first {
+        NEON64_FIRST_DECISION
+    } else {
+        NEON64_DECISION
+    });
 
-    // The SEARCH_END = true twin. Kind protocol: 0 span done; 1
-    // terminator break (no-backtrack state from the exported mask); 2/3/4
-    // pending-tail resume (Cr/CrLf/CrLfEq); 5 = a rare dot-window terminator
-    // candidate — the window is left unconsumed and the Rust loop below
-    // reprocesses it with its full probe, then finishes the span.
-    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-    if SEARCH_END && i != 0 && n1_span::engaged() {
-        let mut mask_out: u64 = 0;
-        let mut kind: u64 = 0;
-        let mut nmm_buf = [0u8; 16];
-        n1_span_se::span_se(
-            sp,
-            &mut i,
-            &mut out,
-            &mut esc_first,
-            &mut pending_tail,
-            &mut mask_out,
-            &mut kind,
-            entry_next_mask,
-            &mut nmm_buf,
-            table.as_ptr() as *const u8,
-        );
-        match kind {
-            1 => {
-                state.state =
-                    neon64_break_state(input, (span as isize + i) as usize, mask_out, esc_first);
-                broke = true;
-            }
-            2 => {
-                state.state = DecoderState::Cr;
-                broke = true;
-            }
-            3 => {
-                state.state = DecoderState::CrLf;
-                broke = true;
-            }
-            4 => {
-                state.state = DecoderState::CrLfEq;
-                broke = true;
-            }
-            5 => next_mask_mix = vld1q_u8(nmm_buf.as_ptr()),
-            _ => {}
+    // The general loop below holds its constants and carries in registers, so
+    // it must contain no call: the mode decision and the dense run sit out
+    // here, and the general loop comes back out for them.
+    loop {
+        if broke {
+            break;
         }
-    }
-
-    if !broke {
-        while i != 0 {
-            // Straddle resolution for the previous window's tail classification.
-            // `src + 2 < input.len()` holds by the loop bound (src + 131 <=
-            // input.len()). Everything before `src` is already consumed and
-            // emitted, and every byte of the pending prefix (`\r`, `\n`, `=`)
-            // is a mask bit — i.e. skipped, never written — so breaking here
-            // leaves a consistent (src, dst, state) triple for the scalar
-            // drain, exactly like the in-window no-backtrack break.
-            if SEARCH_END && pending_tail != 0 {
-                // A tag bit is a candidate, not a verdict (see the no-dot arm):
-                // test the four bytes from its `\r` against `\r\n=y`. The
-                // three shapes end in a different byte 63 of the previous
-                // window, so at most one can hold.
-                let end = u32::from_le_bytes(*b"\r\n=y");
-                let at =
-                    |k: isize| u32::from_le_bytes((sp.offset(i - 3 + k) as *const [u8; 4]).read());
-                let resumed = if pending_tail & PEND_EQ != 0 && at(0) == end {
-                    Some(DecoderState::CrLfEq)
-                } else if pending_tail & PEND_CRLF != 0 && at(1) == end {
-                    Some(DecoderState::CrLf)
-                } else if pending_tail & PEND_CR != 0 && at(2) == end {
-                    Some(DecoderState::Cr)
-                } else {
-                    None
-                };
-                if let Some(resumed) = resumed {
-                    state.state = resumed;
-                    broke = true;
-                    break;
-                }
-                pending_tail = 0;
+        if i == decide_at {
+            let seen = (i - mark_i) as usize;
+            let written = out.offset_from(mark_out) as usize;
+            dense = neon64_stays_dense(seen, written);
+            mark_i = i;
+            mark_out = out;
+            decide_at = i + NEON64_DECISION;
+        }
+        if dense && !mix_live && i != 0 {
+            // Everything goes in and comes back by value: a local whose
+            // address is passed would leave its register in the loop below.
+            (i, out, esc_first) =
+                neon64_dense_run::<SEARCH_END>(sp, i, decide_at.min(0), out, esc_first, table);
+            if i != 0 && i == decide_at {
+                continue;
             }
+        }
 
+        // Dense mode comes here for the one window the dense run left (and
+        // again while a dot is carried); sparse mode runs to the next
+        // decision. `dense_bit` folds the mode into the clean test.
+        let dense_bit = dense as u64;
+        let general_stop = if dense {
+            i + (i != 0) as isize * WIDTH as isize
+        } else {
+            decide_at.min(0)
+        };
+        while i != general_stop {
             // Anchor every in-window address on the window base. Deriving the
             // +49..+52 lookaheads straight off `sp.offset(i)` lets LLVM's
             // induction-variable rewrite pick the *lookahead* as the loop's
@@ -444,7 +572,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
             // loop-carried through this path (see the `yencOffset` note above).
             // The `| esc_first` is one scalar `orr` off the vector dependency
             // chain; `esc_first` is already 0 here, so it needs no reset.
-            if (any_bits | esc_first) == 0 {
+            if (any_bits | esc_first | dense_bit) == 0 {
                 vst1q_u8_x4(
                     out,
                     uint8x16x4_t(
@@ -455,7 +583,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                     ),
                 );
                 out = out.add(WIDTH);
-            } else if any_bits != 0 {
+            } else if (any_bits | dense_bit) != 0 {
                 // Fused bit-weight reduction: lane 0 → specials mask, lane 1 →
                 // `=` mask (oracle lines 102-125).
                 let merged = neon64_addp(
@@ -645,6 +773,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                         // Carry a straddling dot (CR at byte 62/63) to the next
                         // window's byte 0/1 (oracle line 252).
                         next_mask_mix = vextq_u8::<14>(m2nldot_d, zero);
+                        mix_live = (kill_dots >> 62) != 0;
                     } else {
                         // Terminator probe without a stuffed dot in the window
                         // (oracle lines 253-287): only `\r\n=y` is reachable —
@@ -751,6 +880,7 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
                         }
                         // `\r\n` present but no stuffed dot: reset the carry.
                         next_mask_mix = zero;
+                        mix_live = false;
                     }
                 }
                 // If `mask == mask_eq`, `next_mask_mix` was already zero (a
@@ -860,37 +990,15 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
             }
             i += WIDTH as isize;
         }
+        if broke || i == 0 {
+            break;
+        }
     }
 
     // Materialise the index pair the (cold) epilogue below works in. `i` is in
     // `-span..=0`, so both are in range and the cast cannot wrap.
     src = (span as isize + i) as usize;
     dst = out.offset_from(out_base) as usize;
-
-    // The loop ran out of windows with a tail classification still pending, so
-    // the straddle test above never got its next iteration. Resolve it here,
-    // against the first bytes of the scalar region. The lookback below only
-    // reconstructs a *dot-stuffing* line start (`out_next_mask`), so without
-    // this a `\r\n=y` split across the last window boundary would reach the
-    // scalar drain as `None` + `=y` and decode as a plain escape.
-    if SEARCH_END && !broke && pending_tail != 0 {
-        // As at the loop top: each tag bit is tested against the bytes, from
-        // its `\r` (at `src - 3 + k`) on; at most one can match.
-        let at = |k: usize| input.get(src - 3 + k..src + 1 + k) == Some(&b"\r\n=y"[..]);
-        let resumed = if pending_tail & PEND_EQ != 0 && at(0) {
-            Some(DecoderState::CrLfEq)
-        } else if pending_tail & PEND_CRLF != 0 && at(1) {
-            Some(DecoderState::CrLf)
-        } else if pending_tail & PEND_CR != 0 && at(2) {
-            Some(DecoderState::Cr)
-        } else {
-            None
-        };
-        if let Some(resumed) = resumed {
-            state.state = resumed;
-            broke = true;
-        }
-    }
 
     // Derive the exit state from the trailing bytes (oracle-equivalent to the
     // AVX2/VBMI2 raw ports' out_next_mask lookback) — but ONLY when the SIMD
@@ -924,8 +1032,38 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
         };
     }
 
-    // The scalar drain, rapidyenc's scalar tail (decoder.cc:13-146): plain
-    // bytes in a tight run, everything else one state-machine step at a time.
+    // The bytes after the last whole window as one more window, where it is
+    // an ordinary one. What it leaves is the drain's.
+    if !broke
+        && src > 0
+        && matches!(state.state, DecoderState::None | DecoderState::Eq)
+        && let Some((s, d, esc)) =
+            neon64_dense_finish::<SEARCH_END>(input, output, src, dst, esc_first, table)
+    {
+        (src, dst) = (s, d);
+        state.state = if esc != 0 {
+            DecoderState::Eq
+        } else {
+            DecoderState::None
+        };
+    }
+
+    neon64_drain(input, output, state, mode, src, dst)
+}
+
+// The scalar drain, rapidyenc's scalar tail (decoder.cc:13-146): the bytes
+// from `src` to the end of the input, plain bytes in a tight run, everything
+// else one state-machine step at a time.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn neon64_drain(
+    input: &[u8],
+    output: &mut [u8],
+    state: &mut KernelState,
+    mode: DecodeStepMode,
+    mut src: usize,
+    mut dst: usize,
+) -> Result<KernelOutcome, YencError> {
     while src < input.len() {
         if state.state == DecoderState::None {
             decode_plain_run(input, &mut src, output, &mut dst);
@@ -937,12 +1075,325 @@ unsafe fn decode_kernel_neon64_raw<const SEARCH_END: bool>(
             break;
         }
     }
-
     Ok(KernelOutcome {
         consumed: src,
         written: dst,
         end: state.end.into(),
     })
+}
+
+// The mode decision of the raw kernel: made after the first
+// `NEON64_FIRST_DECISION` bytes of windows in a call and every
+// `NEON64_DECISION` after, dense while at least one input byte in 37 was
+// removed since the last one. Line breaks alone remove 2 in 130 and article
+// data about 1 in 32.
+#[cfg(target_arch = "aarch64")]
+const NEON64_FIRST_DECISION: isize = 64 * 64;
+#[cfg(target_arch = "aarch64")]
+const NEON64_DECISION: isize = 256 * 64;
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn neon64_stays_dense(seen: usize, written: usize) -> bool {
+    const SPARSE_BELOW: usize = 37;
+    (seen - written) * SPARSE_BELOW >= seen
+}
+
+// The dense loop of [`decode_kernel_neon64_raw`]: windows from `i` up to
+// `stop`, every one through the compaction stores, with no test for a window
+// that needs none. It takes the ordinary window only: no carried line-start
+// dot on entry (the caller checks), no stuffed dot to strip, no end sequence,
+// and no escaped `=`, CR or LF. It returns at the first window that is not,
+// leaving it unconsumed for the caller's general body, or at `stop`.
+//
+// A stuffed dot and an end sequence both follow two adjacent line-break
+// bytes, so those pairs are the candidates. One candidate is settled by the
+// two bytes after it (the deepest read is the window's byte 66, inside the
+// 67 the span allows): a `.` or `=y` there is not ordinary, and neither is a
+// third line break, which may pair with a fourth. Two candidates leave the
+// window to the general body.
+//
+// The escape select is carried as the previous window's last `=` compare:
+// this loop is small enough to keep that vector in a register.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn neon64_dense_run<const SEARCH_END: bool>(
+    sp: *const u8,
+    mut i: isize,
+    stop: isize,
+    mut out: *mut u8,
+    mut esc: u64,
+    table: &[[u8; 16]; 32768],
+) -> (isize, *mut u8, u64) {
+    use std::arch::aarch64::*;
+    const WIDTH: isize = 64;
+
+    let constants = Neon64Constants::new();
+    let eq = constants.eq;
+    let crlf_table = constants.crlf_table;
+    let bit_weights = constants.bit_weights;
+    let normal_offset = constants.normal_offset;
+    let escaped_offset = constants.escaped_offset;
+
+    // One window examined: its bytes, its `=` compares, the masks (lane 0:
+    // `=`, CR and LF; lane 1: `=`), and whether it is not ordinary given
+    // `$esc`, whether its first byte is escaped.
+    macro_rules! examine {
+        ($at:expr, $esc:expr) => {{
+            let win = sp.offset($at);
+            let data = vld1q_u8_x4(win);
+            let (a, b, c, d) = (data.0, data.1, data.2, data.3);
+            let eq_a = vceqq_u8(a, eq);
+            let eq_b = vceqq_u8(b, eq);
+            let eq_c = vceqq_u8(c, eq);
+            let eq_d = vceqq_u8(d, eq);
+            let cmp_a = vqtbx1q_u8(eq_a, crlf_table, a);
+            let cmp_b = vqtbx1q_u8(eq_b, crlf_table, b);
+            let cmp_c = vqtbx1q_u8(eq_c, crlf_table, c);
+            let cmp_d = vqtbx1q_u8(eq_d, crlf_table, d);
+            let merged = neon64_addp(
+                neon64_addp(
+                    neon64_addp(vandq_u8(cmp_a, bit_weights), vandq_u8(cmp_b, bit_weights)),
+                    neon64_addp(vandq_u8(cmp_c, bit_weights), vandq_u8(cmp_d, bit_weights)),
+                ),
+                neon64_addp(
+                    neon64_addp(vandq_u8(eq_a, bit_weights), vandq_u8(eq_b, bit_weights)),
+                    neon64_addp(vandq_u8(eq_c, bit_weights), vandq_u8(eq_d, bit_weights)),
+                ),
+            );
+            let mask = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(merged));
+            let mask_eq = vgetq_lane_u64::<1>(vreinterpretq_u64_u8(merged));
+
+            // Bit i: line-break bytes at i and i + 1. A line break in the
+            // last byte counts as a pair with the byte past the window,
+            // unless the byte before it makes it the second of a pair in
+            // the window.
+            let breaks = mask & !mask_eq;
+            let pairs = breaks & ((breaks >> 1) | ((!breaks << 1) & (1 << 63)));
+            let j = (pairs | 1 << 63).trailing_zeros() as usize;
+            let after = (u32::from_le_bytes((win.add(j) as *const [u8; 4]).read()) >> 16) as u16;
+            let line_maybe = ((pairs != 0)
+                & (neon64_opens_line(after as u8)
+                    | (SEARCH_END & (after == u16::from_le_bytes(*b"=y")))))
+                | ((pairs & pairs.wrapping_sub(1)) != 0);
+            // Bit i: byte i follows an unescaped `=`, while no escaped byte
+            // is a special.
+            let escaped = (mask_eq << 1) | $esc;
+            (
+                [a, b, c, d],
+                [eq_a, eq_b, eq_c, eq_d],
+                merged,
+                mask,
+                mask_eq,
+                line_maybe | ((mask & escaped) != 0),
+            )
+        }};
+    }
+    // An examined ordinary window decoded and stored.
+    macro_rules! store {
+        ($w:expr, $carry_eq:expr) => {{
+            let ([a, b, c, d], [eq_a, eq_b, eq_c, eq_d], merged, mask, _, _) = $w;
+            let dec_a = vsubq_u8(
+                a,
+                vbslq_u8(
+                    vextq_u8::<15>($carry_eq, eq_a),
+                    escaped_offset,
+                    normal_offset,
+                ),
+            );
+            let dec_b = vsubq_u8(
+                b,
+                vbslq_u8(vextq_u8::<15>(eq_a, eq_b), escaped_offset, normal_offset),
+            );
+            let dec_c = vsubq_u8(
+                c,
+                vbslq_u8(vextq_u8::<15>(eq_b, eq_c), escaped_offset, normal_offset),
+            );
+            let dec_d = vsubq_u8(
+                d,
+                vbslq_u8(vextq_u8::<15>(eq_c, eq_d), escaped_offset, normal_offset),
+            );
+            // Bytes kept in each group of 16: `mask` is all that is removed,
+            // so the counts come from the vector that already holds it.
+            let removed = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(vget_low_u8(merged))));
+            let mut kept = 0x0808_0808_0808_0808u64 - removed;
+            kept += kept >> 8;
+            out = compact_store_16_at(
+                dec_a,
+                (mask & 0xffff) as u16,
+                (kept & 0xff) as usize,
+                table,
+                out,
+            );
+            out = compact_store_16_at(
+                dec_b,
+                ((mask >> 16) & 0xffff) as u16,
+                ((kept >> 16) & 0xff) as usize,
+                table,
+                out,
+            );
+            out = compact_store_16_at(
+                dec_c,
+                ((mask >> 32) & 0xffff) as u16,
+                ((kept >> 32) & 0xff) as usize,
+                table,
+                out,
+            );
+            out = compact_store_16_at(
+                dec_d,
+                ((mask >> 48) & 0xffff) as u16,
+                ((kept >> 48) & 0xff) as usize,
+                table,
+                out,
+            );
+        }};
+    }
+
+    if i == stop {
+        return (i, out, esc);
+    }
+    // The loop runs one window ahead: the next window is read and examined
+    // before the current one is stored, so its loads do not wait on the
+    // addresses of those stores.
+    let mut carry_eq = vdupq_n_u8((esc as u8).wrapping_neg());
+    let mut cur = examine!(i, esc);
+    loop {
+        if cur.5 {
+            break;
+        }
+        let after = cur.4 >> 63;
+        i += WIDTH;
+        if i == stop {
+            store!(cur, carry_eq);
+            esc = after;
+            break;
+        }
+        let next = examine!(i, after);
+        store!(cur, carry_eq);
+        carry_eq = cur.1[3];
+        esc = after;
+        cur = next;
+    }
+    (i, out, esc)
+}
+
+// Whether the byte after a pair of line breaks may open a line the dense
+// loop does not take: a `.`, or another line break.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn neon64_opens_line(byte: u8) -> bool {
+    const SET: u64 = 1 << b'.' | 1 << b'\r' | 1 << b'\n';
+    byte < 64 && (SET >> byte) & 1 != 0
+}
+
+// One window of [`neon64_dense_run`] whose first `from` bytes are already
+// consumed: they are read and dropped. `esc` is whether the byte at `from`
+// is escaped. Returns the advanced output pointer and whether the byte after
+// the window is escaped, or `None`, with nothing written that counts, when
+// the window is not ordinary.
+//
+// SAFETY (caller): 64 readable bytes at `win` with `to_end`, 67 without; 64
+// writable at `out`; `from < 64`.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn neon64_dense_tail<const SEARCH_END: bool>(
+    win: *const u8,
+    from: usize,
+    esc: u64,
+    to_end: bool,
+    mut out: *mut u8,
+    table: &[[u8; 16]; 32768],
+) -> Option<(*mut u8, u64)> {
+    use std::arch::aarch64::*;
+
+    let constants = Neon64Constants::new();
+    let eq = constants.eq;
+    let crlf_table = constants.crlf_table;
+    let bit_weights = constants.bit_weights;
+    let normal_offset = constants.normal_offset;
+    let escaped_offset = constants.escaped_offset;
+
+    let data = vld1q_u8_x4(win);
+    let (a, b, c, d) = (data.0, data.1, data.2, data.3);
+    let eq_a = vceqq_u8(a, eq);
+    let eq_b = vceqq_u8(b, eq);
+    let eq_c = vceqq_u8(c, eq);
+    let eq_d = vceqq_u8(d, eq);
+    let cmp_a = vqtbx1q_u8(eq_a, crlf_table, a);
+    let cmp_b = vqtbx1q_u8(eq_b, crlf_table, b);
+    let cmp_c = vqtbx1q_u8(eq_c, crlf_table, c);
+    let cmp_d = vqtbx1q_u8(eq_d, crlf_table, d);
+    let merged = neon64_addp(
+        neon64_addp(
+            neon64_addp(vandq_u8(cmp_a, bit_weights), vandq_u8(cmp_b, bit_weights)),
+            neon64_addp(vandq_u8(cmp_c, bit_weights), vandq_u8(cmp_d, bit_weights)),
+        ),
+        neon64_addp(
+            neon64_addp(vandq_u8(eq_a, bit_weights), vandq_u8(eq_b, bit_weights)),
+            neon64_addp(vandq_u8(eq_c, bit_weights), vandq_u8(eq_d, bit_weights)),
+        ),
+    );
+    let mask = vgetq_lane_u64::<0>(vreinterpretq_u64_u8(merged));
+    let mask_eq = vgetq_lane_u64::<1>(vreinterpretq_u64_u8(merged));
+
+    // The candidates of the dense run, over the dropped bytes too: a line
+    // break among them can open a line the kept bytes continue. A window
+    // that ends the input has no byte after it to read, so a `=`, CR or LF
+    // in its last three bytes leaves it to the caller.
+    if to_end && (mask >> 61) != 0 {
+        return None;
+    }
+    let breaks = mask & !mask_eq;
+    let pairs = breaks & ((breaks >> 1) | ((!breaks << 1) & (1 << 63)));
+    if pairs != 0 {
+        let j = pairs.trailing_zeros() as usize;
+        let after = (u32::from_le_bytes((win.add(j) as *const [u8; 4]).read()) >> 16) as u16;
+        if (pairs & (pairs - 1)) != 0
+            || neon64_opens_line(after as u8)
+            || (SEARCH_END && after == u16::from_le_bytes(*b"=y"))
+        {
+            return None;
+        }
+    }
+    // The window reads "escaped" off the byte before; at `from` that has to
+    // agree with `esc` (it does not after an escaped `=`).
+    let live = u64::MAX << from;
+    let escaped = (mask_eq << 1) | (esc & (from == 0) as u64);
+    if ((mask & escaped & live) != 0) | (((escaped >> from) & 1) != esc) {
+        return None;
+    }
+
+    let carry_eq = vdupq_n_u8((escaped as u8 & 1).wrapping_neg());
+    let dec_a = vsubq_u8(
+        a,
+        vbslq_u8(
+            vextq_u8::<15>(carry_eq, eq_a),
+            escaped_offset,
+            normal_offset,
+        ),
+    );
+    let dec_b = vsubq_u8(
+        b,
+        vbslq_u8(vextq_u8::<15>(eq_a, eq_b), escaped_offset, normal_offset),
+    );
+    let dec_c = vsubq_u8(
+        c,
+        vbslq_u8(vextq_u8::<15>(eq_b, eq_c), escaped_offset, normal_offset),
+    );
+    let dec_d = vsubq_u8(
+        d,
+        vbslq_u8(vextq_u8::<15>(eq_c, eq_d), escaped_offset, normal_offset),
+    );
+
+    let skip = mask | !live;
+    let (k0, k1, k2, k3) = per_group_keeps(skip);
+    out = compact_store_16_at(dec_a, skip as u16, k0, table, out);
+    out = compact_store_16_at(dec_b, (skip >> 16) as u16, k1, table, out);
+    out = compact_store_16_at(dec_c, (skip >> 32) as u16, k2, table, out);
+    out = compact_store_16_at(dec_d, (skip >> 48) as u16, k3, table, out);
+    Some((out, mask_eq >> 63))
 }
 
 // "Is any lane of `v` nonzero?" — the oracle's `neon_vect_is_nonzero`
@@ -1842,783 +2293,6 @@ pub(super) unsafe fn decode_normal_run_neon(
 
     let (extra_src, extra_dst) = decode_normal_run_scalar(input, src, output, dst);
     (src - start + extra_src, dst - dst_start + extra_dst)
-}
-
-// ---------------------------------------------------------------------------
-// Neoverse-N1 frozen span kernel (SEARCH_END = false).
-//
-// Maintenance contract — mirror of the AVX2 raw kernels' contract:
-// `decode_kernel_neon64_raw` above remains the SOURCE OF TRUTH and the escape
-// hatch (WEAVER_YENC_N1_ASM=0, or any non-N1 core — Apple silicon never enters
-// here). This block freezes the emission for issue-width-bound Neoverse-N1,
-// where the Rust loop's LLVM allocation pays +20% instructions and +44-86%
-// branches versus the same algorithm hand-scheduled in local perf-counter
-// measurements. Tune the Rust loop, measure via the escape hatch, then
-// update this block if the Rust loop wins.
-//
-// The body is an instruction-for-instruction transliteration of rapidyenc
-// 27f435a's compiled do_decode_simd<isRaw=1, searchEnd=0, 64, do_decode_neon>
-// AArch64 emission, register-for-register, with these deviations:
-//   1. the dot-arm's stp/ldp d12/d13 stack spills -> spare v14/v15 (nostack);
-//   2. the collision block's bit-lane + 0x2a/0x6a reloads -> the already-
-//      resident v17/v18/v25 (the reloads exist in the oracle only because gcc
-//      spilled them around the cold block);
-//   3. rodata pools -> pointer operands on Rust statics; the compact-store
-//      LUT is weaver's own `compact_table_16` (identical 32768x16 layout,
-//      mask<<4 indexing);
-//   4. entry-state vectors v19/v26 are built by the Rust prologue from the
-//      carried scalars instead of the oracle's per-state rodata forms.
-// ---------------------------------------------------------------------------
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-pub(super) mod n1_span {
-    #[repr(C, align(16))]
-    pub struct A16(pub [u8; 16]);
-    // tbx class table: CR (13) and LF (10) -> 0xff; every byte >= 16 keeps the
-    // `=` compare result (tbx semantics). `.` deliberately absent (raw-mode
-    // dots enter via the carried v26 / the dot-arm only).
-    pub static N1_TBX_CRLF: A16 = A16([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0xff, 0, 0]);
-    pub static N1_BIT_LANES: A16 = A16([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128]);
-    // Byte-broadcast for the collision expansion: mask bytes 0/1 to lanes;
-    // bytes 2..7 reached by ext-shifted copies of the mask register.
-    pub static N1_BCAST01: A16 = A16([0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]);
-
-    // Engage on Neoverse-N1 (MIDR implementer 0x41 part 0xd0c) only, with a
-    // runtime escape hatch. Apple silicon compiles this module out entirely
-    // (target_os gate), so the M5-winning Rust path is untouched there.
-    pub fn engaged() -> bool {
-        static ENGAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENGAGED.get_or_init(|| {
-            if std::env::var_os("WEAVER_YENC_N1_ASM").is_some_and(|v| v == "0") {
-                return false;
-            }
-            std::fs::read_to_string("/sys/devices/system/cpu/cpu0/regs/identification/midr_el1")
-                .ok()
-                .and_then(|s| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
-                .is_some_and(|midr| ((midr >> 24) & 0xff) == 0x41 && ((midr >> 4) & 0xfff) == 0xd0c)
-        })
-    }
-
-    // Decode the whole SIMD span (`*i` negative, steps of 64 to 0). On exit
-    // `*i == 0`, `*out` is the advanced output cursor and `*esc_first` the
-    // carried trailing-`=` flag. The caller's tail reserve covers every
-    // lookahead this block performs (deepest read: window + 67).
-    #[allow(unused_assignments)]
-    pub unsafe fn span(
-        sp: *const u8,
-        i: &mut isize,
-        out: &mut *mut u8,
-        esc_first: &mut u64,
-        entry_next_mask: u16,
-        table: *const u8,
-    ) {
-        use std::arch::aarch64::*;
-        let mut cur = unsafe { sp.offset(*i) };
-        let mut i_v = *i;
-        let mut out_v = *out;
-        let mut ef = *esc_first;
-        // v19: lane-A subtrahend vector, byte 0 = 42 | carry<<6 (oracle's
-        // yencOffset trick); v26: carried line-start dot marker.
-        let mut v19_init = [0x2au8; 16];
-        v19_init[0] = 0x2a | ((ef as u8) << 6);
-        let v19_q = unsafe { vld1q_u8(v19_init.as_ptr()) };
-        let zero = unsafe { vdupq_n_u8(0) };
-        let v26_q = match entry_next_mask {
-            1 => unsafe { vsetq_lane_u8::<0>(1, zero) },
-            2 => unsafe { vsetq_lane_u8::<1>(2, zero) },
-            _ => zero,
-        };
-        unsafe {
-            core::arch::asm!(
-                // ---- prologue: pin the constant file (oracle 390ec-39118) --
-                "ldr q3, [{tbx}]",
-                "ldr q17, [{bits}]",
-                "movi v16.16b, #0x3d",
-                "movi v18.16b, #0x2a",
-                "movi v24.16b, #0xd6",
-                "movi v25.16b, #0x6a",
-                "mov w15, #0x2a",
-                "b 2f",
-                // ---- clean window (oracle 39120-39144) ---------------------
-                "1:",
-                "sub v20.16b, v4.16b, v19.16b",
-                "add {cur}, {cur}, #0x40",
-                "add v21.16b, v24.16b, v5.16b",
-                "adds {i}, {i}, #0x40",
-                "add v22.16b, v24.16b, v6.16b",
-                "mov {ef}, #0x0",
-                "add v23.16b, v24.16b, v7.16b",
-                "movi v19.16b, #0x2a",
-                "st1 {{v20.16b-v23.16b}}, [{out}], #64",
-                "b.eq 9f",
-                // ---- loop top (oracle 39148) -------------------------------
-                "2:",
-                "ld1 {{v4.16b-v7.16b}}, [{cur}]",
-                "cmeq v2.16b, v5.16b, v16.16b",
-                "cmeq v1.16b, v6.16b, v16.16b",
-                "cmeq v28.16b, v7.16b, v16.16b",
-                "cmeq v27.16b, v4.16b, v16.16b",
-                "mov v8.16b, v2.16b",
-                "mov v30.16b, v1.16b",
-                "mov v31.16b, v28.16b",
-                "mov v29.16b, v27.16b",
-                "tbx v8.16b, {{v3.16b}}, v5.16b",
-                "tbx v30.16b, {{v3.16b}}, v6.16b",
-                "tbx v31.16b, {{v3.16b}}, v7.16b",
-                "tbx v29.16b, {{v3.16b}}, v4.16b",
-                "orr v0.16b, v8.16b, v30.16b",
-                "orr v29.16b, v26.16b, v29.16b",
-                "orr v0.16b, v0.16b, v31.16b",
-                "orr v0.16b, v0.16b, v29.16b",
-                "uqxtn v0.2s, v0.2d",
-                "fmov x0, d0",
-                "cbz x0, 1b",
-                // ---- specials: bit-weight reduce (oracle 39198-391d8) ------
-                "and v0.16b, v8.16b, v17.16b",
-                "and v29.16b, v29.16b, v17.16b",
-                "and v8.16b, v31.16b, v17.16b",
-                "and v30.16b, v30.16b, v17.16b",
-                "and v31.16b, v27.16b, v17.16b",
-                "and v11.16b, v2.16b, v17.16b",
-                "and v9.16b, v1.16b, v17.16b",
-                "and v10.16b, v28.16b, v17.16b",
-                "addp v30.16b, v30.16b, v8.16b",
-                "addp v29.16b, v29.16b, v0.16b",
-                "addp v31.16b, v31.16b, v11.16b",
-                "addp v8.16b, v9.16b, v10.16b",
-                "addp v0.16b, v29.16b, v30.16b",
-                "addp v30.16b, v31.16b, v8.16b",
-                "addp v0.16b, v0.16b, v30.16b",
-                "mov x5, v0.d[1]",
-                "fmov x4, d0",
-                "cmp x4, x5",
-                "b.ne 5f",
-                // ---- all specials are '=' (oracle 391e4-39224) -------------
-                "3:",
-                "orr x0, {ef}, x5, lsl #1",
-                "tst x0, x4",
-                "b.ne 7f",
-                "ext v28.16b, v1.16b, v28.16b, #15",
-                "lsr x5, x5, #63",
-                "ext v1.16b, v2.16b, v1.16b, #15",
-                "and {ef}, x5, #0xff",
-                "ext v2.16b, v27.16b, v2.16b, #15",
-                "ext v27.16b, v18.16b, v27.16b, #15",
-                "bsl v28.16b, v25.16b, v18.16b",
-                "bsl v1.16b, v25.16b, v18.16b",
-                "bsl v2.16b, v25.16b, v18.16b",
-                "bsl v27.16b, v25.16b, v19.16b",
-                "sub v28.16b, v7.16b, v28.16b",
-                "sub v1.16b, v6.16b, v1.16b",
-                "sub v2.16b, v5.16b, v2.16b",
-                "sub v4.16b, v4.16b, v27.16b",
-                // ---- compaction store (oracle 39228-392b4) -----------------
-                "4:",
-                "ubfiz x1, x4, #4, #15",
-                "cnt v0.8b, v0.8b",
-                "ubfx x3, x4, #16, #15",
-                "ubfx x0, x4, #32, #15",
-                "ubfx x5, x4, #48, #15",
-                "orr w10, w15, {ef:w}, lsl #6",
-                "ldr q5, [{lut}, x1]",
-                "lsl x3, x3, #4",
-                "fmov x1, d0",
-                "lsl x0, x0, #4",
-                "lsl x5, x5, #4",
-                "mov v19.b[0], w10",
-                "tbl v4.16b, {{v4.16b}}, v5.16b",
-                "add {cur}, {cur}, #0x40",
-                "adds {i}, {i}, #0x40",
-                "sub x4, {k8}, x1",
-                "str q4, [{out}]",
-                "add x4, x4, x4, lsr #8",
-                "and x17, x4, #0xff",
-                "ldr q0, [{lut}, x3]",
-                "add x16, {out}, w4, uxtb",
-                "ubfx x11, x4, #16, #8",
-                "ubfx x1, x4, #32, #8",
-                "add x10, x16, x11",
-                "ubfx x4, x4, #48, #8",
-                "tbl v2.16b, {{v2.16b}}, v0.16b",
-                "add x3, x10, x1",
-                "str q2, [{out}, x17]",
-                "add {out}, x3, x4",
-                "ldr q0, [{lut}, x0]",
-                "tbl v1.16b, {{v1.16b}}, v0.16b",
-                "str q1, [x16, x11]",
-                "ldr q0, [{lut}, x5]",
-                "tbl v28.16b, {{v28.16b}}, v0.16b",
-                "str q28, [x10, x1]",
-                "b.ne 2b",
-                "b 9f",
-                // ---- dot-arm: `\r` (+2 `.`) probe (oracle 393d8-394ac) -----
-                "5:",
-                "movi v26.16b, #0x2e",
-                "movi v9.16b, #0xd",
-                "ext v11.16b, v4.16b, v5.16b, #2",
-                "ext v10.16b, v5.16b, v6.16b, #2",
-                "ext v29.16b, v6.16b, v7.16b, #2",
-                "cmeq v8.16b, v4.16b, v9.16b",
-                "cmeq v30.16b, v5.16b, v9.16b",
-                "cmeq v11.16b, v11.16b, v26.16b",
-                "cmeq v10.16b, v10.16b, v26.16b",
-                "cmeq v29.16b, v29.16b, v26.16b",
-                "and v11.16b, v11.16b, v8.16b",
-                "and v10.16b, v10.16b, v30.16b",
-                "ldur q30, [{cur}, #50]",
-                "cmeq v8.16b, v6.16b, v9.16b",
-                "cmeq v9.16b, v7.16b, v9.16b",
-                "cmeq v30.16b, v30.16b, v26.16b",
-                "movi v26.4s, #0x0",
-                "and v29.16b, v29.16b, v8.16b",
-                "orr v8.16b, v11.16b, v10.16b",
-                "and v9.16b, v30.16b, v9.16b",
-                "orr v8.16b, v8.16b, v29.16b",
-                "orr v8.16b, v8.16b, v9.16b",
-                "uqxtn v8.2s, v8.2d",
-                "fmov x0, d8",
-                "cbz x0, 3b",
-                // stuffed dots present: build m2nldot, kill + carry (39440+)
-                "ext v30.16b, v6.16b, v7.16b, #1",
-                "ldur q14, [{cur}, #49]",
-                "movi v15.16b, #0xa",
-                "ext v8.16b, v4.16b, v5.16b, #1",
-                "ext v31.16b, v5.16b, v6.16b, #1",
-                "cmeq v30.16b, v30.16b, v15.16b",
-                "cmeq v8.16b, v8.16b, v15.16b",
-                "cmeq v31.16b, v31.16b, v15.16b",
-                "cmeq v14.16b, v14.16b, v15.16b",
-                "and v8.16b, v8.16b, v17.16b",
-                "and v14.16b, v14.16b, v9.16b",
-                "and v9.16b, v30.16b, v17.16b",
-                "and v30.16b, v31.16b, v17.16b",
-                "and v8.16b, v8.16b, v11.16b",
-                "ext v26.16b, v14.16b, v26.16b, #14",
-                "and v9.16b, v9.16b, v29.16b",
-                "and v14.16b, v14.16b, v17.16b",
-                "and v10.16b, v30.16b, v10.16b",
-                "addp v9.16b, v9.16b, v14.16b",
-                "addp v8.16b, v8.16b, v10.16b",
-                "addp v8.16b, v8.16b, v9.16b",
-                "addp v8.16b, v8.16b, v8.16b",
-                "shl v8.2d, v8.2d, #2",
-                "fmov x0, d8",
-                "orr v0.16b, v0.16b, v8.16b",
-                "orr x4, x4, x0",
-                "b 3b",
-                // ---- consecutive-'=' collision (oracle 3954c-395e4) --------
-                "7:",
-                "bic x0, x5, x0",
-                "and x0, x0, #0x5555555555555555",
-                "add x0, x0, x5",
-                "eor x0, x0, #0x5555555555555555",
-                "and x0, x0, x5",
-                "ldr q14, [{bcast}]",
-                "orr {ef}, {ef}, x0, lsl #1",
-                "lsr x0, x0, #63",
-                "fmov d8, {ef}",
-                "bic x4, x4, {ef}",
-                "and {ef}, x0, #0xff",
-                "ext v2.16b, v8.16b, v8.16b, #2",
-                "ext v1.16b, v8.16b, v8.16b, #4",
-                "ext v28.16b, v8.16b, v8.16b, #6",
-                "tbl v27.16b, {{v8.16b}}, v14.16b",
-                "tbl v2.16b, {{v2.16b}}, v14.16b",
-                "tbl v1.16b, {{v1.16b}}, v14.16b",
-                "tbl v28.16b, {{v28.16b}}, v14.16b",
-                "cmtst v27.16b, v27.16b, v17.16b",
-                "cmtst v2.16b, v2.16b, v17.16b",
-                "cmtst v1.16b, v1.16b, v17.16b",
-                "cmtst v28.16b, v28.16b, v17.16b",
-                "bsl v27.16b, v25.16b, v18.16b",
-                "bsl v2.16b, v25.16b, v18.16b",
-                "bsl v1.16b, v25.16b, v18.16b",
-                "bsl v28.16b, v25.16b, v18.16b",
-                "bic v0.16b, v0.16b, v8.16b",
-                "sub v2.16b, v5.16b, v2.16b",
-                "sub v1.16b, v6.16b, v1.16b",
-                "sub v28.16b, v7.16b, v28.16b",
-                "sub v4.16b, v4.16b, v27.16b",
-                "b 4b",
-                "9:",
-                cur = inout(reg) cur,
-                i = inout(reg) i_v,
-                out = inout(reg) out_v,
-                ef = inout(reg) ef,
-                lut = in(reg) table,
-                k8 = in(reg) 0x0808080808080808u64,
-                tbx = in(reg) N1_TBX_CRLF.0.as_ptr(),
-                bits = in(reg) N1_BIT_LANES.0.as_ptr(),
-                bcast = in(reg) N1_BCAST01.0.as_ptr(),
-                inout("v19") v19_q => _,
-                inout("v26") v26_q => _,
-                out("x0") _, out("x1") _, out("x3") _, out("x4") _, out("x5") _,
-                out("x10") _, out("x11") _, out("x12") _, out("x15") _,
-                out("x16") _, out("x17") _,
-                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _,
-                out("v5") _, out("v6") _, out("v7") _, out("v8") _, out("v9") _,
-                out("v10") _, out("v11") _, out("v14") _, out("v15") _,
-                out("v16") _, out("v17") _, out("v18") _, out("v20") _,
-                out("v21") _, out("v22") _, out("v23") _, out("v24") _,
-                out("v25") _, out("v27") _, out("v28") _, out("v29") _,
-                out("v30") _, out("v31") _,
-                options(nostack),
-            );
-        }
-        *i = i_v;
-        *out = out_v;
-        *esc_first = ef;
-    }
-}
-
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-pub(super) mod n1_span_se {
-    use super::n1_span::{N1_BCAST01, N1_BIT_LANES, N1_TBX_CRLF};
-
-    // SEARCH_END = true variant of [`super::n1_span::span`]: the same frozen
-    // window body, plus weaver's OWN terminator machinery (NOT the oracle's —
-    // weaver's mask-space candidate probe beats the oracle's per-window
-    // vector probe by ~19% on crlf until_end, so this block freezes weaver's
-    // design, hand-scheduled):
-    //   - loop-top pending-tail dispatch (`cbz` + 2 `tbnz`, tags at bits
-    //     61/62/63 exactly as the Rust loop);
-    //   - no-dot arm: scalar cand = mask & (mask>>1 | 1<<63) & (eq>>2 | 3<<62),
-    //     in-asm vector resolution on hit, in-asm tail classification;
-    //   - dot arm: scalar cand2 over the reduced `\r\n.` bits; any hit exits
-    //     with `kind = 5` and the window unconsumed — the Rust loop reprocesses
-    //     it with its full probe and continues (rare^2: a dot window whose
-    //     specials also alias a terminator shape).
-    //
-    // Exit protocol via `kind`: 0 = span done (i == 0); 1 = terminator break
-    // (mask_out valid, i at the unconsumed window); 2/3/4 = pending-tail
-    // resume hit (Cr / CrLf / CrLfEq); 5 = resolve-window-in-Rust (v26
-    // exported to `nmm_out`, pending clear).
-    #[allow(clippy::too_many_arguments)]
-    pub unsafe fn span_se(
-        sp: *const u8,
-        i: &mut isize,
-        out: &mut *mut u8,
-        esc_first: &mut u64,
-        pending_tail: &mut u64,
-        mask_out: &mut u64,
-        kind: &mut u64,
-        entry_next_mask: u16,
-        nmm_out: &mut [u8; 16],
-        table: *const u8,
-    ) {
-        use std::arch::aarch64::*;
-        let cur = unsafe { sp.offset(*i) };
-        let mut i_v = *i;
-        let mut out_v = *out;
-        let mut ef = *esc_first;
-        let mut pend = *pending_tail;
-        let mut kind_v: u64 = 0;
-        let mut mout: u64 = 0;
-        let mut v19_init = [0x2au8; 16];
-        v19_init[0] = 0x2a | ((ef as u8) << 6);
-        let v19_q = unsafe { vld1q_u8(v19_init.as_ptr()) };
-        let zero = unsafe { vdupq_n_u8(0) };
-        let v26_q = match entry_next_mask {
-            1 => unsafe { vsetq_lane_u8::<0>(1, zero) },
-            2 => unsafe { vsetq_lane_u8::<1>(2, zero) },
-            _ => zero,
-        };
-        unsafe {
-            core::arch::asm!(
-                "ldr q3, [{tbx}]",
-                "ldr q17, [{bits}]",
-                "movi v16.16b, #0x3d",
-                "movi v18.16b, #0x2a",
-                "movi v24.16b, #0xd6",
-                "movi v25.16b, #0x6a",
-                "mov w15, #0x2a",
-                "b 2f",
-                // ---- clean window --------------------------------------
-                "1:",
-                "sub v20.16b, v4.16b, v19.16b",
-                "add {cur}, {cur}, #0x40",
-                "add v21.16b, v24.16b, v5.16b",
-                "adds {i}, {i}, #0x40",
-                "add v22.16b, v24.16b, v6.16b",
-                "mov {ef}, #0x0",
-                "add v23.16b, v24.16b, v7.16b",
-                "movi v19.16b, #0x2a",
-                "st1 {{v20.16b-v23.16b}}, [{out}], #64",
-                "b.eq 9f",
-                // ---- loop top: pending dispatch, then the window body --
-                "2:",
-                "cbz {pend}, 20f",
-                "ldrb w0, [{cur}]",
-                "tbnz {pend}, #63, 21f",
-                "tbnz {pend}, #62, 22f",
-                "cmp w0, #0x79",
-                "b.eq 33f",
-                "mov {pend}, xzr",
-                "b 20f",
-                "21:",
-                "cmp w0, #0xa",
-                "b.ne 25f",
-                "ldrb w1, [{cur}, #1]",
-                "cmp w1, #0x3d",
-                "b.ne 25f",
-                "ldrb w1, [{cur}, #2]",
-                "cmp w1, #0x79",
-                "b.eq 31f",
-                "25:",
-                "mov {pend}, xzr",
-                "b 20f",
-                "22:",
-                "cmp w0, #0x3d",
-                "b.ne 25b",
-                "ldrb w1, [{cur}, #1]",
-                "cmp w1, #0x79",
-                "b.eq 32f",
-                "b 25b",
-                "20:",
-                "ld1 {{v4.16b-v7.16b}}, [{cur}]",
-                "cmeq v2.16b, v5.16b, v16.16b",
-                "cmeq v1.16b, v6.16b, v16.16b",
-                "cmeq v28.16b, v7.16b, v16.16b",
-                "cmeq v27.16b, v4.16b, v16.16b",
-                "mov v8.16b, v2.16b",
-                "mov v30.16b, v1.16b",
-                "mov v31.16b, v28.16b",
-                "mov v29.16b, v27.16b",
-                "tbx v8.16b, {{v3.16b}}, v5.16b",
-                "tbx v30.16b, {{v3.16b}}, v6.16b",
-                "tbx v31.16b, {{v3.16b}}, v7.16b",
-                "tbx v29.16b, {{v3.16b}}, v4.16b",
-                "orr v0.16b, v8.16b, v30.16b",
-                "orr v29.16b, v26.16b, v29.16b",
-                "orr v0.16b, v0.16b, v31.16b",
-                "orr v0.16b, v0.16b, v29.16b",
-                "uqxtn v0.2s, v0.2d",
-                "fmov x0, d0",
-                "cbz x0, 1b",
-                "and v0.16b, v8.16b, v17.16b",
-                "and v29.16b, v29.16b, v17.16b",
-                "and v8.16b, v31.16b, v17.16b",
-                "and v30.16b, v30.16b, v17.16b",
-                "and v31.16b, v27.16b, v17.16b",
-                "and v11.16b, v2.16b, v17.16b",
-                "and v9.16b, v1.16b, v17.16b",
-                "and v10.16b, v28.16b, v17.16b",
-                "addp v30.16b, v30.16b, v8.16b",
-                "addp v29.16b, v29.16b, v0.16b",
-                "addp v31.16b, v31.16b, v11.16b",
-                "addp v8.16b, v9.16b, v10.16b",
-                "addp v0.16b, v29.16b, v30.16b",
-                "addp v30.16b, v31.16b, v8.16b",
-                "addp v0.16b, v0.16b, v30.16b",
-                "mov x5, v0.d[1]",
-                "fmov x4, d0",
-                "cmp x4, x5",
-                "b.ne 5f",
-                // ---- all-eq path ---------------------------------------
-                "3:",
-                "orr x0, {ef}, x5, lsl #1",
-                "tst x0, x4",
-                "b.ne 7f",
-                "ext v28.16b, v1.16b, v28.16b, #15",
-                "lsr x5, x5, #63",
-                "ext v1.16b, v2.16b, v1.16b, #15",
-                "and {ef}, x5, #0xff",
-                "ext v2.16b, v27.16b, v2.16b, #15",
-                "ext v27.16b, v18.16b, v27.16b, #15",
-                "bsl v28.16b, v25.16b, v18.16b",
-                "bsl v1.16b, v25.16b, v18.16b",
-                "bsl v2.16b, v25.16b, v18.16b",
-                "bsl v27.16b, v25.16b, v19.16b",
-                "sub v28.16b, v7.16b, v28.16b",
-                "sub v1.16b, v6.16b, v1.16b",
-                "sub v2.16b, v5.16b, v2.16b",
-                "sub v4.16b, v4.16b, v27.16b",
-                // ---- compaction store ----------------------------------
-                "4:",
-                "ubfiz x1, x4, #4, #15",
-                "cnt v0.8b, v0.8b",
-                "ubfx x3, x4, #16, #15",
-                "ubfx x0, x4, #32, #15",
-                "ubfx x5, x4, #48, #15",
-                "orr w10, w15, {ef:w}, lsl #6",
-                "ldr q5, [{lut}, x1]",
-                "lsl x3, x3, #4",
-                "fmov x1, d0",
-                "lsl x0, x0, #4",
-                "lsl x5, x5, #4",
-                "mov v19.b[0], w10",
-                "tbl v4.16b, {{v4.16b}}, v5.16b",
-                "add {cur}, {cur}, #0x40",
-                "adds {i}, {i}, #0x40",
-                "sub x4, {k8}, x1",
-                "str q4, [{out}]",
-                "add x4, x4, x4, lsr #8",
-                "and x17, x4, #0xff",
-                "ldr q0, [{lut}, x3]",
-                "add x16, {out}, w4, uxtb",
-                "ubfx x11, x4, #16, #8",
-                "ubfx x1, x4, #32, #8",
-                "add x10, x16, x11",
-                "ubfx x4, x4, #48, #8",
-                "tbl v2.16b, {{v2.16b}}, v0.16b",
-                "add x3, x10, x1",
-                "str q2, [{out}, x17]",
-                "add {out}, x3, x4",
-                "ldr q0, [{lut}, x0]",
-                "tbl v1.16b, {{v1.16b}}, v0.16b",
-                "str q1, [x16, x11]",
-                "ldr q0, [{lut}, x5]",
-                "tbl v28.16b, {{v28.16b}}, v0.16b",
-                "str q28, [x10, x1]",
-                "b.ne 2b",
-                "b 9f",
-                // ---- dot-arm: `\r` (+2 `.`) probe -----------------------
-                "5:",
-                "mov v20.16b, v26.16b",
-                "movi v26.16b, #0x2e",
-                "movi v9.16b, #0xd",
-                "ext v11.16b, v4.16b, v5.16b, #2",
-                "ext v10.16b, v5.16b, v6.16b, #2",
-                "ext v29.16b, v6.16b, v7.16b, #2",
-                "cmeq v8.16b, v4.16b, v9.16b",
-                "cmeq v30.16b, v5.16b, v9.16b",
-                "cmeq v11.16b, v11.16b, v26.16b",
-                "cmeq v10.16b, v10.16b, v26.16b",
-                "cmeq v29.16b, v29.16b, v26.16b",
-                "and v11.16b, v11.16b, v8.16b",
-                "and v10.16b, v10.16b, v30.16b",
-                "ldur q30, [{cur}, #50]",
-                "cmeq v8.16b, v6.16b, v9.16b",
-                "cmeq v9.16b, v7.16b, v9.16b",
-                "cmeq v30.16b, v30.16b, v26.16b",
-                "and v29.16b, v29.16b, v8.16b",
-                "orr v8.16b, v11.16b, v10.16b",
-                "and v9.16b, v30.16b, v9.16b",
-                "orr v8.16b, v8.16b, v29.16b",
-                "orr v8.16b, v8.16b, v9.16b",
-                "uqxtn v8.2s, v8.2d",
-                "fmov x0, d8",
-                "cbz x0, 6f",
-                // stuffed dots present: reduce m2nldot FIRST, then cand2
-                "ext v30.16b, v6.16b, v7.16b, #1",
-                "ldur q14, [{cur}, #49]",
-                "movi v15.16b, #0xa",
-                "ext v8.16b, v4.16b, v5.16b, #1",
-                "ext v31.16b, v5.16b, v6.16b, #1",
-                "cmeq v30.16b, v30.16b, v15.16b",
-                "cmeq v8.16b, v8.16b, v15.16b",
-                "cmeq v31.16b, v31.16b, v15.16b",
-                "cmeq v14.16b, v14.16b, v15.16b",
-                "and v8.16b, v8.16b, v17.16b",
-                "and v14.16b, v14.16b, v9.16b",
-                "and v9.16b, v30.16b, v17.16b",
-                "and v30.16b, v31.16b, v17.16b",
-                "and v8.16b, v8.16b, v11.16b",
-                "and v9.16b, v9.16b, v29.16b",
-                "and v10.16b, v30.16b, v10.16b",
-                "and v30.16b, v14.16b, v17.16b",
-                "addp v9.16b, v9.16b, v30.16b",
-                "addp v8.16b, v8.16b, v10.16b",
-                "addp v8.16b, v8.16b, v9.16b",
-                "addp v8.16b, v8.16b, v8.16b",
-                "fmov x0, d8",
-                // cand2 = (dotc & mask>>3) | dotc>>61 | no-dot cand form
-                "lsr x1, x4, #3",
-                "and x1, x1, x0",
-                "orr x1, x1, x0, lsr #61",
-                "lsr x3, x4, #1",
-                "orr x3, x3, #0x8000000000000000",
-                "and x3, x3, x4",
-                "lsr x10, x5, #2",
-                "orr x10, x10, #0xc000000000000000",
-                "and x3, x3, x10",
-                "orr x1, x1, x3",
-                "cbnz x1, 36f",
-                // no candidate: fold the dot kills + carry, rejoin
-                "shl v8.2d, v8.2d, #2",
-                "fmov x0, d8",
-                "movi v26.4s, #0x0",
-                "ext v26.16b, v14.16b, v26.16b, #14",
-                "orr v0.16b, v0.16b, v8.16b",
-                "orr x4, x4, x0",
-                "b 3b",
-                // ---- no-dot arm: scalar cand + in-asm resolution --------
-                "6:",
-                "movi v26.4s, #0x0",
-                "lsr x0, x4, #1",
-                "orr x0, x0, #0x8000000000000000",
-                "and x0, x0, x4",
-                "lsr x1, x5, #2",
-                "orr x1, x1, #0xc000000000000000",
-                "and x0, x0, x1",
-                "cbz x0, 3b",
-                "lsl x1, x0, #2",
-                "cbz x1, 66f",
-                // in-window: m3eqy any?
-                "movi v20.16b, #0x79",
-                "ext v21.16b, v27.16b, v2.16b, #2",
-                "ext v22.16b, v2.16b, v1.16b, #2",
-                "ext v23.16b, v1.16b, v28.16b, #2",
-                "ldur q30, [{cur}, #50]",
-                "cmeq v30.16b, v30.16b, v16.16b",
-                "ext v8.16b, v4.16b, v5.16b, #3",
-                "ext v9.16b, v5.16b, v6.16b, #3",
-                "ext v10.16b, v6.16b, v7.16b, #3",
-                "ldur q11, [{cur}, #51]",
-                "cmeq v8.16b, v8.16b, v20.16b",
-                "cmeq v9.16b, v9.16b, v20.16b",
-                "cmeq v10.16b, v10.16b, v20.16b",
-                "cmeq v11.16b, v11.16b, v20.16b",
-                "and v21.16b, v21.16b, v8.16b",
-                "and v22.16b, v22.16b, v9.16b",
-                "and v23.16b, v23.16b, v10.16b",
-                "and v30.16b, v30.16b, v11.16b",
-                "orr v8.16b, v21.16b, v22.16b",
-                "orr v9.16b, v23.16b, v30.16b",
-                "orr v8.16b, v8.16b, v9.16b",
-                "uqxtn v8.2s, v8.2d",
-                "fmov x1, d8",
-                "cbz x1, 66f",
-                // full match_end = m3eqy & lf & cr per lane
-                "movi v31.16b, #0xd",
-                "movi v20.16b, #0xa",
-                "cmeq v8.16b, v4.16b, v31.16b",
-                "cmeq v9.16b, v5.16b, v31.16b",
-                "cmeq v10.16b, v6.16b, v31.16b",
-                "cmeq v11.16b, v7.16b, v31.16b",
-                "ext v29.16b, v4.16b, v5.16b, #1",
-                "cmeq v29.16b, v29.16b, v20.16b",
-                "and v8.16b, v8.16b, v29.16b",
-                "ext v29.16b, v5.16b, v6.16b, #1",
-                "cmeq v29.16b, v29.16b, v20.16b",
-                "and v9.16b, v9.16b, v29.16b",
-                "ext v29.16b, v6.16b, v7.16b, #1",
-                "cmeq v29.16b, v29.16b, v20.16b",
-                "and v10.16b, v10.16b, v29.16b",
-                "ldur q29, [{cur}, #49]",
-                "cmeq v29.16b, v29.16b, v20.16b",
-                "and v11.16b, v11.16b, v29.16b",
-                "and v21.16b, v21.16b, v8.16b",
-                "and v22.16b, v22.16b, v9.16b",
-                "and v23.16b, v23.16b, v10.16b",
-                "and v30.16b, v30.16b, v11.16b",
-                "orr v8.16b, v21.16b, v22.16b",
-                "orr v9.16b, v23.16b, v30.16b",
-                "orr v8.16b, v8.16b, v9.16b",
-                "uqxtn v8.2s, v8.2d",
-                "fmov x1, d8",
-                "cbnz x1, 35f",
-                // tail classification (cand bits 61+)
-                "66:",
-                "lsr x1, x0, #61",
-                "cbz x1, 3b",
-                "ldrb w1, [{cur}, #61]",
-                "ldrb w3, [{cur}, #62]",
-                "ldrb w10, [{cur}, #63]",
-                "mov w11, #0x3d",
-                "cmp w1, #0xd",
-                "ccmp w3, #0xa, #0, eq",
-                "ccmp w10, w11, #0, eq",
-                "b.ne 67f",
-                "mov {pend}, #0x2000000000000000",
-                "b 3b",
-                "67:",
-                "cmp w3, #0xd",
-                "ccmp w10, #0xa, #0, eq",
-                "b.ne 68f",
-                "mov {pend}, #0x4000000000000000",
-                "b 3b",
-                "68:",
-                "cmp w10, #0xd",
-                "b.ne 3b",
-                "mov {pend}, #0x8000000000000000",
-                "b 3b",
-                // ---- collision block -----------------------------------
-                "7:",
-                "bic x0, x5, x0",
-                "and x0, x0, #0x5555555555555555",
-                "add x0, x0, x5",
-                "eor x0, x0, #0x5555555555555555",
-                "and x0, x0, x5",
-                "ldr q14, [{bcast}]",
-                "orr {ef}, {ef}, x0, lsl #1",
-                "lsr x0, x0, #63",
-                "fmov d8, {ef}",
-                "bic x4, x4, {ef}",
-                "and {ef}, x0, #0xff",
-                "ext v2.16b, v8.16b, v8.16b, #2",
-                "ext v1.16b, v8.16b, v8.16b, #4",
-                "ext v28.16b, v8.16b, v8.16b, #6",
-                "tbl v27.16b, {{v8.16b}}, v14.16b",
-                "tbl v2.16b, {{v2.16b}}, v14.16b",
-                "tbl v1.16b, {{v1.16b}}, v14.16b",
-                "tbl v28.16b, {{v28.16b}}, v14.16b",
-                "cmtst v27.16b, v27.16b, v17.16b",
-                "cmtst v2.16b, v2.16b, v17.16b",
-                "cmtst v1.16b, v1.16b, v17.16b",
-                "cmtst v28.16b, v28.16b, v17.16b",
-                "bsl v27.16b, v25.16b, v18.16b",
-                "bsl v2.16b, v25.16b, v18.16b",
-                "bsl v1.16b, v25.16b, v18.16b",
-                "bsl v28.16b, v25.16b, v18.16b",
-                "bic v0.16b, v0.16b, v8.16b",
-                "sub v2.16b, v5.16b, v2.16b",
-                "sub v1.16b, v6.16b, v1.16b",
-                "sub v28.16b, v7.16b, v28.16b",
-                "sub v4.16b, v4.16b, v27.16b",
-                "b 4b",
-                // ---- exits ---------------------------------------------
-                "31:",
-                "mov {kind}, #2",
-                "b 9f",
-                "32:",
-                "mov {kind}, #3",
-                "b 9f",
-                "33:",
-                "mov {kind}, #4",
-                "b 9f",
-                "35:",
-                "mov {kind}, #1",
-                "mov {mout}, x4",
-                "b 9f",
-                "36:",
-                "mov {kind}, #5",
-                "st1 {{v20.16b}}, [{nmm}]",
-                "9:",
-                cur = inout(reg) cur => _,
-                i = inout(reg) i_v,
-                out = inout(reg) out_v,
-                ef = inout(reg) ef,
-                pend = inout(reg) pend,
-                kind = inout(reg) kind_v,
-                mout = inout(reg) mout,
-                lut = in(reg) table,
-                k8 = in(reg) 0x0808080808080808u64,
-                tbx = in(reg) N1_TBX_CRLF.0.as_ptr(),
-                bits = in(reg) N1_BIT_LANES.0.as_ptr(),
-                bcast = in(reg) N1_BCAST01.0.as_ptr(),
-                nmm = in(reg) nmm_out.as_mut_ptr(),
-                inout("v19") v19_q => _,
-                inout("v26") v26_q => _,
-                out("x0") _, out("x1") _, out("x3") _, out("x4") _, out("x5") _,
-                out("x10") _, out("x11") _, out("x12") _, out("x15") _,
-                out("x16") _, out("x17") _,
-                out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _,
-                out("v5") _, out("v6") _, out("v7") _, out("v8") _, out("v9") _,
-                out("v10") _, out("v11") _, out("v14") _, out("v15") _,
-                out("v16") _, out("v17") _, out("v18") _, out("v20") _,
-                out("v21") _, out("v22") _, out("v23") _, out("v24") _,
-                out("v25") _, out("v27") _, out("v28") _, out("v29") _,
-                out("v30") _, out("v31") _,
-                options(nostack),
-            );
-        }
-        *i = i_v;
-        *out = out_v;
-        *esc_first = ef;
-        *pending_tail = pend;
-        *mask_out = mout;
-        *kind = kind_v;
-    }
 }
 
 // The window kernel against the scalar machine, at the boundaries this file

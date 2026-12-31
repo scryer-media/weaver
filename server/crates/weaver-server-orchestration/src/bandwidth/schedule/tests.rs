@@ -471,7 +471,7 @@ async fn a_failed_apply_retries_without_repeating_successful_tracks() {
     evaluator
         .apply(&entries, local_time(28, 8, 0), |action| {
             std::future::ready(if action == ScheduleAction::Pause {
-                Err("unavailable".into())
+                Err(ScheduleFault::NoServers)
             } else {
                 Ok(())
             })
@@ -933,6 +933,71 @@ async fn initial_replay_preserves_pause_speed_and_profile_before_the_first_pipel
     task.shutdown().await;
 }
 
+// What the limits a run starts on are read against.
+const SAVED: crate::proxies::Bandwidth = crate::proxies::Bandwidth {
+    download_bps: Some(1_000),
+    upload_bps: Some(500),
+    split: Some(crate::bandwidth::BandwidthSplit { usenet_pct: 80 }),
+};
+
+async fn pipeline_saved_with(
+    temp: &tempfile::TempDir,
+    db: crate::Database,
+) -> (crate::pipeline::Pipeline, SchedulerHandle) {
+    let mut config = db.load_config().unwrap();
+    config.data_dir = temp.path().join("data").display().to_string();
+    config.bandwidth = SAVED;
+    let (pipeline, handle, _) =
+        crate::pipeline::test_support::idle_pipeline(db, Arc::new(RwLock::new(config))).await;
+    (pipeline, handle)
+}
+
+// A first pass that cannot read its stored state applies no rule: the start
+// goes on, on the saved limits.
+#[tokio::test(start_paused = true)]
+async fn a_failed_first_pass_starts_on_the_saved_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut pipeline, handle) =
+        pipeline_saved_with(&temp, crate::Database::open_in_memory().unwrap()).await;
+    let db = crate::Database::open_in_memory().unwrap();
+    let datastore = db.datastore();
+    db.run_sql_blocking(async move {
+        crate::persistence::sql_runtime::SqlRuntime::execute(
+            datastore.write_exec(),
+            "ALTER TABLE settings RENAME TO unavailable_settings",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .unwrap();
+    let (mut task, replayed) = spawn_evaluator_with_services(
+        handle,
+        Arc::new(RwLock::new(vec![entry(
+            "speed",
+            "00:00",
+            vec![],
+            global_speed(100),
+        )])),
+        ScheduleServices {
+            db: Some(db),
+            ..Default::default()
+        },
+    );
+
+    task.start_global_limits(&mut pipeline).await;
+
+    assert!(replayed.await.unwrap().is_err());
+    assert_eq!(
+        pipeline.torrent_start_rates(),
+        crate::bandwidth::ClassRates {
+            download: Some(200),
+            upload: Some(500),
+        }
+    );
+    task.shutdown().await;
+}
+
 #[tokio::test]
 async fn timed_download_resume_does_not_defer_intake_resume() {
     let db = crate::Database::open_in_memory().unwrap();
@@ -1086,7 +1151,7 @@ async fn failed_watch_folder_resume_does_not_pause_scanning() {
 #[tokio::test]
 async fn failed_scheduled_server_activation_restores_persisted_state() {
     let db = crate::Database::open_in_memory().unwrap();
-    let server: crate::servers::ServerConfig = serde_json::from_value(serde_json::json!({
+    let server: crate::servers::ServerConfig = weaver_json::from_value(weaver_json::json!({
         "id": 42, "host": "news.example.test", "port": 119, "tls": false,
         "connections": 1, "active": false
     }))
@@ -1102,7 +1167,11 @@ async fn failed_scheduled_server_activation_restores_persisted_state() {
     let service = crate::servers::service::ServersService::new(db.clone(), config.clone(), handle);
     for _ in 0..2 {
         let error = service.set_active(42, true).await.unwrap_err();
-        assert!(error.contains("server transfer policy registry unavailable"));
+        assert!(
+            error
+                .to_string()
+                .contains("server transfer policy registry unavailable")
+        );
         assert!(!config.read().await.servers[0].active);
         assert!(!db.load_config().unwrap().servers[0].active);
     }
@@ -1141,12 +1210,12 @@ async fn initial_metadata_failure_pauses_intake_until_recovery() {
             ..Default::default()
         },
     );
+    let fault = replayed.await.unwrap().unwrap_err();
+    assert!(matches!(fault, ScheduleReplayFault::StateUnavailable(_)));
     assert!(
-        replayed
-            .await
-            .unwrap()
-            .unwrap_err()
-            .contains("cannot load schedule intake state")
+        fault
+            .to_string()
+            .starts_with("cannot load schedule intake state: ")
     );
     assert!(config.read().await.watch_folder.scanning_paused);
     assert!(rss.is_scheduled_paused());
@@ -1413,5 +1482,75 @@ async fn a_global_speed_rule_is_not_reapplied_until_its_next_edge() {
     assert_eq!(
         effects_at(&mut evaluator, &entries, local_time(29, 18, 0)).await,
         [(ScheduleTrack::Speed(Global), speeds(&[(Global, 1_000)]))]
+    );
+}
+
+// What a rule's hold and the log say of an action that was not put in force.
+#[test]
+fn a_schedule_fault_reads_as_its_cause_says() {
+    let store = || crate::StateError::Database(crate::persistence::StoreFault::injected("closed"));
+    for (fault, words) in [
+        (
+            ScheduleFault::NoServers,
+            "servers service is not available".to_owned(),
+        ),
+        (
+            ScheduleFault::NoDatabase,
+            "database is not available".to_owned(),
+        ),
+        (
+            ScheduleFault::NoRss,
+            "RSS service is not available".to_owned(),
+        ),
+        (
+            ScheduleFault::NoWatchFolder,
+            "watch folder service is not available".to_owned(),
+        ),
+        (store().into(), store().to_string()),
+        (
+            ServerChangeFault::Missing(7).into(),
+            "server 7 is missing from the runtime configuration".to_owned(),
+        ),
+        (
+            PruneFault::Store(vec![store(), store()]).into(),
+            format!("{}; {}", store(), store()),
+        ),
+    ] {
+        assert_eq!(fault.to_string(), words);
+        assert_eq!(ScheduleApplyError::from(fault).to_string(), words);
+    }
+}
+
+// What the download block shows while the schedule holds admission.
+#[test]
+fn an_admission_hold_reads_as_its_cause_says() {
+    let fault = Arc::new(ScheduleFault::NoServers);
+    for (hold, reason, words) in [
+        (
+            AdmissionHold::InitialReplay,
+            HoldReason::InitialReplay,
+            "waiting for the first schedule replay",
+        ),
+        (
+            AdmissionHold::StateUnavailable(Arc::clone(&fault)),
+            HoldReason::StateUnavailable,
+            "cannot load schedule state: servers service is not available",
+        ),
+        (
+            AdmissionHold::ActionFailed {
+                rule: "nights".to_string(),
+                fault: Arc::clone(&fault),
+            },
+            HoldReason::ActionFailed,
+            "schedule rule \"nights\" could not be applied: servers service is not available",
+        ),
+    ] {
+        assert_eq!(hold.reason(), reason);
+        assert_eq!(hold.to_string(), words);
+    }
+    assert_eq!(
+        ScheduleReplayFault::Actions(vec![Arc::clone(&fault), Arc::new(ScheduleFault::NoRss)])
+            .to_string(),
+        "servers service is not available; RSS service is not available"
     );
 }

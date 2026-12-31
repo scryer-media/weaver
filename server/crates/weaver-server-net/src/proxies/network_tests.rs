@@ -226,8 +226,8 @@ fn legacy_proxy_only_and_blocked_routes_never_gain_direct_fallback() {
             };
             let route = Route::from_legacy(&legacy);
             assert_eq!(route.legacy_policy(), Some(legacy));
-            let encoded = serde_json::to_string(&route).unwrap();
-            assert_eq!(serde_json::from_str::<Route>(&encoded).unwrap(), route);
+            let encoded = weaver_json::to_string(&route).unwrap();
+            assert_eq!(weaver_json::from_str::<Route>(&encoded).unwrap(), route);
         }
     }
 }
@@ -466,7 +466,7 @@ fn a_wireguard_proxy_reaches_one_egress_by_only_one_path() {
         ),
     ] {
         let refusal = check(&routes).unwrap_err();
-        assert_eq!(refusal.code(), "WIREGUARD_PROXY_PATH_CONFLICT");
+        assert_eq!(refusal.code().as_str(), "WIREGUARD_PROXY_PATH_CONFLICT");
         let error = refusal.to_string();
         assert!(
             error.starts_with("WireGuard proxy 2 is used on egress 0 by two different paths"),
@@ -523,7 +523,7 @@ fn system_egress_is_unique_and_immutable() {
 
 #[test]
 fn stored_policy_without_direct_permission_fails_closed() {
-    let policy: RoutingPolicy = serde_json::from_str(r#"{"proxyIds":[1]}"#).unwrap();
+    let policy: RoutingPolicy = weaver_json::from_str(r#"{"proxyIds":[1]}"#).unwrap();
     assert!(!policy.allow_direct);
     assert!(matches!(
         policy.route().legs[0].path,
@@ -802,22 +802,23 @@ fn i2p_tunnels_round_trip_through_the_stored_settings() {
         inbound_length_variance: -2,
         outbound_length_variance: 3,
     });
-    let stored = serde_json::to_string(&i2p).unwrap();
+    let stored = weaver_json::to_string(&i2p).unwrap();
     assert!(stored.contains(r#""kind":"I2p""#), "{stored}");
     assert!(
         stored.contains(r#""i2p":{"inboundQuantity":5,"outboundQuantity":2,"inboundLength":1,"outboundLength":4,"inboundLengthVariance":-2,"outboundLengthVariance":3}"#),
         "{stored}"
     );
-    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    let read: ProxyProfile = weaver_json::from_str(&stored).unwrap();
     assert_eq!(read.kind, ProxyKind::I2p);
     assert_eq!(read.i2p, i2p.i2p);
 
-    let socks = serde_json::to_string(&profile(2, ProxyKind::Socks5)).unwrap();
+    let socks = weaver_json::to_string(&profile(2, ProxyKind::Socks5)).unwrap();
     assert!(!socks.contains("i2p"), "{socks}");
     // An I2P profile stored without tunnels reads with the defaults.
     let mut bare = profile(3, ProxyKind::I2p);
     bare.i2p = None;
-    let read: ProxyProfile = serde_json::from_str(&serde_json::to_string(&bare).unwrap()).unwrap();
+    let read: ProxyProfile =
+        weaver_json::from_str(&weaver_json::to_string(&bare).unwrap()).unwrap();
     assert_eq!(read.i2p_tunnels(), Some(I2pTunnels::default()));
     // Saving the same settings keeps the revision.
     assert_eq!(i2p.saved_revision(Some(&i2p)), Some(i2p.revision));
@@ -827,16 +828,16 @@ fn i2p_tunnels_round_trip_through_the_stored_settings() {
 }
 
 // An I2P proxy's mode: a profile stored before the mode existed reads as
-// External and keeps its stored form and revision; Built-in, with no host
-// or port, is refused by its own code, on any kind.
+// External and keeps its stored form and revision. Only a built-in I2P
+// profile runs without a SAM endpoint.
 #[test]
-fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
+fn an_i2p_proxy_is_external_unless_stored_built_in() {
     let mut i2p = profile(1, ProxyKind::I2p);
     i2p.port = DEFAULT_I2P_SAM_PORT;
     assert_eq!(i2p.i2p_mode, I2pMode::External);
-    let stored = serde_json::to_string(&i2p).unwrap();
+    let stored = weaver_json::to_string(&i2p).unwrap();
     assert!(!stored.contains("i2p_mode"), "{stored}");
-    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    let read: ProxyProfile = weaver_json::from_str(&stored).unwrap();
     assert_eq!(read.i2p_mode, I2pMode::External);
     assert_eq!(i2p.check_i2p_mode(), Ok(()));
     assert_eq!(i2p.validate(), Ok(()));
@@ -845,21 +846,40 @@ fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
     built_in.i2p_mode = I2pMode::BuiltIn;
     built_in.host.clear();
     built_in.port = 0;
-    let stored = serde_json::to_string(&built_in).unwrap();
+    let stored = weaver_json::to_string(&built_in).unwrap();
     assert!(stored.contains(r#""i2p_mode":"BuiltIn""#), "{stored}");
-    let read: ProxyProfile = serde_json::from_str(&stored).unwrap();
+    let read: ProxyProfile = weaver_json::from_str(&stored).unwrap();
     assert_eq!(read.i2p_mode, I2pMode::BuiltIn);
+    if cfg!(target_pointer_width = "32") {
+        assert_eq!(
+            built_in.validate(),
+            Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+        );
+        return;
+    }
+    assert_eq!(built_in.check_i2p_mode(), Ok(()));
+    assert_eq!(built_in.validate_config(), Ok(()));
+    assert_eq!(built_in.validate(), Ok(()));
+    let mut invalid = built_in.clone();
+    invalid.port = DEFAULT_I2P_SAM_PORT;
     assert_eq!(
-        built_in.check_i2p_mode(),
-        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+        invalid.validate(),
+        Err(NetworkRefusal::ProxyEndpointInvalid)
     );
+    invalid.port = 0;
+    invalid.i2p = Some(I2pTunnels {
+        inbound_length: 0,
+        ..Default::default()
+    });
+    assert_eq!(invalid.validate(), Err(NetworkRefusal::ProxyI2pLengthRange));
+    invalid.i2p = Some(I2pTunnels {
+        outbound_length: 7,
+        outbound_length_variance: -2,
+        ..Default::default()
+    });
     assert_eq!(
-        built_in.validate_config(),
-        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
-    );
-    assert_eq!(
-        built_in.validate(),
-        Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+        invalid.validate(),
+        Err(NetworkRefusal::ProxyI2pVarianceRange)
     );
     // Changing the mode is a change of settings.
     assert_eq!(built_in.saved_revision(Some(&i2p)), Some(i2p.revision + 1));
@@ -869,6 +889,49 @@ fn an_i2p_proxy_is_external_unless_stored_built_in_and_built_in_is_refused() {
     assert_eq!(
         socks.validate(),
         Err(NetworkRefusal::ProxyI2pBuiltinUnavailable)
+    );
+}
+
+#[test]
+fn built_in_proxies_share_only_identical_underlying_routes_and_names() {
+    let mut profiles = std::collections::HashMap::new();
+    for id in [1, 2] {
+        let mut p = profile(id, ProxyKind::I2p);
+        p.i2p_mode = I2pMode::BuiltIn;
+        profiles.insert(id, p);
+    }
+    let route = |egress_id, ids| Route {
+        legs: vec![RouteLeg {
+            egress_id,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Chain { ids }],
+                direct_fallback: false,
+            },
+        }],
+        failover: Default::default(),
+    };
+    let a = route(0, vec![9, 1]);
+    let b = route(0, vec![9, 2]);
+    let pools = Default::default();
+    assert_eq!(
+        validate_builtin_paths(&[a.clone(), b.clone()], &profiles, &pools),
+        Ok(())
+    );
+    for other in [
+        route(1, vec![9, 2]),
+        route(0, vec![7, 2]),
+        route(0, vec![2]),
+    ] {
+        assert_eq!(
+            validate_builtin_paths(&[a.clone(), other], &profiles, &pools),
+            Err(NetworkRefusal::BuiltInRouterPathConflict)
+        );
+    }
+    profiles.get_mut(&2).unwrap().dns_profile_id += 1;
+    assert_eq!(
+        validate_builtin_paths(&[a, b], &profiles, &pools),
+        Err(NetworkRefusal::BuiltInRouterPathConflict)
     );
 }
 
@@ -908,10 +971,11 @@ fn an_i2p_proxy_is_only_the_last_hop_of_a_chain() {
     }
 }
 
-// Only a torrent route reaches an I2P proxy, alone, at the end of a chain or
-// as a pool member; every other consumer's route is refused, naming it.
+// Only a torrent, feed or search route reaches an I2P proxy, alone, at the
+// end of a chain or as a pool member; every other consumer's route is
+// refused, naming it.
 #[test]
-fn only_a_torrent_route_reaches_an_i2p_proxy() {
+fn only_a_torrent_feed_or_search_route_reaches_an_i2p_proxy() {
     let profiles = HashMap::from([
         (1, profile(1, ProxyKind::I2p)),
         (2, profile(2, ProxyKind::Socks5)),
@@ -946,8 +1010,10 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
     let others = [
         Consumer::Server(3),
         Consumer::Post(3),
-        Consumer::Rss(4),
         Consumer::Outbound,
+        Consumer::SignIn,
+        Consumer::Share(5),
+        Consumer::ShareDiscovery,
     ];
     for rung in &reaching {
         let route = chain_route(rung.clone());
@@ -958,15 +1024,18 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
                 "{rung:?} {consumer:?}"
             );
         }
-        for scope in [
-            TorrentScope::Default,
-            TorrentScope::Category(2),
-            TorrentScope::TrackerRule(5),
+        for consumer in [
+            Consumer::Torrent(TorrentScope::Default),
+            Consumer::Torrent(TorrentScope::Category(2)),
+            Consumer::Torrent(TorrentScope::TrackerRule(5)),
+            Consumer::Rss(4),
+            Consumer::CrossSeedSearch,
+            Consumer::I2pBrowsing,
         ] {
             assert_eq!(
-                Consumer::Torrent(scope).validate_route_proxies(&route, &profiles, &pools),
+                consumer.validate_route_proxies(&route, &profiles, &pools),
                 Ok(()),
-                "{rung:?} {scope:?}"
+                "{rung:?} {consumer:?}"
             );
         }
     }
@@ -986,8 +1055,7 @@ fn only_a_torrent_route_reaches_an_i2p_proxy() {
     );
 }
 
-// A torrent route that reaches I2P reaches nothing else: every rung ends in
-// I2P, no leg goes direct, and no pool holds a clearnet proxy beside an I2P
+// A route that reaches I2P reaches nothing else: every rung ends in I2P, no leg goes direct, and no pool holds a clearnet proxy beside an I2P
 // one.
 #[test]
 fn a_route_that_reaches_i2p_reaches_nothing_else() {
@@ -1020,8 +1088,18 @@ fn a_route_that_reaches_i2p_reaches_nothing_else() {
         }],
         failover: Failover::Redistribute,
     };
-    let torrent = Consumer::Torrent(TorrentScope::Default);
-    let check = |route: &Route| torrent.validate_route_proxies(route, &profiles, &pools);
+    let check = |route: &Route| {
+        let [torrent, others @ ..] = [
+            Consumer::Torrent(TorrentScope::Default),
+            Consumer::Rss(4),
+            Consumer::CrossSeedSearch,
+        ]
+        .map(|consumer| consumer.validate_route_proxies(route, &profiles, &pools));
+        for other in others {
+            assert_eq!(other, torrent, "{route:?}");
+        }
+        torrent
+    };
     for route in [
         ladder(vec![Rung::Proxy { id: 1 }, Rung::Pool { id: 7 }], false),
         ladder(
@@ -1075,4 +1153,41 @@ fn a_route_that_reaches_i2p_reaches_nothing_else() {
             Err(NetworkRefusal::RouteI2pTorrentOnly(Consumer::Outbound)),
         );
     }
+}
+
+// A torrent holds the key of its route across restarts, so one route always
+// has the same one.
+#[test]
+fn a_routes_session_key_does_not_change_between_releases() {
+    use crate::proxies::session_key::{RouteKey, refused_key};
+
+    let ladder = LegPath::Ladder {
+        rungs: vec![Rung::Proxy { id: 7 }, Rung::Chain { ids: vec![1, 2] }],
+        direct_fallback: true,
+    };
+    let named = EgressBinding::Interface {
+        name: "t\u{fc}n\"0\\\u{7f}\n\u{2028}\u{1f310}/a".into(),
+    };
+    let address = EgressBinding::SourceAddress {
+        address: "2001:db8::1".parse().unwrap(),
+    };
+    let keys = [
+        RouteKey::of(0, &EgressBinding::System, &LegPath::Direct),
+        RouteKey::of(3, &named, &ladder),
+        RouteKey::member(u32::MAX, &address, 9),
+        refused_key(&Route::from_legacy(&RoutingPolicy {
+            proxy_ids: vec![1, 2],
+            allow_direct: true,
+            ..Default::default()
+        })),
+    ];
+    assert_eq!(
+        keys.each_ref().map(RouteKey::as_str),
+        [
+            "96dbfdc559c57275",
+            "0da7bb309f724244",
+            "04de4b782be65921",
+            "71f2974a69c65eb5"
+        ]
+    );
 }

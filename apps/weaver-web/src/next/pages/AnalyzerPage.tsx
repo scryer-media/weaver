@@ -204,7 +204,6 @@ export function AnalyzerPage() {
               ),
             }
       }
-      note={t(torrentsOn ? "next.analyzer.note" : "next.analyzer.noteNzb")}
       controls={
         report === null ? undefined : (
           <>
@@ -327,15 +326,7 @@ export function AnalyzerPage() {
           )}
         </DetailBlock>
         {report === null ? (
-          <EmptyState
-            title={t("next.analyzer.emptyTitle")}
-            help
-            body={t(
-              torrentsOn
-                ? "next.analyzer.emptyBody"
-                : "next.analyzer.emptyBodyNzb",
-            )}
-          />
+          <EmptyState title={t("next.analyzer.emptyTitle")} />
         ) : (
           <DetailBlock
             title={t("next.analyzer.report")}

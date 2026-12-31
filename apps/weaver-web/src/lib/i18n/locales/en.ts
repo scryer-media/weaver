@@ -56,6 +56,7 @@ const en: LocaleDictionary = {
   "status.postProcessing": "Post-processing",
   "status.awaitingQueueScripts": "Waiting for queue scripts",
   "status.moving": "Moving",
+  "status.sending": "Sending to share",
   "status.complete": "Complete",
   "status.failed": "Failed",
   "status.paused": "Paused",
@@ -65,6 +66,7 @@ const en: LocaleDictionary = {
   "phase.repairing": "Repairing",
   "phase.extracting": "Extracting",
   "phase.moving": "Moving",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "Pause",

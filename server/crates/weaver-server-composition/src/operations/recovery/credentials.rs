@@ -4,6 +4,8 @@
 use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::{Database, StateError};
+use weaver_server_db::persistence::store_fault::Source;
+use weaver_server_db::persistence::store_fault::{ConflictFault, StoredCredential};
 
 // The start-up credential reads of the queue. Each predicate is the one a
 // partial index of migration 90 is built on, so the reads walk only the jobs
@@ -17,6 +19,12 @@ pub(crate) const ACTIVE_JOB_PASSWORD_CANDIDATES_SQL: &str = "SELECT job_id AS id
 const VPN_ACCOUNT_SESSIONS_SQL: &str =
     "SELECT id, session AS password FROM vpn_provider_accounts WHERE session IS NOT NULL";
 const VPN_ACCOUNT_TUNNELS_SQL: &str = "SELECT id, tunnel AS password FROM vpn_provider_accounts";
+
+// The sign-in provider's client secret: at most one row.
+const OIDC_CLIENT_SECRET_SQL: &str = "SELECT id, client_secret AS password FROM oidc_provider";
+
+// The one-time code secret: at most one row.
+const ONE_TIME_CODE_SECRET_SQL: &str = "SELECT id, secret AS password FROM one_time_code";
 
 // Each column the sealing pass seals: what it holds, whether its table has
 // a row that holds one, and one stored value of it. A seen item does not
@@ -68,10 +76,18 @@ impl StoredCredentialQueries for Database {
         let encrypted_credentials_exist = self.run_sql_blocking_read(async move {
             for query in [
                 "SELECT password FROM servers WHERE password IS NOT NULL",
+                "SELECT password FROM smb_shares WHERE password IS NOT NULL",
                 "SELECT password FROM rss_feeds WHERE password IS NOT NULL",
                 "SELECT password FROM proxy_profiles WHERE password IS NOT NULL",
+                "SELECT secret AS password FROM cross_seed_search_sources WHERE secret IS NOT NULL",
+                "SELECT address AS password FROM webhooks",
+                "SELECT password FROM webhooks WHERE password IS NOT NULL",
+                "SELECT signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
+                "SELECT value AS password FROM webhook_headers",
                 VPN_ACCOUNT_SESSIONS_SQL,
                 VPN_ACCOUNT_TUNNELS_SQL,
+                OIDC_CLIENT_SECRET_SQL,
+                ONE_TIME_CODE_SECRET_SQL,
                 ACTIVE_JOB_PASSWORDS_SQL,
                 ACTIVE_JOB_PASSWORD_CANDIDATES_SQL,
                 "SELECT source_password AS password FROM semantic_duplicate_candidates WHERE source_password IS NOT NULL",
@@ -105,24 +121,20 @@ impl StoredCredentialQueries for Database {
 
         for ciphertext in self.validated_archive_password_ciphertexts()? {
             if !is_encrypted(&ciphertext) {
-                return Err(StateError::Conflict(
-                    "validated archive password is not encrypted".into(),
-                ));
+                return Err(StateError::from(ConflictFault::ValidatedPasswordPlain));
             }
-            decrypt_value(key, &ciphertext).map_err(|_| {
-                StateError::Conflict("cannot decrypt validated archive password".into())
-            })?;
+            decrypt_value(key, &ciphertext)
+                .map_err(|_| StateError::from(ConflictFault::ValidatedPasswordNotOpened))?;
         }
         if let Some(ciphertext) = self.automatic_backup_ciphertext()? {
             if !is_encrypted(&ciphertext) {
-                return Err(StateError::Conflict(
-                    "persisted automatic backup key is not encrypted".into(),
-                ));
+                return Err(StateError::from(ConflictFault::BackupKeyPlain));
             }
             decrypt_value(key, &ciphertext).map_err(|error| {
-                StateError::Conflict(format!(
-                    "cannot decrypt persisted automatic backup key: {error}"
-                ))
+                StateError::from(ConflictFault::CredentialNotOpened {
+                    credential: StoredCredential::AutomaticBackupKey,
+                    error,
+                })
             })?;
         }
         self.validate_sealed_secrets(key)?;
@@ -135,6 +147,10 @@ impl StoredCredentialQueries for Database {
                     "SELECT id, password FROM servers WHERE password IS NOT NULL",
                 ),
                 (
+                    "SMB share",
+                    "SELECT id, password FROM smb_shares WHERE password IS NOT NULL",
+                ),
+                (
                     "RSS feed",
                     "SELECT id, password FROM rss_feeds WHERE password IS NOT NULL",
                 ),
@@ -142,8 +158,30 @@ impl StoredCredentialQueries for Database {
                     "proxy",
                     "SELECT id, password FROM proxy_profiles WHERE password IS NOT NULL",
                 ),
+                (
+                    "cross-seed search source",
+                    "SELECT id, secret AS password FROM cross_seed_search_sources WHERE secret IS NOT NULL",
+                ),
+                (
+                    "webhook address",
+                    "SELECT id, address AS password FROM webhooks",
+                ),
+                (
+                    "webhook password",
+                    "SELECT id, password FROM webhooks WHERE password IS NOT NULL",
+                ),
+                (
+                    "webhook signing secret",
+                    "SELECT id, signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
+                ),
+                (
+                    "webhook header",
+                    "SELECT webhook_id AS id, value AS password FROM webhook_headers",
+                ),
                 ("VPN account session", VPN_ACCOUNT_SESSIONS_SQL),
                 ("VPN account tunnel", VPN_ACCOUNT_TUNNELS_SQL),
+                ("sign-in provider", OIDC_CLIENT_SECRET_SQL),
+                ("one-time code", ONE_TIME_CODE_SECRET_SQL),
                 (
                     "archive job",
                     ACTIVE_JOB_PASSWORDS_SQL,
@@ -165,9 +203,7 @@ impl StoredCredentialQueries for Database {
                         continue;
                     }
                     decrypt_value(&credential_key, &password).map_err(|error| {
-                        StateError::Conflict(format!(
-                            "cannot decrypt persisted {kind} credential {id}: {error}"
-                        ))
+                        StateError::from(ConflictFault::CredentialNotOpened { credential: StoredCredential::Row { kind, id }, error })
                     })?;
                 }
             }
@@ -183,11 +219,7 @@ impl StoredCredentialQueries for Database {
                     continue;
                 }
                 decrypt_value(&credential_key, &value).map_err(|error| {
-                    StateError::Conflict(format!(
-                        "cannot decrypt secret {} ({}): {error}",
-                        row.text("name").unwrap_or_default(),
-                        row.text("id").unwrap_or_default(),
-                    ))
+                    StateError::from(ConflictFault::CredentialNotOpened { credential: StoredCredential::Secret { name: row.text("name").unwrap_or_default(), id: row.text("id").unwrap_or_default() }, error })
                 })?;
             }
             let rows = SqlRuntime::fetch_all(
@@ -203,11 +235,7 @@ impl StoredCredentialQueries for Database {
                     continue;
                 }
                 decrypt_value(&credential_key, &value).map_err(|error| {
-                    StateError::Conflict(format!(
-                        "cannot decrypt secret input {} of script instance {}: {error}",
-                        row.text("name").unwrap_or_default(),
-                        row.text("instance_id").unwrap_or_default(),
-                    ))
+                    StateError::from(ConflictFault::CredentialNotOpened { credential: StoredCredential::ScriptInput { name: row.text("name").unwrap_or_default(), instance: row.text("instance_id").unwrap_or_default() }, error })
                 })?;
             }
             Ok(())
@@ -220,7 +248,7 @@ impl StoredCredentialQueries for Database {
     // plaintext. This reads each one and re-writes it, which triggers the
     // encrypt-on-write path. Idempotent — already-encrypted values pass through.
     fn migrate_plaintext_credentials(&self) -> Result<(), StateError> {
-        use crate::persistence::encryption::{is_encrypted, maybe_encrypt};
+        use crate::persistence::encryption::{encrypt_secret_for_write, is_encrypted};
         use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
         let Some(key) = self.encryption_key() else {
@@ -246,7 +274,7 @@ impl StoredCredentialQueries for Database {
             for (id, plaintext) in &server_rows {
                 let val = Some(plaintext.clone());
                 if let Some(encrypted) =
-                    maybe_encrypt(Some(&key), &val).map_err(StateError::Database)?
+                    encrypt_secret_for_write(Some(&key), &val).map_err(StateError::from)?
                 {
                     SqlRuntime::execute(
                         datastore.write_exec(),
@@ -260,6 +288,39 @@ impl StoredCredentialQueries for Database {
                 tracing::info!(
                     count = server_rows.len(),
                     "encrypted plaintext server passwords"
+                );
+            }
+
+            let share_rows = SqlRuntime::fetch_all(
+                datastore.read_exec(),
+                "SELECT id, password FROM smb_shares WHERE password IS NOT NULL",
+                &[],
+            )
+            .await?
+            .into_iter()
+            .map(|row| Ok((row.i64("id")?, row.text("password")?)))
+            .collect::<Result<Vec<_>, StateError>>()?
+            .into_iter()
+            .filter(|(_, pw)| !pw.is_empty() && !is_encrypted(pw))
+            .collect::<Vec<_>>();
+
+            for (id, plaintext) in &share_rows {
+                let val = Some(plaintext.clone());
+                if let Some(encrypted) =
+                    encrypt_secret_for_write(Some(&key), &val).map_err(StateError::from)?
+                {
+                    SqlRuntime::execute(
+                        datastore.write_exec(),
+                        "UPDATE smb_shares SET password = {} WHERE id = {}",
+                        &[SqlArg::Text(encrypted), SqlArg::I64(*id)],
+                    )
+                    .await?;
+                }
+            }
+            if !share_rows.is_empty() {
+                tracing::info!(
+                    count = share_rows.len(),
+                    "encrypted plaintext SMB share passwords"
                 );
             }
 
@@ -279,7 +340,7 @@ impl StoredCredentialQueries for Database {
             for (id, plaintext) in &feed_rows {
                 let val = Some(plaintext.clone());
                 if let Some(encrypted) =
-                    maybe_encrypt(Some(&key), &val).map_err(StateError::Database)?
+                    encrypt_secret_for_write(Some(&key), &val).map_err(StateError::from)?
                 {
                     SqlRuntime::execute(
                         datastore.write_exec(),
@@ -312,8 +373,7 @@ impl StoredCredentialQueries for Database {
                     if password.is_empty() || is_encrypted(&password) {
                         continue;
                     }
-                    let encrypted = crate::persistence::encryption::encrypt_value(&key, &password)
-                        .map_err(StateError::Database)?;
+                    let encrypted = crate::persistence::encryption::seal_value(&key, &password).map_err(StateError::from)?;
                     SqlRuntime::execute(
                         datastore.write_exec(),
                         update,
@@ -399,16 +459,23 @@ impl SealedCredentialQueries for Database {
                 let opened = if kind == "torrent metainfo" {
                     let stored = row.bytes("sample")?;
                     crate::torrents::sealed::is_sealed(&stored).then(|| {
-                        crate::torrents::sealed::open_metainfo(Some(&key), stored).map(drop)
+                        crate::torrents::sealed::open_metainfo(Some(&key), stored)
+                            .map(drop)
+                            .map_err(|error| Box::new(error) as Source)
                     })
                 } else {
                     let stored = row.text("sample")?;
-                    is_encrypted(&stored).then(|| decrypt_value(&key, &stored).map(drop))
+                    is_encrypted(&stored).then(|| {
+                        decrypt_value(&key, &stored)
+                            .map(drop)
+                            .map_err(|error| Box::new(error) as Source)
+                    })
                 };
                 if let Some(Err(error)) = opened {
-                    return Err(StateError::Conflict(format!(
-                        "cannot decrypt a stored {kind}: {error}"
-                    )));
+                    return Err(StateError::from(ConflictFault::ListedNotOpened {
+                        kind,
+                        error,
+                    }));
                 }
             }
             Ok(())

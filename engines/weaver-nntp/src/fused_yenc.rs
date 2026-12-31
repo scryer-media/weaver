@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Buf, BytesMut};
 use thiserror::Error;
 use weaver_yenc::{
-    CheckpointPlan, DecodeResult, DecodeState, DroppedDot, RapidyencDecodeEnd,
-    RapidyencDecodeProgress, YencError, YencMetadata, decode_body_chunk_until_control,
-    finish_streaming_result, header,
+    CheckpointPlan, ControlLine, DecodeResult, DecodeState, DroppedDot, HeaderFault,
+    RapidyencDecodeEnd, RapidyencDecodeProgress, YencError, YencMetadata,
+    decode_body_chunk_until_control, finish_streaming_result, header,
 };
 
 use crate::error::NntpError;
 use crate::response::parse_response;
+use crate::response_fault::ResponseFault;
 use crate::tls::TransportReadStats;
 use crate::types::Response;
 use crate::uu::{self, UuDecoder, UuOutcome};
@@ -103,7 +105,7 @@ impl From<FusedYencError> for NntpError {
     fn from(err: FusedYencError) -> Self {
         match err {
             FusedYencError::Nntp(err) => err,
-            FusedYencError::Yenc(err) => NntpError::MalformedResponse(err.to_string()),
+            FusedYencError::Yenc(err) => ResponseFault::Yenc(Arc::new(err)).into(),
         }
     }
 }
@@ -444,9 +446,8 @@ impl FusedYencArticleDecoder {
         }
 
         let line = trim_line_ending(&self.line_buf);
-        let line = std::str::from_utf8(line).map_err(|err| {
-            NntpError::MalformedResponse(format!("invalid UTF-8 response line: {err}"))
-        })?;
+        let line = std::str::from_utf8(line)
+            .map_err(|err| NntpError::from(ResponseFault::NotUtf8(err)))?;
         let response = parse_response(line)?;
         self.accept_response(response)?;
         self.line_buf.clear();
@@ -497,14 +498,14 @@ impl FusedYencArticleDecoder {
         if let Some(metadata) = self.metadata.as_mut() {
             if !header::is_control_line(&self.line_buf, b"=ypart") {
                 if self.line_buf == b".\r\n" || self.line_buf == b".\n" {
-                    return Err(YencError::MissingField("=ypart".to_string()).into());
+                    return Err(YencError::MissingField(ControlLine::Part).into());
                 }
                 self.junk_before_ybegin_bytes = self
                     .junk_before_ybegin_bytes
                     .saturating_add(self.line_buf.len());
                 self.line_buf.clear();
                 if self.junk_before_ybegin_bytes > MAX_HEADER_SCAN_BYTES {
-                    return Err(YencError::MissingField("=ypart".to_string()).into());
+                    return Err(YencError::MissingField(ControlLine::Part).into());
                 }
                 return Ok(true);
             }
@@ -646,11 +647,7 @@ impl FusedYencArticleDecoder {
             return Ok(true);
         }
 
-        Err(YencError::InvalidHeader {
-            field: "=yend".to_string(),
-            reason: "unexpected trailing line after yEnc body".to_string(),
-        }
-        .into())
+        Err(YencError::InvalidHeader(HeaderFault::TrailingLine).into())
     }
 
     fn process_nntp_terminator(&mut self, src: &mut BytesMut) -> Result<bool> {
@@ -681,11 +678,7 @@ impl FusedYencArticleDecoder {
             self.stats.nntp_trailer_junk_bytes += self.line_buf.len() as u64;
             self.line_buf.clear();
             if self.stats.nntp_trailer_junk_bytes > MAX_TRAILER_JUNK {
-                return Err(YencError::InvalidHeader {
-                    field: "=yend".to_string(),
-                    reason: "too much trailing data after the yEnc trailer".to_string(),
-                }
-                .into());
+                return Err(YencError::InvalidHeader(HeaderFault::DataBeforeTerminator).into());
             }
         }
     }
@@ -727,9 +720,10 @@ impl FusedYencArticleDecoder {
         }
 
         let cpu_started = self.phase_cpu_started();
-        let response = self.response.take().ok_or_else(|| {
-            NntpError::MalformedResponse("missing BODY response line".to_string())
-        })?;
+        let response = self
+            .response
+            .take()
+            .ok_or_else(|| NntpError::from(ResponseFault::NoBodyLine))?;
         let metadata = self.metadata.take().ok_or(YencError::MissingHeader)?;
         let yend_line = self.yend_line.take();
 
@@ -785,9 +779,10 @@ impl FusedYencArticleDecoder {
     // uuencode support existed.
     fn finish_uu_article(&mut self) -> Result<FusedYencArticle> {
         let cpu_started = self.phase_cpu_started();
-        let response = self.response.take().ok_or_else(|| {
-            NntpError::MalformedResponse("missing BODY response line".to_string())
-        })?;
+        let response = self
+            .response
+            .take()
+            .ok_or_else(|| NntpError::from(ResponseFault::NoBodyLine))?;
         let decoder = self.uu.take().ok_or(YencError::MissingHeader)?;
         let outcome = decoder.outcome();
 
@@ -843,7 +838,7 @@ impl FusedYencArticleDecoder {
 
     fn check_control_line_len(&self) -> Result<()> {
         if self.line_buf.len() > MAX_CONTROL_LINE {
-            return Err(NntpError::MalformedResponse("control line too large".to_string()).into());
+            return Err(NntpError::from(ResponseFault::ControlLineTooLarge).into());
         }
         Ok(())
     }
@@ -857,10 +852,9 @@ impl FusedYencArticleDecoder {
         self.output = Vec::new();
         self.output_chunks = Vec::new();
         self.tail_scratch = Vec::new();
-        Err(NntpError::MalformedResponse(format!(
-            "article body decodes past {} bytes",
-            self.body_limit
-        ))
+        Err(NntpError::from(ResponseFault::BodyPastLimit {
+            limit: self.body_limit,
+        })
         .into())
     }
 
@@ -1919,8 +1913,9 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                FusedYencError::Nntp(NntpError::MalformedResponse(reason))
-                    if reason == "article body decodes past 4096 bytes"
+                FusedYencError::Nntp(NntpError::MalformedResponse(ResponseFault::BodyPastLimit {
+                    limit: 4096
+                }))
             ),
             "{error:?}"
         );
@@ -2523,7 +2518,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            FusedYencError::Yenc(YencError::InvalidHeader { .. })
+            FusedYencError::Yenc(YencError::InvalidHeader(_))
         ));
     }
 

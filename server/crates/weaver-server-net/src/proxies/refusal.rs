@@ -3,6 +3,9 @@
 
 use super::{Consumer, EgressQuotaFault, TorrentScope};
 use weaver_server_db::persistence::error::Refusal;
+pub use weaver_server_db::persistence::refusal_code::NetworkRefusalCode;
+use weaver_server_db::persistence::refusal_code::RefusalCode;
+use weaver_server_secrets::address::AddressFault;
 
 // Why a networking edit was refused. Each variant is one sentence; `code`
 // names the condition and is part of the API, so a client words the refusal
@@ -61,7 +64,8 @@ pub enum NetworkRefusal {
     RouteChainTransport,
     // An I2P proxy is the last hop of its chain: nothing is carried on it.
     RouteI2pLastHop,
-    // Only a torrent route reaches an I2P proxy; this one reaches one.
+    // Only a torrent, feed or search route reaches an I2P proxy; this one
+    // is none, and reaches one.
     RouteI2pTorrentOnly(Consumer),
     // A route that reaches I2P reaches nothing else: no clearnet rung, no
     // direct leg or fallback.
@@ -94,6 +98,17 @@ pub enum NetworkRefusal {
     ProxyDnsTlsNameInvalid,
     ProxyDnsUrlInvalid,
     ProxyDnsUrlHostname,
+    // A secret its URL links is outside the path.
+    ProxyDnsUrlSecretMisplaced,
+    // Its URL links a secret that is not there: by this name, unless it went
+    // as the list was saved.
+    ProxyDnsUrlSecretUnknown {
+        name: Option<String>,
+    },
+    // The secret of this name does not open, or cannot stand in a path.
+    ProxyDnsUrlSecretInvalid {
+        name: String,
+    },
     ProxyDnsPlainAfterEncrypted,
     ProxyDnsServerDuplicate,
     ProxyCredentialTooLarge,
@@ -108,8 +123,11 @@ pub enum NetworkRefusal {
     ProxyI2pQuantityRange,
     ProxyI2pLengthRange,
     ProxyI2pVarianceRange,
-    // An I2P proxy in Built-in mode: this Weaver has no router of its own.
     ProxyI2pBuiltinUnavailable,
+    BuiltInRouterPathConflict,
+    // The built-in router is enabled for the first time and the operator has
+    // not confirmed its route and DNS profile.
+    BuiltInRouterUnconfirmed,
     // What the tunnel engine found wrong with a profile, in its own words:
     // an unusable key, tunnel address, or HTTP/3 authority.
     ProxyTunnel(String),
@@ -123,6 +141,10 @@ pub enum NetworkRefusal {
         pool: u32,
     },
     ProxyInUse(Consumer),
+    // The feed cannot go while this webhook is sent on its route.
+    FeedRouteInUse {
+        webhook: String,
+    },
     ProxyHostKeyNotSsh,
 
     // DNS server lists and DNS profiles. Each in-use refusal names what
@@ -181,6 +203,9 @@ pub enum NetworkRefusal {
     SpeedTestUsenetNeedsServer,
     SpeedTestTorrentNeedsTorrentRoute,
     SpeedTestTorrentsOff,
+    // A speed test's providers, servers and test torrent are on the
+    // clearnet, which a route that reaches I2P never reaches.
+    SpeedTestOverI2p,
     SpeedTestLegDownAll,
     SpeedTestQuotaBlocked {
         holder: SpeedTestQuotaHolder,
@@ -190,7 +215,7 @@ pub enum NetworkRefusal {
     SpeedTestLeaseRefused {
         server: u32,
         name: String,
-        reason: String,
+        reason: weaver_server_base::operations::speed_test::LeaseRefusal,
     },
 
     // Tests through a drafted route.
@@ -213,10 +238,10 @@ pub enum TorrentRouteFault {
 }
 
 impl TorrentRouteFault {
-    pub const fn code(self) -> &'static str {
+    pub const fn code(self) -> NetworkRefusalCode {
         match self {
-            Self::Legs => "TORRENT_ROUTE_LEGS",
-            Self::Exits => "TORRENT_ROUTE_EXITS",
+            Self::Legs => NetworkRefusalCode::TorrentRouteLegs,
+            Self::Exits => NetworkRefusalCode::TorrentRouteExits,
         }
     }
 
@@ -253,150 +278,191 @@ pub enum SpeedTestQuotaHolder {
     Egress,
 }
 
+// A DNS over HTTPS URL refused for the secrets it links.
+impl From<AddressFault> for NetworkRefusal {
+    fn from(fault: AddressFault) -> Self {
+        match fault {
+            AddressFault::Url => Self::ProxyDnsUrlInvalid,
+            AddressFault::Misplaced => Self::ProxyDnsUrlSecretMisplaced,
+            AddressFault::Unknown(name) => Self::ProxyDnsUrlSecretUnknown { name: Some(name) },
+            AddressFault::Unusable(name) => Self::ProxyDnsUrlSecretInvalid { name },
+        }
+    }
+}
+
 impl NetworkRefusal {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> NetworkRefusalCode {
         match self {
-            Self::EgressNameLength => "EGRESS_NAME_LENGTH",
-            Self::EgressSystemImmutable => "EGRESS_SYSTEM_IMMUTABLE",
-            Self::EgressSystemBindingReserved => "EGRESS_SYSTEM_BINDING_RESERVED",
-            Self::EgressInterfaceNameInvalid => "EGRESS_INTERFACE_NAME_INVALID",
-            Self::EgressInterfaceNameRequired => "EGRESS_INTERFACE_NAME_REQUIRED",
-            Self::EgressInterfaceBindingUnsupported => "EGRESS_INTERFACE_BINDING_UNSUPPORTED",
-            Self::EgressSourceAddressRequired => "EGRESS_SOURCE_ADDRESS_REQUIRED",
-            Self::EgressSourceAddressInvalid => "EGRESS_SOURCE_ADDRESS_INVALID",
-            Self::EgressSourceAddressNotUnicast => "EGRESS_SOURCE_ADDRESS_NOT_UNICAST",
-            Self::EgressSpeedLimitTooLarge => "EGRESS_SPEED_LIMIT_TOO_LARGE",
-            Self::EgressQuota(EgressQuotaFault::LimitTooLarge) => "EGRESS_QUOTA_LIMIT_TOO_LARGE",
-            Self::EgressQuota(EgressQuotaFault::ResetTimeRange) => "EGRESS_QUOTA_RESET_TIME_RANGE",
-            Self::EgressQuota(EgressQuotaFault::MonthlyResetDayRange) => {
-                "EGRESS_QUOTA_RESET_DAY_RANGE"
+            Self::EgressNameLength => NetworkRefusalCode::EgressNameLength,
+            Self::EgressSystemImmutable => NetworkRefusalCode::EgressSystemImmutable,
+            Self::EgressSystemBindingReserved => NetworkRefusalCode::EgressSystemBindingReserved,
+            Self::EgressInterfaceNameInvalid => NetworkRefusalCode::EgressInterfaceNameInvalid,
+            Self::EgressInterfaceNameRequired => NetworkRefusalCode::EgressInterfaceNameRequired,
+            Self::EgressInterfaceBindingUnsupported => {
+                NetworkRefusalCode::EgressInterfaceBindingUnsupported
             }
-            Self::EgressQuota(EgressQuotaFault::SoftAboveHard) => "EGRESS_QUOTA_SOFT_ABOVE_HARD",
-            Self::BandwidthLimitTooLarge => "BANDWIDTH_LIMIT_TOO_LARGE",
-            Self::BandwidthSplitRange => "BANDWIDTH_SPLIT_RANGE",
-            Self::EgressGone | Self::EgressNotFound => "EGRESS_NOT_FOUND",
-            Self::EgressSystemUndeletable => "EGRESS_SYSTEM_UNDELETABLE",
-            Self::EgressInUse(_) => "EGRESS_IN_USE",
+            Self::EgressSourceAddressRequired => NetworkRefusalCode::EgressSourceAddressRequired,
+            Self::EgressSourceAddressInvalid => NetworkRefusalCode::EgressSourceAddressInvalid,
+            Self::EgressSourceAddressNotUnicast => {
+                NetworkRefusalCode::EgressSourceAddressNotUnicast
+            }
+            Self::EgressSpeedLimitTooLarge => NetworkRefusalCode::EgressSpeedLimitTooLarge,
+            Self::EgressQuota(EgressQuotaFault::LimitTooLarge) => {
+                NetworkRefusalCode::EgressQuotaLimitTooLarge
+            }
+            Self::EgressQuota(EgressQuotaFault::ResetTimeRange) => {
+                NetworkRefusalCode::EgressQuotaResetTimeRange
+            }
+            Self::EgressQuota(EgressQuotaFault::MonthlyResetDayRange) => {
+                NetworkRefusalCode::EgressQuotaResetDayRange
+            }
+            Self::EgressQuota(EgressQuotaFault::SoftAboveHard) => {
+                NetworkRefusalCode::EgressQuotaSoftAboveHard
+            }
+            Self::BandwidthLimitTooLarge => NetworkRefusalCode::BandwidthLimitTooLarge,
+            Self::BandwidthSplitRange => NetworkRefusalCode::BandwidthSplitRange,
+            Self::EgressGone | Self::EgressNotFound => NetworkRefusalCode::EgressNotFound,
+            Self::EgressSystemUndeletable => NetworkRefusalCode::EgressSystemUndeletable,
+            Self::EgressInUse(_) => NetworkRefusalCode::EgressInUse,
 
-            Self::PoolNameLength => "POOL_NAME_LENGTH",
-            Self::PoolMemberCount => "POOL_MEMBER_COUNT",
-            Self::PoolProxyRepeated => "POOL_PROXY_REPEATED",
-            Self::PoolProxyMissing => "POOL_PROXY_MISSING",
-            Self::PoolMemberKindMismatch => "POOL_MEMBER_KIND_MISMATCH",
-            Self::PoolGone => "POOL_NOT_FOUND",
-            Self::PoolInUse(_) => "POOL_IN_USE",
-            Self::PoolEditRepeatsProxy => "POOL_EDIT_REPEATS_PROXY",
-            Self::PoolInUseEmpty(_) => "POOL_IN_USE_EMPTY",
+            Self::PoolNameLength => NetworkRefusalCode::PoolNameLength,
+            Self::PoolMemberCount => NetworkRefusalCode::PoolMemberCount,
+            Self::PoolProxyRepeated => NetworkRefusalCode::PoolProxyRepeated,
+            Self::PoolProxyMissing => NetworkRefusalCode::PoolProxyMissing,
+            Self::PoolMemberKindMismatch => NetworkRefusalCode::PoolMemberKindMismatch,
+            Self::PoolGone => NetworkRefusalCode::PoolNotFound,
+            Self::PoolInUse(_) => NetworkRefusalCode::PoolInUse,
+            Self::PoolEditRepeatsProxy => NetworkRefusalCode::PoolEditRepeatsProxy,
+            Self::PoolInUseEmpty(_) => NetworkRefusalCode::PoolInUseEmpty,
 
-            Self::RouteLegCount => "ROUTE_LEG_COUNT",
-            Self::RouteLegWeightRange => "ROUTE_LEG_WEIGHT_RANGE",
-            Self::RouteLegWeightSum => "ROUTE_LEG_WEIGHT_SUM",
-            Self::RouteLadderRungCount => "ROUTE_LADDER_RUNG_COUNT",
-            Self::RouteChainLength => "ROUTE_CHAIN_LENGTH",
-            Self::RouteDirectPathFalse => "ROUTE_DIRECT_PATH_FALSE",
-            Self::RouteAndRoutingBoth => "ROUTE_AND_ROUTING_BOTH",
-            Self::RouteEgressMissing => "ROUTE_EGRESS_MISSING",
-            Self::RouteEgressDisabled => "ROUTE_EGRESS_DISABLED",
-            Self::RoutePoolMissing => "ROUTE_POOL_MISSING",
-            Self::RoutePoolEmpty => "ROUTE_POOL_EMPTY",
-            Self::RouteProxyMissing | Self::RoutingProxyMissing => "ROUTE_PROXY_MISSING",
-            Self::RouteProxyRepeated | Self::RoutingProxyRepeated => "ROUTE_PROXY_REPEATED",
-            Self::RoutingProxyCount => "ROUTE_PROXY_COUNT",
-            Self::RouteChainTransport => "ROUTE_CHAIN_TRANSPORT",
-            Self::RouteI2pLastHop => "ROUTE_I2P_LAST_HOP",
-            Self::RouteI2pTorrentOnly(_) => "ROUTE_I2P_TORRENT_ONLY",
-            Self::RouteI2pNotMixed => "ROUTE_I2P_NOT_MIXED",
-            Self::RouteHasAdvancedLegs => "ROUTE_HAS_ADVANCED_LEGS",
-            Self::RouteConsumerGone => "ROUTE_CONSUMER_NOT_FOUND",
+            Self::RouteLegCount => NetworkRefusalCode::RouteLegCount,
+            Self::RouteLegWeightRange => NetworkRefusalCode::RouteLegWeightRange,
+            Self::RouteLegWeightSum => NetworkRefusalCode::RouteLegWeightSum,
+            Self::RouteLadderRungCount => NetworkRefusalCode::RouteLadderRungCount,
+            Self::RouteChainLength => NetworkRefusalCode::RouteChainLength,
+            Self::RouteDirectPathFalse => NetworkRefusalCode::RouteDirectPathFalse,
+            Self::RouteAndRoutingBoth => NetworkRefusalCode::RouteAndRoutingBoth,
+            Self::RouteEgressMissing => NetworkRefusalCode::RouteEgressMissing,
+            Self::RouteEgressDisabled => NetworkRefusalCode::RouteEgressDisabled,
+            Self::RoutePoolMissing => NetworkRefusalCode::RoutePoolMissing,
+            Self::RoutePoolEmpty => NetworkRefusalCode::RoutePoolEmpty,
+            Self::RouteProxyMissing | Self::RoutingProxyMissing => {
+                NetworkRefusalCode::RouteProxyMissing
+            }
+            Self::RouteProxyRepeated | Self::RoutingProxyRepeated => {
+                NetworkRefusalCode::RouteProxyRepeated
+            }
+            Self::RoutingProxyCount => NetworkRefusalCode::RouteProxyCount,
+            Self::RouteChainTransport => NetworkRefusalCode::RouteChainTransport,
+            Self::RouteI2pLastHop => NetworkRefusalCode::RouteI2pLastHop,
+            Self::RouteI2pTorrentOnly(_) => NetworkRefusalCode::RouteI2pTorrentOnly,
+            Self::RouteI2pNotMixed => NetworkRefusalCode::RouteI2pNotMixed,
+            Self::RouteHasAdvancedLegs => NetworkRefusalCode::RouteHasAdvancedLegs,
+            Self::RouteConsumerGone => NetworkRefusalCode::RouteConsumerNotFound,
             Self::TorrentRouteExit(fault) => fault.code(),
 
-            Self::WireGuardPathConflict { .. } => "WIREGUARD_PROXY_PATH_CONFLICT",
-            Self::WireGuardInstanceLimit { .. } => "WIREGUARD_INSTANCE_LIMIT",
+            Self::WireGuardPathConflict { .. } => NetworkRefusalCode::WireguardProxyPathConflict,
+            Self::WireGuardInstanceLimit { .. } => NetworkRefusalCode::WireguardInstanceLimit,
 
-            Self::ProxyNameLength => "PROXY_NAME_LENGTH",
-            Self::ProxyEndpointInvalid => "PROXY_ENDPOINT_INVALID",
-            Self::ProxyTimeoutRange => "PROXY_TIMEOUT_RANGE",
-            Self::ProxyAddressCount => "PROXY_ADDRESS_COUNT",
-            Self::ProxyDnsServerCount => "PROXY_DNS_SERVER_COUNT",
-            Self::ProxyDnsServerInvalid => "PROXY_DNS_SERVER_INVALID",
-            Self::ProxyDnsServersRequired => "PROXY_DNS_SERVERS_REQUIRED",
-            Self::ProxyDnsTlsNameInvalid => "PROXY_DNS_TLS_NAME_INVALID",
-            Self::ProxyDnsUrlInvalid => "PROXY_DNS_URL_INVALID",
-            Self::ProxyDnsUrlHostname => "PROXY_DNS_URL_HOSTNAME",
-            Self::ProxyDnsPlainAfterEncrypted => "PROXY_DNS_PLAIN_AFTER_ENCRYPTED",
-            Self::ProxyDnsServerDuplicate => "PROXY_DNS_SERVER_DUPLICATE",
-            Self::ProxyCredentialTooLarge => "PROXY_CREDENTIAL_TOO_LARGE",
-            Self::ProxySshUsernameRequired => "PROXY_SSH_USERNAME_REQUIRED",
-            Self::ProxySshKeyRequired => "PROXY_SSH_KEY_REQUIRED",
-            Self::ProxySshPasswordUnsupported => "PROXY_SSH_PASSWORD_UNSUPPORTED",
-            Self::ProxySocks5PasswordNeedsUsername => "PROXY_SOCKS5_PASSWORD_NEEDS_USERNAME",
-            Self::ProxySocks5CredentialLength => "PROXY_SOCKS5_CREDENTIAL_LENGTH",
-            Self::ProxyHttpUsernameColon => "PROXY_HTTP_USERNAME_COLON",
-            Self::ProxyHttp3PasswordNeedsUsername => "PROXY_HTTP3_PASSWORD_NEEDS_USERNAME",
-            Self::ProxyI2pCredentialUnsupported => "PROXY_I2P_CREDENTIAL_UNSUPPORTED",
-            Self::ProxyI2pQuantityRange => "PROXY_I2P_QUANTITY_RANGE",
-            Self::ProxyI2pLengthRange => "PROXY_I2P_LENGTH_RANGE",
-            Self::ProxyI2pVarianceRange => "PROXY_I2P_VARIANCE_RANGE",
-            Self::ProxyI2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
-            Self::ProxyTunnel(_) => "PROXY_TUNNEL_CONFIGURATION",
-            Self::ProxyKindImmutable => "PROXY_KIND_IMMUTABLE",
-            Self::ProxyKindLockedByPool => "PROXY_KIND_LOCKED_BY_POOL",
-            Self::ProxyLimitReached => "PROXY_LIMIT_REACHED",
-            Self::ProxyRevisionChanged => "PROXY_REVISION_CHANGED",
-            Self::ProxyGone | Self::ProxyNotFound => "PROXY_NOT_FOUND",
-            Self::ProxyInPool { .. } => "PROXY_IN_POOL",
-            Self::ProxyInUse(_) => "PROXY_IN_USE",
-            Self::ProxyHostKeyNotSsh => "PROXY_HOST_KEY_NOT_SSH",
+            Self::ProxyNameLength => NetworkRefusalCode::ProxyNameLength,
+            Self::ProxyEndpointInvalid => NetworkRefusalCode::ProxyEndpointInvalid,
+            Self::ProxyTimeoutRange => NetworkRefusalCode::ProxyTimeoutRange,
+            Self::ProxyAddressCount => NetworkRefusalCode::ProxyAddressCount,
+            Self::ProxyDnsServerCount => NetworkRefusalCode::ProxyDnsServerCount,
+            Self::ProxyDnsServerInvalid => NetworkRefusalCode::ProxyDnsServerInvalid,
+            Self::ProxyDnsServersRequired => NetworkRefusalCode::ProxyDnsServersRequired,
+            Self::ProxyDnsTlsNameInvalid => NetworkRefusalCode::ProxyDnsTlsNameInvalid,
+            Self::ProxyDnsUrlInvalid => NetworkRefusalCode::ProxyDnsUrlInvalid,
+            Self::ProxyDnsUrlHostname => NetworkRefusalCode::ProxyDnsUrlHostname,
+            Self::ProxyDnsUrlSecretMisplaced => NetworkRefusalCode::ProxyDnsUrlSecretMisplaced,
+            Self::ProxyDnsUrlSecretUnknown { .. } => NetworkRefusalCode::ProxyDnsUrlSecretUnknown,
+            Self::ProxyDnsUrlSecretInvalid { .. } => NetworkRefusalCode::ProxyDnsUrlSecretInvalid,
+            Self::ProxyDnsPlainAfterEncrypted => NetworkRefusalCode::ProxyDnsPlainAfterEncrypted,
+            Self::ProxyDnsServerDuplicate => NetworkRefusalCode::ProxyDnsServerDuplicate,
+            Self::ProxyCredentialTooLarge => NetworkRefusalCode::ProxyCredentialTooLarge,
+            Self::ProxySshUsernameRequired => NetworkRefusalCode::ProxySshUsernameRequired,
+            Self::ProxySshKeyRequired => NetworkRefusalCode::ProxySshKeyRequired,
+            Self::ProxySshPasswordUnsupported => NetworkRefusalCode::ProxySshPasswordUnsupported,
+            Self::ProxySocks5PasswordNeedsUsername => {
+                NetworkRefusalCode::ProxySocks5PasswordNeedsUsername
+            }
+            Self::ProxySocks5CredentialLength => NetworkRefusalCode::ProxySocks5CredentialLength,
+            Self::ProxyHttpUsernameColon => NetworkRefusalCode::ProxyHttpUsernameColon,
+            Self::ProxyHttp3PasswordNeedsUsername => {
+                NetworkRefusalCode::ProxyHttp3PasswordNeedsUsername
+            }
+            Self::ProxyI2pCredentialUnsupported => {
+                NetworkRefusalCode::ProxyI2pCredentialUnsupported
+            }
+            Self::ProxyI2pQuantityRange => NetworkRefusalCode::ProxyI2pQuantityRange,
+            Self::ProxyI2pLengthRange => NetworkRefusalCode::ProxyI2pLengthRange,
+            Self::ProxyI2pVarianceRange => NetworkRefusalCode::ProxyI2pVarianceRange,
+            Self::ProxyI2pBuiltinUnavailable => NetworkRefusalCode::I2pBuiltinUnavailable,
+            Self::BuiltInRouterPathConflict => NetworkRefusalCode::I2pBuiltinPathConflict,
+            Self::BuiltInRouterUnconfirmed => NetworkRefusalCode::I2pRouteAndDnsUnconfirmed,
+            Self::ProxyTunnel(_) => NetworkRefusalCode::ProxyTunnelConfiguration,
+            Self::ProxyKindImmutable => NetworkRefusalCode::ProxyKindImmutable,
+            Self::ProxyKindLockedByPool => NetworkRefusalCode::ProxyKindLockedByPool,
+            Self::ProxyLimitReached => NetworkRefusalCode::ProxyLimitReached,
+            Self::ProxyRevisionChanged => NetworkRefusalCode::ProxyRevisionChanged,
+            Self::ProxyGone | Self::ProxyNotFound => NetworkRefusalCode::ProxyNotFound,
+            Self::ProxyInPool { .. } => NetworkRefusalCode::ProxyInPool,
+            Self::ProxyInUse(_) => NetworkRefusalCode::ProxyInUse,
+            Self::FeedRouteInUse { .. } => NetworkRefusalCode::FeedRouteInUse,
+            Self::ProxyHostKeyNotSsh => NetworkRefusalCode::ProxyHostKeyNotSsh,
 
-            Self::DnsListNameLength => "DNS_LIST_NAME_LENGTH",
-            Self::DnsListNotFound => "DNS_LIST_NOT_FOUND",
-            Self::DnsListLimitReached => "DNS_LIST_LIMIT_REACHED",
-            Self::DnsListInUse { .. } => "DNS_LIST_IN_USE",
-            Self::DnsProfileNameLength => "DNS_PROFILE_NAME_LENGTH",
-            Self::DnsProfileNotFound => "DNS_PROFILE_NOT_FOUND",
-            Self::DnsProfileLimitReached => "DNS_PROFILE_LIMIT_REACHED",
-            Self::DnsProfileBuiltIn => "DNS_PROFILE_BUILT_IN",
-            Self::DnsProfileInUse { .. } => "DNS_PROFILE_IN_USE",
-            Self::DnsProfileListRequired => "DNS_PROFILE_LIST_REQUIRED",
-            Self::DnsProfileTrustInvalid => "DNS_PROFILE_TRUST_INVALID",
-            Self::DnsProfileNeedsProxy { .. } => "DNS_PROFILE_NEEDS_PROXY",
-            Self::DnsProfileNeedsWireGuard { .. } => "DNS_PROFILE_NEEDS_WIREGUARD",
-            Self::DnsProfileNeedsTunnelDns { .. } => "DNS_PROFILE_NEEDS_TUNNEL_DNS",
-            Self::DnsProfileKind { .. } => "DNS_PROFILE_KIND",
-            Self::DnsProfileProxyNameInvalid => "DNS_PROFILE_PROXY_NAME_INVALID",
-            Self::DnsProfileKindImmutable => "DNS_PROFILE_KIND_IMMUTABLE",
-            Self::DnsProfileKindRequired => "DNS_PROFILE_KIND_REQUIRED",
+            Self::DnsListNameLength => NetworkRefusalCode::DnsListNameLength,
+            Self::DnsListNotFound => NetworkRefusalCode::DnsListNotFound,
+            Self::DnsListLimitReached => NetworkRefusalCode::DnsListLimitReached,
+            Self::DnsListInUse { .. } => NetworkRefusalCode::DnsListInUse,
+            Self::DnsProfileNameLength => NetworkRefusalCode::DnsProfileNameLength,
+            Self::DnsProfileNotFound => NetworkRefusalCode::DnsProfileNotFound,
+            Self::DnsProfileLimitReached => NetworkRefusalCode::DnsProfileLimitReached,
+            Self::DnsProfileBuiltIn => NetworkRefusalCode::DnsProfileBuiltIn,
+            Self::DnsProfileInUse { .. } => NetworkRefusalCode::DnsProfileInUse,
+            Self::DnsProfileListRequired => NetworkRefusalCode::DnsProfileListRequired,
+            Self::DnsProfileTrustInvalid => NetworkRefusalCode::DnsProfileTrustInvalid,
+            Self::DnsProfileNeedsProxy { .. } => NetworkRefusalCode::DnsProfileNeedsProxy,
+            Self::DnsProfileNeedsWireGuard { .. } => NetworkRefusalCode::DnsProfileNeedsWireguard,
+            Self::DnsProfileNeedsTunnelDns { .. } => NetworkRefusalCode::DnsProfileNeedsTunnelDns,
+            Self::DnsProfileKind { .. } => NetworkRefusalCode::DnsProfileKind,
+            Self::DnsProfileProxyNameInvalid => NetworkRefusalCode::DnsProfileProxyNameInvalid,
+            Self::DnsProfileKindImmutable => NetworkRefusalCode::DnsProfileKindImmutable,
+            Self::DnsProfileKindRequired => NetworkRefusalCode::DnsProfileKindRequired,
 
-            Self::SpeedTestAlreadyRunning { .. } => "SPEED_TEST_ALREADY_RUNNING",
-            Self::SpeedTestQueueBusy => "SPEED_TEST_QUEUE_BUSY",
-            Self::SpeedTestUsenetNeedsServer => "SPEED_TEST_USENET_NEEDS_SERVER",
-            Self::SpeedTestTorrentNeedsTorrentRoute => "SPEED_TEST_TORRENT_NEEDS_TORRENT_ROUTE",
-            Self::SpeedTestTorrentsOff => "SPEED_TEST_TORRENTS_OFF",
-            Self::SpeedTestLegDownAll => "SPEED_TEST_LEG_DOWN_ALL",
-            Self::SpeedTestQuotaBlocked { .. } => "SPEED_TEST_QUOTA_BLOCKED",
-            Self::SpeedTestLeaseRefused { .. } => "SPEED_TEST_LEASE_REFUSED",
-            Self::TestNeedsRoute => "TEST_NEEDS_ROUTE",
-            Self::TestTargetRequired => "TEST_TARGET_REQUIRED",
-            Self::TestSubjectInRoute => "TEST_SUBJECT_IN_ROUTE",
-            Self::TestPathCount { .. } => "TEST_PATH_COUNT",
+            Self::SpeedTestAlreadyRunning { .. } => NetworkRefusalCode::SpeedTestAlreadyRunning,
+            Self::SpeedTestQueueBusy => NetworkRefusalCode::SpeedTestQueueBusy,
+            Self::SpeedTestUsenetNeedsServer => NetworkRefusalCode::SpeedTestUsenetNeedsServer,
+            Self::SpeedTestTorrentNeedsTorrentRoute => {
+                NetworkRefusalCode::SpeedTestTorrentNeedsTorrentRoute
+            }
+            Self::SpeedTestTorrentsOff => NetworkRefusalCode::SpeedTestTorrentsOff,
+            Self::SpeedTestOverI2p => NetworkRefusalCode::SpeedTestOverI2p,
+            Self::SpeedTestLegDownAll => NetworkRefusalCode::SpeedTestLegDownAll,
+            Self::SpeedTestQuotaBlocked { .. } => NetworkRefusalCode::SpeedTestQuotaBlocked,
+            Self::SpeedTestLeaseRefused { .. } => NetworkRefusalCode::SpeedTestLeaseRefused,
+            Self::TestNeedsRoute => NetworkRefusalCode::TestNeedsRoute,
+            Self::TestTargetRequired => NetworkRefusalCode::TestTargetRequired,
+            Self::TestSubjectInRoute => NetworkRefusalCode::TestSubjectInRoute,
+            Self::TestPathCount { .. } => NetworkRefusalCode::TestPathCount,
         }
     }
 
     // The values a sentence names, for a client that words the refusal itself.
-    pub fn params(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub fn params(&self) -> weaver_json::Map {
         let value = match self {
             Self::WireGuardPathConflict {
                 proxy,
                 egress,
                 paths,
-            } => serde_json::json!({ "proxyId": proxy, "egressId": egress, "paths": paths }),
-            Self::WireGuardInstanceLimit { required, limit } => serde_json::json!({
+            } => weaver_json::json!({ "proxyId": proxy, "egressId": egress, "paths": paths }),
+            Self::WireGuardInstanceLimit { required, limit } => weaver_json::json!({
                 "required": required,
                 "limit": limit,
                 "instanceMib": super::WIREGUARD_INSTANCE_BYTES / (1024 * 1024),
             }),
-            Self::SpeedTestAlreadyRunning { run } => serde_json::json!({ "runId": run }),
-            Self::SpeedTestQuotaBlocked { holder, id, name } => serde_json::json!({
+            Self::SpeedTestAlreadyRunning { run } => weaver_json::json!({ "runId": run }),
+            Self::SpeedTestQuotaBlocked { holder, id, name } => weaver_json::json!({
                 "scope": match holder {
                     SpeedTestQuotaHolder::Server => "server",
                     SpeedTestQuotaHolder::Egress => "egress",
@@ -408,52 +474,57 @@ impl NetworkRefusal {
                 server,
                 name,
                 reason,
-            } => serde_json::json!({ "serverId": server, "name": name, "reason": reason }),
-            Self::TestPathCount { limit } => serde_json::json!({ "limit": limit }),
-            Self::ProxyAddressCount => serde_json::json!({ "limit": super::MAX_TUNNEL_ADDRESSES }),
-            Self::ProxyDnsServerCount => serde_json::json!({ "limit": super::MAX_DNS_SERVERS }),
+            } => {
+                weaver_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
+            }
+            Self::TestPathCount { limit } => weaver_json::json!({ "limit": limit }),
+            Self::ProxyAddressCount => weaver_json::json!({ "limit": super::MAX_TUNNEL_ADDRESSES }),
+            Self::ProxyDnsServerCount => weaver_json::json!({ "limit": super::MAX_DNS_SERVERS }),
             Self::EgressInUse(holder)
             | Self::PoolInUse(holder)
             | Self::PoolInUseEmpty(holder)
             | Self::ProxyInUse(holder)
-            | Self::RouteI2pTorrentOnly(holder) => serde_json::json!({ "consumer": holder.key() }),
-            Self::ProxyI2pQuantityRange => serde_json::json!({
+            | Self::RouteI2pTorrentOnly(holder) => weaver_json::json!({ "consumer": holder.key() }),
+            Self::FeedRouteInUse { webhook } => weaver_json::json!({ "webhook": webhook }),
+            Self::ProxyI2pQuantityRange => weaver_json::json!({
                 "min": super::I2pTunnels::QUANTITY.start(),
                 "max": super::I2pTunnels::QUANTITY.end(),
             }),
-            Self::ProxyI2pLengthRange => serde_json::json!({
+            Self::ProxyI2pLengthRange => weaver_json::json!({
                 "min": super::I2pTunnels::LENGTH.start(),
                 "max": super::I2pTunnels::LENGTH.end(),
             }),
-            Self::ProxyI2pVarianceRange => serde_json::json!({
+            Self::ProxyI2pVarianceRange => weaver_json::json!({
                 "min": super::I2pTunnels::VARIANCE.start(),
                 "max": super::I2pTunnels::VARIANCE.end(),
             }),
-            Self::ProxyInPool { pool } => serde_json::json!({ "poolId": pool }),
-            Self::DnsListInUse { profiles } => serde_json::json!({ "profiles": profiles }),
+            Self::ProxyInPool { pool } => weaver_json::json!({ "poolId": pool }),
+            Self::DnsListInUse { profiles } => weaver_json::json!({ "profiles": profiles }),
+            Self::ProxyDnsUrlSecretUnknown { name: Some(name) }
+            | Self::ProxyDnsUrlSecretInvalid { name } => weaver_json::json!({ "name": name }),
             Self::DnsProfileInUse { routes, proxies } => {
-                serde_json::json!({ "routes": routes, "proxies": proxies })
+                weaver_json::json!({ "routes": routes, "proxies": proxies })
             }
-            Self::DnsProfileKind { expected } => serde_json::json!({
+            Self::DnsProfileKind { expected } => weaver_json::json!({
                 "expected": match expected {
                     super::DnsProfileKind::Route => "ROUTE",
                     super::DnsProfileKind::ProxyName => "PROXY_NAME",
                 },
             }),
             Self::DnsProfileNeedsProxy { routes } | Self::DnsProfileNeedsWireGuard { routes } => {
-                serde_json::json!({
+                weaver_json::json!({
                     "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
                 })
             }
-            Self::DnsProfileNeedsTunnelDns { proxies, routes } => serde_json::json!({
+            Self::DnsProfileNeedsTunnelDns { proxies, routes } => weaver_json::json!({
                 "proxies": proxies,
                 "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
             }),
-            _ => return serde_json::Map::new(),
+            _ => return weaver_json::Map::new(),
         };
         match value {
-            serde_json::Value::Object(params) => params,
-            _ => serde_json::Map::new(),
+            weaver_json::Value::Object(params) => params,
+            _ => weaver_json::Map::new(),
         }
     }
 }
@@ -533,7 +604,7 @@ impl std::fmt::Display for NetworkRefusal {
             Self::RouteI2pTorrentOnly(holder) => {
                 return write!(
                     f,
-                    "only a torrent route may reach an I2P proxy, and {} is not one",
+                    "only a torrent, feed or search route may reach an I2P proxy, and {} is none",
                     RouteHolder(*holder)
                 );
             }
@@ -597,6 +668,15 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyDnsUrlHostname => {
                 "a DNS over HTTPS server named by a host name also needs its IP address"
             }
+            Self::ProxyDnsUrlSecretMisplaced => {
+                "a DNS over HTTPS URL can link a secret in its path, and nowhere else"
+            }
+            Self::ProxyDnsUrlSecretUnknown { .. } => {
+                "a DNS over HTTPS URL links a secret that does not exist"
+            }
+            Self::ProxyDnsUrlSecretInvalid { .. } => {
+                "a secret a DNS over HTTPS URL links does not open, or cannot be part of a path"
+            }
             Self::ProxyDnsPlainAfterEncrypted => {
                 "a plain DNS server cannot follow an encrypted one"
             }
@@ -615,7 +695,15 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyI2pQuantityRange => "I2P tunnel quantity must be between 1 and 16",
             Self::ProxyI2pLengthRange => "I2P tunnel length must be between 0 and 7",
             Self::ProxyI2pVarianceRange => "I2P tunnel length variance must be between -7 and 7",
-            Self::ProxyI2pBuiltinUnavailable => "this Weaver has no built-in I2P router",
+            Self::ProxyI2pBuiltinUnavailable => {
+                "the built-in I2P router is unavailable on this path"
+            }
+            Self::BuiltInRouterPathConflict => {
+                "built-in I2P proxies must share one egress, proxy chain and bootstrap DNS profile"
+            }
+            Self::BuiltInRouterUnconfirmed => {
+                "choose a route and a DNS profile to enable the built-in I2P router for the first time"
+            }
             Self::ProxyTunnel(detail) => detail,
             Self::ProxyKindImmutable => "create a new profile to change proxy type",
             Self::ProxyKindLockedByPool => {
@@ -633,6 +721,9 @@ impl std::fmt::Display for NetworkRefusal {
             }
             Self::ProxyInUse(holder) => {
                 return write!(f, "proxy is used by {}", RouteHolder(*holder));
+            }
+            Self::FeedRouteInUse { webhook } => {
+                return write!(f, "the feed's route is used by webhook {webhook}");
             }
             Self::ProxyHostKeyNotSsh => "only SSH profiles have host-key trust",
 
@@ -668,6 +759,9 @@ impl std::fmt::Display for NetworkRefusal {
             Self::DnsProfileBuiltIn => "the System DNS profile cannot be changed or deleted",
             Self::DnsProfileInUse { routes, proxies } => {
                 let mut users: Vec<String> = Vec::new();
+                if routes.is_empty() && proxies.is_empty() {
+                    users.push("the built-in I2P router".to_owned());
+                }
                 if !routes.is_empty() {
                     users.push(StoredRouteHolders(routes).to_string());
                 }
@@ -738,6 +832,9 @@ impl std::fmt::Display for NetworkRefusal {
             Self::SpeedTestTorrentsOff => {
                 "torrents are off; turn them on to run a torrent speed test"
             }
+            Self::SpeedTestOverI2p => {
+                "a speed test reaches clearnet hosts only, and this route reaches I2P"
+            }
             Self::SpeedTestLegDownAll => {
                 "every leg of the route would be down; leave at least one leg up"
             }
@@ -783,6 +880,11 @@ impl std::fmt::Display for RouteHolder {
             Consumer::Post(id) => write!(f, "the posting route of server {id}"),
             Consumer::Rss(id) => write!(f, "RSS feed {id}"),
             Consumer::Outbound => f.write_str("the default outbound route"),
+            Consumer::SignIn => f.write_str("the sign-in provider route"),
+            Consumer::CrossSeedSearch => f.write_str("the cross-seed search route"),
+            Consumer::I2pBrowsing => f.write_str("the I2P browsing route"),
+            Consumer::Share(id) => write!(f, "SMB share {id}"),
+            Consumer::ShareDiscovery => f.write_str("the SMB server search route"),
             Consumer::Torrent(TorrentScope::Default) => f.write_str("the default torrent route"),
             Consumer::Torrent(TorrentScope::Category(id)) => {
                 write!(f, "the torrent route of category {id}")
@@ -842,7 +944,8 @@ impl From<NetworkRefusal> for String {
 impl From<&NetworkRefusal> for Refusal {
     fn from(refusal: &NetworkRefusal) -> Self {
         Self {
-            code: refusal.code(),
+            code: RefusalCode::Network(refusal.code()),
+            reason: None,
             message: refusal.to_string(),
             params: refusal.params(),
         }

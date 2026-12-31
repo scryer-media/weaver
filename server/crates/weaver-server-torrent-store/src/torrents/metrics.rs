@@ -20,6 +20,7 @@ pub use weaver_torrent::session_stats::dht;
 pub use weaver_torrent::session_stats::disk::{
     DiskOp, DiskOpSnapshot, DiskStatsSnapshot, SocketSnapshot,
 };
+pub use weaver_torrent::session_stats::i2p_dht;
 pub use weaver_torrent::session_stats::incoming;
 pub use weaver_torrent::session_stats::network;
 pub use weaver_torrent::session_stats::snapshot::{UtpCloseReason, UtpStatsSnapshot};
@@ -29,6 +30,8 @@ pub use weaver_torrent::session_stats::web_seed;
 pub use weaver_torrent::session_stats::webrtc::{
     SETUP_SECONDS, SetupRole, WebRtcFamily, WebRtcMetric, WebRtcPool,
 };
+
+pub use weaver_tunnel::send_buffer::{PeerSendTotals, SendTime};
 
 pub use super::files::{FileCallsSnapshot, FileStatsSnapshot};
 
@@ -86,13 +89,14 @@ pub const fn fetch_phase_str(phase: FetchPhase) -> &'static str {
 }
 
 /// Every status announcing to a tracker can stand at.
-pub const TRACKER_STATUSES: [TrackerStatus; 6] = [
+pub const TRACKER_STATUSES: [TrackerStatus; 7] = [
     TrackerStatus::NotContacted,
     TrackerStatus::Working,
     TrackerStatus::NotWorking,
     TrackerStatus::TrackerError,
     TrackerStatus::Unreachable,
     TrackerStatus::Disabled,
+    TrackerStatus::Unsupported,
 ];
 
 pub const fn tracker_status_str(status: TrackerStatus) -> &'static str {
@@ -103,6 +107,7 @@ pub const fn tracker_status_str(status: TrackerStatus) -> &'static str {
         TrackerStatus::TrackerError => "tracker_error",
         TrackerStatus::Unreachable => "unreachable",
         TrackerStatus::Disabled => "disabled",
+        TrackerStatus::Unsupported => "unsupported",
     }
 }
 
@@ -297,6 +302,57 @@ impl Published {
     }
 }
 
+/// What a torrent's ledger counted by one moment of its life, whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LedgerTotals {
+    pub downloaded_bytes: u64,
+    pub uploaded_bytes: u64,
+    pub seeding_seconds: u64,
+}
+
+impl LedgerTotals {
+    pub fn of(counters: &TorrentCounters) -> Self {
+        Self {
+            downloaded_bytes: counters.downloaded_bytes,
+            uploaded_bytes: counters.uploaded_bytes,
+            seeding_seconds: counters.finished_duration_s,
+        }
+    }
+}
+
+/// One torrent's ledger as the data-used-per-day ledger counts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentUsage {
+    pub job_id: JobId,
+    /// The name of the tracker rule its trackers match, if one does.
+    pub tracker_rule: Option<String>,
+    /// The hosts of its trackers, each once.
+    pub hosts: Vec<String>,
+    /// Its ledger as this run took it, by an add, an import or a start.
+    pub start: LedgerTotals,
+    pub now: LedgerTotals,
+}
+
+impl TorrentUsage {
+    pub fn of(series: &TorrentSeries) -> Self {
+        Self {
+            job_id: series.job_id,
+            tracker_rule: series.tracker_rule.clone(),
+            hosts: series
+                .trackers
+                .iter()
+                .map(|tracker| tracker.host.clone())
+                .collect(),
+            start: series.start,
+            now: LedgerTotals {
+                downloaded_bytes: series.downloaded_bytes,
+                uploaded_bytes: series.uploaded_bytes,
+                seeding_seconds: series.seeding_seconds,
+            },
+        }
+    }
+}
+
 /// One torrent's figures.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TorrentSeries {
@@ -315,6 +371,8 @@ pub struct TorrentSeries {
     /// The ledger: every byte fetched from peers, and sent to them.
     pub downloaded_bytes: u64,
     pub uploaded_bytes: u64,
+    /// The ledger as this run took it, by an add, an import or a start.
+    pub start: LedgerTotals,
     /// Received and thrown away since it was added in this process: pieces
     /// that failed their check, and blocks it already had.
     pub hash_failed_bytes: u64,
@@ -493,6 +551,9 @@ pub struct SessionSeries {
     /// What its DHT node has counted since it started; all zero while it
     /// runs none.
     pub dht_counts: dht::DhtSnapshot,
+    /// What the I2P DHT node on its I2P leg counted since it started,
+    /// while one runs there.
+    pub i2p_dht: Option<i2p_dht::I2pDhtSnapshot>,
     /// Fixed engine labels and counts only. No signalling data or addresses.
     pub webrtc: Vec<(WebRtcMetric, u64)>,
     pub webrtc_pools: Vec<WebRtcPool>,
@@ -524,6 +585,9 @@ pub struct SessionSeries {
     /// encrypted and settled on RC4, on header only, failed, or dropped
     /// before it ended.
     pub outgoing_encryption: [u64; 5],
+    /// What its TCP peer sockets got of the send buffer they asked for, and
+    /// what their writes waited on.
+    pub peer_sends: PeerSendTotals,
 }
 
 /// A session's connected peers.
@@ -624,6 +688,9 @@ impl SessionSeries {
             webrtc,
             webrtc_pools: session.webrtc_pools(),
             dht_counts: session.get_dht().map_or_default(|dht| dht.counted()),
+            i2p_dht: session.i2p_dht_counted(),
+            // The session's leg counts them: its owner adds them.
+            peer_sends: PeerSendTotals::default(),
         }
     }
 }
@@ -689,6 +756,7 @@ mod tests {
             next_announce_ms: Some(i64::from(tier) * 2000),
             min_announce_ms: None,
             message: None,
+            i2p_cause: None,
             seeders: Some(tier + 10),
             leechers: Some(tier + 20),
             downloaded: Some(tier + 30),

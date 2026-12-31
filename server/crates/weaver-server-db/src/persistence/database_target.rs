@@ -3,8 +3,11 @@
 
 #![allow(dead_code)]
 
+use crate::persistence::store_fault::OpenFault;
 use std::env;
 use std::path::{Path, PathBuf};
+
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::StateError;
 
@@ -22,9 +25,9 @@ impl DatabaseTarget {
         match self {
             Self::SqlitePath(path) => Ok(Some(path.clone())),
             Self::SqliteUrl(url) => {
-                let options: sqlx::sqlite::SqliteConnectOptions = url.parse().map_err(|error| {
-                    StateError::Database(format!("invalid SQLite URL: {error}"))
-                })?;
+                let options: sqlx::sqlite::SqliteConnectOptions = url
+                    .parse()
+                    .map_err(|error| StateError::from(OpenFault::SqliteUrl(error)))?;
                 Ok(Some(options.get_filename().to_path_buf()))
             }
             Self::PostgresUrl(_) => Ok(None),
@@ -40,9 +43,7 @@ impl DatabaseTarget {
         match env::var(DATABASE_URL_ENV) {
             Ok(raw) => Self::from_database_url(raw, config_path),
             Err(env::VarError::NotPresent) => Ok(Self::from_config_path(config_path)),
-            Err(error) => Err(StateError::Database(format!(
-                "failed to read {DATABASE_URL_ENV}: {error}"
-            ))),
+            Err(error) => Err(StateError::from(OpenFault::UrlUnreadable(error))),
         }
     }
 
@@ -63,9 +64,7 @@ impl DatabaseTarget {
             return Ok(Self::SqliteUrl(trimmed.to_string()));
         }
 
-        Err(StateError::Database(format!(
-            "unsupported {DATABASE_URL_ENV} scheme; expected postgres://, postgresql://, or sqlite:"
-        )))
+        Err(StateError::from(OpenFault::UrlScheme))
     }
 }
 
@@ -77,7 +76,9 @@ pub fn is_explicit_config_file(config_path: &Path) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.ends_with(".toml.migrated"))
-        || config_path.is_file()
+        || Disk::local()
+            .stat_blocking(&Location::local(config_path))
+            .is_ok_and(|stat| stat.is_plain_file())
 }
 
 pub fn resolve_database_paths(config_path: &Path) -> (PathBuf, Option<PathBuf>) {
@@ -87,7 +88,10 @@ pub fn resolve_database_paths(config_path: &Path) -> (PathBuf, Option<PathBuf>) 
     } else {
         let dir = config_path;
         let toml_candidate = dir.join("weaver.toml");
-        let toml_path = toml_candidate.exists().then_some(toml_candidate);
+        let toml_path = Disk::local()
+            .exists_blocking(&Location::local(toml_candidate.as_path()))
+            .unwrap_or(false)
+            .then_some(toml_candidate);
         (dir.join("weaver.db"), toml_path)
     }
 }

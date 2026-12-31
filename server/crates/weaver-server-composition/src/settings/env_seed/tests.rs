@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
+use crate::servers::ConnectionFault;
 use crate::servers::queries::ServersQueries;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
@@ -322,12 +323,7 @@ fn seeds_servers_only_when_database_has_no_servers() {
 
 fn probe_answer(success: bool, supports_pipelining: bool) -> ServerConnectivityResult {
     ServerConnectivityResult {
-        success,
-        message: if success {
-            "Connected successfully".to_string()
-        } else {
-            "connection refused".to_string()
-        },
+        fault: (!success).then_some(ConnectionFault::NoLegs),
         latency_ms: success.then_some(12),
         first_byte_latency_ms: success.then_some(34),
         first_byte_latency_band: None,
@@ -372,7 +368,7 @@ async fn keeps_the_sequential_default_when_a_seeded_server_cannot_be_reached() {
     let seeded = apply_server_seed(&db, &mut config, &seed).unwrap();
 
     assert_eq!(seeded, 1);
-    assert_eq!(outcomes[0].failure.as_deref(), Some("connection refused"));
+    assert_eq!(outcomes[0].failure, Some(ConnectionFault::NoLegs));
     assert!(!outcomes[0].supports_pipelining);
     assert!(!config.servers[0].supports_pipelining);
     assert!(!db.list_servers().unwrap()[0].supports_pipelining);
@@ -431,11 +427,9 @@ async fn asks_every_seeded_server_at_once_under_one_deadline() {
     assert!(seed.servers[0].config.supports_pipelining);
     assert!(seed.servers[1].config.supports_pipelining);
     assert!(!seed.servers[2].config.supports_pipelining);
-    assert!(
-        outcomes[2]
-            .failure
-            .as_deref()
-            .is_some_and(|reason| reason.contains("no answer"))
+    assert_eq!(
+        outcomes[2].failure,
+        Some(ConnectionFault::NoAnswer(SEED_PROBE_DEADLINE))
     );
 }
 
@@ -504,6 +498,9 @@ fn preserves_existing_servers() {
         complete_dir: None,
         servers: vec![existing_server()],
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,
@@ -536,4 +533,72 @@ fn preserves_existing_servers() {
     assert_eq!(seeded, 0);
     assert_eq!(config.servers[0].host, "ui.example.com");
     assert_eq!(db.list_servers().unwrap()[0].host, "ui.example.com");
+}
+
+// A start that is refused prints these words.
+#[test]
+fn a_refused_seed_reads_as_its_cause_says() {
+    let named = ("WEAVER_SERVER_1_HOSTNAME", "news");
+    for (vars, words) in [
+        (
+            vec![("WEAVER_SERVER_1", "x")],
+            "WEAVER_SERVER_1 must use WEAVER_SERVER_<N>_<FIELD>",
+        ),
+        (
+            vec![("WEAVER_SERVER_ONE_PORT", "1")],
+            "WEAVER_SERVER_ONE_PORT must use a positive integer server index after WEAVER_SERVER_",
+        ),
+        (
+            vec![("WEAVER_SERVER_0_PORT", "1")],
+            "WEAVER_SERVER_0_PORT must use a positive integer server index",
+        ),
+        (
+            vec![("WEAVER_SERVER_1_COLOUR", "red")],
+            "unknown WEAVER_SERVER_ field \"COLOUR\" in WEAVER_SERVER_1_COLOUR",
+        ),
+        (
+            vec![("WEAVER_SERVER_2_HOSTNAME", "news")],
+            "WEAVER_SERVER indexes must be contiguous from 1; missing WEAVER_SERVER_1_HOSTNAME",
+        ),
+        (
+            vec![("WEAVER_SERVER_1_PORT", "1")],
+            "WEAVER_SERVER_1_HOSTNAME is required",
+        ),
+        (
+            vec![("WEAVER_SERVER_1_HOSTNAME", " ")],
+            "WEAVER_SERVER_1_HOSTNAME must not be empty",
+        ),
+        (
+            vec![named, ("WEAVER_SERVER_1_TLS", "maybe")],
+            "WEAVER_SERVER_1_TLS must be a boolean value (true/false, 1/0, yes/no, on/off)",
+        ),
+        (
+            vec![named, ("WEAVER_SERVER_1_PORT", "0")],
+            "WEAVER_SERVER_1_PORT must be an integer from 1 to 65535",
+        ),
+        (
+            vec![named, ("WEAVER_SERVER_1_PRIORITY", "-1")],
+            "WEAVER_SERVER_1_PRIORITY must be an unsigned integer",
+        ),
+        (
+            vec![named, ("WEAVER_SERVER_1_DOWNLOAD_QUOTA_PERIOD", "yearly")],
+            "WEAVER_SERVER_1_DOWNLOAD_QUOTA_PERIOD must be one_time, daily, weekly, or monthly",
+        ),
+        (
+            vec![
+                named,
+                ("WEAVER_SERVER_1_DOWNLOAD_QUOTA_WEEKLY_RESET_WEEKDAY", "x"),
+            ],
+            "WEAVER_SERVER_1_DOWNLOAD_QUOTA_WEEKLY_RESET_WEEKDAY must be mon, tue, wed, thu, fri, sat, or sun",
+        ),
+        (
+            vec![
+                named,
+                ("WEAVER_SERVER_1_DOWNLOAD_QUOTA_MONTHLY_RESET_DAY", "32"),
+            ],
+            "WEAVER_SERVER_1_DOWNLOAD_QUOTA_MONTHLY_RESET_DAY must be an integer from 1 to 31",
+        ),
+    ] {
+        assert_eq!(parse(&vars).unwrap_err().to_string(), words);
+    }
 }

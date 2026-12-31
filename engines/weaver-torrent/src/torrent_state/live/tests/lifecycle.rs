@@ -86,16 +86,19 @@ impl Harness {
             sent_dht_port: AtomicBool::new(false),
             let_go_in_upload_mode: AtomicU64::new(0),
             pex_started: AtomicBool::new(false),
+            heard_i2p_dht: AtomicBool::new(false),
+            sent_i2p_dht_port: AtomicBool::new(false),
             flow_control: Mutex::new(PeerFlowControl::new(self.live.max_request_window())),
             state: self.live.clone(),
             tx,
-            answers: Default::default(),
             counters,
             first_message_received: AtomicBool::new(true),
             transport: AtomicU8::new(0),
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
         };
@@ -282,7 +285,7 @@ async fn saved_peers_and_bans_come_back_as_initial_peers_and_bans() {
     let h = Harness::seeding("saved_peers_come_back").await;
     // Connected to us over uTP: we can connect back to where it is.
     let connectable: SocketAddr = "127.0.0.3:6881".parse().unwrap();
-    let (tx, _rx) = unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     h.peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(connectable),
@@ -539,6 +542,156 @@ async fn an_upload_watch_is_rung_by_a_written_batch_and_reads_its_stamp() {
     assert_eq!(h.upload_watches.load(Ordering::SeqCst), 0);
 }
 
+// A connection counts a write after it, and the run may have ended in
+// between: the bytes count in what the torrent moved, once, beside those the
+// run counted. A run begun meanwhile announces none of them, as they were
+// sent in the presence before it.
+#[tokio::test]
+async fn a_write_counted_after_its_run_ended_counts_once_in_what_the_torrent_moved() {
+    use crate::peer_connection::PeerConnectionHandler;
+    const BLOCK: u64 = CHUNK_SIZE as u64;
+    let h = Harness::seeding("late_upload").await;
+    let handle = h.handle();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    let write = || {
+        (&peer).on_protocol_bytes(Channel::Upload, 13);
+        (&peer).on_payload_written(BLOCK);
+    };
+    let uploaded = || {
+        let totals = handle.totals();
+        (totals.uploaded_bytes, totals.uploaded_protocol_bytes)
+    };
+
+    write();
+    assert_eq!(uploaded(), (BLOCK, 13));
+    h._session.pause(&handle).await.unwrap();
+    assert_eq!(uploaded(), (BLOCK, 13));
+    write();
+    assert_eq!(uploaded(), (2 * BLOCK, 26));
+
+    let announced = || {
+        let from = *handle.shared().announced_from.lock();
+        handle.totals().since(&from).uploaded_bytes
+    };
+    // The run that ended has them in its own announces.
+    assert_eq!(announced(), 2 * BLOCK);
+    h._session.unpause(&handle).await.unwrap();
+    assert_eq!(announced(), 0);
+    write();
+    assert_eq!(uploaded(), (3 * BLOCK, 39));
+    assert_eq!(announced(), 0);
+}
+
+// A run's announce reads what the torrent moved and where the run counts
+// from as one: bytes of the run before it, counted as the announce is read,
+// are in none of it.
+#[tokio::test]
+async fn a_late_count_while_an_announce_is_read_is_not_in_it() {
+    const BLOCK: u64 = CHUNK_SIZE as u64;
+    let h = Harness::seeding("late_while_read").await;
+    let handle = h.handle();
+    h._session.pause(&handle).await.unwrap();
+    h._session.unpause(&handle).await.unwrap();
+    let stats = crate::session::announce_stats(&h._session, &handle);
+    let late = crate::TorrentTotals {
+        uploaded_bytes: BLOCK,
+        ..Default::default()
+    };
+
+    let mut moved = handle.shared().moved.lock();
+    let read = std::thread::spawn(move || stats.get().uploaded_bytes);
+    // The announce is being read once it holds the torrent's state; it waits
+    // there for what the torrent moved.
+    while handle.locked.try_write().is_some() {
+        std::thread::yield_now();
+    }
+    handle
+        .shared()
+        .count_late(&mut moved, late, h.live.presence);
+    drop(moved);
+
+    assert_eq!(read.join().unwrap(), 0);
+    assert_eq!(handle.totals().uploaded_bytes, BLOCK);
+}
+
+// What a connection of a run that ended received, dropped, or had fail its
+// check, and counts after the next run began, is in what the torrent moved
+// and in no announce of that run, as an upload counted then is.
+#[tokio::test]
+async fn bytes_received_in_an_ended_run_are_in_no_announce_of_the_next() {
+    use crate::peer_connection::PeerConnectionHandler;
+    const BLOCK: u64 = CHUNK_SIZE as u64;
+    let h = Harness::new("late_received").await;
+    let handle = h.handle();
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    h._session.pause(&handle).await.unwrap();
+    h._session.unpause(&handle).await.unwrap();
+    let before = handle.totals();
+
+    let block = &h.content[..CHUNK_SIZE as usize];
+    peer.on_received_piece(Piece::from_data(0, 0, block))
+        .await
+        .unwrap();
+    (&peer).on_protocol_bytes(Channel::Download, 13);
+    h.live.add_closing_redundant_bytes(1000);
+    h.live.count_moved(crate::TorrentTotals {
+        failed_bytes: 7,
+        ..Default::default()
+    });
+
+    let moved = handle.totals().since(&before);
+    assert_eq!(
+        (moved.fetched_bytes, moved.fetched_protocol_bytes),
+        (BLOCK, 13)
+    );
+    assert_eq!((moved.redundant_bytes, moved.failed_bytes), (1000, 7));
+    let from = *handle.shared().announced_from.lock();
+    let announced = handle.totals().since(&from);
+    assert_eq!(
+        (announced.fetched_bytes, announced.fetched_protocol_bytes),
+        (0, 0)
+    );
+    assert_eq!((announced.redundant_bytes, announced.failed_bytes), (0, 0));
+}
+
+// Runs that ended together are waited for within one bound, however many
+// outlast it.
+#[tokio::test(start_paused = true)]
+async fn the_waits_for_runs_that_ended_together_share_one_bound() {
+    let one = Harness::seeding("one_bound").await;
+    let other = one.sibling("one_bound_too", 0xc0).await;
+    let tasks = [&one, &other].map(|h| h.live.tasks.token());
+    let handles = [&one, &other].map(Harness::handle);
+    for handle in &handles {
+        one._session.pause(handle).await.unwrap();
+    }
+    let since = tokio::time::Instant::now();
+    for handle in &handles {
+        one._session.run_closed(handle, since).await;
+    }
+    assert_eq!(since.elapsed(), one._session.stopped_announces().run_end());
+    drop(tasks);
+}
+
+// The wait for a run's end lasts while a task of the run does, and is over
+// with it. With no run ending there is nothing to wait for.
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_a_runs_end_lasts_as_long_as_its_tasks() {
+    let h = Harness::seeding("run_closed").await;
+    let handle = h.handle();
+    let now = tokio::time::Instant::now();
+    h._session.run_closed(&handle, now).await;
+
+    let task = h.live.tasks.token();
+    h._session.pause(&handle).await.unwrap();
+    let mut closed = std::pin::pin!(h._session.run_closed(&handle, now));
+    assert!(futures::poll!(closed.as_mut()).is_pending());
+    drop(task);
+    closed.await;
+    let ending = handle.shared().ending_run.lock().clone().unwrap();
+    assert!(ending.tasks.is_empty());
+}
+
 // The checks of the last two pieces end together. Each is marked and
 // counted in one hold of the lock, so the torrent finishes with the second
 // and rings once, and whoever sees it finished sees both pieces counted,
@@ -668,16 +821,19 @@ impl Harness {
             sent_dht_port: AtomicBool::new(false),
             let_go_in_upload_mode: AtomicU64::new(0),
             pex_started: AtomicBool::new(false),
+            heard_i2p_dht: AtomicBool::new(false),
+            sent_i2p_dht_port: AtomicBool::new(false),
             flow_control: Mutex::new(PeerFlowControl::new(self.live.max_request_window())),
             state: self.live.clone(),
             tx,
-            answers: Default::default(),
             counters,
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),
             disk: Default::default(),
             upload: Default::default(),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
         }

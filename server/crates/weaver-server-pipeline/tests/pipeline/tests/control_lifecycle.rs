@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::{future::Future, path::PathBuf};
+use weaver_server_disk::store::Location;
 
 use weaver_server_base::{events::model::PipelineEvent, jobs::ids::JobId};
 use weaver_server_composition::{
@@ -48,19 +49,19 @@ async fn a_repeated_article_cache_failure_fails_the_job_when_its_articles_are_bu
     // Occupy the unsuffixed name first, so admission selects the same
     // job-specific directory in which the cache failure is staged.
     let collision = weaver_server_pipeline::jobs::working_dir::compute_working_dir(
-        intermediate_dir(&pipeline),
+        &Location::local(intermediate_dir(&pipeline)),
         id,
         &spec.name,
     );
     tokio::fs::create_dir_all(collision).await.unwrap();
     let working_dir = weaver_server_pipeline::jobs::working_dir::compute_working_dir(
-        intermediate_dir(&pipeline),
+        &Location::local(intermediate_dir(&pipeline)),
         id,
         &spec.name,
     );
     tokio::fs::create_dir_all(&working_dir).await.unwrap();
     weaver_server_pipeline::jobs::working_dir::stamp_working_dir(
-        intermediate_dir(&pipeline),
+        &Location::local(intermediate_dir(&pipeline)),
         &working_dir,
         id,
     )
@@ -90,7 +91,7 @@ async fn a_repeated_article_cache_failure_fails_the_job_when_its_articles_are_bu
         .find(|job| job.job_id == id)
         .map(|job| job.status);
     assert!(
-        matches!(&status, Some(JobStatus::Failed { error }) if error.contains("article cache scratch path is not a directory")),
+        matches!(&status, Some(JobStatus::Failed { error }) if error.to_string().contains("article cache scratch path is not a directory")),
         "expected the staged cache preparation failure, got {status:?}"
     );
     assert!(blocker.is_file());
@@ -387,7 +388,7 @@ async fn terminal_capture_honors_cancellation_accepted_before_retirement() {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        weaver_server_pipeline::jobs::model::HistoryStatus::Cancelled
     );
     assert!(handle.get_job(id).is_err());
     assert!(!has_installed(&pipeline, id));
@@ -473,7 +474,7 @@ async fn pause_refused_after_downloads_drain_clears_the_intent_and_releases_the_
                 .unwrap()
                 .unwrap()
                 .status,
-            "complete"
+            weaver_server_pipeline::jobs::model::HistoryStatus::Complete
         );
     }
 }

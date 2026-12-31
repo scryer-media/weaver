@@ -30,6 +30,8 @@ operator first and waits for a yes.
 | `UploadPresence` | `uploadPresence` | READ |
 | `UploadJobs` | `uploadJobs` | READ |
 | `UploadJob` | `uploadJob` | READ |
+| `UploadJobPassword` | `uploadJob` | ADMIN |
+| `NewArchivePassword` | `newArchivePassword` | CONTROL |
 | `PostingPlan` | `postingPlan` | CONTROL |
 | `CreatePostingJob` | `createPostingJob` | CONTROL |
 | `TorrentCreatePlan` | `torrentCreatePlan` | CONTROL |
@@ -65,13 +67,14 @@ settings when it is made; later saves do not change it.
 | `from` | The poster's From header. Built-in: none; each job posts under a random From of its own, the same on every resume. |
 | `domain` | The domain of Message-IDs. |
 | `obfuscation` | `NONE` names as they are; `NAMES` hides file names in subjects; `FULL` hides subjects, posters and Message-IDs. |
-| `articleBytes` | Payload bytes of one article. |
+| `articleBytes` | Payload bytes of one article. The last article of a PAR2 recovery block may carry up to an eighth more, never past 1 MiB. |
 | `lineLength` | yEnc line length. |
 | `check`, `checkDelayMs` | Whether posted articles are checked on the server, and after how long. |
-| `recovery` | `NONE`, `PAR_2` (a PAR2 set posted with the files) or `PAR_2_AND_PAR_3` (a PAR2 set, then a PAR3 set whose blocks are the article size, so a lost article costs one recovery block). `PAR_3` alone is refused with `POSTING_SETTINGS_INVALID`: PAR3 is posted only beside PAR2. A PAR3 set that needs more memory than the host gives recovery creation is refused at plan time. |
+| `recovery` | `NONE`, `PAR_2` (a PAR2 set posted with the files; each recovery block starts an article, so a lost article costs at most one) or `PAR_2_AND_PAR_3` (a PAR2 set, then a PAR3 set whose blocks are the article size, so a lost article costs one recovery block). `PAR_3` alone is refused with `POSTING_SETTINGS_INVALID`: PAR3 is posted only beside PAR2. A PAR3 set that needs more memory than the host gives recovery creation is refused at plan time. |
 | `recoveryPercent` | The recovery blocks of each PAR2 or PAR3 set, as a percentage of its input blocks, rounded up and at least one: 1 to 100. Built-in: 15. |
 | `laneCount` | The most connections the job posts on at once; null = the connections of the servers that may post. |
 | `packaging` | `DIRECT` posts each file as it is. `SEVEN_Z` packs the inputs into one archive, `{name}.7z`, posted in their place, with the recovery set made over the archive; file names are then only inside the archive, and empty files and folders are packed instead of left out. |
+| `archivePassword`, `passwordInNzb` | Job input only, not a setting. A `SEVEN_Z` job's archive is encrypted with AES-256 under `archivePassword`, file names included. 1 to 128 characters, no control characters. `passwordInNzb` (default true) writes it in the NZB's head as `<meta type="password">`; false leaves it out, and the operator keeps it. `NewArchivePassword` makes one: 32 letters and digits. A `DIRECT` job refuses a password. |
 | `compress` | A `SEVEN_Z` job's archive. Off stores every file. On, empty files, compressed media and compressed archives are stored and every other file is compressed with LZMA2 level 3. Compress on whose LZMA2 coder needs more memory than the host gives recovery creation is refused at plan time. |
 | `rejectedRetries`, `rejectedReposts`, `checkTries`, `recheckDelayMs`, `missingReposts`, `resends`, `busyRetryMs` | Retry and repost tuning. Change only on the operator's request. |
 

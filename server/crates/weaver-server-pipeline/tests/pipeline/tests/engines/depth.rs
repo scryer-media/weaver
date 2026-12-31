@@ -13,7 +13,7 @@ use weaver_graph::recovery::RepairOutcome;
 use super::harness::{
     ARTICLE, Claim, Outcome, Post, Scenario, assert_fetched_once, par2_set, payload, run,
 };
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 // The members the innermost archive holds.
 fn members() -> Vec<(&'static str, Vec<u8>)> {

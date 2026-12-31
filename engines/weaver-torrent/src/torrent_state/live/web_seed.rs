@@ -22,6 +22,8 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use parking_lot::Mutex;
 use rand::seq::SliceRandom;
 use reqwest::{StatusCode, Url, header};
+
+use crate::reply::Reply;
 use tokio::{
     sync::{Notify, mpsc},
     time::Instant,
@@ -36,8 +38,8 @@ use crate::{
         lengths::{Lengths, ValidPieceIndex},
         magnet::Escaped,
         net::{
-            ClientShape, HttpClients, HttpTarget, NamedBy, Resolved, Resolver, is_i2p_name,
-            is_idna, is_public,
+            ClientShape, HttpClients, HttpTarget, NamedBy, NoI2p, Resolved, Resolver, is_i2p_name,
+            is_idna, is_public, tracker_url,
         },
         torrent_metainfo::{WebSeed, WebSeedKind, escape_path},
     },
@@ -269,7 +271,7 @@ impl WebSeeds {
     /// shuffles them), each once.
     pub fn new(seeds: impl IntoIterator<Item = WebSeed>) -> Self {
         let mut seeds: Vec<WebSeed> = seeds.into_iter().collect();
-        seeds.shuffle(&mut rand::rng());
+        seeds.shuffle(&mut crate::random::system());
         let registry = Self::default();
         for seed in seeds {
             registry.add(seed);
@@ -590,7 +592,7 @@ impl WebSeeds {
 // Whether a seed at `url` is on a host `hosts` reaches. A URL that does
 // not parse is left to `check_url`, which removes it.
 fn reached(hosts: Hosts, url: &str) -> bool {
-    Url::parse(url).map_or(true, |url| hosts.reaches(&url))
+    tracker_url(url).map_or(true, |url| hosts.reaches(&url))
 }
 
 // A seed is its URL and kind, whoever named it.
@@ -658,7 +660,7 @@ enum Refused {
 /// `connect_web_seed`). A host with an internationalized label is refused
 /// unless `allow_idna`.
 fn check_url(url: &str, banned: bool, allow_idna: bool) -> Result<Option<SocketAddr>, Refused> {
-    let Ok(parsed) = Url::parse(url) else {
+    let Ok(parsed) = tracker_url(url) else {
         return Err(Refused::Removed("the URL does not parse"));
     };
     let host = parsed.host_str().unwrap_or_default();
@@ -975,11 +977,18 @@ struct Target {
 }
 
 /// Where a request goes: the address its host was checked at, none when the
-/// network resolves the name where it exits, and a client that reaches the
-/// host there and nowhere else.
+/// network resolves the name where it exits or the host is on I2P, and
+/// what reaches the host there and nowhere else.
 struct Reached {
     addr: Option<IpAddr>,
-    client: reqwest::Client,
+    via: Via,
+}
+
+enum Via {
+    /// A client held to the host.
+    Client(reqwest::Client),
+    /// The route's I2P leg, which opens a stream to the host on I2P.
+    I2p(Arc<dyn weaver_tunnel::i2p::I2pLeg>),
 }
 
 /// What a web seed's connection tells the torrent beyond what a peer's
@@ -1128,6 +1137,8 @@ pub(crate) struct WebSeedConnection<'a> {
     hosts: &'a (dyn Fn() -> Hosts + Send + Sync),
     // The session's web seed counts.
     counts: Arc<WebSeedStats>,
+    // Whom its requests on I2P open their streams for.
+    caller: weaver_tunnel::i2p::session::Caller,
     // The clients built for this connection, by host, port and address, so
     // its requests to one address share their connections.
     pinned: Mutex<PinnedClients>,
@@ -1159,8 +1170,15 @@ impl<'a> WebSeedConnection<'a> {
             allow_idna: false,
             hosts: &off_i2p,
             counts: Arc::default(),
+            caller: weaver_tunnel::i2p::session::Caller::SHARED,
             pinned: Mutex::default(),
         }
+    }
+
+    /// Opens its requests on I2P for `caller`: the torrent's own.
+    pub fn for_caller(mut self, caller: weaver_tunnel::i2p::session::Caller) -> Self {
+        self.caller = caller;
+        self
     }
 
     /// Counts the connection's requests in `counts`.
@@ -1196,7 +1214,7 @@ impl<'a> WebSeedConnection<'a> {
         handler.on_connected(Duration::ZERO);
         handler
             .on_handshake(
-                Handshake::new(self.layout.info_hash, Id20::new(rand::random())),
+                Handshake::new(self.layout.info_hash, Id20::new(crate::random::draw())),
                 ConnectionKind::Tcp,
                 false,
             )
@@ -1395,11 +1413,11 @@ impl<'a> WebSeedConnection<'a> {
             #[allow(clippy::cast_possible_truncation)]
             blocks.push_made(first.len as usize).await?;
         } else {
-            let Some(response) = self.ask_slice(&first, true).await? else {
+            let Some((response, url)) = self.ask_slice(&first, true).await? else {
                 return Ok(false);
             };
             blocks.resume(saved);
-            self.read_body(response, first.len, blocks).await?;
+            self.read_body(response, &url, first.len, blocks).await?;
         }
         self.fetch_slices(slices, blocks).await?;
         Ok(true)
@@ -1410,7 +1428,7 @@ impl<'a> WebSeedConnection<'a> {
     // file whose URL names it, the file's path under the URL otherwise.
     fn file_target(&self, file: usize) -> anyhow::Result<Target> {
         if let Some(to) = self.link.redirect(file) {
-            let url = Url::parse(&to.url).context("bad web seed URL")?;
+            let url = tracker_url(&to.url).context("bad web seed URL")?;
             return Ok(Target {
                 query: url.query().is_some(),
                 url,
@@ -1431,7 +1449,7 @@ impl<'a> WebSeedConnection<'a> {
     // `url`, built on the seed's own URL.
     fn seed_target(&self, url: String) -> anyhow::Result<Target> {
         Ok(Target {
-            url: Url::parse(&url).context("bad web seed URL")?,
+            url: tracker_url(&url).context("bad web seed URL")?,
             named_by: self.link.seed.named_by,
             moved: None,
             query: self.link.seed.url.contains('?'),
@@ -1466,14 +1484,18 @@ impl<'a> WebSeedConnection<'a> {
             }
             return Err(anyhow!("{}: an internationalized host name", shown(url)));
         }
+        // A host on I2P is the router's to find, on the route's I2P leg.
+        if url.host_str().is_some_and(is_i2p_name) {
+            let leg = self.clients.i2p().ok_or(NoI2p)?;
+            return Ok(Reached {
+                addr: None,
+                via: Via::I2p(leg),
+            });
+        }
         let port = url.port_or_known_default().unwrap_or(0);
         let (host, addrs) = match url.host() {
             Some(url::Host::Ipv4(ip)) => (ip.to_string(), Some(vec![IpAddr::V4(ip)])),
             Some(url::Host::Ipv6(ip)) => (ip.to_string(), Some(vec![IpAddr::V6(ip)])),
-            // A name on I2P is given to no resolver: the client hands it
-            // to the route's I2P, as a tracker's is (see
-            // `tracker_comms_http::addresses`).
-            Some(url::Host::Domain(name)) if is_i2p_name(name) => (name.to_owned(), None),
             Some(url::Host::Domain(name)) => {
                 let found = tokio::time::timeout(
                     URLSEED_TIMEOUT,
@@ -1547,7 +1569,7 @@ impl<'a> WebSeedConnection<'a> {
         if let Some(client) = self.pinned.lock().get(&key) {
             return Ok(Reached {
                 addr,
-                client: client.clone(),
+                via: Via::Client(client.clone()),
             });
         }
         let client = self
@@ -1562,7 +1584,10 @@ impl<'a> WebSeedConnection<'a> {
             )
             .with_context(|| format!("{}: building its client", shown(url)))?;
         self.pinned.lock().insert(key, client.clone());
-        Ok(Reached { addr, client })
+        Ok(Reached {
+            addr,
+            via: Via::Client(client),
+        })
     }
 
     // Asks for `target`, its bytes in `range` when set, and follows where
@@ -1575,15 +1600,11 @@ impl<'a> WebSeedConnection<'a> {
         mut target: Target,
         range: Option<(u64, u64)>,
         file: Option<usize>,
-    ) -> anyhow::Result<(reqwest::Response, Target)> {
+    ) -> anyhow::Result<(Reply, Target)> {
         for _ in 0..=MAX_REDIRECTS {
             let reached = self.reach(&target).await?;
-            let mut request = reached.client.get(target.url.clone());
-            if let Some((first, last)) = range {
-                request = request.header(header::RANGE, format!("bytes={first}-{last}"));
-            }
             let response = self
-                .send(request)
+                .send(&reached.via, &target.url, range)
                 .await
                 .inspect_err(|e| self.counts.requested(unanswered(e)))?;
             let status = response.status();
@@ -1595,7 +1616,8 @@ impl<'a> WebSeedConnection<'a> {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|l| l.to_str().ok())
-                .and_then(|l| target.url.join(l).ok())
+                .and_then(|l| crate::core::net::redirect_url(&target.url, None, l).ok())
+                .map(|(to, _)| to)
             else {
                 self.link.disable();
                 return Err(anyhow!(
@@ -1626,20 +1648,16 @@ impl<'a> WebSeedConnection<'a> {
         slice: &Slice,
         blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<()> {
-        let response = self
+        let (response, url) = self
             .ask_slice(slice, false)
             .await?
             .context("bug: an answer refused unasked")?;
-        self.read_body(response, slice.len, blocks).await
+        self.read_body(response, &url, slice.len, blocks).await
     }
 
     // Asks for the slice's bytes: the answer whose body is them. With
     // `exact`, none when the answer is not a 206 naming the slice's range.
-    async fn ask_slice(
-        &self,
-        slice: &Slice,
-        exact: bool,
-    ) -> anyhow::Result<Option<reqwest::Response>> {
+    async fn ask_slice(&self, slice: &Slice, exact: bool) -> anyhow::Result<Option<(Reply, Url)>> {
         let asked = self.file_target(slice.file)?;
         let first_url = asked.url.clone();
         let last = slice.offset + slice.len - 1;
@@ -1694,7 +1712,7 @@ impl<'a> WebSeedConnection<'a> {
                 slice.offset + slice.len
             ));
         }
-        Ok(Some(response))
+        Ok(Some((response, url)))
     }
 
     // BEP 17: the run's bytes of its piece, by `piece` and `ranges`. A
@@ -1744,44 +1762,67 @@ impl<'a> WebSeedConnection<'a> {
             self.link.remove();
             return Err(anyhow!("{}: {status}", shown(&url)));
         }
-        self.read_body(response, len, blocks).await
+        self.read_body(response, &url, len, blocks).await
     }
 
-    async fn send(&self, request: reqwest::RequestBuilder) -> anyhow::Result<reqwest::Response> {
+    // A GET of `url` by `via`, for the bytes in `range` when set.
+    async fn send(&self, via: &Via, url: &Url, range: Option<(u64, u64)>) -> anyhow::Result<Reply> {
+        let mut headers = header::HeaderMap::new();
+        if let Some((first, last)) = range {
+            headers.insert(
+                header::RANGE,
+                header::HeaderValue::from_str(&format!("bytes={first}-{last}"))?,
+            );
+        }
         // Ranges of the bytes as stored, not of a compressed body.
-        let request = request
-            .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::USER_AGENT, self.user_agent);
-        tokio::time::timeout(URLSEED_TIMEOUT, request.send())
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            header::HeaderValue::from_static("identity"),
+        );
+        headers.insert(
+            header::USER_AGENT,
+            header::HeaderValue::from_str(self.user_agent)?,
+        );
+        let sent = async {
+            Ok::<_, anyhow::Error>(match via {
+                Via::Client(client) => Reply::Routed(
+                    client
+                        .get(url.clone())
+                        .headers(headers)
+                        .send()
+                        .await
+                        .map_err(reqwest::Error::without_url)?,
+                ),
+                Via::I2p(leg) => Reply::I2p(
+                    crate::i2p::reply::get(&**leg, url, headers, false, None, self.caller).await?,
+                ),
+            })
+        };
+        tokio::time::timeout(URLSEED_TIMEOUT, sent)
             .await
             .context("timed out")?
-            .map_err(reqwest::Error::without_url)
             .context("request failed")
     }
 
     // Reads exactly `len` bytes of body into `blocks`.
     async fn read_body<H: WebSeedHandler>(
         &self,
-        mut response: reqwest::Response,
+        mut response: Reply,
+        url: &Url,
         len: u64,
         blocks: &mut Blocks<'_, H>,
     ) -> anyhow::Result<()> {
-        let url = response.url().clone();
         let mut left = len;
         loop {
             let chunk = tokio::time::timeout(URLSEED_TIMEOUT, response.chunk())
                 .await
                 .context("timed out")?
-                .map_err(reqwest::Error::without_url)
-                .with_context(|| format!("{}: reading the body", shown(&url)))?;
+                .with_context(|| format!("{}: reading the body", shown(url)))?;
             let Some(chunk) = chunk else {
                 break;
             };
             if chunk.len() as u64 > left {
-                return Err(anyhow!(
-                    "{}: the body is longer than the range",
-                    shown(&url)
-                ));
+                return Err(anyhow!("{}: the body is longer than the range", shown(url)));
             }
             left -= chunk.len() as u64;
             self.counts.received(chunk.len());
@@ -1789,10 +1830,7 @@ impl<'a> WebSeedConnection<'a> {
             blocks.push(&chunk).await?;
         }
         if left > 0 {
-            return Err(anyhow!(
-                "{}: the body ended {left} bytes short",
-                shown(&url)
-            ));
+            return Err(anyhow!("{}: the body ended {left} bytes short", shown(url)));
         }
         Ok(())
     }
@@ -1830,7 +1868,7 @@ fn is_ok_status(status: StatusCode) -> bool {
     matches!(status.as_u16(), 200 | 206 | 300..=399)
 }
 
-fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+fn retry_after(response: &Reply) -> Option<Duration> {
     wait_seconds(response.headers().get(header::RETRY_AFTER)?.to_str().ok()?)
 }
 
@@ -1846,13 +1884,9 @@ fn wait_seconds(text: &str) -> Option<Duration> {
 }
 
 /// The body, refused once it passes `cap` bytes.
-async fn read_capped(mut response: reqwest::Response, cap: usize) -> anyhow::Result<Vec<u8>> {
+async fn read_capped(mut response: Reply, cap: usize) -> anyhow::Result<Vec<u8>> {
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(reqwest::Error::without_url)?
-    {
+    while let Some(chunk) = response.chunk().await? {
         if chunk.len() > cap - body.len() {
             anyhow::bail!("the body is longer than {cap} bytes");
         }
@@ -1862,7 +1896,7 @@ async fn read_capped(mut response: reqwest::Response, cap: usize) -> anyhow::Res
 }
 
 // The range a 206 answers, end exclusive: `bytes first-last/length`.
-fn content_range(response: &reqwest::Response) -> Option<(u64, u64)> {
+fn content_range(response: &Reply) -> Option<(u64, u64)> {
     let value = response
         .headers()
         .get(header::CONTENT_RANGE)?
@@ -1877,7 +1911,7 @@ fn content_range(response: &reqwest::Response) -> Option<(u64, u64)> {
     (last >= first).then_some((first, last + 1))
 }
 
-fn content_length(response: &reqwest::Response) -> Option<u64> {
+fn content_length(response: &Reply) -> Option<u64> {
     response
         .headers()
         .get(header::CONTENT_LENGTH)?

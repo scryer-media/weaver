@@ -5,10 +5,12 @@
 // they fetch over, the progress they record, and the test torrent's report.
 // The runs themselves live in weaver-server-speedtest.
 
+pub use weaver_server_speedtest::speed_test::asked::AskedUrl;
 pub use weaver_server_speedtest::speed_test::failure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture;
 pub mod http;
+pub mod http_fault;
 pub mod model;
 pub mod overrides;
 pub mod progress;
@@ -20,5 +22,6 @@ pub use model::*;
 pub use overrides::{TestedLeg, TestedRoute};
 pub use providers::{PROVIDERS, ProviderInfo, ProviderServer};
 pub use torrent::{
-    DEBIAN_TORRENTS, P2pOutcome, P2pReport, P2pRung, P2pStep, PeerUpload, TestTorrentSource,
+    DEBIAN_TORRENTS, P2pFinding, P2pOutcome, P2pReport, P2pRung, P2pStep, PeerUpload, Swarm,
+    TestTorrentSource,
 };

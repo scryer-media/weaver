@@ -37,6 +37,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::http::json_response::JsonResponse;
 use weaver_server_core::schema_upgrade::{self, SchemaUpgrade};
 use weaver_server_core::security::{
     DEFAULT_HTTP_BIND_ADDRESS, ENV_HTTP_BIND_ADDRESS, SETTING_HTTP_BIND_ADDRESS,
@@ -174,14 +175,19 @@ struct SplashState {
     ui_font: Option<Cow<'static, [u8]>>,
 }
 
+// The loading marks, by the names the web app imports them under: the build
+// carries only what the app imports, so these are two it shows itself.
+const MARK: &str = "shuttle-160";
+const MARK_STILL: &str = "still-160";
+
 impl SplashState {
     fn new(progress: watch::Receiver<SchemaUpgrade>, base_url: String) -> Self {
         Self {
             progress,
             page: render_page(&base_url).into(),
             base_url: base_url.into(),
-            mark: super::assets::built_asset("weaver-loading", "webp"),
-            mark_still: super::assets::built_asset("weaver-loading-still", "webp"),
+            mark: super::assets::built_asset(MARK, "webp"),
+            mark_still: super::assets::built_asset(MARK_STILL, "webp"),
             title_font: super::assets::built_asset("sora-latin-wght-normal", "woff2"),
             ui_font: super::assets::built_asset("fira-code-latin-wght-normal", "woff2"),
         }
@@ -219,7 +225,7 @@ async fn handle(
     let headers = response.headers_mut();
     for (name, value) in [
         (header::CACHE_CONTROL, "no-store"),
-        (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        (header::CONTENT_SECURITY_POLICY, super::routes::PAGE_POLICY),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "same-origin"),
@@ -237,16 +243,16 @@ fn splash_resource(state: &SplashState, resource: &str) -> Response {
     match resource {
         "/status" => {
             let body = match *state.progress.borrow() {
-                SchemaUpgrade::BackingUp => serde_json::json!({ "state": "backing_up" }),
-                SchemaUpgrade::Running { applied, total } => serde_json::json!({
+                SchemaUpgrade::BackingUp => weaver_json::json!({ "state": "backing_up" }),
+                SchemaUpgrade::Running { applied, total } => weaver_json::json!({
                     "state": "upgrading",
                     "applied": applied,
                     "total": total,
                 }),
                 // The migrations are in and the rest of startup is running.
-                SchemaUpgrade::Idle => serde_json::json!({ "state": "starting" }),
+                SchemaUpgrade::Idle => weaver_json::json!({ "state": "starting" }),
             };
-            axum::Json(body).into_response()
+            JsonResponse(body).into_response()
         }
         "/mark.webp" => asset(&state.mark, "image/webp"),
         "/mark-still.webp" => asset(&state.mark_still, "image/webp"),
@@ -284,7 +290,7 @@ fn render_page(base_url: &str) -> String {
         .replace('>', "&gt;");
     // `</` cannot end the script early once the slash is escaped.
     let script_string = |value: &str| {
-        serde_json::to_string(value)
+        weaver_json::to_string(value)
             .unwrap_or_else(|_| "\"\"".to_string())
             .replace("</", "<\\/")
     };
@@ -340,7 +346,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
 <main id="page">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="{{root}}/mark-still.webp">
-    <img src="{{root}}/mark.webp" width="304" height="209" alt="" aria-hidden="true" draggable="false">
+    <img src="{{root}}/mark.webp" width="160" height="130" alt="" aria-hidden="true" draggable="false">
   </picture>
   <h1>Upgrading the database</h1>
   <p id="progress" role="status" aria-live="polite">Applying changes</p>
@@ -478,6 +484,19 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
+    // The build names only what the web app imports, so a mark the app
+    // stopped importing would be gone from this page with no other sign.
+    #[test]
+    fn both_marks_are_ones_the_web_app_imports() {
+        let app = include_str!("../../../../../apps/weaver-web/src/lib/loading-mark.tsx");
+        for mark in [MARK, MARK_STILL] {
+            assert!(
+                app.contains(&format!("\"@/assets/loaders/{mark}.webp\"")),
+                "{mark} is not imported by the web app"
+            );
+        }
+    }
+
     fn state(upgrade: SchemaUpgrade, base_url: &str) -> (watch::Sender<SchemaUpgrade>, Router) {
         let (sender, receiver) = watch::channel(upgrade);
         let app = router(SplashState::new(receiver, normalize_base_url(base_url)));
@@ -543,6 +562,7 @@ mod tests {
 
         let (status, _, body) = get(&app, "/__weaver/upgrade/status", "*/*").await;
         assert_eq!(status, StatusCode::OK);
+        crate::http::json_response::tests::written_as_before(body.as_bytes());
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             body,
@@ -587,6 +607,7 @@ mod tests {
             total: 2,
         });
         let (_, _, body) = get(&app, "/__weaver/upgrade/status", "*/*").await;
+        crate::http::json_response::tests::written_as_before(body.as_bytes());
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["state"], "upgrading");
     }

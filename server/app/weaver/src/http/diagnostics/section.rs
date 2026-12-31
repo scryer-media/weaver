@@ -363,7 +363,7 @@ impl ServiceLog {
     // that cannot be built from what was read is built from the host's own
     // names alone with every job under the guard, as the package does; an
     // error only when that cannot be built either. Blocking.
-    pub(crate) fn sanitizer(&self) -> Result<LogLineSanitizer, String> {
+    pub(crate) fn sanitizer(&self) -> Result<LogLineSanitizer, sanitize::TableUnbuilt> {
         let schema_keys = SchemaShape::current().map_or_default(SchemaShape::field_names);
         sanitize::LineSanitizer::build(
             &self.local,
@@ -398,6 +398,10 @@ impl LogLineSanitizer {
 fn section_file(component: Component) -> SectionFile {
     let value = match component.outcome {
         Err(error) => SectionValue::Failed(error),
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "the MCP library takes serde_json's value")
+        )]
         Ok(bytes) if component.form == Form::Json => match serde_json::from_slice(&bytes) {
             Ok(value) => SectionValue::Json(value),
             Err(_) => SectionValue::Failed("the sanitized file is not JSON".to_string()),

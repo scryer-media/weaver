@@ -29,10 +29,11 @@ pub(crate) trait AsSocket:
 #[cfg(windows)]
 impl<T: std::os::windows::io::AsSocket + std::os::windows::io::AsRawSocket> AsSocket for T {}
 
-/// The receive window each uTP stream is given.
+/// The receive window each uTP stream is given, and the largest one a WebRTC
+/// peer is.
 pub(crate) const STREAM_WINDOW: usize = 1024 * 1024;
 
-/// The receive buffer a uTP socket asks for when the session may hold
+/// The receive buffer a uTP or WebRTC socket asks for when the session may hold
 /// `connections_limit` connections: a full window for each, up to the
 /// largest size the option can carry.
 pub(crate) fn receive_buffer_for(connections_limit: usize) -> usize {
@@ -46,6 +47,16 @@ pub(crate) fn receive_buffer_for(connections_limit: usize) -> usize {
 /// a buffer the host refuses is logged, and the socket is used as it is. Its
 /// fragmenting is left at the host's default, as libtorrent leaves it.
 pub(crate) fn set_for_utp(socket: &impl AsSocket, requested: SocketAddr, receive_buffer: usize) {
+    set_receive_buffer(socket, requested, receive_buffer);
+}
+
+/// Raise the receive buffer of `socket`, asked for at `requested`, to
+/// `receive_buffer` bytes as far as the host allows, and log what it holds.
+pub(crate) fn set_receive_buffer(
+    socket: &impl AsSocket,
+    requested: SocketAddr,
+    receive_buffer: usize,
+) {
     let socket = socket2::SockRef::from(socket);
     let before = socket.recv_buffer_size().ok();
     match raise_receive_buffer(&socket, receive_buffer) {
@@ -242,14 +253,9 @@ mod runs {
     }
 }
 
-/// The most datagrams one [`recv_many`] returns and one [`send_many`]
-/// carries.
-pub(crate) const RECV_MANY_DATAGRAMS: usize = 64;
-pub(crate) const SEND_MANY_DATAGRAMS: usize = 32;
-
-/// Whether one system call receives several datagrams, and sends several
-/// to several addresses, on this host: Linux (recvmmsg and sendmmsg).
-pub(crate) const TAKES_MANY: bool = cfg!(any(target_os = "linux", target_os = "android"));
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use weaver_tunnel::udp_batch::send_many;
+pub(crate) use weaver_tunnel::udp_batch::{RECV_MANY_DATAGRAMS, SEND_MANY_DATAGRAMS, TAKES_MANY};
 
 /// Receives the datagrams that wait on `socket` in one system call, at
 /// most `into.len()` and [`RECV_MANY_DATAGRAMS`] of them, each into its
@@ -264,210 +270,22 @@ pub(crate) fn recv_many(
     into: &mut [weaver_utp::Received],
     spill: &mut [u8],
 ) -> io::Result<usize> {
-    many::recv(socket.as_raw_fd(), into, spill)
-}
-
-/// Sends datagrams that lie end to end in `bytes` in one system call:
-/// `parts` gives each one's length and address, at most
-/// [`SEND_MANY_DATAGRAMS`] of them are sent. How many went, counted from
-/// the first; it fails when the first could not be sent.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn send_many(
-    socket: &impl AsSocket,
-    bytes: &[u8],
-    parts: &[(usize, SocketAddr)],
-) -> io::Result<usize> {
-    many::send(socket.as_raw_fd(), bytes, parts)
-}
-
-// The casts here hand the host struct sizes, address families and counts
-// bounded by a fixed array, each far inside the C type it goes to.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-#[allow(clippy::cast_possible_truncation)]
-mod many {
-    use std::{
-        io, mem,
-        net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
-        os::fd::RawFd,
-    };
-
-    use nix::libc;
-
-    use super::{RECV_MANY_DATAGRAMS, SEND_MANY_DATAGRAMS};
-
-    // An address of either family fits the IPv6 one's room.
-    type Name = libc::sockaddr_in6;
-
-    // Writes `addr` as the host names it; its length.
-    fn name(addr: SocketAddr, out: &mut Name) -> libc::socklen_t {
-        match addr {
-            SocketAddr::V4(v4) => {
-                let named = libc::sockaddr_in {
-                    sin_family: libc::AF_INET as libc::sa_family_t,
-                    sin_port: v4.port().to_be(),
-                    sin_addr: libc::in_addr {
-                        s_addr: u32::from_ne_bytes(v4.ip().octets()),
-                    },
-                    sin_zero: [0; 8],
-                };
-                // SAFETY: `out` is valid for writes of an IPv6 address,
-                // which is larger than an IPv4 one and aligned at least as
-                // strictly.
-                unsafe {
-                    std::ptr::from_mut(out)
-                        .cast::<libc::sockaddr_in>()
-                        .write(named)
-                };
-                mem::size_of::<libc::sockaddr_in>() as libc::socklen_t
-            }
-            SocketAddr::V6(v6) => {
-                *out = libc::sockaddr_in6 {
-                    sin6_family: libc::AF_INET6 as libc::sa_family_t,
-                    sin6_port: v6.port().to_be(),
-                    sin6_flowinfo: v6.flowinfo(),
-                    sin6_addr: libc::in6_addr {
-                        s6_addr: v6.ip().octets(),
-                    },
-                    sin6_scope_id: v6.scope_id(),
-                };
-                mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t
-            }
-        }
-    }
-
-    // The address the host wrote, when it is an IP one.
-    fn named(name: &Name) -> Option<SocketAddr> {
-        match libc::c_int::from(name.sin6_family) {
-            libc::AF_INET => {
-                // SAFETY: the host wrote an IPv4 address, which is smaller
-                // than `name` and aligned no more strictly; any bytes are a
-                // valid one.
-                let v4 = unsafe { std::ptr::from_ref(name).cast::<libc::sockaddr_in>().read() };
-                Some(SocketAddr::V4(SocketAddrV4::new(
-                    Ipv4Addr::from(v4.sin_addr.s_addr.to_ne_bytes()),
-                    u16::from_be(v4.sin_port),
-                )))
-            }
-            libc::AF_INET6 => Some(SocketAddr::V6(SocketAddrV6::new(
-                Ipv6Addr::from(name.sin6_addr.s6_addr),
-                u16::from_be(name.sin6_port),
-                name.sin6_flowinfo,
-                name.sin6_scope_id,
-            ))),
-            _ => None,
-        }
-    }
-
-    pub(super) fn recv(
-        fd: RawFd,
-        into: &mut [weaver_utp::Received],
-        spill: &mut [u8],
-    ) -> io::Result<usize> {
-        let most = into.len().min(RECV_MANY_DATAGRAMS);
-        // SAFETY: message headers, buffer descriptions and addresses are
-        // plain data for which all zeroes is a valid value.
-        let mut names: [Name; RECV_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
-        let mut bufs: [[libc::iovec; 2]; RECV_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
-        let mut msgs: [libc::mmsghdr; RECV_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
-        let spill_at = spill.as_mut_ptr();
-        for (i, entry) in into[..most].iter_mut().enumerate() {
-            bufs[i] = [
-                libc::iovec {
-                    iov_base: entry.head.as_mut_ptr().cast(),
-                    iov_len: entry.head.len(),
-                },
-                // Every datagram's second buffer is the one `spill`: the
-                // host fills the datagrams in order, so a long one's rest
-                // stays there unless a later long one follows it.
-                libc::iovec {
-                    iov_base: spill_at.cast(),
-                    iov_len: spill.len().saturating_sub(entry.head.len()),
-                },
-            ];
-            let msg = &mut msgs[i].msg_hdr;
-            msg.msg_name = (&raw mut names[i]).cast();
-            msg.msg_namelen = mem::size_of::<Name>() as libc::socklen_t;
-            msg.msg_iov = bufs[i].as_mut_ptr();
-            msg.msg_iovlen = 2;
-        }
-        // SAFETY: the first `most` headers each name an address and two
-        // buffers that are valid for writes of the lengths given and
-        // outlive the call: the arrays above, the entries' buffers, which
-        // `into` borrows exclusively, and `spill`, borrowed exclusively
-        // and named by every header, which the host only writes bytes to.
-        // `fd` is an open socket for the call, which does not wait.
-        let got = unsafe {
-            libc::recvmmsg(
-                fd,
-                msgs.as_mut_ptr(),
-                most as libc::c_uint,
-                libc::MSG_DONTWAIT as _,
-                std::ptr::null_mut(),
-            )
-        };
-        if got < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let got = got as usize;
-        // The rest of a long datagram is whole only for the last long one.
-        let mut long_after = false;
-        for (i, entry) in into[..got].iter_mut().enumerate().rev() {
-            let cut = msgs[i].msg_hdr.msg_flags & libc::MSG_TRUNC != 0;
-            let len = msgs[i].msg_len as usize;
-            let long = len > entry.head.len();
-            match named(&names[i]) {
-                Some(from) => {
-                    entry.len = if cut || (long && long_after) {
-                        spill.len()
-                    } else {
-                        len
-                    };
-                    entry.from = from;
-                }
-                // A datagram from no IP address is read as an empty one,
-                // which is no packet.
-                None => entry.len = 0,
-            }
-            long_after |= long;
-        }
-        Ok(got)
-    }
-
-    pub(super) fn send(
-        fd: RawFd,
-        bytes: &[u8],
-        parts: &[(usize, SocketAddr)],
-    ) -> io::Result<usize> {
-        let most = parts.len().min(SEND_MANY_DATAGRAMS);
-        // SAFETY: message headers, buffer descriptions and addresses are
-        // plain data for which all zeroes is a valid value.
-        let mut names: [Name; SEND_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
-        let mut bufs: [libc::iovec; SEND_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
-        let mut msgs: [libc::mmsghdr; SEND_MANY_DATAGRAMS] = unsafe { mem::zeroed() };
-        let mut at = 0;
-        for (i, (len, target)) in parts[..most].iter().enumerate() {
-            let datagram = bytes.get(at..at + len).ok_or(io::ErrorKind::InvalidInput)?;
-            at += len;
-            bufs[i] = libc::iovec {
-                iov_base: datagram.as_ptr().cast_mut().cast(),
-                iov_len: datagram.len(),
-            };
-            let msg = &mut msgs[i].msg_hdr;
-            msg.msg_namelen = name(*target, &mut names[i]);
-            msg.msg_name = (&raw mut names[i]).cast();
-            msg.msg_iov = &raw mut bufs[i];
-            msg.msg_iovlen = 1;
-        }
-        // SAFETY: the first `most` headers each name an address and one
-        // buffer inside `bytes`, all of which outlive the call, which only
-        // reads them. `fd` is an open socket for the call.
-        let sent = unsafe { libc::sendmmsg(fd, msgs.as_mut_ptr(), most as libc::c_uint, 0) };
-        if sent < 0 {
-            Err(io::Error::last_os_error())
+    let mut received = [None; RECV_MANY_DATAGRAMS];
+    let got = weaver_tunnel::udp_batch::receive_with_spill(
+        socket,
+        into.iter_mut().map(|entry| entry.head.as_mut()),
+        spill,
+        &mut received,
+    )?;
+    for (entry, packet) in into.iter_mut().zip(&received[..got]) {
+        if let Some((len, from)) = *packet {
+            entry.len = len.unwrap_or(spill.len());
+            entry.from = from;
         } else {
-            Ok(sent as usize)
+            entry.len = 0;
         }
     }
+    Ok(got)
 }
 
 // Linux has no flag for it: libtorrent sets path-MTU discovery to probe,
@@ -730,7 +548,7 @@ mod tests {
     // Whether `socket`'s datagrams of `family` go with don't-fragment, where
     // the host can say: None where it has no option for it, or refuses it
     // on a socket of both families, as Apple's hosts do for IPv4.
-    fn dont_fragment_where_held(socket: &tokio::net::UdpSocket, family: Family) -> Option<bool> {
+    fn dont_fragment_where_held(socket: &impl super::AsSocket, family: Family) -> Option<bool> {
         dont_fragment(socket, family).ok()
     }
 
@@ -790,6 +608,39 @@ mod tests {
                     super::raise_receive_buffer(&(&larger).into(), 2 * ask).unwrap();
                 assert_eq!(larger_granted, granted, "{family:?}");
             }
+        }
+    }
+
+    // The socket WebRTC reads holds what the host grants one uTP reads, and
+    // is ready to read as soon as it is bound.
+    #[tokio::test]
+    async fn a_buffered_socket_holds_what_the_host_grants() {
+        use crate::network::SocketFactory;
+
+        let ask = super::receive_buffer_for(crate::connection_slots::DEFAULT_CONNECTIONS_LIMIT);
+        for (addr, family) in [
+            (SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), Family::V4),
+            (SocketAddr::from((Ipv6Addr::LOCALHOST, 0)), Family::V6),
+        ] {
+            let socket = crate::test_support::sockets()
+                .bind_kernel_buffered_udp(addr, ask)
+                .unwrap();
+            let granted = socket2::SockRef::from(socket.socket())
+                .recv_buffer_size()
+                .unwrap();
+            let other = fresh(family);
+            assert_eq!(
+                granted,
+                super::raise_receive_buffer(&(&other).into(), ask).unwrap(),
+                "{family:?}"
+            );
+            let bound = crate::test_support::sockets()
+                .bind_buffered_udp(addr, ask)
+                .await
+                .unwrap();
+            let peer = crate::test_support::udp(addr).await;
+            peer.send_to(b"in", bound.bind_addr()).await.unwrap();
+            assert_eq!(bound.recv_from(&mut [0; 8]).await.unwrap().0, 2);
         }
     }
 
@@ -937,19 +788,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_vectored_send_is_one_datagram() {
-        use std::sync::atomic::Ordering;
-
         let receiver = crate::test_support::loopback_kernel_udp();
         let sender = crate::test_support::loopback_kernel_udp();
         let to = receiver.bind_addr();
         let parts = [IoSlice::new(b"ab"), IoSlice::new(b"cde")];
-        let before = crate::network::VECTORED_SENDS.load(Ordering::Relaxed);
+        let before = crate::network::VECTORED_SENDS.with(std::cell::Cell::get);
         let sent = std::future::poll_fn(|cx| sender.poll_send_to_vectored(cx, &parts, to))
             .await
             .unwrap();
         assert_eq!(sent, 5);
-        // Sent from the slices by the kernel socket itself.
-        assert!(crate::network::VECTORED_SENDS.load(Ordering::Relaxed) > before);
+        // Sent from the slices by the kernel socket itself, once.
+        assert_eq!(
+            crate::network::VECTORED_SENDS.with(std::cell::Cell::get) - before,
+            1
+        );
         let mut buf = [0u8; 16];
         let (len, from) = receiver.recv_from(&mut buf).await.unwrap();
         assert_eq!((&buf[..len], from), (&b"abcde"[..], sender.bind_addr()));

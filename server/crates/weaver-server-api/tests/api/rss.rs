@@ -4,9 +4,9 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use weaver_server_core::post_processing::instances::PostProcessingInstancesQueries;
-use weaver_server_core::rss::RssQueries;
+use weaver_server_core::rss::{RssPersistenceQueries, RssQueries};
 
-use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
+use crate::common::{InBuild, TestHarness, assert_has_errors, assert_no_errors, response_data};
 
 // ---------------------------------------------------------------------------
 // Feeds — CRUD
@@ -542,4 +542,139 @@ async fn clear_seen_items() {
     assert_no_errors(&resp);
     let data = response_data(&resp);
     assert_eq!(data["clearRssSeenItems"].as_u64().unwrap(), 0);
+}
+
+// With cross-seeding off, or in a build without it, no rule that would make one
+// is taken: a rule stored before can be switched off, and stays off.
+#[tokio::test]
+async fn an_enabled_match_rule_is_taken_only_with_cross_seeding_on() {
+    let off = TestHarness::new_with_cross_seeding_off().await;
+    takes_no_enabled_match_rule(off, "CROSS_SEEDING_OFF").await;
+    let left_out = TestHarness::new_without_cross_seeding().await;
+    takes_no_enabled_match_rule(left_out, "NOT_IN_BUILD").await;
+}
+
+async fn takes_no_enabled_match_rule(h: TestHarness, why: &str) {
+    let feed = h
+        .execute(
+            r#"mutation {
+                addRssFeed(input: { name: "a feed", url: "https://example.com/rss", enabled: true }) { id }
+            }"#,
+        )
+        .await;
+    assert_no_errors(&feed);
+    let feed_id = response_data(&feed)["addRssFeed"]["id"].as_u64().unwrap();
+    let rule = |enabled: bool| format!("{{ enabled: {enabled}, action: MATCH, sortOrder: 0 }}");
+    let add = |enabled| {
+        format!(
+            "mutation {{ addRssRule(feedId: {feed_id}, input: {}) {{ id enabled }} }}",
+            rule(enabled)
+        )
+    };
+    let refused = |response: &graphql_turbo::Response| {
+        let code = response.errors[0].extensions().get("code").cloned();
+        assert_eq!(code, Some(graphql_turbo::Value::from(why)));
+    };
+    refused(&h.execute(&add(true)).await);
+    assert!(h.db.list_rss_rules(feed_id as u32).unwrap().is_empty());
+
+    let off = h.execute(&add(false)).await;
+    assert_no_errors(&off);
+    let id = response_data(&off)["addRssRule"]["id"].as_u64().unwrap();
+    let update = format!(
+        "mutation {{ updateRssRule(id: {id}, input: {}) {{ enabled }} }}",
+        rule(true)
+    );
+    refused(&h.execute(&update).await);
+    assert!(!h.db.list_rss_rules(feed_id as u32).unwrap()[0].enabled);
+}
+
+// A build without RSS feeds refuses every change to one, its rules, its seen
+// items and its route, a preview and a sync; one with them takes each. What
+// an earlier build stored is kept and still listed.
+#[tokio::test]
+async fn a_build_without_rss_feeds_refuses_their_changes() {
+    use weaver_server_core::settings::model::RssFeeds;
+
+    let feed = r#"name: "Stored", url: "https://feed.invalid/rss", enabled: false"#;
+    let rule = "enabled: true, sortOrder: 0, action: REJECT";
+    let shown = "{ rssFeeds { id name rules { id } } }";
+    for (rss_feeds, refused) in [(RssFeeds::Built, false), (RssFeeds::LeftOut, true)] {
+        let h = TestHarness::new_in_build(InBuild {
+            rss_feeds,
+            ..Default::default()
+        })
+        .await;
+        h.db.insert_rss_feed(&weaver_server_core::RssFeedRow {
+            id: 1,
+            name: "Stored".to_owned(),
+            url: "https://feed.invalid/rss".to_owned(),
+            enabled: false,
+            poll_interval_secs: 900,
+            username: None,
+            password: None,
+            default_category: None,
+            default_metadata: vec![],
+            etag: None,
+            last_modified: None,
+            last_polled_at: None,
+            last_success_at: None,
+            last_error: None,
+            last_fault: None,
+            consecutive_failures: 0,
+            scripts: vec![],
+        })
+        .unwrap();
+        for operation in [
+            format!("mutation {{ updateRssFeed(id: 1, input: {{ {feed} }}) {{ id }} }}"),
+            format!("mutation {{ addRssRule(feedId: 1, input: {{ {rule} }}) {{ id }} }}"),
+            format!("mutation {{ updateRssRule(id: 1, input: {{ {rule} }}) {{ id }} }}"),
+            "mutation { deleteRssRule(id: 1) }".to_owned(),
+            "mutation { runRssSync { feedsPolled } }".to_owned(),
+            r#"mutation { deleteRssSeenItem(feedId: 1, itemId: "a") }"#.to_owned(),
+            "mutation { clearRssSeenItems }".to_owned(),
+            "mutation { saveNetworkRoute(kind: RSS, id: 1, input: { legs: [{ egressId: 0, \
+             weight: 100, path: { direct: true } }] }) { consumer } }"
+                .to_owned(),
+            format!("mutation {{ addRssFeed(input: {{ {feed} }}) {{ id }} }}"),
+        ] {
+            let answer = h.execute(&operation).await;
+            if refused {
+                assert_eq!(
+                    code(&answer).as_deref(),
+                    Some("NOT_IN_BUILD"),
+                    "{operation}"
+                );
+            } else {
+                assert_no_errors(&answer);
+            }
+        }
+        // Asked for a feed that is not there, so that nothing is fetched.
+        for operation in [
+            "mutation { previewRssFeed(id: 9) { itemId } }",
+            "mutation { deleteRssFeed(id: 9) }",
+        ] {
+            let answer = h.execute(operation).await;
+            assert_eq!(
+                code(&answer).as_deref() == Some("NOT_IN_BUILD"),
+                refused,
+                "{operation}"
+            );
+        }
+        if refused {
+            let listed = h.execute(shown).await;
+            assert_no_errors(&listed);
+            assert_eq!(
+                response_data(&listed)["rssFeeds"],
+                serde_json::json!([{ "id": 1, "name": "Stored", "rules": [] }])
+            );
+        }
+    }
+}
+
+fn code(response: &graphql_turbo::Response) -> Option<String> {
+    match response.errors.first()?.extensions().get("code")? {
+        graphql_turbo::Value::String(said) => Some(said.clone()),
+        _ => None,
+    }
 }

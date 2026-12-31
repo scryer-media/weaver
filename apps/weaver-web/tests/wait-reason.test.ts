@@ -24,6 +24,14 @@ test("a download waiting on a server refusing the login names the server", () =>
 test("the other wait reasons read as before", () => {
   assert.equal(waitReasonDetail(t, "disk_space"), "Low disk space");
   assert.equal(waitReasonDetail(t, "nzb_slot"), "Waiting for an NZB slot");
+  assert.equal(
+    waitReasonDetail(t, "SHARE_UNREACHABLE"),
+    "Waiting for the share",
+  );
+  assert.equal(waitReasonDetail(t, "SHARE_FULL"), "Share is full");
+  assert.equal(waitReasonDetail(t, "SHARE_BUSY"), "Share is busy");
+  // A code this page has no words for is told as unknown.
+  assert.equal(waitReasonDetail(t, "future_wait"), "Unknown: future_wait");
   // A reason that is no code is the daemon's own sentence, shown as it came.
   assert.equal(
     waitReasonDetail(t, "NNTP authentication blocked"),

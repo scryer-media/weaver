@@ -8,7 +8,7 @@ use super::model::{
 use super::runner::{
     CompatibilityFacts, ExecutionDisposition, MAX_SCRIPT_OUTPUT_BYTES, NzbgetScriptStatus,
     bounded_output_for_test, cancellation_grace_for_test, exit_disposition_for_test,
-    redact_bytes_for_test,
+    option_secrets, redact_bytes_for_test,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -83,8 +83,7 @@ fn sab_pipeline_status_follows_the_failing_stage() {
     ] {
         request.context.pipeline_outcome = PipelineOutcome::Failed {
             stage,
-            code: "x".into(),
-            message: "y".into(),
+            failure: weaver_server_jobs::jobs::job_failure::JobFailure::unclassified("y"),
         };
         let (_, env) = contract(&request);
         assert_eq!(env.get("SAB_PP_STATUS").map(String::as_str), Some(expected));
@@ -160,8 +159,7 @@ fn nzbget_pipeline_status_follows_the_failing_stage_and_success_detail() {
     ] {
         request.context.pipeline_outcome = PipelineOutcome::Failed {
             stage,
-            code: "x".into(),
-            message: "y".into(),
+            failure: weaver_server_jobs::jobs::job_failure::JobFailure::unclassified("y"),
         };
         let (_, env) = contract(&request);
         assert_eq!(env.get("NZBPP_STATUS").map(String::as_str), Some(expected));
@@ -202,6 +200,30 @@ fn secret_options_reach_the_script_verbatim() {
     )];
     let (_, env) = contract(&request);
     assert_eq!(env.get("NZBPO_Token").unwrap(), "hunter2");
+}
+
+// What a run's output is cleared of for a plain input that names secrets:
+// each of them, wherever the script prints it from.
+#[test]
+fn an_input_that_names_secrets_is_cleared_of_each() {
+    let value = OptionValue::Secret(SecretOptionValue::holding(
+        "https://mail.example/hunter2?k=sw0rdfish",
+        vec!["hunter2".into(), "sw0rdfish".into()],
+    ));
+    let cleared = option_secrets(&value);
+    for held in ["hunter2", "sw0rdfish"] {
+        assert!(cleared.contains(&held.as_bytes().to_vec()), "{held}");
+    }
+    let mut request = request(ScriptAdapter::Sabnzbd);
+    request.options = vec![ResolvedOption::new(OptionName::new("Url").unwrap(), value)];
+    let (_, env) = contract(&request);
+    for name in ["WEAVER_INPUT_URL", "SAB_OPTION_URL", "NZBPO_Url"] {
+        assert_eq!(
+            env.get(name).unwrap(),
+            "https://mail.example/hunter2?k=sw0rdfish",
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -343,4 +365,68 @@ fn secrets_are_removed_from_captured_output() {
     // An empty secret must not turn every byte boundary into a redaction.
     let untouched = redact_bytes_for_test(b"plain", &[Vec::new()]);
     assert_eq!(untouched, b"plain");
+}
+
+#[test]
+fn a_script_of_either_adapter_is_told_whether_its_folder_is_on_a_share() {
+    use super::model::DirectoryKind;
+    use weaver_server_disk::store::Location;
+
+    for adapter in [ScriptAdapter::Sabnzbd, ScriptAdapter::Nzbget] {
+        for (folder, word) in [
+            ("/complete/job", "local"),
+            ("/smb/nas/media/complete/job", "share"),
+            // It begins as a share's does and names none.
+            ("/smb/nas", "local"),
+        ] {
+            let mut request = request(adapter);
+            request.context.final_directory = PathBuf::from(folder);
+            request.context.compatibility.directory_kind =
+                DirectoryKind::of(&Location::from_text(folder));
+            let (args, env) = contract(&request);
+            assert_eq!(env.get("WEAVER_DIRECTORY_KIND").unwrap(), word);
+            assert_eq!(args[0], folder);
+            for name in [
+                "SAB_COMPLETE_DIR",
+                "NZBPP_DIRECTORY",
+                "NZBPP_FINALDIR",
+                "WEAVER_DIRECTORY",
+                "WEAVER_FINAL_DIRECTORY",
+            ] {
+                assert_eq!(env.get(name).unwrap(), folder, "{name}");
+            }
+        }
+    }
+}
+
+// Output a script moved to a folder on this machine is all its later scripts
+// are handed; one that only named a final folder left the job's on its share.
+#[test]
+fn a_script_that_moves_its_output_here_changes_what_the_next_is_told() {
+    use super::effects::JobScriptEffects;
+    use super::model::DirectoryKind;
+
+    let here = PathBuf::from("/complete/moved");
+    for (effects, word) in [
+        (
+            JobScriptEffects {
+                final_directory: Some(here.clone()),
+                ..Default::default()
+            },
+            "share",
+        ),
+        (
+            JobScriptEffects {
+                directory: Some(here),
+                ..Default::default()
+            },
+            "local",
+        ),
+    ] {
+        let mut request = request(ScriptAdapter::Nzbget);
+        request.context.compatibility.directory_kind = DirectoryKind::Share;
+        effects.apply_to_context(&mut request.context);
+        let (_, env) = contract(&request);
+        assert_eq!(env.get("WEAVER_DIRECTORY_KIND").unwrap(), word);
+    }
 }

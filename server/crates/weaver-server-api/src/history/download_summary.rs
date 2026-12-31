@@ -3,7 +3,7 @@
 
 // The job page's download summary, as the history row keeps it.
 
-use async_graphql::{Enum, SimpleObject};
+use graphql_turbo::{Enum, SimpleObject};
 use weaver_server_core::jobs::ArchivePasswordSource;
 use weaver_server_core::jobs::download_summary as stored;
 

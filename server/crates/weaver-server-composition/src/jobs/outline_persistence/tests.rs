@@ -5,6 +5,7 @@ use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use std::path::PathBuf;
+use weaver_server_disk::store::Location;
 
 use super::*;
 use crate::ActiveJob;
@@ -16,14 +17,14 @@ fn active_job(id: u64) -> ActiveJob {
         nzb_hash: [0xAA; 32],
         nzb_path: PathBuf::from(format!("job-{id}.nzb")),
         nzb_zstd: Vec::new(),
-        output_dir: PathBuf::from(format!("job-{id}")),
+        output_dir: Location::local(PathBuf::from(format!("job-{id}"))),
         created_at: 1_700_000_000 + id,
         category: None,
         metadata: vec![],
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -129,10 +130,13 @@ fn an_outline_leaves_with_its_job() {
     db.archive_job(
         JobId(2),
         &crate::JobHistoryRow {
+            output_share: None,
+            failure: None,
             job_id: 2,
             job_hash: None,
             name: "job-2".into(),
-            status: "failed".into(),
+            status: crate::jobs::model::HistoryStatus::Failed,
+            failure_cause: None,
             error_message: None,
             total_bytes: 0,
             downloaded_bytes: 0,

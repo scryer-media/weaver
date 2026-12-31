@@ -9,12 +9,13 @@ use super::*;
 const SECRET: &str = "fixture-secret-0d6f9b";
 
 fn bare_schema() -> WeaverSchema {
-    async_graphql::Schema::build(
+    graphql_turbo::Schema::build(
         weaver_server_api::QueryRoot::default(),
         weaver_server_api::MutationRoot::default(),
         weaver_server_api::SubscriptionRoot::default(),
     )
     .finish()
+    .unwrap()
 }
 
 // Sources over a database and a configuration file in `dir`, whose

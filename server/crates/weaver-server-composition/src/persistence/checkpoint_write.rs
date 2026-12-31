@@ -5,6 +5,7 @@ use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use weaver_server_db::persistence::store_fault::{StoreTask, WorkerFault};
 
 use tokio::sync::{Semaphore, watch};
 
@@ -52,7 +53,7 @@ impl CheckpointControl {
     }
 }
 
-type BlockedCheckpoint = dyn Fn(u64, &str) + Send + Sync;
+type BlockedCheckpoint = dyn Fn(u64, &Arc<StateError>) + Send + Sync;
 
 // The writer takes a coalesced delta only when its ordered command starts.
 // After that it keeps this immutable payload until commit or cancellation.
@@ -61,7 +62,7 @@ pub struct CheckpointWrite {
     pub delta: Option<Arc<Delta>>,
     pub control: CheckpointControl,
     pub blocked: Box<BlockedCheckpoint>,
-    pub finished: Box<dyn FnOnce(Result<(), StateError>) + Send>,
+    pub finished: Box<dyn FnOnce(Result<(), Arc<StateError>>) + Send>,
 }
 
 impl CheckpointWrite {
@@ -74,7 +75,7 @@ impl CheckpointWrite {
         // Told after each attempt whether it failed in a way that passes, so
         // the checkpoint waits to retry.
         retrying: impl Fn(bool),
-    ) -> Result<bool, String> {
+    ) -> Result<bool, Arc<StateError>> {
         let delta = self.delta;
         let result = replay(
             &self.control,
@@ -88,29 +89,40 @@ impl CheckpointWrite {
                     let Some(delta) = delta else { return Ok(()) };
                     // The ordered lane stays owned across retries, while the
                     // SQL execution slot belongs only to this attempt.
-                    let _permit = permits.acquire_owned().await.map_err(|error| {
-                        StateError::Database(format!("checkpoint execution stopped: {error}"))
-                    })?;
+                    let _permit = permits
+                        .acquire_owned()
+                        .await
+                        .map_err(|error| StateError::from(WorkerFault::CheckpointStopped(error)))?;
                     if control.cancelled() {
                         return Ok(());
+                    }
+                    #[cfg(test)]
+                    if db
+                        .checkpoints_rolled_back
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        return Err(StateError::Database(
+                            weaver_server_db::persistence::StoreFault::Injected {
+                                cause: weaver_server_db::persistence::SqlCause::RolledBack,
+                                words: "rolled back",
+                            },
+                        ));
                     }
                     tokio::task::spawn_blocking(move || db.save_graph_checkpoint(job_id, delta))
                         .await
                         .map_err(|error| {
-                            StateError::Database(format!("checkpoint writer failed: {error}"))
+                            StateError::task_ended(StoreTask::CheckpointWrite, error)
                         })?
                 }
             },
-            |revision, error| (self.blocked)(revision, &error.to_string()),
+            |revision, error| (self.blocked)(revision, error),
             retrying,
         )
         .await;
-        let reported = result.as_ref().copied().map_err(ToString::to_string);
+        let reported = result.clone();
         (self.finished)(match result {
             Ok(true) => Ok(()),
-            Ok(false) => Err(StateError::Database(
-                "checkpoint cancelled before durability acknowledgment".into(),
-            )),
+            Ok(false) => Err(Arc::new(StateError::from(WorkerFault::CheckpointCancelled))),
             Err(error) => Err(error),
         });
         reported
@@ -136,9 +148,9 @@ async fn replay<F, Fut>(
     control: &CheckpointControl,
     mut shutdown: watch::Receiver<bool>,
     mut write: F,
-    blocked: impl Fn(u64, &StateError),
+    blocked: impl Fn(u64, &Arc<StateError>),
     retrying: impl Fn(bool),
-) -> Result<bool, StateError>
+) -> Result<bool, Arc<StateError>>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<(), StateError>>,
@@ -155,11 +167,11 @@ where
         // Retrying from a failure that passes until the next attempt ends.
         retrying(result.as_ref().is_err_and(retryable));
         if control.cancelled() {
-            return result.map(|()| false);
+            return result.map(|()| false).map_err(Arc::new);
         }
         let error = match result {
             Ok(()) => return Ok(true),
-            Err(error) => error,
+            Err(error) => Arc::new(error),
         };
         if *shutdown.borrow() {
             control.cancel();

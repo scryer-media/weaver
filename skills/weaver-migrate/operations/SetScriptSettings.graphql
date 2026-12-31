@@ -1,6 +1,8 @@
 # Write. Saves global script settings. executionEnabled, concurrency and
 # terminationGraceSeconds are required. An interpreter left out is CLEARED:
 # copy all four from ScriptSettings. Leave unacceptableExtensions out (kept).
+# confineScripts, requireConfinement and confinementPaths left out are kept;
+# a list replaces.
 # Needs a yes that names each changed setting. Scope: ADMIN.
 # Variables: {"input": {"executionEnabled": true, "concurrency": 32,
 #   "terminationGraceSeconds": 10, "pythonInterpreter": null,
@@ -18,5 +20,8 @@ mutation SetScriptSettings($input: PostProcessingSettingsInput!) {
     powershellInterpreter
     batchInterpreter
     goInterpreter
+    confineScripts
+    requireConfinement
+    confinementPaths
   }
 }

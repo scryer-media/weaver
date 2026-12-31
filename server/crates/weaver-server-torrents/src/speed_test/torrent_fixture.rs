@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_torrent::spawn_utils::BlockingSpawner;
 use weaver_torrent::{
     AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerMode, ListenerOptions, Session,
@@ -101,7 +102,9 @@ impl TorrentFixture {
 
         let dir = tempfile::tempdir().unwrap();
         let content = dir.path().join("content");
-        std::fs::create_dir(&content).unwrap();
+        let disk = Disk::local();
+        disk.create_dir_blocking(&Location::local(&content))
+            .unwrap();
         let file = content.join("netinst.iso");
         // The content opens with the listing's port, which no other live
         // fixture on this host holds, so every fixture's torrent has an info
@@ -110,7 +113,8 @@ impl TorrentFixture {
             .map(|i| (i * 7 % 251) as u8)
             .collect::<Vec<_>>();
         bytes[..2].copy_from_slice(&addr.port().to_be_bytes());
-        std::fs::write(&file, bytes).unwrap();
+        disk.write_blocking(&Location::local(&file), &bytes)
+            .unwrap();
         let created = create_torrent(
             weaver_torrent::SourceReads::InOrder,
             &file,

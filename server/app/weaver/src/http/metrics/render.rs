@@ -14,6 +14,7 @@ use weaver_server_core::bandwidth::schedule_metrics::{
     ActionOutcome, HoldReason, ScheduleMetricsSnapshot,
 };
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
+use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::operations::instrumentation::{
     DbRuntimeMetricsSnapshot, DiskSpaceSnapshot, HistogramSnapshot, HoldsMetricsSnapshot,
     HttpMetricsSnapshot, JobLifecycleMetricsSnapshot, LOOP_WAIT_KINDS, LOOP_WAIT_SITES,
@@ -25,8 +26,12 @@ use weaver_server_core::post_processing::executor::PostProcessingMetricsSnapshot
 use weaver_server_core::post_processing::run_metrics::{
     RunStatus, ScriptMetrics, ScriptRunMetricsSnapshot,
 };
+use weaver_server_core::proxies::network_metrics::i2p::{
+    Snapshot as I2pSnapshot,
+    events::{Events as I2pEvents, Role as I2pRole},
+};
 use weaver_server_core::proxies::network_metrics::tunnel::{
-    DnsMetricsSnapshot, TunnelMetricsSnapshot,
+    BrowsingMetricsSnapshot, DnsMetricsSnapshot, TunnelMetricsSnapshot,
 };
 use weaver_server_core::proxies::network_metrics::{
     EgressHealthLabel, EgressMetrics, LegMetrics, LegStateLabel, NetworkMetricsSnapshot,
@@ -74,6 +79,8 @@ pub(crate) struct PrometheusRenderInput<'a> {
     pub(crate) snapshot: &'a MetricsSnapshot,
     // The jobs exported a series of their own.
     pub(crate) jobs: &'a [JobInfo],
+    // The articles download lanes hold for each job that has any there.
+    pub(crate) lane_held_articles: &'a [(JobId, u64)],
     // Every job the runtime holds, counted by status.
     pub(crate) job_counts: &'a JobStatusCounts,
     pub(crate) pipeline_paused: bool,
@@ -89,8 +96,12 @@ pub(crate) struct PrometheusRenderInput<'a> {
     pub(crate) script_runs: Option<&'a ScriptRunMetricsSnapshot>,
     pub(crate) schedules: Option<&'a ScheduleMetricsSnapshot>,
     pub(crate) network: Option<&'a NetworkMetricsSnapshot>,
+    pub(crate) i2p: Option<&'a I2pSnapshot>,
+    /// Each running router generation's event record, by role.
+    pub(crate) i2p_events: &'a [(I2pRole, std::sync::Arc<I2pEvents>)],
     pub(crate) tunnel: Option<&'a TunnelMetricsSnapshot>,
     pub(crate) dns: Option<&'a DnsMetricsSnapshot>,
+    pub(crate) i2p_browsing: Option<&'a BrowsingMetricsSnapshot>,
     pub(crate) speed_tests: Option<&'a weaver_server_core::speed_test::SpeedTestMetricsSnapshot>,
     // The torrents as their service last published them. Absent when the
     // server runs no torrent service.
@@ -126,6 +137,7 @@ impl<'a> PrometheusRenderInput<'a> {
         Self {
             snapshot,
             jobs: &[],
+            lane_held_articles: &[],
             job_counts: &JobStatusCounts::EMPTY,
             pipeline_paused: false,
             download_block,
@@ -140,8 +152,11 @@ impl<'a> PrometheusRenderInput<'a> {
             script_runs: None,
             schedules: None,
             network: None,
+            i2p: None,
+            i2p_events: &[],
             tunnel: None,
             dns: None,
+            i2p_browsing: None,
             speed_tests: None,
             torrents: None,
             build: BuildInfo {
@@ -195,6 +210,7 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     let PrometheusRenderInput {
         snapshot,
         jobs,
+        lane_held_articles,
         job_counts,
         pipeline_paused,
         download_block,
@@ -209,8 +225,11 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
         script_runs,
         schedules,
         network,
+        i2p,
+        i2p_events,
         tunnel,
         dns,
+        i2p_browsing,
         speed_tests,
         torrents,
         build,
@@ -283,6 +302,14 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     render_par3(&mut out, &snapshot.par3);
     render_rates(&mut out, snapshot);
     render_jobs(&mut out, jobs, per_job_series);
+    for (job_id, held) in lane_held_articles {
+        let job_id = job_id.0.to_string();
+        out.sample(
+            &f::JOB_LANE_HELD_ARTICLES,
+            &[("job_id", job_id.as_str())],
+            *held,
+        );
+    }
     render_servers(&mut out, server_health, runtime_generation);
     render_server_transfers(&mut out, server_transfers, server_health);
     render_egress_quotas(&mut out, egress_transfers);
@@ -329,11 +356,18 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     if let Some(metrics) = network {
         render_network(&mut out, metrics, server_health);
     }
+    if let Some(snapshot) = i2p {
+        super::i2p::render(&mut out, snapshot);
+        super::i2p_events::render_events(&mut out, i2p_events);
+    }
     if let Some(metrics) = tunnel {
         render_tunnel(&mut out, metrics);
     }
     if let Some(metrics) = dns {
         render_dns(&mut out, metrics);
+    }
+    if let Some(metrics) = i2p_browsing {
+        render_i2p_browsing(&mut out, metrics);
     }
     if let Some(metrics) = speed_tests {
         render_speed_tests(&mut out, metrics);
@@ -1867,7 +1901,8 @@ pub(crate) fn job_status_label(status: &JobStatus) -> &'static str {
         JobStatus::Repairing => "repairing",
         JobStatus::QueuedExtract => "queued_extract",
         JobStatus::Extracting => "extracting",
-        JobStatus::Moving => "moving",
+        // One label for the files' way to where they end, here or on a share.
+        JobStatus::Moving | JobStatus::Sending => "moving",
         JobStatus::QueuedPostProcessing => "queued_post_processing",
         JobStatus::PostProcessing => "post_processing",
         JobStatus::Complete => "complete",
@@ -2469,6 +2504,42 @@ pub(crate) fn render_dns(out: &mut Encoder, metrics: &DnsMetricsSnapshot) {
         );
     }
     out.sample(&f::NETWORK_DNSSEC_QUERIES, &[], metrics.dnssec_queries);
+}
+
+// The proxy browsers reach I2P sites through. Each label set comes from the
+// engine's enum, so every series is present from the first scrape.
+pub(crate) fn render_i2p_browsing(out: &mut Encoder, metrics: &BrowsingMetricsSnapshot) {
+    out.sample(&f::I2P_BROWSING_CONNECTIONS, &[], metrics.open);
+    out.sample(&f::I2P_BROWSING_ACCEPTED, &[], metrics.accepted);
+    for &(request, count) in &metrics.requests {
+        out.sample(
+            &f::I2P_BROWSING_REQUESTS,
+            &[("kind", request.as_str())],
+            count,
+        );
+    }
+    for &(stream, count) in &metrics.streams {
+        out.sample(&f::I2P_BROWSING_STREAMS, &[("use", stream.as_str())], count);
+    }
+    for &(answer, count, waited) in &metrics.answers {
+        let labels = [("use", answer.as_str())];
+        out.sample(&f::I2P_BROWSING_ANSWERS, &labels, count);
+        out.sample(&f::I2P_BROWSING_ANSWER_WAIT, &labels, waited);
+    }
+    for &(refusal, count) in &metrics.refusals {
+        out.sample(
+            &f::I2P_BROWSING_REFUSALS,
+            &[("reason", refusal.as_str())],
+            count,
+        );
+    }
+    for &(way, count) in &metrics.bytes {
+        out.sample(
+            &f::I2P_BROWSING_BYTES,
+            &[("direction", way.as_str())],
+            count,
+        );
+    }
 }
 
 // Speed tests. The run counter's label set comes from the kind and status

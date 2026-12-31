@@ -2,10 +2,16 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 pub mod guards;
+pub mod oauth;
+pub mod oidc;
+pub mod one_time_codes;
+pub mod other_devices;
+pub mod passkeys;
 pub mod types;
 
 pub use crate::schema::auth_mutation as mutation;
 pub use crate::schema::auth_query as query;
+pub(crate) use guards::require_fresh_admin;
 pub use guards::{
     AdminGuard, ControlGuard, FreshAdminGuard, ReadGuard, graphql_error, internal_error,
     invalid_input, not_found,

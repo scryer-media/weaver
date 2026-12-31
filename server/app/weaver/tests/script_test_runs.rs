@@ -87,9 +87,12 @@ fn supervisor() -> Option<PathBuf> {
 }
 
 // A pipe a test script stops at for good: nothing ever writes to it, so the
-// script stays there until its run is cancelled.
-fn gate(directory: &Path, name: &str) -> PathBuf {
-    let path = directory.join(name);
+// script stays there until its run is cancelled. It is in the complete folder,
+// which a confined script may write.
+fn gate(data: &Path, name: &str) -> PathBuf {
+    let complete = data.join("complete");
+    fs::create_dir_all(&complete).unwrap();
+    let path = complete.join(name);
     let made = std::process::Command::new("mkfifo")
         .arg(&path)
         .status()
@@ -582,6 +585,15 @@ async fn each_trigger_is_tested_with_the_variables_a_real_one_carries() {
     assert_eq!(status(&feed), ScriptStatus::Succeeded);
     assert!(feed.log.contains("task= feed=0\n"));
     assert!(feed.log.contains("feed items=1"));
+
+    let rule = test_on(&fixture, &script, InstanceTrigger::Rule).await;
+    assert_eq!(rule.event, ScriptEventLabel::Rule);
+    assert_eq!(status(&rule), ScriptStatus::Succeeded);
+    assert!(rule.log.contains("event= delete=NONE mark=NONE url=NONE"));
+    assert_eq!(input(&rule, "NZBNA_NZBNAME"), Some("Weaver.Test.Download"));
+    assert_eq!(input(&rule, "WEAVER_RULE_ID"), Some("0"));
+    assert_eq!(input(&rule, "WEAVER_RULE_NAME"), Some("Weaver test rule"));
+    assert!(rule.commands.is_empty());
 
     assert_eq!(scratch_directories(&fixture), Vec::<PathBuf>::new());
     assert!(

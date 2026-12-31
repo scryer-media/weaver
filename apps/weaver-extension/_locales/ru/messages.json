@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Активен"
+  },
+  "addPaused": {
+    "message": "Добавить приостановленным"
+  },
+  "added": {
+    "message": "Добавлено"
+  },
+  "address": {
+    "message": "Адрес Weaver"
+  },
+  "addressMismatch": {
+    "message": "Weaver использует другой адрес"
+  },
+  "alreadyAdded": {
+    "message": "Уже добавлено"
+  },
+  "ask": {
+    "message": "Спросить…"
+  },
+  "askFirst": {
+    "message": "Спрашивать перед отправкой"
+  },
+  "back": {
+    "message": "Назад"
+  },
+  "browsing": {
+    "message": "Просмотр сайтов I2P"
+  },
+  "browsingOff": {
+    "message": "Выключено в Weaver"
+  },
+  "cancel": {
+    "message": "Отмена"
+  },
+  "cancelled": {
+    "message": "Отменён"
+  },
+  "catchClicks": {
+    "message": "Отправлять клики на сайтах .i2p в Weaver"
+  },
+  "catching": {
+    "message": "Перехват кликов"
+  },
+  "catchingNotLinked": {
+    "message": "Не привязано"
+  },
+  "catchingSwitchedOff": {
+    "message": "Отключено"
+  },
+  "category": {
+    "message": "Категория"
+  },
+  "controlledElsewhere": {
+    "message": "Прокси управляется извне"
+  },
+  "duplicateBlocked": {
+    "message": "Дубликат заблокирован"
+  },
+  "edit": {
+    "message": "Изменить"
+  },
+  "extDescription": {
+    "message": "Сайты I2P и загрузки через ваш Weaver"
+  },
+  "failed": {
+    "message": "Ошибка"
+  },
+  "fetchFailed": {
+    "message": "Не удалось получить"
+  },
+  "fetching": {
+    "message": "Получение"
+  },
+  "finished": {
+    "message": "Завершено"
+  },
+  "forbidden": {
+    "message": "Weaver не разрешает"
+  },
+  "host": {
+    "message": "Хост"
+  },
+  "interrupted": {
+    "message": "Прервано"
+  },
+  "invalid": {
+    "message": "Недопустимо"
+  },
+  "limit": {
+    "message": "Лимит"
+  },
+  "link": {
+    "message": "Привязать"
+  },
+  "linkEnded": {
+    "message": "Weaver прекратил привязку"
+  },
+  "linked": {
+    "message": "Привязано"
+  },
+  "linksOnPage": {
+    "message": "Ссылки на этой странице"
+  },
+  "loading": {
+    "message": "Загрузка"
+  },
+  "loginRefused": {
+    "message": "Вход отклонён"
+  },
+  "newPassword": {
+    "message": "Новый пароль"
+  },
+  "newPasswordConfirm": {
+    "message": "Текущий пароль перестанет действовать."
+  },
+  "noAnswer": {
+    "message": "Недоступен"
+  },
+  "noLimit": {
+    "message": "Без лимита"
+  },
+  "noLinks": {
+    "message": "Нет ссылок"
+  },
+  "noRecent": {
+    "message": "Ничего не отправлено"
+  },
+  "none": {
+    "message": "Нет"
+  },
+  "notADownload": {
+    "message": "Не торрент и не NZB"
+  },
+  "notALink": {
+    "message": "Не ссылка на загрузку"
+  },
+  "notConfigured": {
+    "message": "Не настроено"
+  },
+  "notLinked": {
+    "message": "Не привязано к Weaver"
+  },
+  "notListening": {
+    "message": "Не прослушивается"
+  },
+  "notPausable": {
+    "message": "NZB нельзя добавить приостановленным"
+  },
+  "notWeaver": {
+    "message": "По этому адресу нет Weaver"
+  },
+  "notifyEnds": {
+    "message": "Уведомлять о завершении или ошибке загрузки"
+  },
+  "off": {
+    "message": "Выкл."
+  },
+  "on": {
+    "message": "Вкл."
+  },
+  "options": {
+    "message": "Настройки"
+  },
+  "otherDevicesOff": {
+    "message": "Другие устройства выключены в Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Эту страницу нельзя прочитать"
+  },
+  "password": {
+    "message": "Пароль"
+  },
+  "pauseAll": {
+    "message": "Приостановить Weaver"
+  },
+  "pauseFor": {
+    "message": "Приостановить на"
+  },
+  "paused": {
+    "message": "Приостановлено"
+  },
+  "permissionDenied": {
+    "message": "Доступ к сайту не разрешён"
+  },
+  "port": {
+    "message": "Порт"
+  },
+  "queued": {
+    "message": "В очереди"
+  },
+  "recent": {
+    "message": "Недавние"
+  },
+  "redirectedAway": {
+    "message": "Перенаправлено на другой сайт"
+  },
+  "refused": {
+    "message": "Отклонено"
+  },
+  "required": {
+    "message": "Обязательно"
+  },
+  "resumeAll": {
+    "message": "Возобновить всё"
+  },
+  "resumesAt": {
+    "message": "Возобновление"
+  },
+  "save": {
+    "message": "Сохранить"
+  },
+  "saved": {
+    "message": "Сохранено"
+  },
+  "send": {
+    "message": "Отправить"
+  },
+  "sendAll": {
+    "message": "Отправить все"
+  },
+  "sendPaused": {
+    "message": "Отправить приостановленным"
+  },
+  "sendTab": {
+    "message": "Отправить эту вкладку"
+  },
+  "sendToWeaver": {
+    "message": "Отправить в Weaver"
+  },
+  "sending": {
+    "message": "Отправка"
+  },
+  "siteRefused": {
+    "message": "Отклонено сайтом"
+  },
+  "speed": {
+    "message": "Скорость"
+  },
+  "timedOut": {
+    "message": "Тайм-аут"
+  },
+  "tooLarge": {
+    "message": "Слишком большое"
+  },
+  "tooMany": {
+    "message": "Слишком много сразу"
+  },
+  "torrentsOff": {
+    "message": "Торренты выключены в Weaver"
+  },
+  "unlink": {
+    "message": "Отвязать"
+  },
+  "unlinkedHereOnly": {
+    "message": "Отвязано только здесь"
+  },
+  "username": {
+    "message": "Имя пользователя"
+  }
+}

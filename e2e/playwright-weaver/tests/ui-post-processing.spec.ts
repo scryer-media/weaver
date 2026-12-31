@@ -29,7 +29,7 @@ import {
 
 const SCRIPT_CONFIGURATION = "/settings/scripts/configuration";
 const SCRIPT_JOBS = "/settings/scripts/list";
-const SCRIPT_SECRETS = "/settings/scripts/secrets";
+const SCRIPT_SECRETS = "/settings/secrets";
 const SCRIPT_RUNS = "/settings/scripts/runs";
 
 const token = () => `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;

@@ -1041,7 +1041,7 @@ impl Par2 {
                     self.rewalks.push((volume, *range));
                     continue;
                 }
-                Found::Unused | Found::Failed => None,
+                Found::Unused | Found::Failed | Found::Resynced(_) => None,
             };
             let new_set = set.is_some_and(|set| !self.sets.contains_key(&set));
             if !self.meter.charge(&item) || (new_set && self.sets.len() >= MAX_PAR2_RECOVERY_SETS) {
@@ -1067,7 +1067,7 @@ impl Par2 {
             }
             self.learned |= new_set;
             match item {
-                Found::Unused | Found::Failed | Found::Again(_) => {}
+                Found::Unused | Found::Failed | Found::Resynced(_) | Found::Again(_) => {}
                 Found::Metadata {
                     set,
                     at,

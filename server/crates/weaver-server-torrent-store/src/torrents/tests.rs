@@ -24,6 +24,36 @@ fn a_stored_file_level_reads_back_as_the_level_it_was() {
     }
 }
 
+// Which files are linked reads back as it was stored, and nothing else reads
+// at all: not another format, a file short or over, or a bit of no file.
+#[test]
+fn the_linked_files_of_a_torrent_read_back_or_not_at_all() {
+    use crate::torrents::model::LinkedFiles;
+
+    let some = LinkedFiles::of(11, [0, 7, 9, 11]);
+    let named: Vec<_> = (0..11).filter(|file| some.links(*file)).collect();
+    assert_eq!(named, [0, 7, 9]);
+    // One it does not know of may be another torrent's.
+    assert!(some.links(11));
+    let encoded = some.encode();
+    assert_eq!(encoded, [1, 11, 0, 0, 0, 0b1000_0001, 0b10]);
+    assert_eq!(LinkedFiles::decode(&encoded), Some(some));
+    let whole = LinkedFiles::of(8, 0..8);
+    assert_eq!(LinkedFiles::decode(&whole.encode()), Some(whole));
+
+    for wrong in [
+        &[][..],
+        &[1, 11, 0, 0],
+        &[2, 11, 0, 0, 0, 1, 2],
+        &[1, 11, 0, 0, 0, 1],
+        &[1, 11, 0, 0, 0, 1, 2, 0],
+        &[1, 11, 0, 0, 0, 1, 0b1000],
+        &[1, 0xff, 0xff, 0xff, 0xff, 1],
+    ] {
+        assert_eq!(LinkedFiles::decode(wrong), None, "{wrong:?}");
+    }
+}
+
 // Every stored word of a torrent's row reads back as what wrote it, and
 // stays the word rows already hold: a rename here would strand them.
 #[test]
@@ -91,6 +121,8 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
         KeptIntent::Intent(TorrentIntent::Paused),
         KeptIntent::Intent(TorrentIntent::Stopped),
         KeptIntent::WoundDown,
+        KeptIntent::AwaitingCheck,
+        KeptIntent::CopyFailed,
     ];
     for kept in kept {
         assert_eq!(KeptIntent::parse(kept.as_str()), Some(kept));
@@ -100,12 +132,25 @@ fn each_stored_word_of_a_torrent_reads_back_and_keeps_its_text() {
     }
     assert_eq!(
         kept.map(KeptIntent::as_str),
-        ["resumed", "paused", "stopped", "wound_down"]
+        [
+            "resumed",
+            "paused",
+            "stopped",
+            "wound_down",
+            "awaiting_check",
+            "copy_failed"
+        ]
     );
     // A wind-down's stop is a stop; it is no intent of the operator's.
     assert_eq!(KeptIntent::WoundDown.intent(), TorrentIntent::Stopped);
     assert_eq!(TorrentIntent::parse("wound_down"), None);
+    // One that waits on its check does not run.
+    assert_eq!(KeptIntent::AwaitingCheck.intent(), TorrentIntent::Paused);
+    // One whose copy failed is stopped, for a reason of its own.
+    assert_eq!(KeptIntent::CopyFailed.intent(), TorrentIntent::Stopped);
+    assert_eq!(TorrentIntent::parse("copy_failed"), None);
     assert_eq!(KeptIntent::parse("Stopped"), None);
+    assert_eq!(KeptIntent::parse("copy failed"), None);
 
     for named_by in [NamedBy::Torrent, NamedBy::Operator] {
         assert_eq!(parse_named_by(named_by_str(named_by)), Some(named_by));
@@ -301,4 +346,96 @@ fn a_web_seed_the_metainfo_would_not_hold_is_told() {
         try_web_seeds_edited(&small, &[], &operators(&[&long])),
         Ok(Some(_))
     ));
+}
+
+// The metainfo of a torrent of `files`, a byte each.
+#[cfg(not(windows))]
+fn listing(files: &[&str]) -> Vec<u8> {
+    let mut out = b"d4:infod5:filesl".to_vec();
+    for name in files {
+        out.extend(b"d6:lengthi1e4:pathl");
+        for part in name.split('/') {
+            out.extend(format!("{}:{part}", part.len()).into_bytes());
+        }
+        out.extend(b"ee");
+    }
+    out.extend(b"e4:name3:set12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee");
+    out
+}
+
+// A folder that takes Windows' names has each file it would not keep under
+// another, two that become one name under two, and no other file is named; a
+// folder that takes any name has them as the metainfo writes them.
+#[cfg(not(windows))]
+#[test]
+fn a_torrents_files_are_named_for_the_folder_they_go_in() {
+    use crate::torrents::metainfo::{names_under, parse, takes_name};
+    use crate::torrents::model::Renamed;
+    use weaver_server_disk::operations::disk::NameRules;
+
+    let metainfo = listing(&["a:b?.mkv", "plain/x.bin", "extras./x.bin", "a*b?.mkv"]);
+    let layout = parse(&metainfo).unwrap().layout;
+    let under = |rules| names_under(&metainfo, &layout, rules).unwrap();
+    assert_eq!(under(NameRules::Portable), Renamed::new());
+    let named = [
+        (0, "a_b_.mkv".to_owned()),
+        (2, "extras/x.bin".to_owned()),
+        (3, "a_b_.1.mkv".to_owned()),
+    ];
+    assert_eq!(under(NameRules::Windows), Renamed::from(named));
+
+    for name in ["a:b", "sub/end.", "con.txt"] {
+        assert!(!takes_name(NameRules::Windows, name), "{name}");
+        assert!(takes_name(NameRules::Portable, name), "{name}");
+    }
+    assert!(takes_name(NameRules::Windows, "sub/a b.txt"));
+}
+
+// A move to a folder that takes Windows' names gives a file its metainfo
+// named the name it would have had there, one the operator named that name
+// cleaned, and leaves one it keeps.
+#[cfg(not(windows))]
+#[test]
+fn a_move_names_the_files_its_new_folder_would_not_keep() {
+    use crate::torrents::metainfo::{names_moved, parse};
+    use std::path::PathBuf;
+    use weaver_server_disk::operations::disk::NameRules;
+
+    let metainfo = listing(&["a:b", "b?", "c?", "a*b", "e"]);
+    let layout = parse(&metainfo).unwrap().layout;
+    let now = ["a:b", "mine/2:1", "kept", "a*b", "e"].map(|name| Some(PathBuf::from(name)));
+    let moved = |rules| names_moved(&metainfo, &layout, &now, rules).unwrap();
+    assert_eq!(moved(NameRules::Portable), []);
+    assert_eq!(
+        moved(NameRules::Windows),
+        [
+            (0, "a_b".to_owned()),
+            (1, "mine/2_1".to_owned()),
+            (3, "a_b.1".to_owned()),
+        ]
+    );
+}
+
+// Files there under the names the metainfo writes, on a mount that keeps
+// them its own way, are the torrent's: it is given no others.
+#[cfg(not(windows))]
+#[test]
+fn files_there_already_keep_the_names_they_have() {
+    use crate::torrents::metainfo::{names_in, parse};
+    use crate::torrents::model::Renamed;
+    use weaver_server_disk::store::Location;
+
+    let metainfo = listing(&["a:b", "c"]);
+    let layout = parse(&metainfo).unwrap().layout;
+    let dir = tempfile::tempdir().unwrap();
+    let base = Location::local(dir.path());
+    let then = Location::from_text("/smb/nas.test/media/tv");
+    let names = || names_in(&metainfo, &layout, &base, Some(&then)).unwrap();
+    let named = Renamed::from([(0, "a_b".to_owned())]);
+    assert_eq!(names(), named);
+    std::fs::write(dir.path().join("a:b"), b"x").unwrap();
+    assert_eq!(names(), Renamed::new());
+    // Both there: those a folder takes.
+    std::fs::write(dir.path().join("a_b"), b"x").unwrap();
+    assert_eq!(names(), named);
 }

@@ -6,16 +6,21 @@
 // proxy's own address. A route selects one route profile by id, a proxy one
 // proxy name profile; the built-in System profile, id 0, is either.
 use crate::{
-    auth::AdminGuard,
+    auth::{AdminGuard, require_fresh_admin},
     networking::{LookupError, RouteInput},
     observability::{refusal_error, spawn_blocking_db},
     proxies::{refresh, runtime},
 };
-use async_graphql::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
-use std::{collections::HashMap, sync::Arc};
+use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use tokio::sync::OnceCell;
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
-use weaver_server_core::{Database, proxies as core, proxies::NetworkRefusal};
+use weaver_server_core::secrets::address::{self, Parts};
+use weaver_server_core::secrets::{KnownSecrets, PostProcessingSecretsQueries, SecretId};
+use weaver_server_core::{Database, StateError, proxies as core, proxies::NetworkRefusal};
 
 /// What a profile answers for, set when it is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
@@ -148,11 +153,13 @@ pub struct DnsServer {
     pub address: String,
     /// TLS: the name its certificate is checked against.
     pub tls_name: Option<String>,
-    /// HTTPS: the URL queries are posted to.
+    /// HTTPS: the URL queries are posted to. Each secret its path links is
+    /// shown as `{secret:NAME}`.
     pub url: Option<String>,
 }
-impl From<&core::ListedServer> for DnsServer {
-    fn from(server: &core::ListedServer) -> Self {
+impl DnsServer {
+    // `server` as it is stored, with the names of the secrets it links.
+    fn shown(server: &core::ListedServer, names: &BTreeMap<SecretId, String>) -> Self {
         let mut address = server.engine().to_string();
         let (wire, tls_name, url) = match &server.wire {
             core::ListedWire::Plain => (DnsWire::Plain, None, None),
@@ -177,7 +184,10 @@ impl From<&core::ListedServer> for DnsServer {
                 (
                     DnsWire::Https,
                     None,
-                    Some(format!("https://{host}{port}{path}")),
+                    Some(format!(
+                        "https://{host}{port}{}",
+                        address::shown(path, names)
+                    )),
                 )
             }
         };
@@ -206,11 +216,23 @@ pub struct DnsServerInput {
     pub tls_name: Option<String>,
     /// HTTPS: the URL queries are posted to, `https://` and an IP or a host
     /// name. A host name is the name the certificate is checked against and
-    /// the request's host; the server is dialled at `address`.
+    /// the request's host; the server is dialled at `address`. Its path links
+    /// a named secret anywhere it holds `{secret:NAME}`.
     pub url: Option<String>,
 }
 impl DnsServerInput {
-    fn server(self) -> std::result::Result<core::ListedServer, NetworkRefusal> {
+    // The URL queries are posted to, on the wire that has one.
+    fn asked(&self) -> &str {
+        match self.wire {
+            DnsWire::Https => self.url.as_deref().unwrap_or("").trim(),
+            DnsWire::Plain | DnsWire::Tls => "",
+        }
+    }
+    // The server as it is stored, the secrets it names among `known`.
+    fn server(
+        self,
+        known: &KnownSecrets,
+    ) -> std::result::Result<core::ListedServer, NetworkRefusal> {
         let wire = match self.wire {
             DnsWire::Plain => core::ListedWire::Plain,
             DnsWire::Tls => core::ListedWire::Tls {
@@ -220,7 +242,8 @@ impl DnsServerInput {
                     .filter(|name| !name.is_empty()),
             },
             DnsWire::Https => {
-                let (host, port, path) = doh_url(self.url.as_deref().unwrap_or("").trim())?;
+                let (url, _) = address::stored(self.asked(), Parts::Path, known)?;
+                let (host, port, path) = doh_url(&url)?;
                 let (ip, name) = match host {
                     DohHost::Ip(ip) => (ip, None),
                     // A name is never looked up: the IP to dial is given
@@ -386,7 +409,56 @@ impl DnsServerList {
         Ok(users.get(&self.id).cloned().unwrap_or_default())
     }
 }
-fn lists(saved: Vec<core::DnsServerList>) -> Vec<DnsServerList> {
+// The refusal of the server at `index` of those sent.
+fn refused_at(refusal: NetworkRefusal, index: usize) -> graphql_turbo::Error {
+    let mut refusal = weaver_server_core::Refusal::from(refusal);
+    refusal.params.insert("index", weaver_json::json!(index));
+    refusal_error(refusal)
+}
+
+// The secrets `servers` name, with what they hold now.
+async fn known_secrets(db: &Database, servers: &[DnsServerInput]) -> Result<KnownSecrets> {
+    let names: Vec<_> = servers
+        .iter()
+        .flat_map(|server| address::names(server.asked()))
+        .map(str::to_owned)
+        .collect();
+    if names.is_empty() {
+        return Ok(KnownSecrets::default());
+    }
+    let db = db.clone();
+    spawn_blocking_db("dns.known_secrets", move || {
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        KnownSecrets::read(&db, &names)
+    })
+    .await
+}
+
+// The saved lists that `read` gives, as they are shown.
+async fn shown_lists(
+    db: &Database,
+    read: impl FnOnce(&Database) -> std::result::Result<Vec<core::DnsServerList>, StateError>
+    + Send
+    + 'static,
+) -> Result<Vec<DnsServerList>> {
+    let db = db.clone();
+    let (saved, names) = spawn_blocking_db("dns.lists", move || {
+        let saved = read(&db)?;
+        let secrets: Vec<_> = saved
+            .iter()
+            .flat_map(core::DnsServerList::secrets)
+            .collect();
+        let names = db.secret_names(&secrets)?;
+        Ok::<_, StateError>((saved, names))
+    })
+    .await?;
+    Ok(lists(saved, &names))
+}
+
+fn lists(
+    saved: Vec<core::DnsServerList>,
+    names: &BTreeMap<SecretId, String>,
+) -> Vec<DnsServerList> {
     let users = ListUsers {
         ids: Arc::new(saved.iter().map(|list| list.id).collect()),
         loaded: Arc::default(),
@@ -396,7 +468,11 @@ fn lists(saved: Vec<core::DnsServerList>) -> Vec<DnsServerList> {
         .map(|list| DnsServerList {
             id: list.id,
             name: list.name,
-            servers: list.servers.iter().map(DnsServer::from).collect(),
+            servers: list
+                .servers
+                .iter()
+                .map(|server| DnsServer::shown(server, names))
+                .collect(),
             users: users.clone(),
         })
         .collect()
@@ -555,10 +631,7 @@ impl DnsQuery {
     /// Every saved server list, in id order.
     #[graphql(guard = "AdminGuard")]
     async fn dns_server_lists(&self, ctx: &Context<'_>) -> Result<Vec<DnsServerList>> {
-        let db = ctx.data::<Database>()?.clone();
-        Ok(lists(
-            spawn_blocking_db("dns.lists", move || db.list_dns_server_lists()).await?,
-        ))
+        shown_lists(ctx.data::<Database>()?, |db| db.list_dns_server_lists()).await
     }
     /// Every profile, the built-in System profile first, then by id. With
     /// `kind`, the profiles something of that kind may select: System, then
@@ -588,19 +661,26 @@ pub(crate) struct DnsMutation;
 impl DnsMutation {
     /// Save a server list: a new one without an id. Every route using it
     /// takes the change; no connection is dropped and saved answers are
-    /// forgotten.
+    /// forgotten. A save that hands a secret to a server it was not handed to
+    /// before asks for a recent password check.
     #[graphql(guard = "AdminGuard")]
     async fn save_dns_server_list(
         &self,
         ctx: &Context<'_>,
         input: DnsServerListInput,
     ) -> Result<DnsServerList> {
+        let db = ctx.data::<Database>()?.clone();
+        let known = known_secrets(&db, &input.servers).await?;
         let servers = input
             .servers
             .into_iter()
-            .map(DnsServerInput::server)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(refusal_error)?;
+            .enumerate()
+            .map(|(index, server)| {
+                server
+                    .server(&known)
+                    .map_err(|refusal| refused_at(refusal, index))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let list = core::DnsServerList {
             id: input.id.unwrap_or(0),
             name: input.name,
@@ -609,13 +689,29 @@ impl DnsMutation {
         let create = input.id.is_none();
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
-        let db = ctx.data::<Database>()?.clone();
-        let saved = spawn_blocking_db("dns.save_list", move || {
-            db.save_dns_server_list(list, create)
+        if !list.secrets().is_empty() {
+            let before = match input.id {
+                Some(id) => {
+                    let db = db.clone();
+                    spawn_blocking_db("dns.list", move || db.dns_server_list(id)).await?
+                }
+                None => None,
+            };
+            if list.directs_secret(before.as_ref()) {
+                require_fresh_admin(ctx).await?;
+            }
+        }
+        let saved = shown_lists(&db, move |db| {
+            Ok(vec![db.save_dns_server_list(list, create)?])
         })
         .await?;
         refresh(ctx).await?;
-        Ok(lists(vec![saved]).remove(0))
+        saved.into_iter().next().ok_or_else(|| {
+            crate::auth::graphql_error(
+                crate::refusal_code::RefusalCode::Internal,
+                "the saved list was not read back",
+            )
+        })
     }
     /// Delete a server list, refused while a profile uses it.
     #[graphql(guard = "AdminGuard")]
@@ -696,7 +792,8 @@ impl DnsMutation {
     /// where its DNS profile would ask listed servers: the first path's
     /// egress, or its proxies when the profile asks through the proxy. One
     /// to ten servers, each well formed; nothing is saved. Every probe runs
-    /// in a runtime of the test's own, with nothing a route holds.
+    /// in a runtime of the test's own, with nothing a route holds. A test that
+    /// names a secret asks for a recent password check.
     #[graphql(guard = "AdminGuard")]
     async fn test_dns_servers(
         &self,
@@ -710,6 +807,7 @@ impl DnsMutation {
         if servers.len() > core::MAX_DNS_SERVERS {
             return Err(refusal_error(NetworkRefusal::ProxyDnsServerCount));
         }
+        let known = known_secrets(ctx.data::<Database>()?, &servers).await?;
         // Each server is checked as a list's are, and the first that fails
         // is named by its position in `servers`.
         let servers = servers
@@ -717,17 +815,25 @@ impl DnsMutation {
             .enumerate()
             .map(|(index, input)| {
                 input
-                    .server()
-                    .and_then(|server| server.validate().map(|()| server))
-                    .map_err(|refusal| {
-                        let mut refusal = weaver_server_core::Refusal::from(refusal);
-                        refusal
-                            .params
-                            .insert("index".into(), serde_json::json!(index));
-                        refusal_error(refusal)
+                    .server(&known)
+                    .and_then(|server| {
+                        // The names were read with their values: only a path
+                        // too long with them is left to refuse.
+                        let filled = server
+                            .filled(known.values())
+                            .map_err(|_| NetworkRefusal::ProxyDnsUrlInvalid)?;
+                        filled.validate().map(|()| (server, filled))
                     })
+                    .map_err(|refusal| refused_at(refusal, index))
             })
             .collect::<Result<Vec<_>>>()?;
+        if servers
+            .iter()
+            .any(|(server, _)| !server.secrets().is_empty())
+        {
+            require_fresh_admin(ctx).await?;
+        }
+        let servers: Vec<_> = servers.into_iter().map(|(_, filled)| filled).collect();
         let dns_profile = route.dns_profile_id.unwrap_or(core::SYSTEM_DNS_PROFILE_ID);
         let route = route.route()?;
         let runtime = runtime(ctx)?;
@@ -765,6 +871,10 @@ impl DnsMutation {
 mod tests {
     use super::*;
 
+    fn shown(server: &core::ListedServer) -> DnsServer {
+        DnsServer::shown(server, &BTreeMap::new())
+    }
+
     #[test]
     fn a_server_reads_back_as_it_was_written() {
         let input = DnsServerInput {
@@ -773,9 +883,9 @@ mod tests {
             tls_name: None,
             url: Some("https://[2001:db8::53]:8443/dns-query?x=1".into()),
         };
-        let server = input.server().unwrap();
+        let server = input.server(&KnownSecrets::default()).unwrap();
         assert_eq!(
-            DnsServer::from(&server).url.as_deref(),
+            shown(&server).url.as_deref(),
             Some("https://[2001:db8::53]:8443/dns-query?x=1")
         );
         let plain = DnsServerInput {
@@ -784,9 +894,9 @@ mod tests {
             tls_name: None,
             url: None,
         }
-        .server()
+        .server(&KnownSecrets::default())
         .unwrap();
-        assert_eq!(DnsServer::from(&plain).address, "192.0.2.53:5353");
+        assert_eq!(shown(&plain).address, "192.0.2.53:5353");
     }
 
     fn doh(url: &str, address: &str) -> std::result::Result<core::ListedServer, NetworkRefusal> {
@@ -796,7 +906,7 @@ mod tests {
             tls_name: None,
             url: Some(url.into()),
         }
-        .server()
+        .server(&KnownSecrets::default())
     }
 
     #[test]
@@ -886,7 +996,7 @@ mod tests {
             ),
         ] {
             let server = doh(url, address).unwrap();
-            let shown = DnsServer::from(&server);
+            let shown = shown(&server);
             assert_eq!(shown.url.as_deref(), Some(url));
             assert_eq!(shown.address, read);
             assert_eq!(shown.wire, DnsWire::Https);
@@ -894,7 +1004,7 @@ mod tests {
             assert_eq!(doh(&shown.url.unwrap(), &shown.address), Ok(server));
         }
         // An IP host reads back as before.
-        let shown = DnsServer::from(&doh("https://192.0.2.53:8443/dns-query", "").unwrap());
+        let shown = shown(&doh("https://192.0.2.53:8443/dns-query", "").unwrap());
         assert_eq!(
             shown.url.as_deref(),
             Some("https://192.0.2.53:8443/dns-query")

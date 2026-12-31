@@ -340,9 +340,7 @@ struct Unreachable;
 #[async_trait::async_trait]
 impl Carrier for Unreachable {
     async fn open(&self, _: &DnsServer) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
-        Err(TunnelError::Engine(
-            "egress connection failed: no route".into(),
-        ))
+        Err(crate::error::saying("egress connection failed: no route"))
     }
 }
 

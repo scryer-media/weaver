@@ -7,7 +7,7 @@
 
 use weaver_graph::recovery::RepairOutcome;
 
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::harness::{
     ARTICLE, Outcome, Post, Scenario, assert_fetched_once, kinds, par2_set, par3_set, payload, run,
@@ -120,7 +120,7 @@ async fn a_plain_split_whose_par2_over_the_joined_file_is_short_fails_without_it
     assert!(
         matches!(
             &graph.status,
-            Some(JobStatus::Failed { error }) if error.starts_with("PAR2 recovery failed")
+            Some(JobStatus::Failed { error }) if error.to_string().starts_with("PAR2 recovery failed")
         ),
         "{:?}",
         graph.status

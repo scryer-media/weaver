@@ -17,11 +17,13 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import { Eyebrow, EmptyState, SectionHeader } from "@/next/components/chrome";
 import { PathField } from "@/next/features/DirectoryBrowserDialog";
 import {
   NumberField,
+  numberUnit,
   PrimaryButton,
   MultiSelect,
   SecondaryButton,
@@ -33,6 +35,7 @@ import {
   TextField,
   Toggle,
 } from "@/next/components/controls";
+import { TextWithPath } from "@/next/components/PathText";
 import { FormRow } from "@/next/components/rows";
 import {
   Card,
@@ -41,12 +44,22 @@ import {
   SheetRow,
   type RecordCardModel,
 } from "@/next/components/cards";
+import { onTv } from "@/next/components/tv-frame";
 import { useTouchLayout } from "@/next/components/use-touch-layout";
 import { COLS_CLASS, columnStyle } from "@/next/components/columns";
 import type { IconName } from "@/next/components/icons";
+import type { DraftFate } from "@/lib/form-edits";
 import { cn } from "@/lib/utils";
 import { testIds } from "@/next/testids";
-import { filterBlocks, type SearchRegistry } from "./search";
+import {
+  filterBlocks,
+  holdsTarget,
+  revealTarget,
+  searchItems,
+  type SearchItem,
+  type SearchRegistry,
+  type SettingTarget,
+} from "./search";
 
 /**
  * The settings screen's shared machinery.
@@ -127,12 +140,19 @@ export type FieldControl =
     }
   | {
       kind: "number";
-      value: number;
+      /** Null while nothing is set: the box is empty and shows `ghost`. */
+      value: number | null;
       onChange: (next: number) => void;
+      /** What an empty box shows: the value in effect while none is set. */
+      ghost?: string;
+      /** Emptying the box sets nothing. */
+      onClear?: () => void;
       min?: number;
       max?: number;
       step?: number;
       suffix?: string;
+      /** What stands for the unit while the box holds 0, for a 0 that means no limit. */
+      zeroSuffix?: string;
       /** Decimal places the value keeps; whole numbers when omitted. */
       precision?: number;
     }
@@ -144,6 +164,7 @@ export type FieldControl =
       placeholder?: string;
       /** Keep password managers out, for key material. */
       secret?: boolean;
+      disabled?: boolean;
       /** The text, when the field is left. */
       onCommit?: (value: string) => void;
     }
@@ -170,6 +191,10 @@ export interface FieldSpec {
   id: string;
   label: string;
   help?: string;
+  /** The path `help` names, which wraps between its names. */
+  helpPath?: string;
+  /** What the setting does that its label does not say: data leaving, or a loss. */
+  warning?: string;
   /** Extra text the search box should match — a path, a host, a unit. */
   keywords?: string;
   control: FieldControl;
@@ -284,7 +309,10 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           max={control.max}
           step={control.step}
           suffix={control.suffix}
+          zeroSuffix={control.zeroSuffix}
           precision={control.precision}
+          ghost={control.ghost}
+          onClear={control.onClear}
           testId={testId}
         />
       );
@@ -302,6 +330,7 @@ export function FieldControlView({ spec }: { spec: FieldSpec }) {
           rows={control.rows}
           placeholder={control.placeholder}
           secret={control.secret}
+          disabled={control.disabled}
           testId={testId}
         />
       );
@@ -352,6 +381,37 @@ export function FieldRows({ fields }: { fields: readonly FieldSpec[] }) {
   );
 }
 
+function helpOf({ help, helpPath }: FieldSpec): ReactNode {
+  return help === undefined || helpPath === undefined ? (
+    help
+  ) : (
+    <TextWithPath text={help} path={helpPath} />
+  );
+}
+
+/** A field's warning as it is drawn beside its control, and under its help. */
+function warningOf({ id, warning }: FieldSpec): ReactNode {
+  return warning === undefined ? undefined : (
+    <span
+      data-testid={testIds.fieldWarning(id)}
+      className="block text-[12px] leading-[1.5] text-wv-warn"
+    >
+      {warning}
+    </span>
+  );
+}
+
+function helpAndWarningOf(field: FieldSpec): ReactNode {
+  return field.warning === undefined ? (
+    helpOf(field)
+  ) : (
+    <>
+      {helpOf(field)}
+      {warningOf(field)}
+    </>
+  );
+}
+
 /** One field's row; a field a panel kept from its last render is not drawn again. */
 const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   const phone = useTouchLayout();
@@ -364,7 +424,7 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
   ) : (
     <FormRow
       label={field.label}
-      help={field.help}
+      help={helpAndWarningOf(field)}
       helpTestId={testIds.fieldHelp(field.id)}
       stacked={field.stacked}
     >
@@ -380,10 +440,15 @@ const FieldRow = memo(function FieldRow({ field }: { field: FieldSpec }) {
       )}
     </FormRow>
   );
-  if (field.collapsed === undefined) {
-    return row;
-  }
-  return <Fold open={!field.collapsed}>{row}</Fold>;
+  return (
+    <div data-wv-setting-field={field.id}>
+      {field.collapsed === undefined ? (
+        row
+      ) : (
+        <Fold open={!field.collapsed}>{row}</Fold>
+      )}
+    </div>
+  );
 });
 
 /**
@@ -412,9 +477,14 @@ function sheetSummary(control: FieldControl): string | undefined {
     case "path":
       return control.value || (control.placeholder ?? "");
     case "number":
+      if (control.value === null) {
+        return control.suffix === undefined || control.ghost === undefined
+          ? (control.ghost ?? "")
+          : `${control.ghost} ${control.suffix}`;
+      }
       return control.suffix === undefined
         ? String(control.value)
-        : `${control.value} ${control.suffix}`;
+        : `${control.value} ${numberUnit(control.value, control.suffix, control.zeroSuffix)}`;
     case "textarea":
       return control.secret && control.value !== ""
         ? "••••••••"
@@ -443,7 +513,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
   const help =
     field.help === undefined ? null : (
       <div data-testid={testIds.fieldHelp(field.id)} className="sr-only">
-        {field.help}
+        {helpOf(field)}
       </div>
     );
   const under =
@@ -459,7 +529,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
         <SheetRow
           label={field.label}
           value={summary}
-          help={field.help}
+          help={helpAndWarningOf(field)}
           below={field.under}
           testId={testIds.fieldRow(field.id)}
           className={PHONE_ROW_EDGE}
@@ -495,6 +565,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
             </div>
           ) : null}
           {under}
+          {warningOf(field)}
           {help}
         </div>
         {field.control.kind === "toggle" ? (
@@ -514,6 +585,7 @@ function PhoneFieldRow({ field }: { field: FieldSpec }) {
       {field.wide ? null : (
         <span className="text-[15px] leading-5 text-wv-fg">{field.label}</span>
       )}
+      {warningOf(field)}
       {help}
       <div className="flex min-w-0 flex-col [&>*]:w-full [&>*]:max-w-full [&>*]:text-left [&>:not(button)]:items-stretch [&>*>button]:flex-[1_0_auto] [&>*>button]:justify-center">
         <FieldControlView spec={field} />
@@ -561,8 +633,6 @@ export interface SettingsSectionModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   fields: FieldSpec[];
 }
 
@@ -591,7 +661,6 @@ export interface SettingsTableRowModel {
 export interface SettingsTableGroupModel {
   id: string;
   title: string;
-  note?: ReactNode;
   rows: SettingsTableRowModel[];
 }
 
@@ -602,8 +671,6 @@ export interface SettingsTableModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   /** Raw `grid-template-columns`, so panels keep the handoff's exact tracks. */
   columns: string;
   /**
@@ -611,6 +678,8 @@ export interface SettingsTableModel {
    * need more than a tablet's width. `columns` takes over at 1024px.
    */
   columnsSm?: string;
+  /** Its columns need more than the panel's column: see `PANEL_COLUMN`. */
+  wide?: boolean;
   headers: ReactNode[];
   /** The columns whose header and cells sit centred, such as a lone toggle. */
   centered?: number[];
@@ -658,10 +727,12 @@ export interface SettingsCustomModel {
   /** A chip beside the title, such as the beta marker. */
   tag?: ReactNode;
   note?: ReactNode;
-  /** The note explains rather than reports, so the touch layout leaves it out. */
-  noteIsHelp?: boolean;
   searchText: string;
   body: ReactNode;
+  /** The body needs more than the panel's column: see `PANEL_COLUMN`. */
+  wide?: boolean;
+  /** The body takes the page's whole width, for a drawing that needs it. */
+  full?: boolean;
   /** At touch width the body draws its own cards, so it is not put in one. */
   touchCards?: boolean;
 }
@@ -673,9 +744,11 @@ export type SettingsBlock =
  * Render a panel's blocks, filtered by the shell's search box.
  *
  * Without a query the blocks draw where the panel put them. With one, the
- * shell mounts every panel and hides its page; each list of blocks draws only
- * what matched, under that panel's heading in the cross-panel results, and
- * reports how much it found so the heading and the shell's empty state know.
+ * shell mounts every panel, and each list of blocks reports what it found, for
+ * the list under the search box, the headings and the shell's empty state.
+ * The open panel stays drawn whole until the cross-panel results are asked
+ * for; then every page is hidden and each list draws only what matched, under
+ * that panel's heading.
  * Blocks a panel kept from its last render are not filtered or drawn again.
  */
 export const SettingsBlocks = memo(function SettingsBlocks({
@@ -689,14 +762,29 @@ export const SettingsBlocks = memo(function SettingsBlocks({
   const t = useTranslate();
   const search = useContext(SearchContext);
   const scope = useContext(PanelScopeContext);
+  const results = useContext(ResultsContext);
   const resultsHost = useContext(ResultsHostContext);
-  const searching = search.trim() !== "";
+  const { revealed } = useContext(ArrivalContext);
+  const asking = search.trim() !== "";
+  // Outside a panel's place in the settings area there are no results to ask for.
+  const searching = asking && (results || scope === null);
 
   const present = blocks.filter(
     (block): block is SettingsBlock => block !== null,
   );
-  const visible = filterBlocks(present, search);
-  useSearchReport(loading ? 0 : visible.length, loading);
+  const items = asking && !loading ? searchItems(present, search) : NO_ITEMS;
+  const visible = searching
+    ? filterBlocks(present, search)
+    : revealed === null
+      ? present
+      : revealTarget(present, revealed);
+  useReport(items.length, loading, items);
+  useArrival(present, !loading && !searching && scope?.active === true);
+
+  // A panel there only to answer the query has no page to draw.
+  if (asking && !searching && scope?.active === false) {
+    return null;
+  }
 
   if (searching && scope !== null) {
     // The panel's own page is hidden while searching; the matches belong in
@@ -708,13 +796,7 @@ export const SettingsBlocks = memo(function SettingsBlocks({
   }
 
   if (loading) {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.settings.loadingBody")}
-      />
-    );
+    return <EmptyState loading title={t("next.common.loading")} />;
   }
 
   if (visible.length === 0) {
@@ -724,11 +806,6 @@ export const SettingsBlocks = memo(function SettingsBlocks({
           !searching
             ? t("next.settings.nothingHere")
             : t("next.settings.noMatch", { search: search.trim() })
-        }
-        body={
-          !searching
-            ? t("next.settings.nothingHereBody")
-            : t("next.settings.noMatchBody")
         }
       />
     );
@@ -746,22 +823,80 @@ export const SettingsBlocks = memo(function SettingsBlocks({
  * layout effect, so the first frame of a search already knows.
  */
 export function useSearchReport(count: number, pending: boolean): void {
+  useReport(count, pending, NO_ITEMS);
+}
+
+const NO_ITEMS: readonly SearchItem[] = [];
+
+function useReport(
+  count: number,
+  pending: boolean,
+  items: readonly SearchItem[],
+): void {
   const { registry } = useShell();
-  const searching = useContext(SearchingContext);
+  const asking = useContext(AskingContext);
   const scope = useContext(PanelScopeContext);
   const key = useId();
   const slug = scope?.slug ?? null;
 
   useLayoutEffect(() => {
-    if (!searching || slug === null) {
-      return;
+    if (asking && slug !== null) {
+      registry.report(key, slug, { count, loading: pending, items });
     }
-    registry.report(key, slug, { count, loading: pending });
-    return () => registry.remove(key);
-  }, [count, key, pending, registry, searching, slug]);
+  }, [asking, count, items, key, pending, registry, slug]);
+
+  // Apart from the report, so a list whose answer changes keeps its place
+  // among its panel's.
+  useLayoutEffect(() => {
+    if (asking && slug !== null) {
+      return () => registry.remove(key);
+    }
+  }, [asking, key, registry, slug]);
 }
 
-function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
+/** How long a setting stays highlighted: the length of `wv-landed` in the theme. */
+const LANDED_MS = 2500;
+
+/** What `target` names, as the open panel draws it. */
+function targetElement({ block, field }: SettingTarget): Element | null {
+  const section = document.querySelector(
+    `[data-wv-setting-block="${CSS.escape(block)}"]`,
+  );
+  return field === null
+    ? section
+    : (section?.querySelector(
+        `[data-wv-setting-field="${CSS.escape(field)}"]`,
+      ) ?? null);
+}
+
+/** Bring the setting the address names into view and highlight it, once these blocks draw it. */
+function useArrival(blocks: readonly SettingsBlock[], drawn: boolean): void {
+  const { target, onShown } = useContext(ArrivalContext);
+  const shown = useEffectEvent(onShown);
+  const here = drawn && target !== null && holdsTarget(blocks, target);
+
+  useEffect(() => {
+    const element = here && target !== null ? targetElement(target) : null;
+    if (element === null) {
+      return;
+    }
+    const still =
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    element.scrollIntoView({
+      block: "center",
+      behavior: still ? "auto" : "smooth",
+    });
+    element.setAttribute("data-wv-landed", "");
+    const timer = window.setTimeout(() => shown(), LANDED_MS);
+    return () => {
+      window.clearTimeout(timer);
+      element.removeAttribute("data-wv-landed");
+    };
+  }, [here, target]);
+}
+
+/** Blocks drawn as they are, with no search over them; the first-run setup draws them outside the settings area. */
+export function BlockList({ blocks }: { blocks: readonly SettingsBlock[] }) {
   return (
     <>
       {blocks.map((block) => (
@@ -785,11 +920,12 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
       <section
         aria-label={block.title}
         data-testid={testIds.section(block.id)}
+        data-wv-setting-block={block.id}
         className="flex flex-none flex-col"
       >
         {grouped ? null : (
           <GroupHeading
-            aside={block.noteIsHelp ? undefined : block.note}
+            aside={block.note}
             testId={testIds.sectionNote(block.id)}
           >
             <span className="flex items-center gap-2">
@@ -820,6 +956,9 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
     <section
       aria-label={block.title}
       data-testid={testIds.section(block.id)}
+      data-wv-setting-block={block.id}
+      data-wv-wide={block.kind !== "section" && block.wide ? "" : undefined}
+      data-wv-full={block.kind === "custom" && block.full ? "" : undefined}
       className="flex flex-none flex-col"
     >
       <SectionHeader
@@ -852,11 +991,21 @@ const BlockView = memo(function BlockView({ block }: { block: SettingsBlock }) {
  * with a single column at the base width, the labels hide from 640px, and a
  * cell's span applies only from 640px, so it cannot open implicit columns in
  * the stack.
+ *
+ * The TV app's panel is as narrow, beside its list, so a row that says how the
+ * touch layout draws it is drawn that way there, without column headers.
  */
 function SettingsTable({ block }: { block: SettingsTableModel }) {
   const t = useTranslate();
   const touch = useTouchLayout();
+  const tv = androidApp() === "tv";
+  const cards = touch || tv;
   const groups = (block.groups ?? []).filter((group) => group.rows.length > 0);
+  const headed =
+    !tv ||
+    [block, ...groups].some(({ rows }) =>
+      rows.some((entry) => entry.touch === undefined),
+    );
   const tracks = columnStyle({
     base: "minmax(0, 1fr)",
     sm: block.columnsSm ?? block.columns,
@@ -884,9 +1033,8 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
               : {}),
             onClick: () => onRowClick?.(entry.id),
             onKeyDown: (event: React.KeyboardEvent) => {
-              if (event.target !== event.currentTarget && disclosure) {
-                return;
-              }
+              // A key pressed on a control in the row is that control's.
+              if (event.target !== event.currentTarget) return;
               if (event.key === "Enter" || (disclosure && event.key === " ")) {
                 event.preventDefault();
                 onRowClick?.(entry.id);
@@ -896,16 +1044,18 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
         : {}),
     };
     const line =
-      touch && entry.touch !== undefined ? (
+      cards && entry.touch !== undefined ? (
         <RecordCard
           key={disclosure ? undefined : entry.id}
           model={entry.touch}
           opens={interactive && !disclosure}
           rowProps={rowProps}
           className={
-            block.touchCards
+            touch && block.touchCards
               ? "mx-3 mb-2 rounded-wv-card border border-wv-card-edge bg-wv-card"
-              : undefined
+              : tv
+                ? "sm:px-6"
+                : undefined
           }
         />
       ) : (
@@ -981,21 +1131,23 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
   return (
     <>
       <div className="min-w-0 overflow-x-auto">
-        <div className="sm:min-w-[640px]">
-          <div
-            className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
-            style={tracks}
-          >
-            {block.headers.map((header, index) => (
-              <Eyebrow
-                key={index}
-                tone="rail"
-                className={`truncate${block.centered?.includes(index) ? " text-center" : ""}`}
-              >
-                {header}
-              </Eyebrow>
-            ))}
-          </div>
+        <div className={headed ? "sm:min-w-[640px]" : undefined}>
+          {headed ? (
+            <div
+              className={`${COLS_CLASS} hidden items-center gap-5 border-b border-wv-hairline px-4 sm:grid sm:px-6 py-2`}
+              style={tracks}
+            >
+              {block.headers.map((header, index) => (
+                <Eyebrow
+                  key={index}
+                  tone="rail"
+                  className={`truncate${block.centered?.includes(index) ? " text-center" : ""}`}
+                >
+                  {header}
+                </Eyebrow>
+              ))}
+            </div>
+          ) : null}
           {block.rows.length === 0 &&
           groups.length === 0 &&
           block.failure !== undefined ? (
@@ -1034,17 +1186,10 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
                   data-testid={testIds.rowGroup(block.id, group.id)}
                 >
                   {touch && block.touchCards ? (
-                    <GroupHeading aside={group.note}>
-                      {group.title}
-                    </GroupHeading>
+                    <GroupHeading>{group.title}</GroupHeading>
                   ) : (
-                    <div className="flex items-center gap-[10px] border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
+                    <div className="border-b border-wv-hairline px-4 sm:px-6 pb-2 pt-4">
                       <Eyebrow>{group.title}</Eyebrow>
-                      {group.note === undefined ? null : (
-                        <span className="ml-auto truncate font-wv-mono text-[11px] text-wv-note">
-                          {group.note}
-                        </span>
-                      )}
                     </div>
                   )}
                   {group.rows.map(row)}
@@ -1090,8 +1235,25 @@ function SettingsTable({ block }: { block: SettingsTableModel }) {
 
 /* -------------------------------------------------------------------- shell */
 
+export type DraftFateAt = (
+  from: URLSearchParams,
+  to: URLSearchParams,
+) => DraftFate;
+
 export interface PanelFlags {
+  /** The panel is edited as a draft: Save and Revert have something to act on. */
+  saves: boolean;
   dirty: boolean;
+  /**
+   * Whether leaving loses something typed, where that is not the same as
+   * having something to save: a new record as it was offered has not been
+   * edited.
+   */
+  edited?: boolean;
+  /** Revert has edits to drop on a panel that has no Save. */
+  reverts?: boolean;
+  /** What a move to another query of its panel does to a draft; it is kept unless this says not. */
+  fate?: DraftFateAt;
   busy: boolean;
   /** Replaces the status bar's "All changes saved" — a result, or a failure. */
   status: ReactNode;
@@ -1113,15 +1275,35 @@ interface ShellApi {
 
 const ShellContext = createContext<ShellApi | null>(null);
 
-// The query, whether there is one, and the top bar's slot each reach only the
-// components that read them: a keystroke or the slot arriving does not draw
-// every panel again.
+/** The setting an address named, and what came of it. */
+export interface SettingArrival {
+  /** What to bring into view and highlight; a new object each time an address names one. */
+  target: SettingTarget | null;
+  /** The field that stays open though its toggle is off: the last target of this panel. */
+  revealed: SettingTarget | null;
+  /** The highlight is over. */
+  onShown: () => void;
+}
+
+const NO_ARRIVAL: SettingArrival = {
+  target: null,
+  revealed: null,
+  onShown: () => {},
+};
+
+// The query, whether there is one, whether its results stand for the page, and
+// the top bar's slot each reach only the components that read them: a keystroke
+// or the slot arriving does not draw every panel again.
 const SearchContext = createContext("");
-const SearchingContext = createContext(false);
+const AskingContext = createContext(false);
+const ResultsContext = createContext(true);
+const ArrivalContext = createContext<SettingArrival>(NO_ARRIVAL);
 const ControlsHostContext = createContext<HTMLElement | null>(null);
 
 export function SettingsShellProvider({
   search,
+  results = true,
+  arrival = NO_ARRIVAL,
   actionsRef,
   setFlags,
   controlsHost,
@@ -1129,9 +1311,13 @@ export function SettingsShellProvider({
   children,
 }: ShellApi & {
   search: string;
+  /** While there is a query, its results across the panels stand for the open page. */
+  results?: boolean;
+  arrival?: SettingArrival;
   controlsHost: HTMLElement | null;
   children: ReactNode;
 }) {
+  const asking = search.trim() !== "";
   const value = useMemo<ShellApi>(
     () => ({ actionsRef, setFlags, registry }),
     [actionsRef, registry, setFlags],
@@ -1139,11 +1325,15 @@ export function SettingsShellProvider({
   return (
     <ShellContext.Provider value={value}>
       <SearchContext.Provider value={search}>
-        <SearchingContext.Provider value={search.trim() !== ""}>
-          <ControlsHostContext.Provider value={controlsHost}>
-            {children}
-          </ControlsHostContext.Provider>
-        </SearchingContext.Provider>
+        <AskingContext.Provider value={asking}>
+          <ResultsContext.Provider value={results}>
+            <ArrivalContext.Provider value={arrival}>
+              <ControlsHostContext.Provider value={controlsHost}>
+                {children}
+              </ControlsHostContext.Provider>
+            </ArrivalContext.Provider>
+          </ResultsContext.Provider>
+        </AskingContext.Provider>
       </SearchContext.Provider>
     </ShellContext.Provider>
   );
@@ -1157,8 +1347,11 @@ function useShell(): ShellApi {
   return shell;
 }
 
-export function useSettingsSearch(): string {
-  return useContext(SearchContext);
+/** Whether the results of a query stand for the open page. */
+export function useSettingsResultsShown(): boolean {
+  const asking = useContext(AskingContext);
+  const results = useContext(ResultsContext);
+  return asking && results;
 }
 
 /* -------------------------------------------------------------- panel scope */
@@ -1189,9 +1382,21 @@ export function useSettingsPanelActive(): boolean {
 }
 
 /**
+ * How wide what a panel draws may get, in the middle of the page: every part
+ * of a page takes the width of the page's column, `--wv-sheet` twice over,
+ * and all of the page where any part is marked `data-wv-full`. What scrolls
+ * the parts sets the column and draws its ground: see `SHEET` in the settings
+ * page. It goes on whatever holds the parts, so a panel says nothing of it.
+ * The TV app lays its panels out itself.
+ */
+const PANEL_COLUMN =
+  "[&>*]:mx-auto [&>*]:w-full [&>*]:max-w-[calc(var(--wv-sheet)*2)] [&>.contents>*]:mx-auto [&>.contents>*]:w-full [&>.contents>*]:max-w-[calc(var(--wv-sheet)*2)] [&:has([data-wv-full])>*]:max-w-none [&:has([data-wv-full])>.contents>*]:max-w-none";
+
+/**
  * One panel's place in the settings area.
  *
- * Without a query it draws the panel's page. With one it hides the page — the
+ * It draws the open panel's page, and keeps another's, mounted to answer a
+ * query, hidden. With the query's results shown it hides every page — the
  * panel stays mounted, so an open panel keeps its unsaved edits — and draws a
  * heading with whatever the panel's lists found beneath it, or nothing when
  * they found nothing. The open panel's matches stay live; another panel's are
@@ -1213,7 +1418,7 @@ export function SettingsPanelScope({
 }) {
   const t = useTranslate();
   const { registry } = useShell();
-  const searching = useContext(SearchingContext);
+  const searching = useSettingsResultsShown();
   const [resultsHost, setResultsHost] = useState<HTMLElement | null>(null);
   const found = useSyncExternalStore(
     registry.subscribe,
@@ -1221,6 +1426,7 @@ export function SettingsPanelScope({
   );
   const scope = useMemo<PanelScope>(() => ({ slug, active }), [active, slug]);
   const shown = searching && found > 0;
+  const column = onTv() ? undefined : PANEL_COLUMN;
 
   return (
     <PanelScopeContext.Provider value={scope}>
@@ -1231,7 +1437,13 @@ export function SettingsPanelScope({
           hidden={!shown}
           className="flex flex-none flex-col"
         >
-          <div className="flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6">
+          <div
+            className={cn(
+              "flex items-center gap-[10px] border-b border-wv-hairline bg-wv-list px-4 pt-5 pb-2 sm:px-6",
+              !onTv() &&
+                "mx-auto w-full max-w-[calc(var(--wv-sheet)*2)] [section:has([data-wv-full])>&]:max-w-none",
+            )}
+          >
             {active ? (
               <span className="text-[13px] font-medium text-wv-fg">
                 {title}
@@ -1267,11 +1479,15 @@ export function SettingsPanelScope({
             <div
               ref={setResultsHost}
               inert={!active}
-              className="flex flex-col"
+              className={cn("flex flex-col", column)}
             />
           </div>
         </section>
-        <div className={searching ? "hidden" : "contents"}>{children}</div>
+        <div
+          className={cn(searching || !active ? "hidden" : "contents", column)}
+        >
+          {children}
+        </div>
       </ResultsHostContext.Provider>
     </PanelScopeContext.Provider>
   );
@@ -1297,6 +1513,8 @@ export function PanelControls({ children }: { children: ReactNode }) {
  */
 export function usePanelState({
   dirty,
+  edited = dirty,
+  fate,
   busy = false,
   status = null,
   failed = false,
@@ -1304,6 +1522,9 @@ export function usePanelState({
   revert,
 }: {
   dirty: boolean;
+  edited?: boolean;
+  /** One function for good: a fresh one each render would publish each time. */
+  fate?: DraftFateAt;
   busy?: boolean;
   status?: ReactNode;
   failed?: boolean;
@@ -1322,9 +1543,9 @@ export function usePanelState({
 
   useEffect(() => {
     if (active) {
-      setFlags({ dirty, busy, status, failed });
+      setFlags({ saves: true, dirty, edited, fate, busy, status, failed });
     }
-  }, [active, busy, dirty, failed, setFlags, status]);
+  }, [active, busy, dirty, edited, failed, fate, setFlags, status]);
 
   useEffect(() => {
     if (!active) {
@@ -1333,6 +1554,7 @@ export function usePanelState({
     return () => {
       actionsRef.current = null;
       setFlags({
+        saves: false,
         dirty: false,
         busy: false,
         status: null,
@@ -1347,30 +1569,55 @@ export function usePanelState({
  *
  * The list-shaped panels write the moment a dialog is confirmed, so Save and
  * Revert have nothing to act on — but a sync report or a failed delete still
- * belongs in the status bar.
+ * belongs in the status bar. One with a Save of its own beside its fields names
+ * those as `edits`: leaving them loses what was typed. `inHeader` gives them
+ * the top bar's Revert.
  */
-export function usePanelStatus(status: ReactNode, failed = false): void {
-  const { setFlags } = useShell();
+export function usePanelStatus(
+  status: ReactNode,
+  failed = false,
+  edits?: { edited: boolean; revert: () => void; inHeader?: boolean },
+): void {
+  const { actionsRef, setFlags } = useShell();
   const active = useSettingsPanelActive();
+  const edited = edits?.edited ?? false;
+  const reverts = edited && edits?.inHeader === true;
+
+  useEffect(() => {
+    if (active && edits) {
+      actionsRef.current = { save: () => {}, revert: edits.revert };
+    }
+  });
 
   useEffect(() => {
     if (active) {
-      setFlags({ dirty: false, busy: false, status, failed });
+      setFlags({
+        saves: false,
+        dirty: false,
+        edited,
+        reverts,
+        busy: false,
+        status,
+        failed,
+      });
     }
-  }, [active, failed, setFlags, status]);
+  }, [active, edited, failed, reverts, setFlags, status]);
 
   useEffect(() => {
     if (!active) {
       return;
     }
-    return () =>
+    return () => {
+      actionsRef.current = null;
       setFlags({
+        saves: false,
         dirty: false,
         busy: false,
         status: null,
         failed: false,
       });
-  }, [active, setFlags]);
+    };
+  }, [actionsRef, active, setFlags]);
 }
 
 /**

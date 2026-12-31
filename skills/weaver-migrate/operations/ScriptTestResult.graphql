@@ -13,6 +13,8 @@ query ScriptTestResult($id: String!) {
     exitCode
     durationMs
     errorMessage
+    confinement
+    unconfinedCause
     log
     logTruncated
     arguments

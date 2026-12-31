@@ -6,11 +6,14 @@
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
-use async_graphql::{Request, Response};
+use graphql_turbo::{Request, Response};
 use serde_json::json;
 use weaver_server_api::auth::{CallerIdentity, CallerScope};
-use weaver_server_core::post_processing::callbacks::{RunAction, RunRequest, RunRequests};
+use weaver_server_core::post_processing::callbacks::{
+    RequestRefused, RunAction, RunRequest, RunRequests,
+};
 use weaver_server_core::post_processing::directives::{Directive, DupeMode, ScriptLogLevel};
+use weaver_server_core::post_processing::effects::{DirectiveRefused, ScriptDirectoryFault};
 use weaver_server_core::post_processing::model::{QueueEvent, ScriptEventLabel};
 use weaver_server_core::post_processing::runner::RunIdentity;
 
@@ -45,10 +48,25 @@ fn open_run(
 
 // Ask as the script of run `run_id` would, with the token it was handed.
 async fn as_run(harness: &TestHarness, run_id: &str, query: &str) -> Response {
+    ask_as_run(harness, run_id, Request::new(query)).await
+}
+
+// As `as_run`, for one operation of a document that has several.
+async fn as_run_named(
+    harness: &TestHarness,
+    run_id: &str,
+    document: &str,
+    operation: &str,
+) -> Response {
+    let request = Request::new(document).operation_name(operation);
+    ask_as_run(harness, run_id, request).await
+}
+
+async fn ask_as_run(harness: &TestHarness, run_id: &str, request: Request) -> Response {
     harness
         .schema
         .execute(
-            Request::new(query)
+            request
                 .data(CallerScope::ScriptRun)
                 .data(CallerIdentity::ScriptRun(run_id.into())),
         )
@@ -387,14 +405,16 @@ async fn what_the_run_makes_of_a_request_is_what_the_script_is_told() {
     let (response, ()) = tokio::join!(as_run(&harness, "run-post", &query), async {
         let RunRequest { reply, .. } = requests.next().await;
         reply
-            .send(Err("the directory is outside the download roots".into()))
+            .send(Err(RequestRefused::Command(DirectiveRefused::Directory(
+                ScriptDirectoryFault::OutsideRoots,
+            ))))
             .unwrap();
     });
     assert_eq!(
         refused(&response),
         (
             "REFUSED".into(),
-            "the directory is outside the download roots".into()
+            "script directory is outside the complete and category roots".into()
         )
     );
 
@@ -535,6 +555,22 @@ async fn a_script_run_reads_only_allowed_queries_and_changes_only_its_own_run() 
         assert_no_errors(&response);
         assert_eq!(response_data(&response)["scriptRun"]["runId"], run);
 
+        // Of a document with more than one operation, the one that runs counts,
+        // wherever it stands.
+        for query in [
+            r#"query Reads { queueItems { id } }
+               mutation Changes { deleteApiKey(id: 1) { id } }"#,
+            r#"mutation Changes { deleteApiKey(id: 1) { id } }
+               query Reads { queueItems { id } }"#,
+        ] {
+            assert_no_errors(&as_run_named(&harness, run, query, "Reads").await);
+            assert_eq!(
+                refused(&as_run_named(&harness, run, query, "Changes").await).0,
+                "NOT_ALLOWED_FOR_SCRIPT_RUN",
+                "{run}: {query}"
+            );
+        }
+
         // And its own run is still its to ask of.
         let (response, taken) = tokio::join!(
             as_run(
@@ -603,4 +639,73 @@ async fn set_duplicate_sends_all_of_what_it_names_or_none_of_it() {
     )
     .await;
     assert_eq!(refused(&response).0, "NOT_ALLOWED_FOR_TRIGGER");
+}
+
+// A script reads the files of the job its run is about and of no other, any
+// key that reads may, and a caller with no scope may not.
+#[tokio::test]
+async fn the_files_of_a_job_are_read_by_its_own_run_and_by_a_key() {
+    let harness = TestHarness::new().await;
+    let _requests = open(
+        &harness,
+        "run-files",
+        Some(7),
+        ScriptEventLabel::PostProcessing,
+    );
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("a.bin"), b"held").unwrap();
+    for job_id in [7, 8] {
+        harness.insert_history_row(&weaver_server_core::JobHistoryRow {
+            protocol: weaver_server_core::Protocol::Nzb,
+            job_id,
+            job_hash: None,
+            name: "A job".into(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            error_message: None,
+            total_bytes: 4,
+            downloaded_bytes: 4,
+            optional_recovery_bytes: 0,
+            optional_recovery_downloaded_bytes: 0,
+            failed_bytes: 0,
+            health: 1000,
+            category: None,
+            output_share: None,
+            failure: None,
+            failure_cause: None,
+            output_dir: Some(folder.path().to_string_lossy().into_owned()),
+            nzb_path: None,
+            created_at: 1_700_000_000,
+            completed_at: 1_700_000_060,
+            metadata: Default::default(),
+            server_attribution: None,
+            archived_at: None,
+        });
+    }
+    let files = |job_id: u64| format!("{{ jobOutputFiles(jobId: {job_id}) {{ totalCount }} }}");
+
+    let own = as_run(&harness, "run-files", &files(7)).await;
+    assert_no_errors(&own);
+    assert_eq!(response_data(&own)["jobOutputFiles"]["totalCount"], 1);
+    let another = as_run(&harness, "run-files", &files(8)).await;
+    assert_eq!(refused(&another).0, "NOT_ALLOWED_FOR_SCRIPT_RUN");
+
+    let key = harness.execute_as(&files(8), CallerScope::Read).await;
+    assert_no_errors(&key);
+    assert_eq!(response_data(&key)["jobOutputFiles"]["totalCount"], 1);
+
+    // The older lists of jobs are read by a key too, and by no script.
+    for query in [
+        &*files(7),
+        "{ jobs { id } }",
+        "{ jobCount }",
+        "{ job(id: 7) { id } }",
+    ] {
+        assert_no_errors(&harness.execute_as(query, CallerScope::Read).await);
+        let nobody = harness.schema.execute(Request::new(query)).await;
+        assert!(!nobody.errors.is_empty(), "{query}");
+    }
+    for query in ["{ jobs { id } }", "{ jobCount }", "{ job(id: 7) { id } }"] {
+        let run = as_run(&harness, "run-files", query).await;
+        assert_eq!(refused(&run).0, "NOT_ALLOWED_FOR_SCRIPT_RUN", "{query}");
+    }
 }

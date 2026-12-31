@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::store::Location;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -40,7 +41,7 @@ fn free(available_bytes: u64) -> CapacityReader {
 
 fn windows(dir: &Path) -> Arc<Scratch> {
     Arc::new(Scratch::new(
-        dir.to_path_buf(),
+        &Location::local(dir.to_path_buf()),
         CapacityReader::unknown(),
         ScratchLedger::default(),
         accountant(0),
@@ -170,7 +171,7 @@ fn a_window_given_back_after_a_new_reading_takes_back_only_its_own_charge() {
     let ledger = ScratchLedger::default();
     let job = |dir: &Path| {
         Arc::new(Scratch::new(
-            dir.to_path_buf(),
+            &Location::local(dir.to_path_buf()),
             disk.clone(),
             ledger.clone(),
             accountant(7 * MIB),
@@ -200,7 +201,7 @@ fn two_jobs_on_one_disk_never_both_take_the_same_room() {
     let ledger = ScratchLedger::default();
     let job = |dir: &Path, ledger: &ScratchLedger| {
         Arc::new(Scratch::new(
-            dir.to_path_buf(),
+            &Location::local(dir.to_path_buf()),
             disk.clone(),
             ledger.clone(),
             accountant(7 * MIB),
@@ -282,7 +283,7 @@ fn a_window_is_never_made_through_a_linked_chunk_directory() {
 fn a_window_never_takes_the_disk_below_its_reserve() {
     let dir = tempfile::tempdir().unwrap();
     let windows = Arc::new(Scratch::new(
-        dir.path().to_path_buf(),
+        &Location::local(dir.path().to_path_buf()),
         free(10 * MIB),
         ScratchLedger::default(),
         accountant(8 * MIB),
@@ -312,7 +313,7 @@ fn a_window_never_takes_the_disk_below_its_reserve() {
 fn a_window_over_the_ceiling_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let windows = Arc::new(Scratch::new(
-        dir.path().to_path_buf(),
+        &Location::local(dir.path().to_path_buf()),
         CapacityReader::unknown(),
         ScratchLedger::default(),
         accountant(0),
@@ -340,7 +341,7 @@ fn a_window_over_the_ceiling_is_refused() {
 fn a_failed_step_leaves_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let windows = Arc::new(Scratch::new(
-        dir.path().to_path_buf(),
+        &Location::local(dir.path().to_path_buf()),
         free(u64::MAX / 2),
         ScratchLedger::default(),
         accountant(MIB),
@@ -370,7 +371,7 @@ fn the_data_folder_takes_a_window_the_jobs_folder_refuses() {
     let data = tempfile::tempdir().unwrap();
     let windows = Arc::new(
         Scratch::new(
-            job.path().to_path_buf(),
+            &Location::local(job.path().to_path_buf()),
             free(10 * MIB),
             ScratchLedger::default(),
             accountant(8 * MIB),
@@ -417,7 +418,7 @@ fn a_window_neither_folder_holds_is_refused_with_both_reasons() {
     std::os::unix::fs::symlink(elsewhere.path(), job.path().join(INTERNAL_DIR)).unwrap();
     let windows = Arc::new(
         Scratch::new(
-            job.path().to_path_buf(),
+            &Location::local(job.path().to_path_buf()),
             CapacityReader::unknown(),
             ScratchLedger::default(),
             accountant(8 * MIB),
@@ -462,6 +463,10 @@ fn startup_sweeps_only_window_files_in_the_data_folder() {
     std::fs::write(spare.join("inner/graph-window-1-1-1.scratch"), b"keep").unwrap();
     std::fs::write(data.path().join("graph-window-1-0-0.scratch"), b"keep").unwrap();
     std::fs::write(data.path().join("weaver.db"), b"keep").unwrap();
+    // What a past run kept of its articles goes whole.
+    let cache = spare.join(format!("{}past", crate::scratch::ARTICLE_CACHE_PREFIX));
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("1"), b"article").unwrap();
 
     sweep_spare(data.path());
 
@@ -471,6 +476,35 @@ fn startup_sweeps_only_window_files_in_the_data_folder() {
         files(data.path()),
         [SPARE_DIR, "graph-window-1-0-0.scratch", "weaver.db"]
     );
+}
+
+// A job on a share maps no scratch there: its windows are lent under the data
+// folder, and with none it has nowhere to lend one.
+#[test]
+fn a_job_on_a_share_lends_its_windows_on_this_machine() {
+    let work = Location::parse("/smb/nas/Media/work/lantern").unwrap();
+    let on_a_share = || {
+        Scratch::new(
+            &work,
+            CapacityReader::unknown(),
+            ScratchLedger::default(),
+            accountant(0),
+            super::CEILING_BYTES,
+        )
+    };
+    let refused = Arc::new(on_a_share()).allocate(1, 4096).err().unwrap();
+    assert_eq!(refused.kind(), io::ErrorKind::StorageFull);
+
+    let data = tempfile::tempdir().unwrap();
+    let scratch = Arc::new(on_a_share().or_spare(
+        data.path().to_path_buf(),
+        7,
+        CapacityReader::unknown(),
+        ScratchLedger::default(),
+    ));
+    let lease = scratch.allocate(1, 4096).unwrap();
+    assert_eq!(scratch.live(), (1, 4096));
+    drop(lease);
 }
 
 // A window subfolder that is a link is not Weaver's: the sweep does not

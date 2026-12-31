@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::rss::record::{RssFeedRow, RssRuleRow, RssSeenItemRow};
+use crate::rss::record::{FeedFetchFault, RssFeedRow, RssRuleRow, RssSeenItemRow};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
@@ -36,7 +36,7 @@ impl Default for ScheduleCache {
 const RSS_FEED_SELECT: &str =
     "SELECT id, name, url, enabled, poll_interval_secs, username, password,
         default_category, etag, last_modified, last_polled_at,
-        last_success_at, last_error, consecutive_failures
+        last_success_at, last_error, last_fault, consecutive_failures
    FROM rss_feeds";
 
 const RSS_RULE_SELECT: &str =
@@ -507,6 +507,11 @@ fn rss_feed_from_sql(row: SqlRow) -> Result<RssFeedRow, StateError> {
         last_polled_at: row.opt_i64("last_polled_at")?,
         last_success_at: row.opt_i64("last_success_at")?,
         last_error: row.opt_text("last_error")?,
+        // A failure stored with no code is one of a cause not known.
+        last_fault: match row.opt_text("last_fault")? {
+            Some(code) => Some(FeedFetchFault::of_code(&code)),
+            None => row.opt_text("last_error")?.map(|_| FeedFetchFault::Unknown),
+        },
         consecutive_failures: row.i32("consecutive_failures")? as u32,
         scripts: Vec::new(),
     })

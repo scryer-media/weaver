@@ -297,6 +297,9 @@ impl SocketFactory for Factory {
     fn source_toward(&self, to: SocketAddr) -> Option<io::Result<IpAddr>> {
         self.1.filter(|ip| ip.is_ipv4() == to.is_ipv4()).map(Ok)
     }
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
 }
 
 fn shared<'a, T>(f: impl Future<Output = T> + Send + 'a) -> BoxFuture<'a, T> {

@@ -8,9 +8,9 @@
 use super::*;
 use crate::tracker::{ws_handshake, ws_message};
 use futures::{SinkExt, StreamExt};
-use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+use weaver_json::{Value, json};
 
 type Stream = WebSocketStream<TcpStream>;
 
@@ -207,7 +207,8 @@ async fn websocket_download_moves_between_socks5_exits() {
             resume.identity = Some(download.shared().identity());
             resume.totals = download.totals();
             previous = Some(start["peer_id"].clone());
-            download.hand_over();
+            let announcing = download.shared().identity().announcing;
+            download.hand_over(announcing.leaving());
         } else {
             download.wait_until_completed().await.unwrap();
             assert_eq!(storage.log.file_contents(0), torrent.content);

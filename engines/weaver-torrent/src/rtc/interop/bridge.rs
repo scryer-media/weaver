@@ -119,7 +119,7 @@ async fn offline_client() {
         }
     });
     println!("READY");
-    let config = serde_json::json!({
+    let config = weaver_json::json!({
         "peer": hex::encode(local.0),
         "hash": hex::encode(hash.0),
         "size": size,

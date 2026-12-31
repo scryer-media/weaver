@@ -260,8 +260,10 @@ impl QueueWalk {
                     .filter_map(|phase| phase.rate_bps)
                     .max()
                     .unwrap_or_default(),
-                propagating: view.download_wait_reason()
-                    == Some(weaver_server_core::jobs::handle::PROPAGATION_WAIT_REASON),
+                propagating: view.download_wait_reason().is_some_and(|wait| {
+                    wait.code()
+                        == Some(weaver_server_core::jobs::wait_reason::WaitCode::Propagation)
+                }),
                 titles: titles(job),
             });
             walk.leading += usize::from(walk.rows.last().is_some_and(WalkedRow::leads));
@@ -600,25 +602,27 @@ fn sort_name(row: &WalkedRow) -> String {
     queue_page_display_name(original_title, name, "")
 }
 
-fn display_state(state: QueueItemState) -> &'static str {
+// Where a state sorts among the states: by the name a list shows it under,
+// so moving is after finalizing a download, and checking is verifying.
+const fn state_order(state: QueueItemState) -> u8 {
     match state {
-        QueueItemState::AwaitingQueueScripts => "AWAITING_QUEUE_SCRIPTS",
-        QueueItemState::Queued => "QUEUED",
-        QueueItemState::Downloading => "DOWNLOADING",
-        QueueItemState::FetchingRepairData => "FETCHING_REPAIR_DATA",
-        QueueItemState::FinalizingDownload => "FINALIZING_DOWNLOAD",
-        QueueItemState::Checking | QueueItemState::Verifying => "VERIFYING",
-        QueueItemState::Repairing => "REPAIRING",
-        QueueItemState::Extracting => "EXTRACTING",
-        QueueItemState::Finalizing => "MOVING",
-        QueueItemState::PostProcessing => "POST_PROCESSING",
-        QueueItemState::Completed => "COMPLETE",
-        QueueItemState::Failed => "FAILED",
-        QueueItemState::Paused => "PAUSED",
-        QueueItemState::FetchingMetadata => "FETCHING_METADATA",
-        QueueItemState::CheckingFiles => "CHECKING_FILES",
-        QueueItemState::Seeding => "SEEDING",
-        QueueItemState::Stalled => "STALLED",
+        QueueItemState::AwaitingQueueScripts => 0,
+        QueueItemState::CheckingFiles => 1,
+        QueueItemState::Completed => 2,
+        QueueItemState::Downloading => 3,
+        QueueItemState::Extracting => 4,
+        QueueItemState::Failed => 5,
+        QueueItemState::FetchingMetadata => 6,
+        QueueItemState::FetchingRepairData => 7,
+        QueueItemState::FinalizingDownload => 8,
+        QueueItemState::Finalizing => 9,
+        QueueItemState::Paused => 10,
+        QueueItemState::PostProcessing => 11,
+        QueueItemState::Queued => 12,
+        QueueItemState::Repairing => 13,
+        QueueItemState::Seeding => 14,
+        QueueItemState::Stalled => 15,
+        QueueItemState::Checking | QueueItemState::Verifying => 16,
     }
 }
 
@@ -851,9 +855,7 @@ fn sorted(
         let (left_row, right_row) = (&walk.rows[left], &walk.rows[right]);
         match field {
             QueueSortField::Name => names[&left].cmp(&names[&right]),
-            QueueSortField::State => {
-                display_state(left_row.state).cmp(display_state(right_row.state))
-            }
+            QueueSortField::State => state_order(left_row.state).cmp(&state_order(right_row.state)),
             QueueSortField::Priority => left_row.priority.rank().cmp(&right_row.priority.rank()),
             QueueSortField::Category => {
                 let category = |row: &WalkedRow| match row.category {
@@ -1130,6 +1132,9 @@ mod tests {
             _ => (DownloadState::Queued, RunState::Active, PostState::Idle),
         };
         JobInfo {
+            send_wait: None,
+            output_share: None,
+            failure: None,
             job_id: JobId(id),
             protocol: Default::default(),
             job_hash: None,
@@ -1148,6 +1153,8 @@ mod tests {
             phase_progress: Vec::new(),
             failed_bytes: 0,
             health: 1000,
+            critical_health: None,
+            feed_stop: None,
             terminal_discards: Vec::new(),
             total_files: 1,
             completed_files: 0,
@@ -1161,6 +1168,7 @@ mod tests {
             metadata: Default::default(),
             output_dir: None,
             server_attribution: Vec::new(),
+            failure_cause: None,
             error: None,
             download_wait_reason: None,
             download_retry_at_epoch_ms: None,
@@ -1189,6 +1197,8 @@ mod tests {
     // queue items of every row would, in the same order.
     #[test]
     fn a_filtered_listing_matches_filtering_every_queue_item() {
+        use weaver_server_core::jobs::job_failure::JobFailure;
+
         use super::super::types::{
             AttributeInput, QueueFilterInput, matches_queue_filter_prepared, queue_item_from_job,
         };
@@ -1198,7 +1208,7 @@ mod tests {
             JobStatus::Paused,
             JobStatus::Extracting,
             JobStatus::Failed {
-                error: "invented".to_string(),
+                error: JobFailure::unclassified("invented"),
             },
         ];
         let categories = [None, Some("tv"), Some("movies")];
@@ -1683,7 +1693,9 @@ mod tests {
                     1_500 => JobStatus::Extracting,
                     1_600 => JobStatus::Paused,
                     1_700 => JobStatus::Failed {
-                        error: "lost".to_string(),
+                        error: weaver_server_core::jobs::job_failure::JobFailure::unclassified(
+                            "lost",
+                        ),
                     },
                     1_800 => JobStatus::Downloading,
                     _ => JobStatus::Queued,

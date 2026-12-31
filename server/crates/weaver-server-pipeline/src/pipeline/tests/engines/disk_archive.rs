@@ -8,9 +8,11 @@ use crate::history::queries::HistoryQueries;
 use crate::operations::{DiskSpace, StorageCapacity, StorageRoot};
 use crate::persistence::ArchiveNews;
 use crate::pipeline::{Pipeline, PipelineEvent};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use weaver_server_db::persistence::store_fault::NoRoom;
+use weaver_server_db::persistence::store_fault::StoreFault;
+use weaver_server_disk::store::Location;
 pub const RESERVE: u64 = 1 << 30;
 
 pub const PLENTY: u64 = 1 << 30;
@@ -32,12 +34,12 @@ pub fn on_disk_keeping(room: &Arc<AtomicU64>, posts: Vec<Post>, reserve: u64) ->
         .limits(limits(move |limits| limits.min_free_bytes = reserve))
         .setup(move |pipeline| {
             let roots = [
-                pipeline.script_data_dir.clone(),
+                Location::local(&pipeline.script_data_dir),
                 pipeline.intermediate_dir.clone(),
                 pipeline.complete_dir.clone(),
             ];
             let room = Arc::clone(&room);
-            let probe = Arc::new(move |_: &Path| match room.load(Ordering::Acquire) {
+            let probe = Arc::new(move |_: &Location| match room.load(Ordering::Acquire) {
                 UNREADABLE => {
                     Err(weaver_server_disk::operations::disk::DiskProbeError::InvalidPath)
                 }
@@ -81,9 +83,7 @@ fn refuse_archives(count: usize) {
     use crate::persistence::connection::ARCHIVE_REFUSED;
     let mut refused = ARCHIVE_REFUSED.lock().unwrap();
     for _ in 0..count {
-        refused.push_back(crate::StateError::OutOfSpace(
-            "database or disk is full".into(),
-        ));
+        refused.push_back(crate::StateError::OutOfSpace(NoRoom::Full));
     }
 }
 
@@ -122,11 +122,13 @@ pub fn kept_count(pipeline: &Pipeline) -> Option<usize> {
 
 pub fn wait_shown(pipeline: &Pipeline) -> Option<String> {
     pipeline.shared_state.queue.read(|inner| {
-        inner
-            .jobs
-            .iter()
-            .find(|row| row.id == JOB)
-            .and_then(|row| row.report.job.download_wait_reason.clone())
+        inner.jobs.iter().find(|row| row.id == JOB).and_then(|row| {
+            row.report
+                .job
+                .download_wait_reason
+                .as_ref()
+                .map(ToString::to_string)
+        })
     })
 }
 
@@ -215,7 +217,9 @@ pub fn refuse_malformed() {
     crate::persistence::connection::ARCHIVE_REFUSED
         .lock()
         .unwrap()
-        .push_back(crate::StateError::Database("the row is malformed".into()));
+        .push_back(crate::StateError::Database(StoreFault::injected(
+            "the row is malformed",
+        )));
 }
 pub fn panic_next_pass() {
     crate::persistence::connection::ARCHIVE_PASS_PANICS.store(true, Ordering::Relaxed);

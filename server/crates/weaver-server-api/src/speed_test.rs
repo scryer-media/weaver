@@ -3,13 +3,17 @@
 
 use std::time::Duration;
 
-use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject, Upload};
+use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject, Upload};
+use weaver_server_core::Database;
 use weaver_server_core::proxies as core_proxies;
+use weaver_server_core::secrets::address;
 use weaver_server_core::speed_test as core;
 
-use crate::auth::{AdminGuard, graphql_error};
+use crate::auth::{AdminGuard, graphql_error, require_fresh_admin};
 use crate::networking::{LegPathGql, NetworkConsumerKind, RouteFailover, RouteInput, RouteLegGql};
-use crate::observability::refusal_error;
+use crate::observability::{refusal_error, spawn_blocking_with};
+use crate::refusal_code::RefusalCode;
+use crate::secret_text::{SecretTextReason, linked_address};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 pub enum SpeedTestKind {
@@ -136,6 +140,8 @@ impl From<PathOverrideInput> for core::PathOverride {
 pub struct BandwidthTestInput {
     pub provider_id: Option<String>,
     pub server: Option<String>,
+    /// Pulled from, never posted to. May link named secrets in its path and
+    /// its query, as `{secret:NAME}`; that needs the recent password check.
     pub custom_url: Option<String>,
     // How much is posted to the provider after the run pulls, in MiB; 32
     // when not given, at most 128.
@@ -146,6 +152,7 @@ pub struct BandwidthTestInput {
 #[derive(Clone, Debug, InputObject)]
 pub struct UsenetTestInput {
     pub sab_size: Option<SabTestSize>,
+    /// May link named secrets as `customUrl` does.
     pub nzb_url: Option<String>,
     // One NZB file, read the way a fetched test NZB is.
     pub nzb_upload: Option<Upload>,
@@ -175,12 +182,32 @@ pub struct SpeedTestInput {
 
 const MIB: u64 = 1024 * 1024;
 
-fn invalid(message: impl Into<String>) -> async_graphql::Error {
-    graphql_error("INVALID_INPUT", message)
+fn invalid(message: impl Into<String>) -> graphql_turbo::Error {
+    graphql_error(RefusalCode::InvalidInput, message)
+}
+
+// The URL a run asks. One that links named secrets, in its path or its query,
+// is told of as it was written, and needs the recent password check: its
+// values go where the run is sent.
+async fn asked_url(ctx: &Context<'_>, field: &str, written: &str) -> Result<core::AskedUrl> {
+    let written = written.trim();
+    if address::names(written).is_empty() {
+        return reqwest::Url::parse(written)
+            .map(Into::into)
+            .map_err(|error| invalid(format!("{field}: {error}")));
+    }
+    require_fresh_admin(ctx).await?;
+    let (db, text) = (ctx.data::<Database>()?.clone(), written.to_owned());
+    let linked = spawn_blocking_with(move || linked_address(&db, &text), |error| error).await?;
+    let filled = linked
+        .filled()
+        .map_err(|_| SecretTextReason::SecretInvalid.refusal())?;
+    let url = reqwest::Url::parse(&filled).map_err(|_| SecretTextReason::UrlInvalid.refusal())?;
+    Ok(core::AskedUrl::naming(url, written.to_owned()))
 }
 
 impl SpeedTestInput {
-    fn request(
+    async fn request(
         self,
         ctx: &Context<'_>,
         service: &core::SpeedTestService,
@@ -194,8 +221,7 @@ impl SpeedTestInput {
                         server: bandwidth.server,
                     },
                     (None, Some(url)) => core::BandwidthProvider::Custom {
-                        url: reqwest::Url::parse(&url)
-                            .map_err(|e| invalid(format!("customUrl: {e}")))?,
+                        url: asked_url(ctx, "customUrl", &url).await?,
                     },
                     _ => {
                         return Err(invalid(
@@ -218,9 +244,9 @@ impl SpeedTestInput {
                     (Some(size), None, None, None) => {
                         core::TestNzbSource::SabnzbdTest { size: size.into() }
                     }
-                    (None, Some(url), None, None) => core::TestNzbSource::Url(
-                        reqwest::Url::parse(&url).map_err(|e| invalid(format!("nzbUrl: {e}")))?,
-                    ),
+                    (None, Some(url), None, None) => {
+                        core::TestNzbSource::Url(asked_url(ctx, "nzbUrl", &url).await?)
+                    }
                     (None, None, Some(upload), None) => {
                         let upload = upload
                             .value(ctx)
@@ -228,7 +254,7 @@ impl SpeedTestInput {
                         // The upload arrives in memory and stays there; it is
                         // never written anywhere.
                         let nzb = core::UploadedNzb::read(upload.filename, &upload.content[..])
-                            .map_err(invalid)?;
+                            .map_err(|fault| invalid(fault.to_string()))?;
                         core::TestNzbSource::Upload { nzb, run: None }
                     }
                     (None, None, None, Some(run)) => core::TestNzbSource::Upload {
@@ -489,7 +515,7 @@ impl From<core::UploadResult> for UploadResult {
                 bytes: 0.0,
                 elapsed_ms: 0,
                 bps: 0.0,
-                error: Some(error),
+                error: Some(error.to_string()),
             },
         });
         Self { http, peers }
@@ -624,7 +650,7 @@ pub struct SpeedTestFailureGql {
     // The daemon's own account, naming the URL, host or status.
     pub message: String,
     // The values the client's sentence for the code may name.
-    pub params: async_graphql::Json<serde_json::Map<String, serde_json::Value>>,
+    pub params: graphql_turbo::Json<weaver_json::Map>,
 }
 
 impl From<core::SpeedTestFailure> for SpeedTestFailureGql {
@@ -648,7 +674,7 @@ impl From<core::SpeedTestFailure> for SpeedTestFailureGql {
         Self {
             code,
             message: failure.to_string(),
-            params: async_graphql::Json(failure.params()),
+            params: graphql_turbo::Json(failure.params()),
         }
     }
 }
@@ -717,7 +743,7 @@ impl From<core::SpeedTestResult> for SpeedTestResult {
                     source_address: c.source_address,
                     bytes: c.bytes as f64,
                     bytes_per_second: c.bytes_per_second as f64,
-                    error: c.error,
+                    error: c.error.map(|error| error.to_string()),
                 })
                 .collect(),
             usenet: r.usenet.map(|u| UsenetResult {
@@ -776,7 +802,7 @@ impl From<core::SpeedTestRun> for SpeedTestRun {
                         egress_id: leg.egress_id,
                         weight: u32::from(leg.weight),
                         down: leg.down,
-                        down_reason: leg.down_reason,
+                        down_reason: leg.down_reason.map(|reason| reason.to_string()),
                         path: RouteLegGql::from(core_proxies::RouteLeg {
                             egress_id: leg.egress_id,
                             weight: leg.weight,
@@ -820,10 +846,10 @@ fn service(ctx: &Context<'_>) -> Result<core::SpeedTestService> {
     ctx.data::<core::SpeedTestService>().cloned()
 }
 
-fn speed_test_error(error: core::SpeedTestError) -> async_graphql::Error {
+fn speed_test_error(error: core::SpeedTestError) -> graphql_turbo::Error {
     match error {
         core::SpeedTestError::Refused(refusal) => refusal_error(refusal),
-        core::SpeedTestError::Invalid(message) => invalid(message),
+        core::SpeedTestError::Invalid(fault) => invalid(fault.to_string()),
     }
 }
 
@@ -892,7 +918,7 @@ impl SpeedTestMutation {
         input: SpeedTestInput,
     ) -> Result<SpeedTestRun> {
         let service = service(ctx)?;
-        let request = input.request(ctx, &service)?;
+        let request = input.request(ctx, &service).await?;
         let run = service.start(request).await.map_err(speed_test_error)?;
         Ok(run.into())
     }

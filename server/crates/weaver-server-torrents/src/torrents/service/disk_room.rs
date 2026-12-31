@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::live::Live;
+use super::completion::HeldLanding;
+use super::live::{Live, Rechecked};
 use super::{TorrentService, files_dir, locked};
 use crate::jobs::JobId;
 use crate::torrents::intake::Intake;
+use crate::torrents::status::CheckCause;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_disk::operations::disk::{CapacityReader, StorageCapacity, StorageRoot};
@@ -14,10 +16,22 @@ use weaver_server_disk::operations::room_wait::{
     Disk, LedgerWait, Promised, RoomWait, Waiter, Wants, ever_downloaded,
 };
 use weaver_server_disk::operations::start_rule::{StartRefused, StartRule};
+use weaver_server_disk::store::Location;
 
 // How often one torrent may say it holds for or wakes on disk room: a disk
 // that hovers at the line holds and wakes it over and over.
 const DISK_ROOM_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+// How a check of every piece of a torrent ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckEnd {
+    // The run holds what it found.
+    Passed,
+    // An error ended it, and the run stands stopped by it.
+    Failed,
+    // Its session stopped under it.
+    SessionStopping,
+}
 
 // How a torrent waits for room on the disk its folder lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +227,17 @@ impl Drop for PlaceLook {
             .disk_waits_moved
             .send_modify(|moved| *moved += 1);
     }
+}
+
+// Whether a check that finds a torrent complete makes the move it owes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwedLanding {
+    // The check owed as it joined its session (`Live::check_owed`), the first
+    // of a torrent imported as complete.
+    Lands,
+    // Any other: a failed move may be followed by a check, which would make
+    // that move again without end. It waits for the next start (`land_owed`).
+    Waits,
 }
 
 impl TorrentService {
@@ -513,37 +538,74 @@ impl TorrentService {
     // or has its download held, seeding. A run ended or replaced by then is
     // judged as it starts. Until the judgement, the run is one that goes on
     // (`seeding_run`): a pass made meanwhile holds only its download, as
-    // the judgement does, and never pauses it as a start.
+    // the judgement does, and never pauses it as a start. A torrent found
+    // whole that owes the move to its save folder makes it now, as `owed`
+    // says. A check an error ended leaves nothing to judge: the torrent is
+    // shown stopped by it at once. The torrent is shown again as the check
+    // goes from its saved state to its pieces, not at the next tick.
+    // Another recheck of the run begun before the judgement takes its place,
+    // with the move this one owes: what this one found is forgotten by then,
+    // and nothing is judged of it.
     pub fn rejudge_after_check(
         &self,
         torrent: &mut Live,
         session: &Arc<weaver_torrent::Session>,
         handle: &Arc<weaver_torrent::ManagedTorrent>,
+        owed: OwedLanding,
     ) {
         let job_id = torrent.record.job_id;
-        torrent.rechecked = Some(Arc::clone(handle));
+        let owed = match torrent.rechecked.take() {
+            Some(before) if Arc::ptr_eq(&before.run, handle) => match before.owed {
+                OwedLanding::Lands => OwedLanding::Lands,
+                OwedLanding::Waits => owed,
+            },
+            _ => owed,
+        };
+        let recheck = Arc::new(Rechecked {
+            run: Arc::clone(handle),
+            owed,
+        });
+        torrent.rechecked = Some(Arc::clone(&recheck));
         let service = self.clone();
         let stopping = session.cancellation_token().clone().cancelled_owned();
         let handle = Arc::clone(handle);
         self.keep(tokio::spawn(async move {
-            let checked = tokio::select! {
-                checked = handle.wait_until_initialized() => checked.is_ok(),
-                () = stopping => false,
+            tokio::pin!(stopping);
+            let checking = tokio::select! {
+                checking = handle.wait_until_checking_pieces() => checking,
+                () = &mut stopping => false,
             };
+            if checking {
+                service.publish_job(job_id).await;
+            }
+            let end = tokio::select! {
+                checked = handle.wait_until_initialized() => match checked {
+                    Ok(()) => CheckEnd::Passed,
+                    Err(_) => CheckEnd::Failed,
+                },
+                () = &mut stopping => CheckEnd::SessionStopping,
+            };
+            #[cfg(any(test, feature = "test-support"))]
+            service.inner.holds.judge.wait().await;
             let mut live = service.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
                 return;
             };
-            if torrent
+            if !torrent
                 .rechecked
                 .as_ref()
-                .is_some_and(|rechecked| Arc::ptr_eq(rechecked, &handle))
+                .is_some_and(|latest| Arc::ptr_eq(latest, &recheck))
             {
-                torrent.rechecked = None;
-            }
-            if !checked {
+                drop(live);
+                #[cfg(any(test, feature = "test-support"))]
+                service
+                    .inner
+                    .checks_judged
+                    .send_modify(|judged| *judged += 1);
                 return;
             }
+            torrent.rechecked = None;
+            torrent.check = CheckCause::Joining;
             let same = torrent
                 .attached
                 .as_ref()
@@ -551,22 +613,38 @@ impl TorrentService {
             if !same {
                 return;
             }
-            let was = torrent.disk_held;
-            if torrent.reopens(&torrent.levels) {
-                service
-                    .reopen_checked(torrent, service.inner.clock.unix_ms())
-                    .await;
-            }
-            service.rejudge_start(torrent);
-            let moved = torrent.disk_held != was;
-            drop(live);
-            // A hold the judgement began or ended is a wait moved, heard as
-            // one the start rule's wait began is.
-            if moved {
-                service
-                    .inner
-                    .disk_waits_moved
-                    .send_modify(|moved| *moved += 1);
+            match end {
+                CheckEnd::SessionStopping => return,
+                CheckEnd::Failed => drop(live),
+                CheckEnd::Passed => {
+                    let was = torrent.disk_held;
+                    if torrent.reopens(&torrent.levels) {
+                        service
+                            .reopen_checked(torrent, service.inner.clock.unix_ms())
+                            .await;
+                    }
+                    service.rejudge_start(torrent);
+                    service.inner.raise_ready(job_id);
+                    let moved = torrent.disk_held != was;
+                    let lands = match recheck.owed {
+                        OwedLanding::Lands => torrent.landing_to().is_some() && !torrent.removing,
+                        OwedLanding::Waits => false,
+                    };
+                    drop(live);
+                    // It completed before this check, so no end of a
+                    // download is raised with it.
+                    if lands {
+                        service.start_landing(job_id, HeldLanding::default());
+                    }
+                    // A hold the judgement began or ended is a wait moved,
+                    // heard as one the start rule's wait began is.
+                    if moved {
+                        service
+                            .inner
+                            .disk_waits_moved
+                            .send_modify(|moved| *moved += 1);
+                    }
+                }
             }
             service.publish_job(job_id).await;
             #[cfg(any(test, feature = "test-support"))]
@@ -591,7 +669,7 @@ impl TorrentService {
     pub(super) fn seeding_run(&self, torrent: &Live) -> bool {
         let rechecked = torrent.rechecked.as_ref().is_some_and(|rechecked| {
             torrent.attached.as_ref().is_some_and(|attached| {
-                Arc::ptr_eq(&attached.handle, rechecked) && !attached.handle.is_paused()
+                Arc::ptr_eq(&attached.handle, &rechecked.run) && !attached.handle.is_paused()
             })
         });
         rechecked
@@ -663,7 +741,7 @@ impl TorrentService {
     // The disk of `dir`, the folder the torrent's pieces go to, is looked
     // up now, unless a look is out, which takes the latest folder, or the
     // last one failed, which the next reading looks again for.
-    pub(super) fn look_for_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: PathBuf) {
+    pub(super) fn look_for_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: Location) {
         self.look_for_place_in(job_id, intake, dir, None);
     }
 
@@ -672,7 +750,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         intake: &Arc<Intake>,
-        dir: PathBuf,
+        dir: Location,
         batch: Option<&Arc<PlaceBatch>>,
     ) {
         if locked(&self.inner.relook).jobs.contains(&job_id) {
@@ -693,7 +771,7 @@ impl TorrentService {
     // leaves the torrent unplaced, never placed off the roots', and it is
     // looked up again at the next reading. The caller began the look on
     // the torrent's room, and counted it as out when a reading began it.
-    pub fn spawn_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: PathBuf, again: bool) {
+    pub fn spawn_place(&self, job_id: JobId, intake: &Arc<Intake>, dir: Location, again: bool) {
         self.spawn_place_in(job_id, intake, dir, again, None);
     }
 
@@ -703,7 +781,7 @@ impl TorrentService {
         &self,
         job_id: JobId,
         intake: &Arc<Intake>,
-        dir: PathBuf,
+        dir: Location,
         again: bool,
         batch: Option<&Arc<PlaceBatch>>,
     ) {
@@ -745,6 +823,32 @@ impl TorrentService {
                 }
             }
         }));
+    }
+
+    // The disk of the torrent's folder known before a copy into its files is
+    // booked there: a torrent that has every piece it wants fetches none,
+    // and no look for its disk was made.
+    pub(super) async fn place_for_copy(&self, job_id: JobId) {
+        let Some(capacity) = &self.inner.env.capacity else {
+            return;
+        };
+        let found = {
+            let live = self.inner.live.lock().await;
+            live.get(&job_id).and_then(|torrent| {
+                let intake = torrent.intake.clone()?;
+                Some((intake, files_dir(torrent)))
+            })
+        };
+        let Some((intake, dir)) = found.filter(|(intake, _)| intake.room().place().is_none())
+        else {
+            return;
+        };
+        if let Some(disk) = Disk::look_up(capacity, &dir).await {
+            let reader = disk.reader(capacity);
+            intake
+                .room()
+                .set_place(crate::torrents::intake::Place::new(disk, dir, reader));
+        }
     }
 
     // The torrent's disk could not be told: it is looked up again at the
@@ -1171,11 +1275,16 @@ impl TorrentService {
     }
 }
 
-/// The warning a full disk raises.
-pub fn disk_warning(volume: &Path, waiting: &[&str]) -> String {
-    format!(
-        "Disk full on {}: waiting {}",
-        volume.display(),
-        waiting.join(", ")
-    )
+/// A warning that stands until what raised it ends.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum StandingWarning {
+    /// The stored torrents are not all loaded.
+    #[error(transparent)]
+    NotLoaded(super::NotReady),
+    /// The disk is full under the torrents named.
+    #[error("Disk full on {}: waiting {}", .volume.display(), .waiting.join(", "))]
+    DiskFull {
+        volume: PathBuf,
+        waiting: Vec<String>,
+    },
 }

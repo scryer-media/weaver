@@ -4,6 +4,7 @@
 package media.scryer.weaver.server
 
 import android.os.Looper
+import media.scryer.weaver.core.DeviceToken
 import media.scryer.weaver.core.HostMessage
 import media.scryer.weaver.core.OpenItem
 import media.scryer.weaver.core.Palette
@@ -17,6 +18,8 @@ data class ServerState(
     val origin: String? = null,
     /** Present while first-run setup is open. Never logged, never put in an intent. */
     val setupCode: String? = null,
+    /** Signs the app's own web view in while this run of the server is up. */
+    val deviceToken: DeviceToken? = null,
     val activity: HostMessage.Activity? = null,
     /** Why the last run ended, when it ended on its own. */
     val error: String? = null,

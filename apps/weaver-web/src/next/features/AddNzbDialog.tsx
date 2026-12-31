@@ -2,7 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "urql";
+import { CROSS_SEED_MATCH_QUERY } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
+import { crossSeedMatchOptions, type CrossSeedMatch } from "@/lib/cross-seeds";
 import { submissionStatusCanForceRetry } from "@/next/features/duplicates/duplicate-presentation";
 import {
   entryName,
@@ -11,7 +14,7 @@ import {
 } from "@/next/features/upload/use-upload-nzb";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "@/next/components/ConfirmDialog";
-import { Dialog } from "@/next/components/Dialog";
+import { Dialog, DismissButton } from "@/next/components/Dialog";
 import { PathField } from "@/next/features/DirectoryBrowserDialog";
 import { Eyebrow } from "@/next/components/chrome";
 import { FormRow } from "@/next/components/rows";
@@ -22,12 +25,12 @@ import { useTouchLayout } from "@/next/components/use-touch-layout";
 import {
   PrimaryButton,
   Segmented,
-  SecondaryButton,
   Select,
   TextField,
   Toggle,
 } from "@/next/components/controls";
 import { formatSize } from "@/next/data/format";
+import { useCrossSeedingOn } from "@/next/data/use-cross-seeding";
 import { WV } from "@/next/data/palette";
 import { countLabel } from "@/next/i18n/labels";
 import { UNPACK_CHOICES, unpackChoice, unpackOf } from "@/lib/torrents";
@@ -128,13 +131,28 @@ export function AddNzbDialog({
   const { addFiles, fileInputRef } = upload;
   const blocked = upload.entries.filter(isBlocked);
   // Unpack is a torrent's choice: the row stands once a file read as a torrent is in the list, or
-  // the link is a magnet or an infohash.
-  const torrent =
+  // the link is a magnet or an infohash. Only a file is added as a cross-seed, which never unpacks.
+  const torrentFile =
+    torrentsOn && upload.entries.some((entry) => entry.kind === "TORRENT");
+  const torrentLink =
     torrentsOn &&
-    (upload.entries.some((entry) => entry.kind === "TORRENT") ||
-      /^(magnet:|[0-9a-f]{40}$|[0-9a-f]{64}$|[a-z2-7]{32}$)/i.test(
-        upload.text.trim(),
-      ));
+    /^(magnet:|[0-9a-f]{40}$|[0-9a-f]{64}$|[a-z2-7]{32}$)/i.test(
+      upload.text.trim(),
+    );
+  const torrent = torrentFile || torrentLink;
+  const unpackShown = torrentLink || (torrentFile && !upload.crossSeed);
+  const crossSeedShown = useCrossSeedingOn() && torrentFile;
+  const matchShown = crossSeedShown && upload.crossSeed;
+  const [{ data: matchData }] = useQuery<{
+    settings: { torrent: { crossSeedMatch: CrossSeedMatch } };
+  }>({
+    query: CROSS_SEED_MATCH_QUERY,
+    requestPolicy: "cache-and-network",
+    pause: !open || !matchShown,
+  });
+  // The setting's, until one is chosen here.
+  const match =
+    upload.crossSeedMatch ?? matchData?.settings.torrent.crossSeedMatch ?? null;
   // Set once a submit has answered, so its verdict is read from the entries it updated.
   const [awaitingVerdict, setAwaitingVerdict] = useState(false);
   const [confirmForce, setConfirmForce] = useState(false);
@@ -213,9 +231,9 @@ export function AddNzbDialog({
         <>
           {/* A phone closes the sheet by its handle, Back or the backdrop. */}
           {phone ? null : (
-            <SecondaryButton onClick={onClose}>
+            <DismissButton onClick={onClose}>
               {t("action.cancel")}
-            </SecondaryButton>
+            </DismissButton>
           )}
           <PrimaryButton
             disabled={readyCount === 0 || upload.staging || upload.fetching}
@@ -234,6 +252,9 @@ export function AddNzbDialog({
           upload={upload}
           torrentsOn={torrentsOn}
           torrent={torrent}
+          crossSeedShown={crossSeedShown}
+          unpackShown={unpackShown}
+          match={match}
           linkShown={linkShown || upload.text !== ""}
           showLink={() => setLinkShown(true)}
           fileExtensions={fileExtensions}
@@ -317,6 +338,11 @@ export function AddNzbDialog({
                         {entry.error}
                       </span>
                     )}
+                    {entry.outcome === undefined ? null : (
+                      <span className="text-[11.5px] text-wv-secondary">
+                        {entry.outcome}
+                      </span>
+                    )}
                   </div>
                   <span
                     style={{ color: entryTone(entry) }}
@@ -395,7 +421,28 @@ export function AddNzbDialog({
                 testId={torrentIds.addPaused}
               />
             </FormRow>
-            {torrent ? (
+            {crossSeedShown ? (
+              <FormRow label={t("next.crossSeed.addAs")}>
+                <Toggle
+                  label={t("next.crossSeed.addAs")}
+                  checked={upload.crossSeed}
+                  onChange={upload.setCrossSeed}
+                />
+              </FormRow>
+            ) : null}
+            {matchShown && match !== null ? (
+              <FormRow label={t("next.crossSeed.matchMode")}>
+                <Select
+                  label={t("next.crossSeed.matchMode")}
+                  value={match}
+                  options={crossSeedMatchOptions(t)}
+                  onChange={(choice) =>
+                    upload.setCrossSeedMatch(choice as CrossSeedMatch)
+                  }
+                />
+              </FormRow>
+            ) : null}
+            {unpackShown ? (
               <FormRow label={t("next.torrents.unpack")}>
                 <Select
                   label={t("next.torrents.unpack")}
@@ -485,6 +532,9 @@ function PhoneAddBody({
   upload,
   torrentsOn,
   torrent,
+  crossSeedShown,
+  unpackShown,
+  match,
   linkShown,
   showLink,
   fileExtensions,
@@ -494,6 +544,11 @@ function PhoneAddBody({
   upload: Upload;
   torrentsOn: boolean;
   torrent: boolean;
+  /** Whether a torrent file is among the entries, to be added as a cross-seed. */
+  crossSeedShown: boolean;
+  unpackShown: boolean;
+  /** How closely a cross-seed is matched; null until the setting is read. */
+  match: CrossSeedMatch | null;
   linkShown: boolean;
   showLink: () => void;
   fileExtensions: readonly string[];
@@ -582,6 +637,11 @@ function PhoneAddBody({
                   {entry.error === undefined ? null : (
                     <span className="text-[12.5px] text-wv-error-text">
                       {entry.error}
+                    </span>
+                  )}
+                  {entry.outcome === undefined ? null : (
+                    <span className="text-[12.5px] text-wv-secondary">
+                      {entry.outcome}
                     </span>
                   )}
                 </div>
@@ -697,7 +757,35 @@ function PhoneAddBody({
             testId={torrentIds.addPaused}
           />
         </div>
-        {torrent ? (
+        {crossSeedShown ? (
+          <div className="flex min-h-[60px] items-center gap-3 px-4">
+            <span className="min-w-0 flex-1 text-[15px] leading-5 text-wv-fg">
+              {t("next.crossSeed.addAs")}
+            </span>
+            <Toggle
+              label={t("next.crossSeed.addAs")}
+              checked={upload.crossSeed}
+              onChange={upload.setCrossSeed}
+            />
+          </div>
+        ) : null}
+        {match !== null && crossSeedShown && upload.crossSeed ? (
+          <SheetRow
+            inline
+            label={t("next.crossSeed.matchMode")}
+            value={t(`next.crossSeed.match.${match}`)}
+          >
+            <Select
+              label={t("next.crossSeed.matchMode")}
+              value={match}
+              options={crossSeedMatchOptions(t)}
+              onChange={(choice) =>
+                upload.setCrossSeedMatch(choice as CrossSeedMatch)
+              }
+            />
+          </SheetRow>
+        ) : null}
+        {unpackShown ? (
           <SheetRow
             inline
             label={t("next.torrents.unpack")}

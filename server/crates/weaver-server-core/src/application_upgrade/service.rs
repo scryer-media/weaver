@@ -46,6 +46,7 @@ use crate::persistence::Database;
 use crate::proxies::{Consumer, ProxyRuntime, with_routed_client};
 use crate::update_check::{UpdateCheckService, release_tag_for_version};
 use weaver_server_base::runtime::restart::RestartController;
+use weaver_server_disk::store::{Disk, Location};
 
 // Stable progress phase names the upgrade UI reads.
 pub use application_updater::phases;
@@ -496,7 +497,7 @@ impl ApplicationUpgradeService {
             },
         )
         .await
-        .map_err(|failure| ApplicationUpgradeError::Repository(failure.message))?
+        .map_err(|failure| ApplicationUpgradeError::Repository(failure.to_string()))?
     }
 
     async fn run_pipeline_with_dependencies(
@@ -762,12 +763,11 @@ impl ApplicationUpgradeService {
             current_version: WEAVER_VERSION,
             written_at: Utc::now(),
         })?;
-        if let Some(existing_backup) = handoff
-            .journal
-            .backup_paths
-            .iter()
-            .find(|path| path.exists())
-        {
+        if let Some(existing_backup) = handoff.journal.backup_paths.iter().find(|path| {
+            Disk::local()
+                .exists_blocking(&Location::local(*path))
+                .unwrap_or(false)
+        }) {
             return Err(ApplicationUpgradeError::Validation(format!(
                 "refusing to overwrite existing application backup '{}'",
                 existing_backup.display()
@@ -849,7 +849,7 @@ impl ApplicationUpgradeService {
     }
 
     fn persist(&self, run: &ApplicationUpgradeRun) {
-        let Ok(encoded) = serde_json::to_string(run) else {
+        let Ok(encoded) = weaver_json::to_string(run) else {
             return;
         };
         // Best-effort: a settings-write failure must not abandon an upgrade that
@@ -1165,7 +1165,11 @@ impl ApplicationUpgradeService {
     // plan nor the journal carries it; only an MSI install creates the file.
     fn installer_log_path(&self, run_id: &str) -> Option<String> {
         application_updater::msi_log_path_beside_journal(&self.journal_path(), run_id)
-            .filter(|path| path.is_file())
+            .filter(|path| {
+                Disk::local()
+                    .stat_blocking(&Location::local(path))
+                    .is_ok_and(|stat| stat.is_plain_file())
+            })
             .map(|path| path.display().to_string())
     }
 
@@ -1288,7 +1292,7 @@ impl DownloadProgress for RunDownloadProgress<'_> {
 
 fn load_persisted_run(db: &Database) -> Option<ApplicationUpgradeRun> {
     match db.get_setting(APPLICATION_UPGRADE_RUN_SETTING_KEY) {
-        Ok(Some(raw)) => match serde_json::from_str(&raw) {
+        Ok(Some(raw)) => match weaver_json::from_str(&raw) {
             Ok(run) => Some(run),
             Err(error) => {
                 warn!(error = %error, "ignoring unreadable persisted application upgrade run");
@@ -1553,7 +1557,8 @@ fn staging_space_requirement(artifact: &UpgradeArtifact) -> u64 {
 
 // The free-space admission check, over Weaver's own disk probe.
 fn ensure_available_space(path: &Path, required_bytes: u64) -> ApplicationUpgradeResult<()> {
-    let space = crate::operations::StorageCapacity::read_nearest_now(path).map_err(|error| {
+    let at = weaver_server_disk::store::Location::local(path);
+    let space = crate::operations::StorageCapacity::read_nearest_now(&at).map_err(|error| {
         ApplicationUpgradeError::Repository(format!(
             "failed to inspect upgrade filesystem space: {error}"
         ))
@@ -1647,7 +1652,13 @@ mod tests {
         fn fetch_latest<'a>(
             &'a self,
             _etag: Option<&'a str>,
-        ) -> Pin<Box<dyn Future<Output = Result<FetchOutcome, String>> + Send + 'a>> {
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<FetchOutcome, crate::update_check::UpdateCheckFault>>
+                    + Send
+                    + 'a,
+            >,
+        > {
             Box::pin(async move {
                 Ok(FetchOutcome::Fetched {
                     release: self.version.as_ref().map(|version| ReleaseInfo {
@@ -2021,7 +2032,8 @@ mod tests {
     #[tokio::test]
     async fn the_pipeline_does_not_wait_for_sigstore_trust_root_priming() {
         let priming = crate::application_upgrade::trust::spawn_trust_root_priming_for_test(|| {
-            std::future::pending::<Result<(), String>>()
+            std::future::pending::<Result<(), crate::application_upgrade::trust::TrustRefreshFault>>(
+            )
         });
 
         let temp = tempfile::tempdir().expect("tempdir");
@@ -2225,7 +2237,7 @@ mod tests {
     // A minimal, valid manifest document for `schema`.
     fn manifest_document(schema: &str, channel: &str) -> String {
         let asset = "weaver-linux-x86_64-portable.tar.gz";
-        serde_json::json!({
+        weaver_json::json!({
             "schema": schema,
             "tag": TEST_TAG,
             "version": TEST_VERSION,
@@ -2690,7 +2702,7 @@ mod tests {
     // A run persisted before the log path existed still reads back.
     #[test]
     fn a_run_persisted_without_an_installer_log_path_reads_back() {
-        let run: ApplicationUpgradeRun = serde_json::from_value(serde_json::json!({
+        let run: ApplicationUpgradeRun = weaver_json::from_value(weaver_json::json!({
             "run_id": "older",
             "status": "failed",
             "phase": "restarting",

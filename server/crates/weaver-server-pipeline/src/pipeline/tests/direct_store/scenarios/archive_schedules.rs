@@ -1426,7 +1426,7 @@ fn compressed_members(format: CompressedFormat) -> BTreeMap<String, Vec<u8>> {
     // Pin the oracle to the official reader, independently of the Rust reader
     // used both here and in the pipeline. A shared decoder error cannot bless
     // the bytes subsequently compared by every schedule.
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
     )))

@@ -367,7 +367,7 @@ impl Spend {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use crate::store::Location;
     use std::time::Duration;
 
     use super::*;
@@ -380,14 +380,14 @@ mod tests {
     #[test]
     fn pieces_draw_on_the_start_promise_and_land_once() {
         let dir = tempfile::tempdir().unwrap();
-        let probe: SharedProbeFn = Arc::new(|_: &Path| {
+        let probe: SharedProbeFn = Arc::new(|_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: 1 << 30,
             })
         });
         let capacity = StorageCapacity::with_probe(
-            [0, 1, 2].map(|_| dir.path().to_path_buf()),
+            [0, 1, 2].map(|_| Location::local(dir.path())),
             Duration::from_secs(365 * 24 * 60 * 60),
             probe,
         );

@@ -93,6 +93,7 @@ export function LayerFields({
   defaults,
   resolved,
   onValidChange,
+  archiveFields = [],
 }: {
   value: PostingSettingsLayer;
   onChange: (next: PostingSettingsLayer) => void;
@@ -100,6 +101,8 @@ export function LayerFields({
   defaults: PostingSettingsLayer | null;
   resolved: PostingSettingsLayer | null;
   onValidChange?: (valid: boolean) => void;
+  /** Rows of the form's own, shown under the archive's fields. */
+  archiveFields?: FieldSpec[];
 }) {
   const t = useTranslate();
   const touch = useTouchLayout();
@@ -330,5 +333,16 @@ export function LayerFields({
     };
   });
 
-  return <FieldRows fields={fields} />;
+  // The form's rows follow the last of the archive's own fields.
+  const archiveEnd =
+    Math.max(offered.indexOf("packaging"), offered.indexOf("compress")) + 1;
+  return (
+    <FieldRows
+      fields={[
+        ...fields.slice(0, archiveEnd),
+        ...archiveFields,
+        ...fields.slice(archiveEnd),
+      ]}
+    />
+  );
 }

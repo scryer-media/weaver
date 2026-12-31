@@ -3,7 +3,8 @@
 
 import { RouterProvider } from "react-router/dom";
 import { NextDataProvider } from "./data/next-data";
-import { FirstRunGate } from "./features/FirstRunSetup";
+import { FirstRunGate } from "./features/FirstRunGate";
+import { I2pLiveSiteProvider } from "./features/I2pLiveSite";
 import { SecurityUpgradeNotice } from "./features/SecurityUpgradeNotice";
 import { nextRouter } from "./router";
 
@@ -18,7 +19,9 @@ export function AppRoot() {
   return (
     <FirstRunGate>
       <NextDataProvider>
-        <RouterProvider router={nextRouter} useTransitions={false} />
+        <I2pLiveSiteProvider>
+          <RouterProvider router={nextRouter} useTransitions={false} />
+        </I2pLiveSiteProvider>
       </NextDataProvider>
       <SecurityUpgradeNotice />
     </FirstRunGate>

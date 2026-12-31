@@ -5,6 +5,7 @@ use super::*;
 use crate::database::NetDb;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::servers::queries::ServersQueries;
+use crate::shares::{SHARE_CONNECTIONS, SharesPersistenceQueries};
 use std::mem::DropGuard;
 use std::{
     collections::HashMap,
@@ -15,6 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
+use weaver_server_base::runtime::hardware_profile::I2pAllowance;
 use weaver_server_rss::rss::queries::RssInternalQueries;
 use weaver_server_rss::rss::queries::RssQueries;
 use weaver_server_settings::categories::queries::CategoriesQueries;
@@ -33,12 +35,12 @@ impl TunnelObserver for Observer {
     fn persisted_host_key(&self, _: &str) -> Result<Option<String>, TunnelError> {
         self.db
             .proxy_host_key(self.id, self.revision)
-            .map_err(|_| TunnelError::Engine("SSH profile trust changed or is unavailable".into()))
+            .map_err(|_| weaver_tunnel::HopFault::TrustUnavailable.engine())
     }
     fn persist_host_key(&self, _: &str, fingerprint: &str) -> Result<(), TunnelError> {
         self.db
             .pin_proxy_host_key(self.id, self.revision, fingerprint)
-            .map_err(|_| TunnelError::Engine("could not persist SSH host-key trust".into()))
+            .map_err(|_| weaver_tunnel::HopFault::TrustNotPersisted.engine())
     }
 }
 
@@ -185,7 +187,7 @@ pub struct Reloads {
     pub asked: u64,
     answered: u64,
     running: bool,
-    outcome: Result<(), String>,
+    outcome: Result<(), ReloadError>,
 }
 
 pub struct ProxyRuntime {
@@ -220,7 +222,7 @@ impl ProxyRuntime {
     pub fn nntp_sockets(
         &self,
         id: u32,
-    ) -> Result<Arc<weaver_nntp::revocation::SocketRegistry>, String> {
+    ) -> Result<Arc<weaver_nntp::revocation::SocketRegistry>, RouteError> {
         Ok(self
             .route(
                 Consumer::Server(id),
@@ -229,7 +231,10 @@ impl ProxyRuntime {
             .sockets
             .clone())
     }
-    pub fn new(db: impl Into<NetDb>, handle: tokio::runtime::Handle) -> Result<Arc<Self>, String> {
+    pub fn new(
+        db: impl Into<NetDb>,
+        handle: tokio::runtime::Handle,
+    ) -> Result<Arc<Self>, ReloadError> {
         Self::with_quota_policy(db, handle, None)
     }
     // A runtime whose egresses are metered by the long-lived download
@@ -238,16 +243,21 @@ impl ProxyRuntime {
         db: impl Into<NetDb>,
         handle: tokio::runtime::Handle,
         quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, ReloadError> {
+        Self::with_limits(db, handle, quota_policy, I2pAllowance::default())
+    }
+    /// Install hardware limits before any saved relay can start.
+    pub fn with_limits(
+        db: impl Into<NetDb>,
+        handle: tokio::runtime::Handle,
+        quota_policy: Option<Arc<crate::servers::transfer_policy::ServerTransferPolicyRegistry>>,
+        allowance: I2pAllowance,
+    ) -> Result<Arc<Self>, ReloadError> {
         let db = db.into();
-        let policies = db
-            .list_proxy_routes()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .collect();
-        let consumers = Self::load_consumers(&db).map_err(|e| e.to_string())?;
+        let policies = db.list_proxy_routes()?.into_iter().collect();
+        let consumers = Self::load_consumers(&db)?;
         let runtime = Arc::new(Self {
-            network: NetworkRuntime::with_quota_policy(db.clone(), handle.clone(), quota_policy)?,
+            network: NetworkRuntime::with_limits(db.clone(), handle, quota_policy, allowance)?,
             db,
             policies: RwLock::new(policies),
             consumers: RwLock::new(consumers),
@@ -271,10 +281,11 @@ impl ProxyRuntime {
     }
     // Everyone who owns a route, each with its name and how many connections
     // it holds: every server and feed, each server's posting route when one
-    // is saved, default outbound, the default torrent route, and each
-    // category and tracker rule that routes its torrents itself. A category
-    // or rule without its own route is no consumer, nor is a server's
-    // posting without one.
+    // is saved, default outbound, cross-seed search, the default torrent
+    // route, each category and tracker rule that routes its torrents itself,
+    // each SMB share, and the search for SMB servers. A category or rule
+    // without its own route is no consumer, nor is a server's posting without
+    // one.
     pub fn consumer_labels(
         db: &weaver_server_db::persistence::connection::Database,
     ) -> Result<Vec<(Consumer, String, u16)>, weaver_server_db::persistence::StateError> {
@@ -304,6 +315,16 @@ impl ProxyRuntime {
                 1,
             )))
             .chain(std::iter::once((
+                Consumer::SignIn,
+                "Sign-in provider".to_owned(),
+                1,
+            )))
+            .chain(std::iter::once((
+                Consumer::CrossSeedSearch,
+                "Cross-seed search".to_owned(),
+                1,
+            )))
+            .chain(std::iter::once((
                 Consumer::Torrent(TorrentScope::Default),
                 "Default torrent".to_owned(),
                 1,
@@ -325,6 +346,16 @@ impl ProxyRuntime {
                     .into_iter()
                     .map(|(id, name)| (Consumer::Torrent(TorrentScope::TrackerRule(id)), name, 1)),
             )
+            .chain(
+                db.share_names()?
+                    .into_iter()
+                    .map(|(id, name)| (Consumer::Share(id), name, SHARE_CONNECTIONS)),
+            )
+            .chain(std::iter::once((
+                Consumer::ShareDiscovery,
+                "SMB server search".to_owned(),
+                SHARE_CONNECTIONS,
+            )))
             .collect())
     }
     pub(super) fn load_consumers(
@@ -376,7 +407,7 @@ impl ProxyRuntime {
             .expect("proxy policies")
             .get(&consumer.key())
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
     }
     pub fn route(
         &self,
@@ -428,7 +459,7 @@ impl ProxyRuntime {
     // once a pass that read them after this call began has applied. Asked
     // while another reload runs, that one reads the rows again before it
     // ends; if it is dropped first, this one runs the pass itself.
-    pub async fn reload(&self) -> Result<(), String> {
+    pub async fn reload(&self) -> Result<(), ReloadError> {
         let mut ended = self.reloaded.subscribe();
         let asked = {
             let mut reloads = self.reloads.lock().expect("proxy reloads");
@@ -454,7 +485,7 @@ impl ProxyRuntime {
 
     // Passes until none is asked for that the last one did not cover. The
     // routes read as changing from the first pass until the last ends.
-    async fn run_reloads(&self) -> Result<(), String> {
+    async fn run_reloads(&self) -> Result<(), ReloadError> {
         let _running = DropGuard::new((), |()| {
             self.reloads.lock().expect("proxy reloads").running = false;
             self.reloaded.send_replace(());
@@ -479,9 +510,9 @@ impl ProxyRuntime {
     }
 
     // Marks the routes as changing until the returned guard drops.
-    pub fn begin_reload(&self) -> Result<Reloading<'_>, String> {
+    pub fn begin_reload(&self) -> Result<Reloading<'_>, ReloadError> {
         if self.updating.swap(true, Ordering::AcqRel) {
-            return Err("proxy runtime reload already in progress".into());
+            return Err(ReloadError::InProgress);
         }
         Ok(Reloading {
             runtime: self,
@@ -489,7 +520,7 @@ impl ProxyRuntime {
         })
     }
 
-    async fn reload_pass(&self, reloading: &mut Reloading<'_>) -> Result<(), String> {
+    async fn reload_pass(&self, reloading: &mut Reloading<'_>) -> Result<(), ReloadError> {
         let db = self.db.clone();
         let (policies, consumers) = tokio::task::spawn_blocking(move || {
             Ok::<_, weaver_server_db::persistence::StateError>((
@@ -497,9 +528,7 @@ impl ProxyRuntime {
                 Self::load_consumers(&db)?,
             ))
         })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        .await??;
         #[cfg(any(test, feature = "test-support"))]
         {
             let pause = self.pause.lock().expect("proxy reload pause").take();
@@ -517,7 +546,10 @@ impl ProxyRuntime {
                     !consumers.contains(*consumer)
                         || legacy_policy_changed(
                             &route.policy,
-                            &policies.get(&consumer.key()).cloned().unwrap_or_default(),
+                            &policies
+                                .get(&consumer.key())
+                                .cloned()
+                                .unwrap_or_else(|| RoutingPolicy::unsaved(**consumer)),
                         )
                 })
                 .map(|(consumer, _)| *consumer)

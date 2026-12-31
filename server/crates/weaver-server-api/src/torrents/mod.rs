@@ -1,32 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-mod mutation;
-mod query;
-mod subscription;
+pub mod cross_seed;
+pub(crate) mod cross_seed_controls;
+pub(crate) mod mutation;
+pub(crate) mod query;
+pub(crate) mod search_sources;
+pub(crate) mod subscription;
 pub mod types;
 
+pub use cross_seed_controls::{CrossSeedControlsMutation, CrossSeedControlsQuery};
 pub use mutation::TorrentsMutation;
 pub use query::TorrentsQuery;
+pub use search_sources::{CrossSeedSearchSourcesMutation, CrossSeedSearchSourcesQuery};
 pub use subscription::TorrentsSubscription;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use async_graphql::{Context, Lookahead, Result};
+use graphql_turbo::{Context, Lookahead, Result};
+use weaver_server_core::Protocol;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::torrents::model::CrossSeedSourceKind;
 use weaver_server_core::torrents::service::listing::Shown;
 use weaver_server_core::torrents::service::snapshot::TorrentRow;
 use weaver_server_core::torrents::service::{ListError, NotReady, TorrentService, TorrentSettings};
 
 use crate::auth::{graphql_error, invalid_input, not_found};
+use crate::observability::state_error;
+use crate::refusal_code::RefusalCode;
 use types::TorrentGql;
 
 // The torrent client. It starts with the server; the settings turn it on
 // and off while it runs.
-fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
-    ctx.data_opt::<TorrentService>()
-        .ok_or_else(|| graphql_error("TORRENTS_DISABLED", "the torrent client is not running"))
+pub(crate) fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
+    ctx.data_opt::<TorrentService>().ok_or_else(|| {
+        graphql_error(
+            RefusalCode::Disabled(Protocol::Torrent.names().disabled_code),
+            "the torrent client is not running",
+        )
+    })
+}
+
+// What a torrent selection is read for.
+crate::selected_field::selected_fields! {
+    TorrentField of "Torrent" {
+        Trackers => "trackers",
+        Tags => "tags",
+        Files => "files",
+        PeerConnections => "peerConnections",
+        CrossSeeds => "crossSeeds",
+        Unpacking => "unpacking",
+        SavePath => "savePath",
+    }
+}
+
+// What a list of torrents reads in one load for them all.
+crate::selected_field::selected_fields! {
+    SharedTorrentField of "Torrent" {
+        MagnetLink => "magnetLink",
+        WebSeeds => "webSeeds",
+        CrossSeedOf => "crossSeedOf",
+        CrossSeedUsenetJobId => "crossSeedUsenetJobId",
+    }
+}
+
+// What a torrent's unpacking is read for.
+crate::selected_field::selected_fields! {
+    TorrentUnpackingField of "TorrentUnpacking" {
+        Files => "files",
+    }
 }
 
 // What one torrent's selection `field` shows beside its own fields. Its
@@ -34,8 +77,8 @@ fn service<'a>(ctx: &'a Context<'_>) -> Result<&'a TorrentService> {
 fn shown_of(field: &Lookahead<'_>) -> Shown {
     Shown {
         files: false,
-        trackers: field.field("trackers").exists(),
-        tags: field.field("tags").exists(),
+        trackers: TorrentField::Trackers.asked(field),
+        tags: TorrentField::Tags.asked(field),
         attributes: false,
     }
 }
@@ -63,10 +106,11 @@ struct SharedRows {
     magnets: MagnetShare,
 }
 
-/// The magnet links and web seeds a list of torrents shares: each read in
-/// one load for every torrent of the list, and only when one of them asks
-/// for its `magnetLink` or its `webSeeds`. A torrent read alone has none,
-/// and loads its own.
+/// The magnet links, web seeds and cross-seed sources a list of torrents
+/// shares: each read in one load for every torrent of the list, and only
+/// when one of them asks for its `magnetLink`, its `webSeeds`, its
+/// `crossSeedOf` or its `crossSeedUsenetJobId`. A torrent read alone has
+/// none, and loads its own.
 #[derive(Clone, Default)]
 pub struct MagnetShare(Option<Arc<SharedMagnets>>);
 
@@ -74,6 +118,7 @@ struct SharedMagnets {
     ids: Vec<JobId>,
     links: tokio::sync::OnceCell<HashMap<JobId, String>>,
     web_seeds: tokio::sync::OnceCell<HashMap<JobId, Vec<String>>>,
+    sources: tokio::sync::OnceCell<HashMap<JobId, (CrossSeedSourceKind, JobId)>>,
 }
 
 impl std::fmt::Debug for MagnetShare {
@@ -89,11 +134,16 @@ impl MagnetShare {
             ids,
             links: tokio::sync::OnceCell::new(),
             web_seeds: tokio::sync::OnceCell::new(),
+            sources: tokio::sync::OnceCell::new(),
         })))
     }
 
-    /// `items`, each holding one share of the links of them all.
-    fn share(items: &mut [TorrentGql]) {
+    /// `items`, each holding one share of the links of them all, when
+    /// `field`, the selection of one of them, asks for what is shared.
+    fn share(items: &mut [TorrentGql], field: &Lookahead<'_>) {
+        if !SharedTorrentField::any_asked(field) {
+            return;
+        }
         let shared = Self::of(items.iter().map(|item| JobId(item.id)).collect());
         for item in items {
             item.magnets = shared.clone();
@@ -134,6 +184,32 @@ impl MagnetShare {
             None => service.web_seeds_of(&[job_id]).await.remove(&job_id),
         };
         found.ok_or_else(|| not_found(format!("torrent {id} left before its web seeds were read")))
+    }
+
+    /// The job the torrent `id` was made from, when that is of `kind` and
+    /// while it is here: from the share's one load when there is a share,
+    /// else from a load of its own.
+    pub(crate) async fn source(
+        &self,
+        ctx: &Context<'_>,
+        id: u64,
+        kind: CrossSeedSourceKind,
+    ) -> Result<Option<u64>> {
+        let service = service(ctx)?;
+        let job_id = JobId(id);
+        let source = match &self.0 {
+            Some(shared) => shared
+                .sources
+                .get_or_try_init(|| service.cross_seed_sources(&shared.ids))
+                .await
+                .map(|sources| sources.get(&job_id).copied()),
+            None => service
+                .cross_seed_sources(&[job_id])
+                .await
+                .map(|mut sources| sources.remove(&job_id)),
+        };
+        let source = source.map_err(state_error)?;
+        Ok(source.and_then(|(of, source)| (of == kind).then_some(source.0)))
     }
 }
 
@@ -221,33 +297,37 @@ async fn changed_torrent(ctx: &Context<'_>, id: u64) -> Result<TorrentGql> {
 // list: `field` is the selection of one of its torrents. Asked before any
 // read.
 fn refuse_detail_only(field: &Lookahead<'_>, under: &str) -> Result<()> {
-    refuse(
-        &[
-            ("files", field.field("files").exists()),
-            ("peerConnections", field.field("peerConnections").exists()),
-            (
-                "unpacking.files",
-                field.field("unpacking").field("files").exists(),
-            ),
-        ],
-        under,
-    )
+    for name in [
+        TorrentField::Files,
+        TorrentField::PeerConnections,
+        TorrentField::CrossSeeds,
+    ] {
+        if name.asked(field) {
+            return Err(on_detail_only(name.name(), under));
+        }
+    }
+    let unpacking = TorrentField::Unpacking;
+    let files = TorrentUnpackingField::Files;
+    if files.asked(&unpacking.within(field)) {
+        let name = format!("{}.{}", unpacking.name(), files.name());
+        return Err(on_detail_only(&name, under));
+    }
+    Ok(())
 }
 
 // As `refuse_detail_only`, for a torrent read from its published row, which
 // holds no trackers either: they are refused too, never shown as none.
 fn refuse_off_row(field: &Lookahead<'_>, under: &str) -> Result<()> {
     refuse_detail_only(field, under)?;
-    refuse(&[("trackers", field.field("trackers").exists())], under)
+    let trackers = TorrentField::Trackers;
+    if trackers.asked(field) {
+        return Err(on_detail_only(trackers.name(), under));
+    }
+    Ok(())
 }
 
-fn refuse(found: &[(&str, bool)], under: &str) -> Result<()> {
-    match found.iter().find(|(_, exists)| *exists) {
-        Some((name, _)) => Err(invalid_input(format!(
-            "{name} is read on torrent(id), not under {under}"
-        ))),
-        None => Ok(()),
-    }
+fn on_detail_only(name: &str, under: &str) -> graphql_turbo::Error {
+    invalid_input(format!("{name} is read on torrent(id), not under {under}"))
 }
 
 // After a tracker rule changes: the torrent client matches every torrent's
@@ -255,11 +335,11 @@ fn refuse(found: &[(&str, bool)], under: &str) -> Result<()> {
 // An answer that needs every torrent, asked for while the stored torrents
 // are still being read at start: said under its own code, so a client asks
 // again rather than showing some of them as all.
-fn not_ready(why: NotReady) -> async_graphql::Error {
-    graphql_error("TORRENTS_LOADING", why.to_string())
+fn not_ready(why: NotReady) -> graphql_turbo::Error {
+    graphql_error(RefusalCode::TorrentsLoading, why.to_string())
 }
 
-fn list_error(error: ListError) -> async_graphql::Error {
+fn list_error(error: ListError) -> graphql_turbo::Error {
     match error {
         ListError::NotReady(why) => not_ready(why),
         ListError::State(error) => crate::observability::state_error(error),
@@ -268,10 +348,9 @@ fn list_error(error: ListError) -> async_graphql::Error {
 
 pub(crate) async fn reload_tracker_rules(ctx: &Context<'_>) -> Result<()> {
     if let Some(torrents) = ctx.data_opt::<TorrentService>() {
-        torrents
-            .reload_tracker_rules()
-            .await
-            .map_err(|error| crate::auth::graphql_error("INTERNAL", error))?;
+        torrents.reload_tracker_rules().await.map_err(|error| {
+            crate::auth::graphql_error(RefusalCode::Internal, error.to_string())
+        })?;
     }
     Ok(())
 }
