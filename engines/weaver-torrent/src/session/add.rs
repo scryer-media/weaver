@@ -457,7 +457,8 @@ impl Session {
         // The add claims its ids before anything of it reaches the network:
         // a torrent of the session, or another add under way, that answers
         // to one of them ends it here, before any tracker, DHT node or peer
-        // is asked (libtorrent `session_impl::add_torrent_impl`,
+        // is asked, save a hybrid's v2 add, which first waits for its v1 add
+        // to end (libtorrent `session_impl::add_torrent_impl`,
         // `src/session_impl.cpp:5327-5336`, returns the torrent it finds
         // before it makes one). A magnet's claim is its fetch, which a peer
         // that connects for the magnet joins. A listing whose metadata is
@@ -466,7 +467,7 @@ impl Session {
         // A magnet's end signal: the session may end the add from its claim
         // until its torrent goes in, and each wait between races it.
         let mut ending = None;
-        let claimed = if metadata.is_none() {
+        let claiming = if metadata.is_none() {
             let peer_opts = self.merge_peer_opts(opts.peer_opts);
             let (incoming_tx, incoming_rx) = tokio::sync::mpsc::channel(FETCH_INCOMING_QUEUE);
             fetch_incoming = Some(incoming_rx);
@@ -478,28 +479,48 @@ impl Session {
                 end: Default::default(),
             });
             ending = Some(magnet.clone());
-            Some(
-                self.db
-                    .write()
-                    .claim(info_hashes, peer_opts.encryption, Some(magnet)),
-            )
+            Some((peer_opts.encryption, Some(magnet)))
         } else if opts.list_only {
             None
         } else {
-            Some(self.db.write().claim(info_hashes, None, None))
+            Some((None, None))
         };
         // The add's claim, until its torrent is added in its place.
-        let mut registration = match claimed {
-            Some(Registered::Fetch(key)) => Some(FetchRegistration {
-                session: Arc::downgrade(self),
-                key: Some(key),
-            }),
-            Some(Registered::Torrent(id, handle)) => {
-                return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
+        let mut registration = None;
+        let mut waited = false;
+        while let Some((encryption, magnet)) = &claiming {
+            // Its own statement: the lock is let go before the wait below.
+            let claimed = self
+                .db
+                .write()
+                .claim(info_hashes, *encryption, magnet.clone());
+            match claimed {
+                Registered::Fetch(key) => {
+                    registration = Some(FetchRegistration {
+                        session: Arc::downgrade(self),
+                        key: Some(key),
+                    });
+                    break;
+                }
+                // The torrent of the add it waited for.
+                Registered::Torrent(..) if waited => return Err(AddEnded::Duplicate.into()),
+                Registered::Torrent(id, handle) => {
+                    return Ok(AddTorrentResponse::AlreadyManaged(id, handle));
+                }
+                Registered::Taken => return Err(AddEnded::Taken.into()),
+                Registered::Ended(why) => return Err(why.into()),
+                // Waited for, not ended: the other add's hook may be
+                // writing what it learned. Nothing of this add has reached
+                // the network, and dropping the add drops the wait. No
+                // cycle: an add waits here only while it holds no claim,
+                // and only for an add that has one, which never waits here
+                // again.
+                Registered::Held(over) => {
+                    over.cancelled().await;
+                    waited = true;
+                }
             }
-            Some(Registered::Taken) => bail!("the torrent is being added already"),
-            None => None,
-        };
+        }
         // A magnet's fetch shows its peer list where its claim is, for the
         // WebRTC checks made before a setup for the magnet starts.
         let fetch_incoming = fetch_incoming.zip(

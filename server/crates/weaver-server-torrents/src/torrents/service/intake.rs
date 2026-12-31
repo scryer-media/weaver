@@ -14,7 +14,7 @@ use crate::ingest::{TorrentFetchError, fetch_torrent_url};
 use crate::jobs::JobId;
 use crate::persistence::Database;
 use crate::persistence::WriteLabel;
-use crate::persistence::sql_runtime::Commit;
+use crate::persistence::sql_runtime::{Commit, is_unique_violation};
 use crate::pipeline::claim_complete_destination_path;
 use crate::post_processing::model::QueueEvent;
 use crate::post_processing::settings::PostProcessingSettingsQueries;
@@ -66,8 +66,8 @@ use weaver_server_torrent_store::torrents::model::{
 use weaver_torrent::core::InfoHashes;
 use weaver_torrent::tracker::Tracker;
 use weaver_torrent::{
-    AddTorrent, AddTorrentOptions, AfterMetadata, FetchedMetadata, FilePriority, Identity, Magnet,
-    NamedBy, ResumePeers, Session, WebSeed, WebSeedKind,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata, FetchedMetadata,
+    FilePriority, Identity, Magnet, NamedBy, ResumePeers, Session, WebSeed, WebSeedKind,
 };
 
 // The client a torrent under `rule` claims to be on every surface that
@@ -385,7 +385,7 @@ pub enum AddError {
     Refused(#[from] Refusal),
     #[error("already added as job {}", .0.0)]
     Duplicate(JobId),
-    // A hybrid added once by each of its hashes, on two routes: this add,
+    // A hybrid added once by each of its hashes: this add,
     // by its v1 hash, ends so that the add of `.0`, by its v2 hash, goes on.
     #[error("{}", weaver_torrent::AddEnded::Duplicate)]
     EndedFor(JobId),
@@ -525,11 +525,17 @@ impl MagnetFetch {
     }
 }
 
-// Where a magnet's add under way is, for the other add of its hybrid on
-// another session (`TorrentService::adding_elsewhere`): the hashes it named
-// and its route.
-enum AddingElsewhere {
-    // Its route's session runs, and has its claim or is about to.
+// Where a magnet's add under way is, for the other add of its hybrid
+// (`TorrentService::other_add`): the hashes it named and its route.
+enum OtherAdd {
+    // On the session of the add that asks: it has its claim there, waits for
+    // the asking add's to be over, is about to claim, or has ended there and
+    // is about to fail.
+    Here {
+        named: InfoHashes,
+        key: RouteKey,
+    },
+    // On another session, which runs, and has its claim or is about to.
     Running {
         named: InfoHashes,
         key: RouteKey,
@@ -573,6 +579,10 @@ enum Step {
     // Nothing was written: a file of it is one this job, on its way out, is
     // about to delete.
     FilesLeaving(JobId),
+    // Nothing was written: another torrent was stored under one of these
+    // hashes, which the magnet's link did not name, since the duplicate
+    // check. The write's error.
+    HashHeld(InfoHashes, AddError),
 }
 
 // What a magnet's metadata step reads of the torrent as it claims it.
@@ -1208,17 +1218,19 @@ impl TorrentService {
 
     // The duplicate check of the metainfo of the magnet of `job_id`, by the
     // hashes its link did not name, `unknown`, beside those it `named`. A
-    // hybrid added once by each of its hashes on two routes resolves as
-    // one session resolves it (`weaver_torrent::Session::end_add`, the
-    // operator's ruling of 2026-12-15): when the other is a magnet whose
-    // add is under way on another session than `on`, that session open or
+    // hybrid added once by each of its hashes resolves as its session
+    // resolves two adds that meet there (`weaver_torrent::Session::end_add`,
+    // the operator's ruling of 2026-12-15): when the other is a magnet whose
+    // add is under way, on `on` or on another session, that session open or
     // still opening, the add that named the v2 hash goes on and the other
     // ends with the duplicate error. The add by the v2 hash ends the
     // other's add on its session while that add still fetches, before its
-    // metadata hook begins, or drops its fetch when that session is not
-    // open, so it claims nothing there once it is; then it fails the other
-    // and waits for it to leave (`ended_as_duplicate`). The add by the v1
-    // hash ends itself. Anything else the duplicate check refuses.
+    // metadata hook begins, or drops its fetch when it has claimed nothing
+    // yet, so it never does; then it fails the other and waits for it to
+    // leave (`ended_as_duplicate`). The add by the v1 hash ends itself. One
+    // that failed and is on its way to history is waited for, and its hashes
+    // are free then: `retired` rings as it leaves. Anything else the
+    // duplicate check refuses.
     async fn duplicate_of_magnet(
         &self,
         job_id: JobId,
@@ -1226,31 +1238,57 @@ impl TorrentService {
         named: InfoHashes,
         on: Option<&Arc<Session>>,
     ) -> Result<(), AddError> {
-        let hashes = infohashes(unknown);
-        let other = match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
-            Ok(Some(other)) => other,
-            Ok(None) => return Ok(()),
-            Err(error) => return Err(AddError::State(state_error(error))),
-        };
-        let elsewhere = match on {
-            Some(on) if other != job_id => self.adding_elsewhere(other, on).await,
-            _ => None,
-        };
-        let Some(elsewhere) = elsewhere else {
-            return Err(self.already(other).await);
+        let mut retired = self.inner.retired.subscribe();
+        // One found stored that is neither live nor on its way to history.
+        let mut stays = None;
+        let (on, other, add) = loop {
+            retired.borrow_and_update();
+            let hashes = infohashes(unknown);
+            let other = match self.db(move |db| db.torrent_job_by_infohash(&hashes)).await {
+                Ok(Some(other)) => other,
+                Ok(None) => return Ok(()),
+                Err(error) => return Err(AddError::State(state_error(error))),
+            };
+            let Some(on) = on.filter(|_| other != job_id) else {
+                return Err(self.already(other).await);
+            };
+            if let Some(add) = self.other_add(other, on).await {
+                break (on, other, add);
+            }
+            let leaving = {
+                let live = self.inner.live.lock().await;
+                (!live.contains_key(&other)).then(|| locked(&self.inner.leaving).contains(&other))
+            };
+            match (leaving, self.already(other).await) {
+                // Its history write was lost, or it left since its row was
+                // read: then the next read finds it gone.
+                (Some(false), AddError::Duplicate(_)) if stays != Some(other) => {
+                    stays = Some(other);
+                }
+                (Some(true), AddError::Duplicate(_)) => {
+                    if retired.changed().await.is_err() {
+                        return Err(AddError::Duplicate(other));
+                    }
+                }
+                (_, refused) => return Err(refused),
+            }
         };
         if named.v2.is_none() {
             return Err(AddError::EndedFor(other));
         }
-        let (AddingElsewhere::Running {
+        let (OtherAdd::Here {
+            named: other_named,
+            ref key,
+        }
+        | OtherAdd::Running {
             named: other_named,
             ref key,
             ..
         }
-        | AddingElsewhere::Opening {
+        | OtherAdd::Opening {
             named: other_named,
             ref key,
-        }) = elsewhere;
+        }) = add;
         {
             let live = self.inner.live.lock().await;
             // Under the live lock: its metadata hook, which takes this lock
@@ -1259,16 +1297,21 @@ impl TorrentService {
                 && let Some(Resolving::Fetching(fetch)) = &torrent.resolving
                 && torrent.route.key() == Some(key)
             {
-                match &elsewhere {
-                    AddingElsewhere::Running { session, .. } => {
+                let ended = match &add {
+                    OtherAdd::Here { .. } => {
+                        on.end_add(other_named, weaver_torrent::AddEnded::Duplicate)
+                    }
+                    OtherAdd::Running { session, .. } => {
                         session.end_add(other_named, weaver_torrent::AddEnded::Duplicate);
+                        true
                     }
-                    // It stays marked as fetching, so nothing fetches it
-                    // again before it is failed below.
-                    AddingElsewhere::Opening { .. } => {
-                        fetch.abort();
-                        self.inner.counters.fetch(FetchOutcome::Cancelled);
-                    }
+                    OtherAdd::Opening { .. } => false,
+                };
+                // It stays marked as fetching, so nothing fetches it
+                // again before it is failed below.
+                if !ended {
+                    fetch.abort();
+                    self.inner.counters.fetch(FetchOutcome::Cancelled);
                 }
             }
         }
@@ -1277,33 +1320,37 @@ impl TorrentService {
     }
 
     // Where the add of `job_id` is under way, while it is a magnet without
-    // its metainfo whose add is on a session other than `on`.
-    async fn adding_elsewhere(&self, job_id: JobId, on: &Arc<Session>) -> Option<AddingElsewhere> {
-        let (named, key, fetching) = {
+    // its metainfo, for an add on `on`. On `on` itself it counts from its
+    // resume until it leaves the live torrents: between two fetches, and
+    // once its session ended it and before it is failed for that.
+    async fn other_add(&self, job_id: JobId, on: &Arc<Session>) -> Option<OtherAdd> {
+        // Whether its add runs, and whether it still fetches.
+        let (named, key, adding, fetching) = {
             // Whether it has its metainfo is read once a metadata step of
             // it has set it.
             let live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get(&job_id)?;
-            let fetching = match &torrent.resolving {
-                Some(Resolving::Fetching(_)) => true,
-                Some(Resolving::Adding) => false,
+            let (adding, fetching) = match &torrent.resolving {
+                Some(Resolving::Fetching(_)) => (true, true),
+                Some(Resolving::Adding) => (true, false),
+                Some(Resolving::Restarting) | None if torrent.resumed() => (false, false),
                 Some(Resolving::Restarting | Resolving::Paused) | None => return None,
             };
             if torrent.removing || torrent.record.metainfo.is_some() {
                 return None;
             }
             let key = torrent.route.key()?.clone();
-            (hashes_of(&torrent.record), key, fetching)
+            (hashes_of(&torrent.record), key, adding, fetching)
         };
         match self.inner.sessions.running_on(&key).await {
-            Some(session) if Arc::ptr_eq(&session, on) => None,
-            Some(session) => Some(AddingElsewhere::Running {
+            Some(session) if Arc::ptr_eq(&session, on) => Some(OtherAdd::Here { named, key }),
+            Some(session) => adding.then_some(OtherAdd::Running {
                 named,
                 key,
                 session,
             }),
             // One whose metadata is in had its session, which runs no more.
-            None => fetching.then_some(AddingElsewhere::Opening { named, key }),
+            None => fetching.then_some(OtherAdd::Opening { named, key }),
         }
     }
 
@@ -1898,6 +1945,8 @@ impl TorrentService {
         options.metadata_hook = Some(Box::new(move |fetched| {
             Box::pin(async move { service.metadata_in(job_id, fetched, fetch).await })
         }));
+        #[cfg(any(test, feature = "test-support"))]
+        self.inner.holds.resolve_claim.wait().await;
         let add = session.add_torrent(AddTorrent::from_url(uri), Some(options));
         let fetching = async {
             if let Ok(fetch) = fetch_rx.await {
@@ -1935,7 +1984,11 @@ impl TorrentService {
             None => {
                 self.inner.counters.fetch(FetchOutcome::Failed);
                 let cause = match added {
-                    Ok(_) => FailCause::NoMetainfo,
+                    // A torrent its session has already answers to its hash.
+                    Ok(AddTorrentResponse::AlreadyManaged(..)) => FailCause::AddedTwice,
+                    Ok(AddTorrentResponse::Added(..) | AddTorrentResponse::ListOnly(_)) => {
+                        FailCause::NoMetainfo
+                    }
                     Err(error) => FailCause::Session(error.into()),
                 };
                 self.fail(job_id, cause).await;
@@ -2172,6 +2225,8 @@ impl TorrentService {
         on: Option<&Arc<Session>>,
     ) -> Result<Prepared, AddError> {
         let mut ended = ended;
+        // Whether a write met a hash whose holder was gone when looked for.
+        let mut met = false;
         loop {
             let prepared = self
                 .prepare_once(
@@ -2186,6 +2241,20 @@ impl TorrentService {
             let other = match prepared {
                 Step::Done(prepared) => return Ok(prepared),
                 Step::FilesLeaving(other) => other,
+                // The duplicate check, made again, tells the two apart. With
+                // no holder left the write is tried once more, so one refused
+                // for anything else ends here.
+                Step::HashHeld(hashes, error) => {
+                    let hashes = infohashes(hashes);
+                    let holder = self
+                        .db(move |db| db.torrent_job_by_infohash(&hashes))
+                        .await
+                        .map_err(|error| AddError::State(state_error(error)))?;
+                    if holder.is_none() && std::mem::replace(&mut met, true) {
+                        return Err(error);
+                    }
+                    continue;
+                }
             };
             // Its files would be ones a torrent on its way out is about to
             // delete: it is placed anew once they are gone.
@@ -2268,16 +2337,11 @@ impl TorrentService {
         let known = hashes_of(&record);
         // A hash only the metainfo names may be another torrent's: a hybrid
         // added once by each of its hashes.
-        self.duplicate_of_magnet(
-            job_id,
-            InfoHashes {
-                v1: parsed.hashes.v1.filter(|_| known.v1.is_none()),
-                v2: parsed.hashes.v2.filter(|_| known.v2.is_none()),
-            },
-            known,
-            on,
-        )
-        .await?;
+        let unknown = InfoHashes {
+            v1: parsed.hashes.v1.filter(|_| known.v1.is_none()),
+            v2: parsed.hashes.v2.filter(|_| known.v2.is_none()),
+        };
+        self.duplicate_of_magnet(job_id, unknown, known, on).await?;
         let category = settings.category(record.category_id).cloned();
         let folder = self
             .place(
@@ -2427,17 +2491,27 @@ impl TorrentService {
                 .map(|_| (paths, trackers))
             })
             .await
-            .map_err(|error| AddError::State(error.into()))
-            .and_then(|written| written.map_err(|error| AddError::State(state_error(error))))
         };
-        let trackers = match written {
+        let written = match written {
             // Nothing was written, and nothing of it is set on the torrent.
-            Ok((PathsWritten::Leaving(other), _)) => {
+            Ok(Ok((PathsWritten::Leaving(other), _))) => {
                 drop(step);
                 folder.give_back(job_id).await;
                 return Ok(Step::FilesLeaving(other));
             }
-            Ok((PathsWritten::Written | PathsWritten::NoTorrent, trackers)) => trackers,
+            Ok(Ok((PathsWritten::Written | PathsWritten::NoTorrent, trackers))) => Ok(trackers),
+            // Another add was stored under one of its hashes since the
+            // duplicate check. Nothing was written here either.
+            Ok(Err(error)) if is_unique_violation(&error) => {
+                drop(step);
+                folder.give_back(job_id).await;
+                return Ok(Step::HashHeld(unknown, AddError::State(state_error(error))));
+            }
+            Ok(Err(error)) => Err(AddError::State(state_error(error))),
+            Err(error) => Err(AddError::State(error.into())),
+        };
+        let trackers = match written {
+            Ok(trackers) => trackers,
             Err(error) => {
                 return self
                     .took(job_id, step, took, Err(error))

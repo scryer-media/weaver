@@ -100,6 +100,36 @@ impl From<RecvError> for StateFault {
     }
 }
 
+// Why its session did not add a torrent.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum SessionAddFault {
+    // The session ended the add, or did not begin it, for another's.
+    #[error("{0}")]
+    Ended(weaver_torrent::AddEnded),
+    // Any other failure, which the engine gives in words.
+    #[error("{0:#}")]
+    Other(Shared<anyhow::Error>),
+}
+
+impl From<anyhow::Error> for SessionAddFault {
+    fn from(error: anyhow::Error) -> Self {
+        match error.downcast::<weaver_torrent::AddEnded>() {
+            Ok(ended) => Self::Ended(ended),
+            Err(error) => Self::Other(error.into()),
+        }
+    }
+}
+
+impl SessionAddFault {
+    fn code(&self) -> JobFailureCode {
+        match self {
+            Self::Ended(weaver_torrent::AddEnded::Taken) => JobFailureCode::TorrentSessionFailed,
+            Self::Ended(weaver_torrent::AddEnded::Duplicate) => JobFailureCode::TorrentConflict,
+            Self::Other(error) => of_session(error.as_ref()),
+        }
+    }
+}
+
 // Why a torrent cannot go on and leaves as a failed job.
 #[derive(Debug, thiserror::Error)]
 pub enum FailCause {
@@ -117,8 +147,8 @@ pub enum FailCause {
     NoMetainfo,
     #[error("the session did not take the torrent")]
     NotTaken,
-    #[error("{0:#}")]
-    Session(Shared<anyhow::Error>),
+    #[error("{0}")]
+    Session(SessionAddFault),
     // Its metainfo was refused.
     #[error("{0}")]
     Refused(AddError),
@@ -153,7 +183,7 @@ impl FailCause {
             Self::AddedTwice => JobFailureCode::TorrentConflict,
             Self::NeedsDht | Self::NoMetainfo => JobFailureCode::TorrentMetadataMissing,
             Self::NotTaken => JobFailureCode::TorrentSessionFailed,
-            Self::Session(error) => of_session(error.as_ref()),
+            Self::Session(fault) => fault.code(),
             Self::Refused(error) => of_add(error),
             Self::Unmade(fault) => of_unmade(fault),
             #[cfg(any(test, feature = "test-support"))]

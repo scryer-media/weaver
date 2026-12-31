@@ -2137,6 +2137,8 @@ pub struct Holds {
     // A move of placed files that forgot the torrent's pieces, before any
     // file moves.
     pub move_forgot: Hold,
+    // A magnet's add, its session in hand, before it claims its hashes there.
+    pub resolve_claim: Hold,
     // A magnet's metainfo, its folder placed, before it is kept.
     pub prepare: Hold,
     // A magnet's metadata step, its claim held, before its writes.

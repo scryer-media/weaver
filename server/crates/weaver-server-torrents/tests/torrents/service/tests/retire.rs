@@ -50,6 +50,7 @@ fn a_torrents_job_fails_with_the_code_of_its_cause() {
     use crate::torrents::service::fault::FailCause;
     use crate::torrents::service::restore::{GiveError, RestoreFault, UnmadeFault};
     use std::io::{Error, ErrorKind};
+    use weaver_torrent::AddEnded;
 
     let full = || Error::from(ErrorKind::StorageFull);
     let denied = || Error::from(ErrorKind::PermissionDenied);
@@ -61,6 +62,14 @@ fn a_torrents_job_fails_with_the_code_of_its_cause() {
         (
             FailCause::Session(anyhow::anyhow!("lantern").into()),
             Code::TorrentSessionFailed,
+        ),
+        (
+            FailCause::Session(anyhow::Error::from(AddEnded::Taken).into()),
+            Code::TorrentSessionFailed,
+        ),
+        (
+            FailCause::Session(anyhow::Error::from(AddEnded::Duplicate).into()),
+            Code::TorrentConflict,
         ),
         // A disk's error inside the session's is the disk's.
         (
@@ -103,6 +112,25 @@ fn a_torrents_job_fails_with_the_code_of_its_cause() {
         assert_eq!(failure.code(), code, "{cause:?}");
         assert_eq!(failure.to_string(), cause.to_string());
     }
+}
+
+// Why a session ended an add stays typed in the cause its torrent fails for;
+// only a failure the engine gives in words is kept as one.
+#[test]
+fn an_add_its_session_ended_fails_for_a_typed_cause() {
+    use crate::torrents::service::fault::SessionAddFault;
+    use weaver_torrent::AddEnded;
+
+    for why in [AddEnded::Taken, AddEnded::Duplicate] {
+        let fault = SessionAddFault::from(anyhow::Error::from(why));
+        assert!(
+            matches!(&fault, SessionAddFault::Ended(ended) if *ended == why),
+            "{fault:?}"
+        );
+        assert_eq!(fault.to_string(), why.to_string());
+    }
+    let other = SessionAddFault::from(anyhow::anyhow!("lantern"));
+    assert!(matches!(other, SessionAddFault::Other(_)), "{other:?}");
 }
 
 // The history row of a failed torrent keeps that code.
