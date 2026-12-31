@@ -612,6 +612,7 @@ async fn a_recheck_that_finds_a_complete_torrent_gone_downloads_it_again() {
     );
     placed(&again, job_id).await;
     promised(ledger, 3_000).await;
+    runs(&again, job_id).await;
     assert_eq!(job_have(&again, job_id).await, 0, "no block came");
     let handle = handle_of(&again, job_id).await;
     assert!(!handle.is_paused());
@@ -1067,6 +1068,25 @@ async fn promised(ledger: &weaver_server_disk::operations::disk::DiskLedger, byt
     }
 }
 
+// Until the torrent's run is under way: joined to its session, unpaused and
+// past its start. A start is promised its room before its run begins, so a
+// promise seen says nothing of the run yet, and a change to what a torrent
+// wants is judged as a running torrent's only once it runs.
+async fn runs(service: &TorrentService, job_id: JobId) {
+    loop {
+        let running = service.inner.live.lock().await[&job_id]
+            .attached
+            .as_ref()
+            .is_some_and(|attached| {
+                !attached.handle.is_paused() && attached.handle.live().is_some()
+            });
+        if running {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 // The start rule usenet jobs start by, on the complete root.
 fn usenet_rule() -> weaver_server_disk::operations::start_rule::StartRule {
     weaver_server_disk::operations::start_rule::StartRule {
@@ -1101,6 +1121,7 @@ async fn a_start_is_promised_what_it_fetches_and_one_that_does_not_fit_waits() {
         .await
         .unwrap();
     promised(ledger, 3_000).await;
+    runs(service, small).await;
     assert!(!not_running(service, small).await, "the smaller one starts");
     assert_eq!(
         usenet_rule().book_on(capacity, StorageRoot::Complete, 2_000, 2_000),
@@ -1365,6 +1386,7 @@ async fn a_wanted_change_judges_the_start_again() {
         .await
         .unwrap();
     promised(ledger, 3_000).await;
+    runs(service, job_id).await;
 
     service
         .set_file_priorities(job_id, &[(1, FilePriority::Ignored)])
