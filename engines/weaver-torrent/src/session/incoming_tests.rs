@@ -1826,16 +1826,17 @@ async fn a_hybrids_known_add_and_its_magnet_today() {
     assert!(!over.is_cancelled());
     drop(registration);
     assert!(over.is_cancelled());
-    let mut db = session.db.write();
-    let key = fetch(db.claim(v2_only, None, magnet()));
-    // The v2 magnet's claim grown onto both: the v1 magnet ends at once.
-    assert!(matches!(db.grow_claim(key, v2_only, both), Grown::Claimed));
-    assert!(matches!(
-        db.claim(v1_only, None, magnet()),
-        Registered::Ended(super::AddEnded::Duplicate)
-    ));
-    db.release_fetch(key);
-    drop(db);
+    {
+        let mut db = session.db.write();
+        let key = fetch(db.claim(v2_only, None, magnet()));
+        // The v2 magnet's claim grown onto both: the v1 magnet ends at once.
+        assert!(matches!(db.grow_claim(key, v2_only, both), Grown::Claimed));
+        assert!(matches!(
+            db.claim(v1_only, None, magnet()),
+            Registered::Ended(super::AddEnded::Duplicate)
+        ));
+        db.release_fetch(key);
+    }
     session.stop().await;
 }
 
