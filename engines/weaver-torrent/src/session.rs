@@ -193,12 +193,17 @@ impl SessionDatabase {
     /// whose metadata is known has none, and a peer greeting it is refused
     /// until its torrent is in. Its encryption counts in what the listener
     /// accepts.
+    ///
+    /// Two magnets that each name one hash of a hybrid meet here once the
+    /// metadata of the first gave its claim both: the one that named the v2
+    /// hash goes on, as [`Self::grow_claim`] has it, whichever came first.
     fn claim(
         &mut self,
         info_hashes: InfoHashes,
         encryption: Option<crate::mse::EncryptionPolicy>,
         magnet: Option<Arc<FetchingMagnet>>,
     ) -> Registered {
+        let mut hybrid = None;
         for hash in info_hashes.ids20() {
             match self.index.by_hash(hash) {
                 Some(Indexed::Torrent(id)) => {
@@ -207,17 +212,37 @@ impl SessionDatabase {
                     }
                     return Registered::Taken;
                 }
-                Some(Indexed::Fetching(_)) => return Registered::Taken,
+                Some(Indexed::Fetching(key)) => match self.fetching.get(&key) {
+                    // Its metadata gave it this hash, which it did not name.
+                    Some(held)
+                        if magnet.is_some()
+                            && held.magnet.is_some()
+                            && !held.named.answers_to(hash) =>
+                    {
+                        hybrid = Some(if held.named.v2.is_some() {
+                            Registered::Ended(AddEnded::Duplicate)
+                        } else {
+                            Registered::Held(held.over.clone())
+                        });
+                    }
+                    _ => return Registered::Taken,
+                },
                 None => {}
             }
+        }
+        if let Some(hybrid) = hybrid {
+            return hybrid;
         }
         let key = self.next_fetch;
         self.next_fetch += 1;
         self.index
             .insert(Indexed::Fetching(key), info_hashes, encryption);
+        let over = CancellationToken::new();
         self.fetching.insert(
             key,
             Claim {
+                _over: over.clone().drop_guard(),
+                over,
                 info_hashes,
                 named: info_hashes,
                 encryption,
@@ -413,6 +438,11 @@ struct Claim {
     peers: Arc<FetchPeers>,
     /// The hashes another add named that ended so this one goes on.
     ended: Option<InfoHashes>,
+    /// Fires as the claim is dropped, however it ends: released, its torrent
+    /// in its place, or its add dropped or panicking
+    /// ([`FetchRegistration`]).
+    over: CancellationToken,
+    _over: DropGuard,
 }
 
 /// What a fetch's claim became once its metadata gave every hash.
@@ -421,9 +451,13 @@ enum Grown {
     Ended(AddEnded),
 }
 
-/// Why the session ended an add under way.
+/// Why the session ended an add under way, or did not begin it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AddEnded {
+    /// Another add under way answers to one of the hashes this one named,
+    /// so this one never began: it claimed nothing and announced nothing.
+    #[error("the torrent is being added already")]
+    Taken,
     /// Another torrent of the session, or another add under way, answers
     /// to one of the torrent's hashes and goes on in its place: a hybrid
     /// added once by each of its hashes.
@@ -473,6 +507,13 @@ enum Registered {
     Torrent(TorrentId, ManagedTorrentHandle),
     /// Another add under way answers to one of them.
     Taken,
+    /// The add named the v1 hash of a hybrid that the magnet which named
+    /// its v2 hash is adding: it ends, for this.
+    Ended(AddEnded),
+    /// The add named the v2 hash of a hybrid that the magnet which named
+    /// its v1 hash is adding: it goes on once that claim is over, which
+    /// this says.
+    Held(CancellationToken),
 }
 
 /// The most incoming connections waiting for a fetch to take them.

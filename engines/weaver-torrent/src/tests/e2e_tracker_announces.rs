@@ -2499,7 +2499,19 @@ async fn test_a_magnet_naming_one_hash_of_a_hybrid_goes_live_answering_to_both()
             Some(magnet_opts(&url, b'c')),
         )
         .await;
-    assert!(other.is_err(), "the add by the v1 hash went on");
+    assert!(is_duplicate(&other), "{:?}", other.err());
+    let same = session
+        .add_torrent(
+            AddTorrent::from_url(link_of(v2_only)),
+            Some(magnet_opts(&url, b'c')),
+        )
+        .await;
+    let refused = same.err().context("a second add by the v2 hash went on")?;
+    assert_eq!(
+        refused.downcast_ref::<crate::AddEnded>(),
+        Some(&crate::AddEnded::Taken),
+        "{refused:?}"
+    );
 
     let _ = answer.send(Ok(in_memory_after()));
     let handle = add.await??.into_handle().context("expected a handle")?;
@@ -2509,6 +2521,65 @@ async fn test_a_magnet_naming_one_hash_of_a_hybrid_goes_live_answering_to_both()
     }
     let queries = all_heard_once_stopped(&session, &mut heard).await;
     assert!(events_of(&queries, b'c', None).is_empty(), "{queries:?}");
+    Ok(())
+}
+
+// A hybrid added by each hash on one session, the v1 add's metadata in before
+// the v2 add reaches its claim: the v1 add holds both hashes as the v2 add
+// asks for its own, then ends in its hook, as the embedder ends the add that
+// did not name the v2 hash. The v2 add goes on, answering to both, and the
+// v1 add announced under the hash it named alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_hybrids_v2_add_goes_on_when_the_v1_add_held_its_hash_first() -> anyhow::Result<()> {
+    setup_test_logging();
+    let (hashes, info) = hybrid_info()?;
+    let (v1_only, v2_only) = halves(hashes);
+    let v1 = hashes.v1.context("v1")?;
+    let v2 = hashes.v2.context("v2")?.truncate_for_dht();
+    let (peer, _greeted) = hybrid_peer(info, Vec::new()).await?;
+    let tracker = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let url = format!("http://{}/announce", tracker.local_addr()?);
+    let mut heard = noting_tracker(tracker, answer_with_peer(peer)?);
+    let out = TempDir::with_prefix("test_hybrid_v2_claims_late")?;
+    let session = Session::new_with_opts(out.path().into(), answered_stop_session_opts()?).await?;
+
+    let (hook, learned, answer) = crate::test_support::gated_hook();
+    let (by_v1, _table) = spawn_magnet_add(&session, link_of(v1_only), &url, b'a', hook).await?;
+    let learned = learned.await?;
+    assert_eq!(learned.ended_add, None);
+    assert!(session.db.read().is_claimed(v2));
+
+    // An add asks for its claim in its first poll.
+    let mut by_v2 = Box::pin(session.add_torrent(
+        AddTorrent::from_url(link_of(v2_only)),
+        Some(magnet_opts(&url, b'b')),
+    ));
+    let asked = futures::poll!(by_v2.as_mut());
+    let _ = answer.send(Err(crate::AddEnded::Duplicate.into()));
+    let ended = by_v1.await?;
+    assert!(is_duplicate(&ended), "{:?}", ended.err());
+
+    let added = match asked {
+        std::task::Poll::Ready(added) => added,
+        std::task::Poll::Pending => by_v2.await,
+    };
+    let handle = added
+        .context("the v2 add was lost")?
+        .into_handle()
+        .context("expected a handle")?;
+    for hash in [v1, v2] {
+        let found = session.get(crate::api::TorrentIdOrHash::Hash(hash));
+        assert_eq!(found.map(|t| t.id()), Some(handle.id()));
+    }
+    handle.wait_until_initialized().await?;
+    let queries = all_heard_once_stopped(&session, &mut heard).await;
+    let a_peer = "a".repeat(20);
+    let under: std::collections::HashSet<_> = queries
+        .iter()
+        .filter(|q| param(q, "peer_id") == Some(a_peer.as_str()))
+        .map(|q| param(q, "info_hash"))
+        .collect();
+    assert_eq!(under.len(), 1, "{queries:?}");
     Ok(())
 }
 

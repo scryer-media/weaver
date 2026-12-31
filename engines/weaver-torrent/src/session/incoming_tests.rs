@@ -1803,6 +1803,40 @@ async fn a_hybrids_known_add_and_its_magnet_today() {
         db.release_fetch(known);
         assert!(db.fetching.is_empty());
     }
+
+    // The v1 magnet's claim grown onto both hashes: the v2 magnet is told
+    // once it is over, which the drop of the add's registration ends.
+    let key = {
+        let mut db = session.db.write();
+        let key = fetch(db.claim(v1_only, None, magnet()));
+        assert!(matches!(db.grow_claim(key, v1_only, both), Grown::Claimed));
+        key
+    };
+    let registration = super::FetchRegistration {
+        session: Arc::downgrade(&session),
+        key: Some(key),
+    };
+    let held = session.db.write().claim(v2_only, None, magnet());
+    let Registered::Held(over) = held else {
+        panic!("the v2 magnet does not wait");
+    };
+    // One naming both hashes names a hash the v1 magnet named.
+    let named_both = session.db.write().claim(both, None, magnet());
+    assert!(matches!(named_both, Registered::Taken));
+    assert!(!over.is_cancelled());
+    drop(registration);
+    assert!(over.is_cancelled());
+    {
+        let mut db = session.db.write();
+        let key = fetch(db.claim(v2_only, None, magnet()));
+        // The v2 magnet's claim grown onto both: the v1 magnet ends at once.
+        assert!(matches!(db.grow_claim(key, v2_only, both), Grown::Claimed));
+        assert!(matches!(
+            db.claim(v1_only, None, magnet()),
+            Registered::Ended(super::AddEnded::Duplicate)
+        ));
+        db.release_fetch(key);
+    }
     session.stop().await;
 }
 

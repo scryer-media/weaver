@@ -810,6 +810,216 @@ async fn a_hybrid_added_by_each_hash_on_two_routes_goes_on_as_its_v2_add_when_th
     a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(false, true).await;
 }
 
+// Until the next step at `hold` is there, by the receiver; it goes on once
+// the sender is used or dropped.
+fn held_at_next(
+    hold: &crate::torrents::service::Hold,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (reaching, reached) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    hold.set(reaching, released);
+    (reached, release)
+}
+
+// The magnets by the v1 and the v2 hash of the hybrid.
+fn hybrid_xts() -> [String; 2] {
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    [
+        format!("urn:btih:{}", hashes.v1.unwrap().as_string()),
+        format!("urn:btmh:1220{}", hashes.v2.unwrap().as_string()),
+    ]
+}
+
+// The add of the hybrid by its v1 hash ended in history as a duplicate, and
+// its add by the v2 hash is the one torrent left, holding both hashes. Once
+// the service has stopped, the v2 add's tracker heard one `started` and one
+// `stopped` under the hash that add named, and under the other, which its
+// announces take on with its metadata, at most the same. The v1 add's heard
+// that hash alone: one `started` and one `stopped`, or nothing of an add that
+// ended before it claimed its hash, `v1_announced` unset.
+async fn left_as_the_v2_add(rig: &Rig, by_v1: &Fetching, by_v2: &Fetching, v1_announced: bool) {
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    let (v1, v2) = (hashes.v1.unwrap(), hashes.v2.unwrap());
+    let history = in_history(rig, by_v1.job_id).await;
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
+    assert_eq!(
+        history.error_message,
+        Some(weaver_torrent::AddEnded::Duplicate.to_string())
+    );
+    let stored = rig
+        .db
+        .get_torrent(by_v2.job_id)
+        .unwrap()
+        .unwrap_or_else(|| {
+            let ended = rig.db.get_job_history(by_v2.job_id.0).unwrap();
+            panic!("the v2 add ended: {:?}", ended.map(|row| row.error_message))
+        });
+    assert_eq!(
+        (stored.infohash_v1, stored.infohash_v2),
+        (Some(v1.0), Some(v2.0))
+    );
+    assert!(rig.db.get_torrent(by_v1.job_id).unwrap().is_none());
+    let views = rig.service.torrents(None).await;
+    let left: Vec<JobId> = views.iter().map(|view| view.job_id).collect();
+    assert_eq!(left, [by_v2.job_id]);
+    rig.service.stop().await;
+
+    let (v1_hash, v2_hash) = (v1.0.to_vec(), v2.0[..20].to_vec());
+    assert_eq!(by_v2.events(&v2_hash), [Told::Started, Told::Stopped]);
+    let grown = by_v2.events(&v1_hash);
+    assert!(
+        [Told::Started, Told::Stopped].starts_with(&grown),
+        "{grown:?}"
+    );
+    if v1_announced {
+        assert_eq!(by_v1.events(&v1_hash), [Told::Started, Told::Stopped]);
+        assert_eq!(by_v1.hashes(), [v1_hash]);
+    } else {
+        assert!(by_v1.hashes().is_empty());
+    }
+}
+
+// A hybrid added once by each of its hashes on one session, the metadata of
+// the first add in before the second claims its hash there: the add by the
+// v2 hash goes on, and the other ends as a duplicate.
+async fn a_hybrid_whose_other_add_has_not_claimed_goes_on_as_its_v2_add(v2_first: bool) {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let xts = hybrid_xts();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let first = fetching_by(&rig.service, &xts[usize::from(v2_first)], None).await;
+    let mut heard = first.heard.clone();
+    heard.wait_for(|heard| !heard.is_empty()).await.unwrap();
+    let (claiming, claim) = held_at_next(&rig.service.inner.holds.resolve_claim);
+    let second = fetching_by(&rig.service, &xts[usize::from(!v2_first)], None).await;
+    claiming.await.unwrap();
+
+    first.open(seeder.clone());
+    second.open(seeder);
+    let (by_v1, by_v2) = if v2_first {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    in_history(&rig, by_v1.job_id).await;
+    // Dropped where it waited when it is the one that ended.
+    let _ = claim.send(());
+    rig.service
+        .fetches_ended(if v2_first { 1 } else { 2 })
+        .await;
+    left_as_the_v2_add(&rig, by_v1, by_v2, !v2_first).await;
+    seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_goes_on_when_the_v1_metadata_comes_before_its_claim() {
+    a_hybrid_whose_other_add_has_not_claimed_goes_on_as_its_v2_add(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_goes_on_when_its_metadata_comes_before_the_v1_claim() {
+    a_hybrid_whose_other_add_has_not_claimed_goes_on_as_its_v2_add(true).await;
+}
+
+// The add by the v2 hash stored once the add by the v1 hash has passed its
+// duplicate check and before it writes its metainfo: that write is refused,
+// the v1 add ends as a duplicate, and the v2 add, which waited for its claim,
+// goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_stored_before_the_v1_metainfo_is_written_goes_on() {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let xts = hybrid_xts();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let (writing, write) = held_at_next(&rig.service.inner.holds.claimed);
+    let by_v1 = fetching_by(&rig.service, &xts[0], None).await;
+    by_v1.open(seeder.clone());
+    writing.await.unwrap();
+    let by_v2 = fetching_by(&rig.service, &xts[1], None).await;
+    by_v2.open(seeder);
+    write.send(()).unwrap();
+    rig.service.fetches_ended(2).await;
+    left_as_the_v2_add(&rig, &by_v1, &by_v2, true).await;
+    seeding.stop().await;
+}
+
+// The other order: the add by the v1 hash stored once the add by the v2 hash
+// has passed its duplicate check. Its session ends it, and it is on its way
+// to history as the v2 add's write is refused: the v2 add waits for it to
+// leave, then writes its metainfo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_goes_on_when_the_v1_add_is_stored_before_its_metainfo_is_written() {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let xts = hybrid_xts();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let (writing, write) = held_at_next(&rig.service.inner.holds.claimed);
+    let by_v2 = fetching_by(&rig.service, &xts[1], None).await;
+    by_v2.open(seeder);
+    writing.await.unwrap();
+    let (failing, fail) = held_at_next(&rig.service.inner.holds.fail);
+    let by_v1 = fetching_by(&rig.service, &xts[0], None).await;
+    failing.await.unwrap();
+    write.send(()).unwrap();
+    // An edit, which changes nothing, waits for the v2 add's metadata step:
+    // it is taken once the refused write has let that go.
+    rig.service.set_forced(by_v2.job_id, false).await.unwrap();
+    assert!(rig.db.get_torrent(by_v1.job_id).unwrap().is_some());
+    fail.send(()).unwrap();
+    rig.service.fetches_ended(2).await;
+    left_as_the_v2_add(&rig, &by_v1, &by_v2, false).await;
+    seeding.stop().await;
+}
+
+// A magnet of a torrent its session holds and the service does not know
+// fails as a duplicate, not for a metainfo that never came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_its_session_already_has_fails_as_a_duplicate() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    let session = session_of(&rig.service, job_id).await;
+    let bytes = plain("elsewhere", 1);
+    let hash = parse(&bytes).unwrap().hashes.v1.unwrap();
+    session
+        .add_torrent(
+            weaver_torrent::AddTorrent::from_bytes(bytes),
+            Some(weaver_torrent::AddTorrentOptions {
+                paused: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let magnet = fetching_by(
+        &rig.service,
+        &format!("urn:btih:{}", hash.as_string()),
+        None,
+    )
+    .await;
+    let history = in_history(&rig, magnet.job_id).await;
+    assert_eq!(
+        history.error_message,
+        Some(weaver_torrent::AddEnded::Duplicate.to_string())
+    );
+    assert!(magnet.hashes().is_empty());
+    rig.service.stop().await;
+}
+
 // The finished job `job_id` ended in, once it is in history.
 async fn in_history(rig: &Rig, job_id: JobId) -> crate::history::JobHistoryRow {
     let mut retired = rig.service.retired();
@@ -1413,6 +1623,8 @@ async fn a_magnet_fetching_when_its_route_changes_fetches_again_on_the_new_route
     drop(live);
     let running = rig.service.inner.sessions.running().await;
     assert!(running.contains_key(&new), "{:?}", running.keys());
+    // Gone, the tracker refuses the stopped announce at once.
+    drop(listener);
     rig.service.stop().await;
 }
 
