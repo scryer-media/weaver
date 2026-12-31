@@ -1469,6 +1469,7 @@ fn scheduled_feed(id: u32, last_polled_at: Option<i64>) -> RssFeedRow {
 
 #[tokio::test(start_paused = true)]
 async fn due_sync_uses_a_cached_schedule_until_the_actual_deadline() {
+    crate::rss::service::test_clock::held_from_start();
     let temp = TempDir::new().unwrap();
     let db = Database::open_in_memory().unwrap();
     let service = build_service(temp.path(), db.clone());
@@ -1521,6 +1522,7 @@ async fn due_sync_uses_a_cached_schedule_until_the_actual_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn a_feed_without_a_route_waits_for_the_runtime_reload() {
+    crate::rss::service::test_clock::held_from_start();
     let temp = TempDir::new().unwrap();
     let db = Database::open_in_memory().unwrap();
     let service = build_service(temp.path(), db.clone());
@@ -1614,6 +1616,7 @@ async fn a_poll_during_a_route_reload_records_nothing_and_runs_when_it_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn a_scheduled_pause_parks_the_due_timer_until_resume() {
+    crate::rss::service::test_clock::held_from_start();
     let temp = TempDir::new().unwrap();
     let db = Database::open_in_memory().unwrap();
     let service = build_service(temp.path(), db.clone());

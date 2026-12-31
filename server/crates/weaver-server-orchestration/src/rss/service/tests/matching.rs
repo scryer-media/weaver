@@ -352,9 +352,9 @@ impl Fed {
 
 // Moves the service's clock on, with nothing in flight to be timed out.
 pub(super) async fn pass(secs: i64) {
-    tokio::time::pause();
+    crate::rss::service::test_clock::hold();
     tokio::time::advance(Duration::from_secs(secs as u64)).await;
-    tokio::time::resume();
+    crate::rss::service::test_clock::release();
 }
 
 // Three requests for an item that never comes, an hour and then six apart,
@@ -655,6 +655,7 @@ async fn a_kept_torrent_file_that_does_not_open_ends_its_item() {
 // not notice.
 #[tokio::test(start_paused = true)]
 async fn work_that_panics_is_begun_again_alone() {
+    crate::rss::service::test_clock::held_from_start();
     use crate::rss::poller::kept_running;
     let begun = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
     let work = |at: usize| {

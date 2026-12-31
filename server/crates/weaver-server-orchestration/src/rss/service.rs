@@ -341,6 +341,9 @@ pub struct RssServiceInner {
     jitter: fn() -> Jitter,
     #[cfg(test)]
     clock_origin: tokio::time::Instant,
+    // What the clock had run by itself when this service began.
+    #[cfg(test)]
+    clock_ran: std::time::Duration,
     #[cfg(test)]
     pub(super) clock_epoch: std::sync::atomic::AtomicI64,
     // Full feed rows the due-sync path has loaded.
@@ -380,20 +383,17 @@ impl RssService {
         unix_now_secs()
     }
 
-    // Unit tests drive the poller with tokio's paused clock.
+    // Unit tests move the clock themselves: it reads only what a test
+    // advanced it by and what a wait took while it was held, never the time
+    // the test took to run.
     #[cfg(test)]
     pub(super) fn now(&self) -> i64 {
         let epoch = &self.inner.clock_epoch;
+        let ran = test_clock::ran().saturating_sub(self.inner.clock_ran);
+        let moved = self.inner.clock_origin.elapsed().saturating_sub(ran);
         epoch
             .load(std::sync::atomic::Ordering::Relaxed)
-            .saturating_add(
-                self.inner
-                    .clock_origin
-                    .elapsed()
-                    .as_secs()
-                    .try_into()
-                    .unwrap_or(i64::MAX),
-            )
+            .saturating_add(moved.as_secs().try_into().unwrap_or(i64::MAX))
     }
 
     pub(super) fn jitter(&self) -> Jitter {
@@ -433,6 +433,8 @@ impl RssService {
                 jitter,
                 #[cfg(test)]
                 clock_origin: tokio::time::Instant::now(),
+                #[cfg(test)]
+                clock_ran: test_clock::ran(),
                 #[cfg(test)]
                 clock_epoch: unix_now_secs().into(),
                 #[cfg(test)]
@@ -706,6 +708,59 @@ pub(super) fn same_rss_origin(request_url: &reqwest::Url, feed_url: &reqwest::Ur
             .zip(feed_url.host_str())
             .is_some_and(|(request_host, feed_host)| request_host.eq_ignore_ascii_case(feed_host))
         && request_url.port_or_known_default() == feed_url.port_or_known_default()
+}
+
+// The clock of the unit tests. Tokio's clock runs by itself whenever a test
+// has not held it, so that the test's sockets and store are waited for; how
+// long it ran so is kept here and taken out of what a service reads.
+#[cfg(test)]
+pub(super) mod test_clock {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+
+    #[derive(Clone, Copy)]
+    enum Clock {
+        // Runs by itself since then.
+        Running(Instant),
+        Held,
+    }
+
+    thread_local! {
+        static CLOCK: Cell<Option<Clock>> = const { Cell::new(None) };
+        static RAN: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    // How long the clock has run by itself on this thread. A thread that was
+    // told nothing takes it as running from its first reading.
+    pub(in crate::rss) fn ran() -> Duration {
+        let clock = CLOCK.get().unwrap_or_else(|| {
+            let clock = Clock::Running(Instant::now());
+            CLOCK.set(Some(clock));
+            clock
+        });
+        match clock {
+            Clock::Running(since) => RAN.get().saturating_add(since.elapsed()),
+            Clock::Held => RAN.get(),
+        }
+    }
+
+    // A test that starts with the clock held says so before anything reads it.
+    pub(in crate::rss) fn held_from_start() {
+        CLOCK.set(Some(Clock::Held));
+    }
+
+    pub(in crate::rss) fn hold() {
+        RAN.set(ran());
+        CLOCK.set(Some(Clock::Held));
+        tokio::time::pause();
+    }
+
+    pub(in crate::rss) fn release() {
+        tokio::time::resume();
+        CLOCK.set(Some(Clock::Running(Instant::now())));
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -538,9 +538,9 @@ impl Searched {
 
 // Moves the service's clock on, with nothing in flight to be timed out.
 async fn pass(secs: i64) {
-    tokio::time::pause();
+    crate::rss::service::test_clock::hold();
     tokio::time::advance(Duration::from_secs(secs.max(0) as u64)).await;
-    tokio::time::resume();
+    crate::rss::service::test_clock::release();
 }
 
 // A torrent is searched for by its name as it is, whatever it may mean, with
@@ -770,6 +770,8 @@ async fn a_source_asks_with_the_secret_it_links() {
         ))
     });
     let asked_with = async |value: &str, in_url: &str| {
+        // The time between two asks of one source goes by first.
+        pass(SEARCH_SPACING_SECS).await;
         assert_eq!(searched.service.test_source(1).await, Ok(0));
         let asked = std::mem::take(&mut *searched.served.asked.lock().unwrap());
         let [asked] = &asked[..] else {
@@ -792,6 +794,7 @@ async fn a_source_asks_with_the_secret_it_links() {
         vec![],
     );
     let requests = searched.served.requests();
+    pass(SEARCH_SPACING_SECS).await;
     assert_eq!(
         searched.service.test_source(1).await,
         Err(SearchSourceFault::SecretSealed)
@@ -985,14 +988,14 @@ async fn trying_a_source_out_waits_its_turn() {
     assert_eq!(searched.step().await, Step::Asked);
     assert_eq!(searched.served.requests(), 2);
     // With the clock held, only what waits moves it on.
-    tokio::time::pause();
+    crate::rss::service::test_clock::hold();
     let mut test = std::pin::pin!(searched.service.test_source(1));
     tokio::select! {
         came = &mut test => panic!("it did not wait: {came:?}"),
         () = tokio::time::sleep(Duration::from_secs(SEARCH_SPACING_SECS as u64 - 2)) => {}
     }
     assert_eq!(searched.served.requests(), 2);
-    tokio::time::resume();
+    crate::rss::service::test_clock::release();
     pass(3).await;
     assert!(test.await.is_ok());
     assert_eq!(searched.served.requests(), 3);
@@ -1079,9 +1082,8 @@ async fn a_result_refused_as_too_much_snoozes_its_source() {
         assert_eq!((searched.served.searches(), searched.last()), (1, None));
         assert_eq!(count(&searched.db, "cross_seed_snatches"), 2);
 
-        // Nothing is asked of it meanwhile, nor of the results left. The
-        // clock runs between steps, so this stops well short of the end.
-        pass(left - SEARCH_SPACING_SECS).await;
+        // Nothing is asked of it meanwhile, nor of the results left.
+        pass(left - 1).await;
         assert_eq!(searched.step().await, Step::Wait(Some(told)));
         assert_eq!(
             (searched.served.searches(), searched.served.fetched()),
@@ -1944,6 +1946,8 @@ async fn answers_with_secrets(lines: Lines) {
         searched.run(10 * SEARCH_SPACING_SECS).await;
         assert_eq!(searched.served.searches(), 1);
         searched.service.decide_matched().await;
+        // The time between two asks of one source goes by first.
+        pass(SEARCH_SPACING_SECS).await;
         if let Err(fault) = searched.service.test_source(1).await {
             said.push_str(&format!("{fault} {fault:?}"));
         }
@@ -1967,6 +1971,7 @@ async fn answers_with_secrets(lines: Lines) {
             )))],
         );
         let service = searched.service.clone();
+        pass(SEARCH_SPACING_SECS).await;
         let asked = tokio::spawn(async move { service.test_source(1).await });
         if fault == SearchSourceFault::TimedOut {
             // The request is in: only its time can end it.
