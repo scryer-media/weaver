@@ -145,6 +145,133 @@ async fn a_torrent_stops_before_it_writes_what_another_seeds() {
     assert_eq!(tree(&held.dir), before);
 }
 
+// Every read of the torrent's files waits while this is held, so no check of
+// them ends.
+async fn reads_held(service: &TorrentService, job_id: JobId) -> tokio::sync::OwnedSemaphorePermit {
+    let turns = Arc::clone(store_of(service, job_id).await.read_turns().semaphore());
+    turns
+        .acquire_many_owned(SOLID_READERS as u32)
+        .await
+        .unwrap()
+}
+
+// The torrent's published row once `holds` of it, read again at each publish
+// and with none made here.
+async fn row_once(
+    service: &TorrentService,
+    job_id: JobId,
+    holds: impl Fn(&TorrentView) -> bool,
+) -> TorrentView {
+    let mut changes = service.snapshot().subscribe();
+    loop {
+        changes.borrow_and_update();
+        if let Some(row) = service.snapshot().row(job_id)
+            && holds(&row.view)
+        {
+            return row.view.clone();
+        }
+        changes.changed().await.unwrap();
+    }
+}
+
+// The torrent asked to be paused, or stopped for good, as `intent` says.
+async fn set_aside(service: &TorrentService, job_id: JobId, intent: TorrentIntent) {
+    service.pause(job_id).await.unwrap();
+    service.set_intent(job_id, intent).await.unwrap();
+    service.publish().await;
+}
+
+// A paused or stopped torrent rechecked shows the check while it runs and
+// is paused or stopped again once it ends, with the pieces it found
+// (qBittorrent `TorrentImpl::forceRecheck`, which starts a stopped torrent
+// until its files are checked).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recheck_of_a_torrent_set_aside_shows_until_it_ends() {
+    for (intent, aside) in [
+        (TorrentIntent::Paused, TorrentState::Paused),
+        (TorrentIntent::Stopped, TorrentState::Stopped),
+    ] {
+        let held = bound(|_| {}).await;
+        let service = &held.rig.service;
+        let job_id = held.source;
+        set_aside(service, job_id, intent).await;
+        let before = service.torrent(job_id).await.unwrap();
+        assert_eq!(before.state, aside);
+
+        let reads = reads_held(service, job_id).await;
+        let mut judged = service.inner.checks_judged.subscribe();
+        let at = *judged.borrow_and_update();
+        service.recheck(job_id).await.unwrap();
+        let handle = handle_of(service, job_id).await;
+        assert!(handle.wait_until_checking_pieces().await);
+        service.publish().await;
+        let row = service.snapshot().row(job_id).unwrap();
+        assert_eq!(row.view.state, TorrentState::CheckingFiles, "{intent:?}");
+
+        drop(reads);
+        judged.wait_for(|judged| *judged > at).await.unwrap();
+        let row = service.snapshot().row(job_id).unwrap();
+        assert_eq!(row.view.state, aside);
+        assert_eq!(row.view.have_bytes, before.total_bytes);
+        assert!(handle.is_paused());
+        service.stop().await;
+    }
+}
+
+// The row goes from the start of a check to the check itself as the check
+// does, with no publish asked for and no tick between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_past_its_saved_state_is_published() {
+    let held = bound(|_| {}).await;
+    let service = &held.rig.service;
+    let job_id = held.source;
+    set_aside(service, job_id, TorrentIntent::Paused).await;
+    let tick = service.hold_tick().await;
+    let reads = reads_held(service, job_id).await;
+    service.recheck(job_id).await.unwrap();
+    row_once(service, job_id, |view| {
+        view.state == TorrentState::CheckingFiles
+    })
+    .await;
+    drop((reads, tick));
+    service.stop().await;
+}
+
+// A pause or a stop asked for while a recheck runs is shown at once, the
+// check going on (qBittorrent `TorrentImpl::stop` ends the recheck's stop
+// condition).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_set_aside_during_its_recheck_no_longer_shows_it() {
+    for (intent, aside) in [
+        (TorrentIntent::Paused, TorrentState::Paused),
+        (TorrentIntent::Stopped, TorrentState::Stopped),
+    ] {
+        let held = bound(|_| {}).await;
+        let service = &held.rig.service;
+        let job_id = held.source;
+        set_aside(service, job_id, TorrentIntent::Paused).await;
+        let reads = reads_held(service, job_id).await;
+        service.recheck(job_id).await.unwrap();
+        let handle = handle_of(service, job_id).await;
+        assert!(handle.wait_until_checking_pieces().await);
+        let checking = service.torrent(job_id).await.unwrap();
+        assert_eq!(checking.state, TorrentState::CheckingFiles);
+
+        service.set_intent(job_id, intent).await.unwrap();
+        let view = service.torrent(job_id).await.unwrap();
+        assert_eq!(view.state, aside);
+        assert!(
+            matches!(
+                handle.stats().state,
+                weaver_torrent::TorrentStatsState::Initializing { checking: true, .. }
+            ),
+            "its check goes on"
+        );
+        drop(reads);
+        service.stop().await;
+    }
+}
+
 // A check asked for that ends in the stop is shown as it ends: the row that
 // showed it checking shows it stopped, and for what, with no tick between.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -154,18 +281,15 @@ async fn a_recheck_that_stops_a_torrent_shows_it_as_it_ends() {
     let job_id = held.placed(rival(), false).await;
     stopped_for(service, job_id, held.source).await;
 
-    // Every read of its files waits, so the check cannot end.
-    let turns = Arc::clone(store_of(service, job_id).await.read_turns().semaphore());
-    let reads = turns
-        .acquire_many_owned(SOLID_READERS as u32)
-        .await
-        .unwrap();
+    let reads = reads_held(service, job_id).await;
     let mut judged = service.inner.checks_judged.subscribe();
     let before = *judged.borrow_and_update();
     service.recheck(job_id).await.unwrap();
-    let row = service.snapshot().row(job_id).unwrap();
-    assert_eq!(row.view.state, TorrentState::CheckingFiles);
-    assert_eq!(row.view.stated, None);
+    let row = row_once(service, job_id, |view| {
+        view.state == TorrentState::CheckingFiles
+    })
+    .await;
+    assert_eq!(row.stated, None);
 
     drop(reads);
     judged.wait_for(|judged| *judged > before).await.unwrap();

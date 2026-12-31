@@ -22,6 +22,7 @@ use crate::torrents::relocate;
 use crate::torrents::relocate::{Carried, Existing, MoveError, Shares};
 use crate::torrents::rename::RenameCause;
 use crate::torrents::shared::{Leaving, shared_paths};
+use crate::torrents::status::CheckCause;
 use crate::torrents::storage::Pieces;
 use crate::torrents::store::TorrentStore;
 use crate::torrents::tee::Placed;
@@ -1033,6 +1034,7 @@ impl TorrentService {
                         .map_err(|error| ActionError::State(StateFault::Recheck(error.into())))?;
                     torrent.hold(store.file_have());
                     torrent.check_owed = true;
+                    torrent.check = CheckCause::Asked;
                 }
                 Ok(())
             })
@@ -1058,6 +1060,7 @@ impl TorrentService {
                         .map_err(|error| ActionError::State(StateFault::Recheck(error.into())))?;
                     torrent.hold(store.file_have());
                     torrent.check_owed = true;
+                    torrent.check = CheckCause::Asked;
                 }
                 torrent.files_missing = false;
                 Ok(true)
@@ -1088,6 +1091,7 @@ impl TorrentService {
             // it ends, and a write it refuses holds it anew. What it finds
             // is judged once it ends.
             self.end_disk_room(torrent);
+            torrent.check = CheckCause::Asked;
             self.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
         }
         Ok(false)

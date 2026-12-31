@@ -6,6 +6,7 @@ use super::live::Live;
 use super::{TorrentService, files_dir, locked};
 use crate::jobs::JobId;
 use crate::torrents::intake::Intake;
+use crate::torrents::status::CheckCause;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -540,7 +541,8 @@ impl TorrentService {
     // the judgement does, and never pauses it as a start. A torrent found
     // whole that owes the move to its save folder makes it now, as `owed`
     // says. A check an error ended leaves nothing to judge: the torrent is
-    // shown stopped by it at once.
+    // shown stopped by it at once. The torrent is shown again as the check
+    // goes from its saved state to its pieces, not at the next tick.
     pub fn rejudge_after_check(
         &self,
         torrent: &mut Live,
@@ -554,12 +556,20 @@ impl TorrentService {
         let stopping = session.cancellation_token().clone().cancelled_owned();
         let handle = Arc::clone(handle);
         self.keep(tokio::spawn(async move {
+            tokio::pin!(stopping);
+            let checking = tokio::select! {
+                checking = handle.wait_until_checking_pieces() => checking,
+                () = &mut stopping => false,
+            };
+            if checking {
+                service.publish_job(job_id).await;
+            }
             let end = tokio::select! {
                 checked = handle.wait_until_initialized() => match checked {
                     Ok(()) => CheckEnd::Passed,
                     Err(_) => CheckEnd::Failed,
                 },
-                () = stopping => CheckEnd::SessionStopping,
+                () = &mut stopping => CheckEnd::SessionStopping,
             };
             let mut live = service.inner.live.lock().await;
             let Some(torrent) = live.get_mut(&job_id) else {
@@ -571,6 +581,7 @@ impl TorrentService {
                 .is_some_and(|rechecked| Arc::ptr_eq(rechecked, &handle))
             {
                 torrent.rechecked = None;
+                torrent.check = CheckCause::Joining;
             }
             let same = torrent
                 .attached

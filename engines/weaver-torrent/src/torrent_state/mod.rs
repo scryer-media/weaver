@@ -2138,6 +2138,26 @@ impl ManagedTorrent {
         .boxed()
     }
 
+    /// Resolves once the torrent's check is past its saved state, reading
+    /// its pieces back or waiting its turn to (true), or once the torrent is
+    /// no longer initializing (false).
+    pub async fn wait_until_checking_pieces(&self) -> bool {
+        loop {
+            let changed = self.next_state_change();
+            let checking = self.with_state(|state| match state {
+                ManagedTorrentState::Initializing(init) => init.is_reading_pieces().then_some(true),
+                ManagedTorrentState::Paused(_)
+                | ManagedTorrentState::Live(_)
+                | ManagedTorrentState::Error(_)
+                | ManagedTorrentState::None => Some(false),
+            });
+            if let Some(checking) = checking {
+                return checking;
+            }
+            changed.await;
+        }
+    }
+
     /// Resolves once a run has every wanted piece.
     #[inline(never)]
     pub fn wait_until_completed(&self) -> BoxFuture<'_, anyhow::Result<()>> {

@@ -1842,16 +1842,29 @@ impl TorrentService {
                 }
                 // Nothing is said as the run's start from what was saved
                 // ends: the torrent is shown once it has, not at the next
-                // tick. A run removed from its session ends the start, and
-                // a session that stops ends the wait.
+                // tick, and so is a check that goes on from what was saved to
+                // its pieces; one owed is shown by `rejudge_after_check`. A
+                // run removed from its session ends the start, and a session
+                // that stops ends the wait.
                 {
+                    let owed = torrent.check_owed;
                     let started = Arc::clone(&handle);
                     let stopping = session.cancellation_token().clone().cancelled_owned();
                     let service = self.clone();
                     self.keep(tokio::spawn(async move {
+                        tokio::pin!(stopping);
+                        if !owed {
+                            let checking = tokio::select! {
+                                checking = started.wait_until_checking_pieces() => checking,
+                                () = &mut stopping => return,
+                            };
+                            if checking {
+                                service.publish_job(job_id).await;
+                            }
+                        }
                         tokio::select! {
                             _ = started.wait_until_initialized() => {}
-                            () = stopping => return,
+                            () = &mut stopping => return,
                         }
                         drop(started);
                         service.publish_job(job_id).await;

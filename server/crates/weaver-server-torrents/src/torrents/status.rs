@@ -104,6 +104,15 @@ impl std::hash::Hash for Stated {
     }
 }
 
+/// Why a check reads a torrent's pieces back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckCause {
+    /// Weaver's own: as it joins its session, or after its files changed.
+    Joining,
+    /// A recheck was asked for.
+    Asked,
+}
+
 /// What the session says of a torrent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Engine {
@@ -404,6 +413,8 @@ impl Projected {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observed {
     pub engine: Engine,
+    /// Why its pieces are read back, while they are.
+    pub check: CheckCause,
     pub has_metadata: bool,
     /// Where its metadata fetch asks for peers, while one runs.
     pub fetch: Option<FetchPhase>,
@@ -523,6 +534,16 @@ pub fn project(seen: &Observed) -> Projected {
     if seen.files_missing {
         return Projected::new(TorrentState::FilesMissing, None);
     }
+    // A recheck asked for shows while it runs, also on a paused or stopped
+    // torrent: qBittorrent `TorrentImpl::forceRecheck` starts a stopped one
+    // with the stop condition FilesChecked (torrentimpl.cpp:1744-1749), so
+    // it is stopped again only once its files are checked.
+    if matches!(seen.engine, Engine::Checking) {
+        match seen.check {
+            CheckCause::Asked => return Projected::new(TorrentState::CheckingFiles, None),
+            CheckCause::Joining => {}
+        }
+    }
     match seen.kept {
         KeptIntent::Intent(TorrentIntent::Paused) | KeptIntent::AwaitingCheck => {
             return Projected::new(
@@ -542,9 +563,10 @@ pub fn project(seen: &Observed) -> Projected {
         }
         KeptIntent::Intent(TorrentIntent::Resumed) => {}
     }
-    // A check shows while it runs, past whatever holds the torrent in the
-    // queue (qBittorrent `TorrentImpl::updateState` decides Checking before
-    // Queued, and only for a torrent that is not stopped).
+    // Any other check shows while it runs, past whatever holds the torrent
+    // in the queue (qBittorrent `TorrentImpl::updateState` decides Checking
+    // before Queued, and only for a torrent that is not stopped; one stopped
+    // that is rechecked was started for it, above).
     if matches!(seen.engine, Engine::Checking) {
         return Projected::new(TorrentState::CheckingFiles, None);
     }
@@ -916,6 +938,7 @@ mod tests {
     fn seen(engine: Engine) -> Observed {
         Observed {
             engine,
+            check: CheckCause::Joining,
             has_metadata: true,
             fetch: None,
             complete: false,
@@ -1185,6 +1208,86 @@ mod tests {
         );
     }
 
+    // A recheck asked for shows while it runs, whatever was asked of the
+    // torrent (qBittorrent `TorrentImpl::forceRecheck` starts a stopped one
+    // until its files are checked); any other check of one paused or stopped
+    // leaves it so. A start from what was saved, a move and files not there
+    // show before both.
+    #[test]
+    fn a_recheck_asked_for_shows_on_a_paused_or_stopped_torrent() {
+        let checked = |kept, check| Observed {
+            kept,
+            check,
+            ..seen(Engine::Checking)
+        };
+        for (kept, joining) in [
+            (
+                KeptIntent::Intent(TorrentIntent::Resumed),
+                TorrentState::CheckingFiles,
+            ),
+            (
+                KeptIntent::Intent(TorrentIntent::Paused),
+                TorrentState::Paused,
+            ),
+            (
+                KeptIntent::Intent(TorrentIntent::Stopped),
+                TorrentState::Stopped,
+            ),
+            (KeptIntent::AwaitingCheck, TorrentState::Paused),
+            (KeptIntent::WoundDown, TorrentState::Stopped),
+            (KeptIntent::CopyFailed, TorrentState::Stopped),
+        ] {
+            assert_eq!(
+                project(&checked(kept, CheckCause::Joining)).0,
+                joining,
+                "{kept:?}"
+            );
+            let asked = checked(kept, CheckCause::Asked);
+            assert_eq!(
+                project(&asked),
+                (TorrentState::CheckingFiles, None),
+                "{kept:?}"
+            );
+            for (first, state) in [
+                (
+                    Observed {
+                        engine: Engine::Starting,
+                        ..asked.clone()
+                    },
+                    TorrentState::CheckingResumeData,
+                ),
+                (
+                    Observed {
+                        moving: true,
+                        ..asked.clone()
+                    },
+                    TorrentState::Moving,
+                ),
+                (
+                    Observed {
+                        files_missing: true,
+                        ..asked.clone()
+                    },
+                    TorrentState::FilesMissing,
+                ),
+            ] {
+                assert_eq!(project(&first).0, state, "{kept:?}");
+            }
+            // Its end leaves it as it was asked to be.
+            assert_eq!(
+                project(&Observed {
+                    engine: Engine::Paused { finished: false },
+                    ..asked
+                }),
+                project(&Observed {
+                    kept,
+                    ..seen(Engine::Paused { finished: false })
+                }),
+                "{kept:?}"
+            );
+        }
+    }
+
     // A torrent whose directory is on the move says so, whatever its
     // session is doing.
     #[test]
@@ -1242,9 +1345,9 @@ mod tests {
             project(&seen(Engine::Checking)),
             (TorrentState::CheckingFiles, None)
         );
-        // A recheck shows while it runs, past what holds the torrent in the
-        // queue; a paused or stopped torrent being checked is still paused
-        // or stopped.
+        // A check shows while it runs, past what holds the torrent in the
+        // queue; a paused or stopped torrent checked as it joins its session
+        // is still paused or stopped.
         assert_eq!(
             project(&Observed {
                 kept: KeptIntent::Intent(TorrentIntent::Paused),

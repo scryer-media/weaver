@@ -681,15 +681,20 @@ async fn qui_adds_at_its_link_tree() {
 }
 
 // What cross-seed does with a match to recheck once it is added: stops it
-// and rechecks it (QBittorrent.ts:548-560), then resumes it from the first
-// state that is not a check (QBittorrent.ts:1038-1108).
+// and rechecks it (QBittorrent.ts:570-582), then resumes it from the first
+// state that is not a check (QBittorrent.ts:1038-1108). It waits 15 seconds
+// before its first look (QBittorrent.ts:1044, `resumeSleepTime` of
+// TorrentClient.ts:288), so it does not meet the `checkingResumeData` a
+// recheck begins with, in qBittorrent too: that is read as a check here,
+// where nothing waits by time.
 async fn rechecked_and_resumed(client: &Client, torrent: &Made) {
     let hashes = format!("hashes={}", torrent.hex());
     client.done("torrents/stop", &hashes).await;
     client.done("torrents/recheck", &hashes).await;
     let row = client
         .row_when(torrent, |row| {
-            !["checkingDL", "checkingUP"].contains(&row["state"].as_str().unwrap())
+            !["checkingResumeData", "checkingDL", "checkingUP"]
+                .contains(&row["state"].as_str().unwrap())
         })
         .await;
     let state = row["state"].as_str().unwrap();
@@ -699,6 +704,10 @@ async fn rechecked_and_resumed(client: &Client, torrent: &Made) {
     );
     let left = row["amount_left"].as_u64().unwrap();
     assert!(left > 0 && left <= AUTO_RESUME_MAX, "{left}");
+    // What the check found is taken off: a row from before its end has all
+    // of the torrent left.
+    let size = row["size"].as_u64().unwrap();
+    assert!(left < size, "{left} of {size}");
     client.done("torrents/start", &hashes).await;
 }
 

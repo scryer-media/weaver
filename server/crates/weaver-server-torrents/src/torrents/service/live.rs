@@ -21,7 +21,7 @@ use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::LedgerTotals;
 use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::RouteKey;
-use crate::torrents::status::{Engine, Held, Observed};
+use crate::torrents::status::{CheckCause, Engine, Held, Observed};
 use crate::torrents::store::{Kept, TorrentStore};
 use crate::torrents::{
     FilePriority, KeptIntent, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord,
@@ -207,6 +207,10 @@ pub struct Live {
     // on, whose refused start holds only its download, as that judgement
     // holds it.
     pub(super) rechecked: Option<Arc<weaver_torrent::ManagedTorrent>>,
+    // Why its pieces are read back: asked for by a recheck, until that
+    // check ends (`rejudge_after_check`) or the torrent is stopped or
+    // paused (`keep_intent`).
+    pub(super) check: CheckCause,
     // Waits for room on its disk, and how: the service's wait for it is in
     // `Inner::disk_waits`.
     pub disk_held: Option<DiskHeld>,
@@ -457,6 +461,7 @@ impl Live {
             files_missing: false,
             check_owed: false,
             rechecked: None,
+            check: CheckCause::Joining,
             disk_held: None,
             start_refused: None,
             queued: false,
@@ -1006,10 +1011,13 @@ impl Live {
     }
 
     // Keep what is asked of the torrent. One asked to stop starts anew when
-    // it runs again, also while its route is down and no session holds it.
+    // it runs again, also while its route is down and no session holds it,
+    // and a recheck under way no longer shows (qBittorrent
+    // `TorrentImpl::stop` ends the stop condition a recheck set).
     pub(super) fn keep_intent(&mut self, kept: KeptIntent) {
         if kept != KeptIntent::Intent(TorrentIntent::Resumed) {
             self.identity.starts_anew();
+            self.check = CheckCause::Joining;
         }
         self.record.kept = kept;
     }
@@ -1160,6 +1168,7 @@ impl Live {
                 },
                 RestoreState::Done | RestoreState::Off => engine,
             },
+            check: self.check,
             // One whose stored metainfo does not decrypt has its metadata;
             // it is held, not fetching, and says why.
             has_metadata: self.layout.is_some() || self.sealed.is_some(),
