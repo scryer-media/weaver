@@ -1480,6 +1480,67 @@ async fn a_turn_belongs_to_one_script_and_not_to_the_whole_job() {
     assert_eq!(report.results.len(), 2);
 }
 
+// The scripts of a finished job run again, one waited for and one not, are
+// ended by the stop and recorded as cancelled.
+#[tokio::test]
+async fn stopping_the_executor_cancels_a_rerun_and_waits_for_it() {
+    use weaver_server_core::post_processing::settings::normalize_script_directory;
+
+    let data = tempfile::tempdir().unwrap();
+    let working_directory = data.path().join("work");
+    fs::create_dir_all(&working_directory).unwrap();
+    let db = Database::open_in_memory().unwrap();
+    enable_execution(&db);
+    db.save_post_processing_settings(&PostProcessingSettings {
+        concurrency: 2,
+        ..db.post_processing_settings().unwrap()
+    })
+    .unwrap();
+    finished_job(&db, 114, &working_directory);
+    let detached_started = gate(&working_directory, "detached_started");
+    let started = gate(&working_directory, "started");
+    // Never opened: only the stop can end the scripts.
+    gate(&working_directory, "never");
+
+    let detached = write_script(
+        data.path(),
+        "detached.sh",
+        "#!/bin/sh\nprintf 'up\\n' > \"$SAB_COMPLETE_DIR/detached_started\"\nread line < \"$SAB_COMPLETE_DIR/never\"\n",
+    );
+    let waited = write_script(
+        data.path(),
+        "waited.sh",
+        "#!/bin/sh\nprintf 'up\\n' > \"$SAB_COMPLETE_DIR/started\"\nread line < \"$SAB_COMPLETE_DIR/never\"\n",
+    );
+    db.replace_post_processing_script_directory(
+        &normalize_script_directory(&data.path().join("scripts")).unwrap(),
+    )
+    .unwrap();
+    not_waited_for(&db, &detached);
+    instance(&db, &waited);
+    let executor = executor(&db, data.path());
+    let admission = executor.admit_job_scripts(None).unwrap().unwrap();
+    executor
+        .start_rerun(114, admission, context(114, working_directory))
+        .unwrap();
+    wait_at_gate(detached_started).await;
+    wait_at_gate(started).await;
+
+    executor.stop().await;
+
+    let results = db.job_post_processing_results(114).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].script, waited);
+    assert_eq!(results[0].status, ScriptStatus::Cancelled);
+    db.background_scripts_settled().await;
+    let recorded = db.event_script_results(114).unwrap();
+    assert!(
+        recorded
+            .iter()
+            .any(|run| run.script == detached && run.status == ScriptStatus::Cancelled)
+    );
+}
+
 #[tokio::test]
 async fn cancelling_a_job_stops_a_script_nothing_waits_for() {
     let data = tempfile::tempdir().unwrap();

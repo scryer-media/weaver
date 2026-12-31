@@ -706,7 +706,7 @@ pub(crate) async fn run(
             },
             nntp_pool: Some(nntp_pool.clone()),
             spawn_history_delete_worker: true,
-            post_processing_executor: Some(post_processing_executor),
+            post_processing_executor: Some(post_processing_executor.clone()),
             torrents: torrents.clone(),
             torrent_availability,
             usage_recorder: Some(Arc::clone(&usage_recorder)),
@@ -921,6 +921,7 @@ pub(crate) async fn run(
                 waited_shutdown_write("schedule actions", schedule_task.shutdown()),
             );
             stop_rules(&rules).await;
+            stop_reruns(&post_processing_executor).await;
             stop_posting(&posting).await;
             stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
@@ -969,6 +970,7 @@ pub(crate) async fn run(
             // routes it rides go away. The pipeline's flag setting waits on
             // nothing, so it has no bound.
             stop_rules(&rules).await;
+            stop_reruns(&post_processing_executor).await;
             stop_posting(&posting).await;
             stop_torrent_create(&torrent_create).await;
             stop_torrents(torrents.as_ref()).await;
@@ -1037,6 +1039,7 @@ pub(crate) async fn run(
     );
     // Before the network stops; see the HTTP shutdown arm above.
     stop_rules(&rules).await;
+    stop_reruns(&post_processing_executor).await;
     stop_posting(&posting).await;
     stop_torrent_create(&torrent_create).await;
     stop_torrents(torrents.as_ref()).await;
@@ -1104,6 +1107,13 @@ async fn stop_torrent_create(service: &weaver_server_core::torrent_create::Torre
 // The scripts rules started stop, then the pass, before what it acts on does.
 async fn stop_rules(rules: &weaver_server_rules_jobs::RulesServer) {
     bounded_shutdown_step("rules", rules.stop()).await;
+}
+
+// The scripts run again for finished jobs stop, each recorded as cancelled.
+async fn stop_reruns(
+    executor: &weaver_server_core::post_processing::executor::PostProcessingExecutor,
+) {
+    bounded_shutdown_step("post-processing reruns", executor.stop()).await;
 }
 
 // The posting run stops after the article in flight, its state and staging

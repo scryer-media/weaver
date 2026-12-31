@@ -21,7 +21,7 @@ use weaver_server_core::post_processing::confinement::{
     ConfinementPathError, validate_operator_paths,
 };
 use weaver_server_core::post_processing::executor::{
-    PostProcessingExecutor, strict_security_enabled,
+    PostProcessingExecutor, RerunRefused, strict_security_enabled,
 };
 use weaver_server_core::post_processing::instances::InstanceTrigger;
 use weaver_server_core::post_processing::instances::ScriptInstance;
@@ -154,6 +154,13 @@ fn script_test_error(error: ScriptTestError) -> graphql_turbo::Error {
 // The rerun's preconditions on the job and its scripts.
 fn rerun_refused(message: &'static str) -> graphql_turbo::Error {
     graphql_error(RefusalCode::Conflict, message)
+}
+
+fn rerun_not_started(error: RerunRefused) -> graphql_turbo::Error {
+    let code = match error {
+        RerunRefused::Stopping => RefusalCode::Conflict,
+    };
+    graphql_error(code, error.to_string())
 }
 
 // The messages carry names only, never a secret's value.
@@ -794,14 +801,9 @@ impl PostProcessingMutation {
                 directory_kind,
             },
         };
-        tokio::spawn(async move {
-            if let Err(error) = executor
-                .execute_admitted_job(job_id, admission, context, None, None)
-                .await
-            {
-                tracing::error!(job_id, error = %error, "post-processing rerun failed");
-            }
-        });
+        executor
+            .start_rerun(job_id, admission, context)
+            .map_err(rerun_not_started)?;
         Ok(true)
     }
 
@@ -879,6 +881,12 @@ mod code_tests {
             let message = error.to_string();
             assert_code(header_error(error), &message, code);
         }
+    }
+
+    #[test]
+    fn a_rerun_refused_while_stopping_is_a_conflict() {
+        let error = RerunRefused::Stopping;
+        assert_code(rerun_not_started(error), &error.to_string(), "CONFLICT");
     }
 
     #[test]

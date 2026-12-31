@@ -1431,6 +1431,28 @@ async fn a_resumed_job_whose_scripts_had_all_started_runs_none_of_them() {
 
 // An exit-95 script (NONE) leaves the status the next script sees as it was,
 // so after only a skipped script that is still NONE.
+// Paused, a rerun waits for good, so only the stop can end it.
+#[tokio::test]
+async fn stopping_ends_the_reruns_and_takes_no_more() {
+    let (_db, root, executor, _instances) = interrupted_job(43);
+    let admission = executor.admit_job_scripts(None).unwrap().unwrap();
+    executor.pause();
+    executor
+        .start_rerun(43, admission.clone(), job_context(43, &root))
+        .unwrap();
+    while !executor.has_cancellable_job(43) {
+        tokio::task::yield_now().await;
+    }
+
+    executor.stop().await;
+
+    assert!(!executor.has_cancellable_job(43));
+    assert_eq!(
+        executor.start_rerun(43, admission, job_context(43, &root)),
+        Err(super::executor::RerunRefused::Stopping)
+    );
+}
+
 #[test]
 fn exit_95_leaves_the_previous_script_status_unchanged() {
     use super::executor::previous_script_status;
