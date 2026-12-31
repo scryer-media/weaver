@@ -2029,6 +2029,11 @@ struct StatusShared {
     /// What the session counts of its trackers, which the tests read here.
     #[cfg(test)]
     counts: Arc<TrackerStats>,
+    /// Whether an announce loop waits with no announce in flight: false from
+    /// the top of each of its turns, which reads the torrent, until it waits
+    /// again. A test waits for it before it holds what a turn reads.
+    #[cfg(test)]
+    waiting: tokio::sync::watch::Sender<bool>,
     /// The announce loops of the tracker task, one per hash, while it runs.
     runs: Mutex<Vec<std::sync::Weak<TrackerComms>>>,
     /// Where each tracker's row is. Locked only while the table is, after
@@ -2254,6 +2259,8 @@ impl TrackerStatus {
             protocols,
             #[cfg(test)]
             counts,
+            #[cfg(test)]
+            waiting: tokio::sync::watch::channel(false).0,
             runs: Default::default(),
         }))
     }
@@ -2525,6 +2532,13 @@ impl TrackerStatus {
     /// A snapshot of the table.
     pub fn announces(&self) -> Vec<TrackerAnnounce> {
         self.0.announces.borrow().clone()
+    }
+
+    /// Resolves once an announce loop waits with no announce in flight.
+    #[cfg(test)]
+    pub(crate) async fn loop_waits(&self) {
+        let mut waiting = self.0.waiting.subscribe();
+        let _ = waiting.wait_for(|waits| *waits).await;
     }
 
     /// Sees every change to the table.
@@ -3734,6 +3748,8 @@ impl TrackerComms {
         // Ends the announce to a tracker that has been removed.
         let mut aborts: HashMap<SupportedTracker, futures::future::AbortHandle> = HashMap::new();
         loop {
+            #[cfg(test)]
+            self.status.0.waiting.send_replace(false);
             let stats = self.stats.get();
             // Read under the list's lock, which a switch of the port takes
             // too: the list and the port it is due by are one. The announces
@@ -3778,6 +3794,11 @@ impl TrackerComms {
                 }
             }
             let answered = futures::future::poll_fn(|cx| self.in_flight.lock().poll_next_unpin(cx));
+            #[cfg(test)]
+            self.status
+                .0
+                .waiting
+                .send_replace(self.in_flight.lock().is_empty());
             let contributions = self.status.0.protocols.contributions();
             let (next_due, waiting_udp, uncarried) = {
                 let list = self.list.lock();

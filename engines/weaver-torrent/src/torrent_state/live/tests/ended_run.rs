@@ -401,6 +401,11 @@ impl Announcing {
     )]
     async fn paused_behind_its_peer_stream(&self, writes: usize) {
         let live = &self.h.live;
+        // The pause holds the torrent's lock while it waits for the turn held
+        // below, and a turn of the announce loop reads the torrent: one
+        // begun then would never end, nor would the run's tasks. The loop
+        // is let come to its wait first.
+        self.handle.tracker_status().unwrap().loop_waits().await;
         let turn = live.storage_turn().unwrap();
         let paused = tokio::task::spawn_blocking({
             let (session, handle) = (self.h._session.clone(), self.handle.clone());
