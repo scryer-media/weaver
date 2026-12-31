@@ -22,13 +22,13 @@ use tokio::{
 #[test]
 #[ignore = "requires the isolated router lab"]
 fn private_torrent_i2pd() {
-    run("i2pd", "java")
+    run(LabRouter::I2pd, LabRouter::Java)
 }
 
 #[test]
 #[ignore = "requires the isolated router lab"]
 fn private_torrent_java() {
-    run("java", "i2pd")
+    run(LabRouter::Java, LabRouter::I2pd)
 }
 
 pub(crate) mod multi;
@@ -180,19 +180,19 @@ fn measure_idle(mtu: Option<u16>, carrier: crate::udp::fixture::Carrier) {
 #[test]
 #[ignore = "requires up-udp on the isolated lab"]
 fn private_udp_i2pd() {
-    exercise("i2pd", "java", Some(1360))
+    exercise(LabRouter::I2pd, LabRouter::Java, Some(1360))
 }
 #[test]
 #[ignore = "requires up-udp on the isolated lab"]
 fn private_udp_java() {
-    exercise("java", "i2pd", Some(1280))
+    exercise(LabRouter::Java, LabRouter::I2pd, Some(1280))
 }
 
-fn run(client: &'static str, floodfill: &'static str) {
+fn run(client: LabRouter, floodfill: LabRouter) {
     exercise(client, floodfill, None)
 }
 
-fn exercise(client: &'static str, floodfill: &'static str, udp: Option<u16>) {
+fn exercise(client: LabRouter, floodfill: LabRouter, udp: Option<u16>) {
     let (_, record) = pipe::peer(floodfill);
     let directory = Verified::parse(record.into(), wall(&Lab).unwrap()).unwrap();
     let (net, wire) = pipe::peer(client);
@@ -208,15 +208,13 @@ fn exercise(client: &'static str, floodfill: &'static str, udp: Option<u16>) {
     runtime.block_on(async {
         let (net, stats) = if let Some(max) = udp {
             let child = Command::new("python3")
-                .args(["-B", "tests/interop/lab.py", "udp", client])
+                .args(["-B", "tests/interop/lab.py", "udp", client.name()])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();
-            let remote =
-                SocketAddr::from(([10, 77, 190, if client == "java" { 3 } else { 2 }], 19777));
-            let (net, stats) = crate::udp::fixture::route(remote, child, max)
+            let (net, stats) = crate::udp::fixture::route(client.endpoint(), child, max)
                 .await
                 .unwrap();
             (net, Some(stats))
@@ -340,7 +338,7 @@ pub(crate) struct Peer {
     writer: tokio::process::ChildStdin,
 }
 impl Peer {
-    pub(crate) async fn start(client: &str) -> Self {
+    pub(crate) async fn start(client: LabRouter) -> Self {
         let child = Command::new("python3")
             .current_dir(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -348,7 +346,7 @@ impl Peer {
                     .find(|dir| dir.ends_with("weaver-i2p-router"))
                     .unwrap(),
             )
-            .args(["-B", "tests/interop/lab.py", "peer", client])
+            .args(["-B", "tests/interop/lab.py", "peer", client.name()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -424,7 +422,7 @@ fn info_hash() -> [u8; 20] {
 
 const ID: &str = "WWWWWWWWWWWWWWWWWWWW";
 
-async fn application(handle: RouterHandle, client: &str, length: u8) {
+async fn application(handle: RouterHandle, client: LabRouter, length: u8) {
     let shape = Shape {
         quantity: 1,
         length,
@@ -443,7 +441,7 @@ async fn application(handle: RouterHandle, client: &str, length: u8) {
     let ready = peer.line().await;
     let remote = I2P.decode(ready.strip_prefix("READY ").unwrap()).unwrap();
     let hash = crate::names::destination(&remote).unwrap();
-    if client == "java" {
+    if client == LabRouter::Java {
         Peer::published(&hash).await;
     }
     let call = async |peer: &mut Peer, listener: &mut crate::address::Listener| {
@@ -458,7 +456,7 @@ async fn application(handle: RouterHandle, client: &str, length: u8) {
         assert!(peer.line().await == "OK");
         eprintln!("{client} inbound exchanged both verified pieces");
     };
-    if client == "i2pd" {
+    if client == LabRouter::I2pd {
         call(&mut peer, &mut listener).await;
     }
     let mut names = Names::new(&Budget::new(64).unwrap()).unwrap();
@@ -511,7 +509,7 @@ async fn application(handle: RouterHandle, client: &str, length: u8) {
     .await;
     assert!(peer.line().await == "OK");
     eprintln!("{client} outbound exchanged both verified pieces");
-    if client == "java" {
+    if client == LabRouter::Java {
         call(&mut peer, &mut listener).await;
     }
     peer.command("QUIT").await;

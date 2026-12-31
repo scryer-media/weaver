@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+pub(crate) use super::pipe::LabRouter;
 use super::record::I2P;
 use super::*;
 use crate::{AddressSource, FamilyCaps, sim::Simulation};
@@ -183,7 +184,7 @@ impl Env for Lab {
     }
 }
 
-fn exchange(name: &'static str) {
+fn exchange(name: LabRouter) {
     let (net, wire) = pipe::peer(name);
     let mut env = Lab;
     let (local, key) = identity(&mut env, None);
@@ -195,7 +196,7 @@ fn exchange(name: &'static str) {
 }
 
 async fn check_peer(
-    name: &'static str,
+    name: LabRouter,
     net: Arc<dyn RouterNet>,
     wire: Vec<u8>,
     local: Bytes,
@@ -295,13 +296,13 @@ async fn check_peer(
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_i2pd() {
-    exchange("i2pd")
+    exchange(LabRouter::I2pd)
 }
 
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_java() {
-    exchange("java")
+    exchange(LabRouter::Java)
 }
 
 mod circuits;

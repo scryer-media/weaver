@@ -107,28 +107,28 @@ impl RouterNet for Routes {
 #[test]
 #[ignore = "requires up-multi on private network 77"]
 fn private_multi_java() {
-    exercise_driver("java", None)
+    exercise_driver(LabRouter::Java, None)
 }
 #[test]
 #[ignore = "requires up-multi on private network 77"]
 fn private_multi_i2pd() {
-    exercise_driver("i2pd", None)
+    exercise_driver(LabRouter::I2pd, None)
 }
 #[test]
 #[ignore = "requires up-multi on private network 77"]
 fn private_nat_java() {
-    exercise_driver("java", Some(1280))
+    exercise_driver(LabRouter::Java, Some(1280))
 }
 #[test]
 #[ignore = "requires up-multi on private network 77"]
 fn private_nat_i2pd() {
-    exercise_driver("i2pd", Some(1360))
+    exercise_driver(LabRouter::I2pd, Some(1360))
 }
 
 #[cfg(feature = "test-support")]
 pub(crate) mod contract;
 
-fn exercise_driver(client: &str, mtu: Option<u16>) {
+fn exercise_driver(client: LabRouter, mtu: Option<u16>) {
     with_driver(mtu, |handle| application(handle, client, 2))
 }
 
@@ -141,24 +141,12 @@ pub(crate) fn with_driver<F: Future<Output = ()>>(
     })
 }
 
-type Fixture = (&'static str, SocketAddr, (Arc<dyn RouterNet>, Vec<u8>));
+type Fixture = (LabRouter, SocketAddr, (Arc<dyn RouterNet>, Vec<u8>));
 
 pub(crate) fn fixtures() -> impl Iterator<Item = Fixture> {
-    [
-        ("java", 77, 3),
-        ("i2pd", 77, 2),
-        ("east", 78, 5),
-        ("west", 79, 6),
-        ("north", 76, 7),
-    ]
-    .into_iter()
-    .map(|(name, prefix, host)| {
-        (
-            name,
-            SocketAddr::from(([10, prefix, 190, host], 19777)),
-            pipe::peer(name),
-        )
-    })
+    LabRouter::ALL
+        .into_iter()
+        .map(|router| (router, router.endpoint(), pipe::peer(router)))
 }
 
 pub(crate) fn observe_driver<F: Future<Output = ()>>(
@@ -172,10 +160,10 @@ pub(crate) fn observe_driver<F: Future<Output = ()>>(
 pub(crate) fn observe_peers<F: Future<Output = ()>>(
     mtu: Option<u16>,
     carrier: crate::udp::fixture::Carrier,
-    include: impl Fn(&str) -> bool,
+    include: impl Fn(LabRouter) -> bool,
     run_case: impl FnOnce(RouterHandle, watch::Receiver<driver::Diagnostics>) -> F,
 ) {
-    let routers: Vec<_> = fixtures().filter(|(name, ..)| include(name)).collect();
+    let routers: Vec<_> = fixtures().filter(|(router, ..)| include(*router)).collect();
     observe_routes(routers, mtu, carrier, run_case)
 }
 
@@ -196,12 +184,12 @@ fn observe_routes<F: Future<Output = ()>>(
             let mut peers = HashMap::new();
             let mut records = Vec::new();
             let mut counters = Vec::new();
-            for (name, endpoint, (net, wire)) in routers {
+            for (router, endpoint, (net, wire)) in routers {
                 let record = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
                 records.push(record);
                 let net = if let Some(limit) = mtu {
                     let child = Command::new("python3")
-                        .args(["-B", "tests/interop/lab.py", "udp", name])
+                        .args(["-B", "tests/interop/lab.py", "udp", router.name()])
                         .stdin(Stdio::piped())
                         .stdout(Stdio::piped())
                         .kill_on_drop(true)

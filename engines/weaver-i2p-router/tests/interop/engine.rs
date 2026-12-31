@@ -19,9 +19,12 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tcp::tests::torrent::{
-    Peer,
-    multi::{self, contract::Harness},
+use tcp::tests::{
+    LabRouter,
+    torrent::{
+        Peer,
+        multi::{self, contract::Harness},
+    },
 };
 use weaver_server_net_runtime::proxies::{PathBridge, network_runtime::torrent::TorrentProvider};
 use weaver_server_torrents::torrents::net::{LegKind, LegNames, LegSockets, tracker_client};
@@ -87,6 +90,82 @@ impl Payload {
     }
 }
 
+/// The setting `name` of a run, `unset` where there is none.
+fn setting<T>(name: &str, unset: &str, named: impl Fn(&str) -> Option<T>) -> T {
+    let value = std::env::var(name).unwrap_or_else(|_| unset.into());
+    named(&value).unwrap_or_else(|| panic!("unknown {name} {value}"))
+}
+
+/// Which streams `LAB_BULK` runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phases {
+    All,
+    /// Only the ones the other routers open to Weaver.
+    Accept,
+    /// Only the ones Weaver opens.
+    Dial,
+}
+
+impl Phases {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "" => Some(Self::All),
+            "accept" => Some(Self::Accept),
+            "dial" => Some(Self::Dial),
+            _ => None,
+        }
+    }
+}
+
+/// Which way a bulk stream carries its payload, seen from the side that
+/// opened it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Write,
+    Read,
+}
+
+impl Op {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "W" => Some(Self::Write),
+            "R" => Some(Self::Read),
+            _ => None,
+        }
+    }
+
+    /// Its byte in a stream's header, and its letter in a command.
+    fn byte(self) -> u8 {
+        match self {
+            Self::Write => b'W',
+            Self::Read => b'R',
+        }
+    }
+}
+
+impl std::fmt::Display for Op {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.byte() as char)
+    }
+}
+
+/// What the lab's links ride on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Ntcp2,
+    Ssu2,
+}
+
+impl Transport {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "ntcp2" => Some(Self::Ntcp2),
+            "ssu2" => Some(Self::Ssu2),
+            _ => None,
+        }
+    }
+}
+
 /// A wall-clock edge of a measured cell, to join with CPU samples taken
 /// outside the process.
 fn mark(label: &str, edge: &str) {
@@ -97,7 +176,7 @@ fn mark(label: &str, edge: &str) {
     eprintln!("CELL {label} {edge} {ms}");
 }
 
-fn rate(client: &str, direction: &str, bytes: usize, took: Duration) {
+fn rate(client: impl std::fmt::Display, direction: &str, bytes: usize, took: Duration) {
     let secs = took.as_secs_f64();
     eprintln!(
         "RESULT {client} {direction} bytes={bytes} secs={secs:.1} rate_kib_s={:.1}",
@@ -270,15 +349,32 @@ fn report_on_term(diagnostics: tokio::sync::watch::Receiver<driver::Diagnostics>
 #[cfg(not(unix))]
 fn report_on_term(_diagnostics: tokio::sync::watch::Receiver<driver::Diagnostics>) {}
 
-async fn listen(peer: &mut Peer, mode: &str) {
-    peer.command(mode).await;
+/// What a far-side process listens for next.
+enum Listen<'a> {
+    /// The streams of a leecher.
+    Seed,
+    /// One announce.
+    Announce,
+    /// One announce, answered with this peer's destination.
+    AnnounceWith(&'a Destination),
+}
+
+async fn listen(peer: &mut Peer, what: Listen<'_>) {
+    match what {
+        Listen::Seed => peer.command("SEED").await,
+        Listen::Announce => peer.command("ANNOUNCE").await,
+        Listen::AnnounceWith(seeder) => {
+            peer.command(&format!("ANNOUNCE {}", seeder.as_base64()))
+                .await;
+        }
+    }
     expect(peer, "ACCEPTING").await;
 }
 
 async fn announced(
     peer: &mut Peer,
     torrent: &weaver_torrent::ManagedTorrent,
-    client: &str,
+    client: LabRouter,
     event: &str,
     left: usize,
 ) {
@@ -296,11 +392,32 @@ async fn announced(
     eprintln!("{client} acknowledged {event} left={left}");
 }
 
-async fn endpoint(client: &str) -> (Peer, Destination) {
+/// The reference router a `LAB_CLIENTS` entry names: one of the two whose
+/// SAM bridge `lab.py peer` reaches.
+fn lab_client(name: &str) -> LabRouter {
+    match name.parse() {
+        Ok(router @ (LabRouter::I2pd | LabRouter::Java)) => router,
+        Ok(LabRouter::East | LabRouter::West | LabRouter::North) | Err(_) => {
+            panic!("unknown LAB_CLIENTS entry {name}")
+        }
+    }
+}
+
+/// The clients `LAB_CLIENTS` names, both without it.
+fn lab_clients() -> Vec<LabRouter> {
+    std::env::var("LAB_CLIENTS")
+        .as_deref()
+        .unwrap_or("i2pd,java")
+        .split(',')
+        .map(lab_client)
+        .collect()
+}
+
+async fn endpoint(client: LabRouter) -> (Peer, Destination) {
     let mut peer = Peer::start(client).await;
     let ready = peer.line().await;
     let remote = Destination::from_base64(ready.strip_prefix("READY ").unwrap()).unwrap();
-    if client == "java" {
+    if client == LabRouter::Java {
         Peer::published(&remote.hash()).await;
     }
     (peer, remote)
@@ -308,7 +425,7 @@ async fn endpoint(client: &str) -> (Peer, Destination) {
 
 async fn job(
     handle: address::RouterHandle,
-    client: &'static str,
+    client: LabRouter,
     mut health: tokio::sync::watch::Receiver<driver::Diagnostics>,
     payload: Payload,
     jobs: usize,
@@ -402,14 +519,14 @@ async fn job(
         expect(side, "OK").await;
     }
     let whole = payload.sha256();
-    listen(&mut swarm, "SEED").await;
-    listen(&mut peer, &format!("ANNOUNCE {}", seeder.as_base64())).await;
+    listen(&mut swarm, Listen::Seed).await;
+    listen(&mut peer, Listen::AnnounceWith(&seeder)).await;
     let started = Instant::now();
     eprintln!("{client} leeching from its SAM seed");
     let (session, torrent) = start().await;
     announced(&mut peer, &torrent, client, "started", payload.length).await;
     expect(&mut swarm, "OK").await;
-    listen(&mut peer, "ANNOUNCE").await;
+    listen(&mut peer, Listen::Announce).await;
     torrent.wait_until_completed().await.unwrap();
     rate(client, "leech", payload.length, started.elapsed());
     announced(&mut peer, &torrent, client, "completed", 0).await;
@@ -428,22 +545,22 @@ async fn job(
     expect(&mut swarm, "OK").await;
     swarm.command("QUIT").await;
     assert!(swarm.child.wait().await.unwrap().success());
-    listen(&mut peer, "ANNOUNCE").await;
+    listen(&mut peer, Listen::Announce).await;
     session.pause(&torrent).await.unwrap();
     announced(&mut peer, &torrent, client, "stopped", 0).await;
-    listen(&mut peer, "ANNOUNCE").await;
+    listen(&mut peer, Listen::Announce).await;
     session.unpause(&torrent).await.unwrap();
     announced(&mut peer, &torrent, client, "started", 0).await;
-    listen(&mut peer, "ANNOUNCE").await;
+    listen(&mut peer, Listen::Announce).await;
     session.stop().await;
     announced(&mut peer, &torrent, client, "stopped", 0).await;
     drop(torrent);
     drop(session);
-    listen(&mut peer, "ANNOUNCE").await;
+    listen(&mut peer, Listen::Announce).await;
     let (session, torrent) = start().await;
     torrent.wait_until_completed().await.unwrap();
     announced(&mut peer, &torrent, client, "started", 0).await;
-    listen(&mut peer, "ANNOUNCE").await;
+    listen(&mut peer, Listen::Announce).await;
     session.stop().await;
     announced(&mut peer, &torrent, client, "stopped", 0).await;
     peer.command("QUIT").await;
@@ -573,8 +690,8 @@ async fn private_stream_bulk() {
     let data = content(0, BULK);
     // LAB_BULK=accept runs only the streams the other routers open to
     // Weaver, as a torrent leecher does; LAB_BULK=dial only Weaver's.
-    let phases = std::env::var("LAB_BULK").unwrap_or_default();
-    if phases != "dial" {
+    let phases = setting("LAB_BULK", "", Phases::named);
+    if phases != Phases::Dial {
         let mut listener = address.listen().await.unwrap();
         let local = Destination::from_bytes(address.local().unwrap().0).unwrap();
         // A lab-only identity, printed to find its record in the routers' logs.
@@ -590,15 +707,15 @@ async fn private_stream_bulk() {
         // LAB_ACCEPT_HOPS=0 or 3 opens each stream from a fresh session
         // instead, which must find this address at a floodfill.
         let hops = std::env::var("LAB_ACCEPT_HOPS").unwrap_or_else(|_| "M".into());
-        let clients = std::env::var("LAB_CLIENTS").unwrap_or_else(|_| "i2pd,java".into());
-        let ops = [("R", hops.as_str()), ("W", hops.as_str())];
-        let plan = ["i2pd", "java"].map(|router| (router, &ops[..]));
+        let clients = lab_clients();
+        let ops = [(Op::Read, hops.as_str()), (Op::Write, hops.as_str())];
+        let plan = [LabRouter::I2pd, LabRouter::Java].map(|router| (router, &ops[..]));
         for (router, ops) in plan {
-            if !clients.split(',').any(|c| c == router) {
+            if !clients.contains(&router) {
                 continue;
             }
             let (mut origin, remote) = endpoint(router).await;
-            if router == "i2pd" {
+            if router == LabRouter::I2pd {
                 Peer::published(&remote.hash()).await;
             }
             origin.command("SINK").await;
@@ -639,12 +756,12 @@ async fn private_stream_bulk() {
                 let transfer = async {
                     let mut header = [0; 9];
                     stream.read_exact(&mut header).await.unwrap();
-                    assert_eq!(header[0], op.as_bytes()[0]);
+                    assert_eq!(header[0], op.byte());
                     assert_eq!(
                         u64::from_be_bytes(header[1..].try_into().unwrap()),
                         BULK as u64
                     );
-                    if op == "R" {
+                    if op == Op::Read {
                         stream.write_all(&data).await.unwrap();
                         stream.flush().await.unwrap();
                         let mut ack = [0];
@@ -663,7 +780,7 @@ async fn private_stream_bulk() {
                 mark(&format!("{router}-{op}"), "end");
                 let secs: f64 = moved.strip_prefix("MOVED ").unwrap().parse().unwrap();
                 let after = counters();
-                let label = if op == "R" {
+                let label = if op == Op::Read {
                     format!("weaver->{router} accepted hops={hops}")
                 } else {
                     format!("{router}->weaver dialled hops={hops}")
@@ -687,16 +804,26 @@ async fn private_stream_bulk() {
             assert!(origin.child.wait().await.unwrap().success());
         }
     }
-    let pairs: &[_] = if phases == "accept" {
+    let pairs: &[_] = if phases == Phases::Accept {
         &[]
     } else {
-        &[("java", "i2pd"), ("i2pd", "java")]
+        &[
+            (LabRouter::Java, LabRouter::I2pd),
+            (LabRouter::I2pd, LabRouter::Java),
+        ]
     };
     // LAB_SINKS limits the receivers, LAB_OPS the directions (W sends to
     // the sink), and LAB_REFERENCE_FIRST=1 runs the other reference
     // before Weaver, so two runs give each pair in ABBA order.
-    let sinks = std::env::var("LAB_SINKS").unwrap_or_else(|_| "java,i2pd".into());
-    let dial_ops = std::env::var("LAB_OPS").unwrap_or_else(|_| "W,R".into());
+    let sinks: Vec<LabRouter> = std::env::var("LAB_SINKS")
+        .as_deref()
+        .unwrap_or("java,i2pd")
+        .split(',')
+        .map(|name| name.parse().unwrap_or_else(|error| panic!("{error}")))
+        .collect();
+    let dial_ops: Vec<Op> = setting("LAB_OPS", "W,R", |names| {
+        names.split(',').map(Op::named).collect()
+    });
     let reference_first = std::env::var("LAB_REFERENCE_FIRST").as_deref() == Ok("1");
     let order: &[bool] = if reference_first {
         &[false, true]
@@ -704,11 +831,11 @@ async fn private_stream_bulk() {
         &[true, false]
     };
     for &(sink_router, other) in pairs {
-        if !sinks.split(',').any(|s| s == sink_router) {
+        if !sinks.contains(&sink_router) {
             continue;
         }
         let (mut sink, remote) = endpoint(sink_router).await;
-        if sink_router == "i2pd" {
+        if sink_router == LabRouter::I2pd {
             Peer::published(&remote.hash()).await;
         }
         let target = remote.hash();
@@ -716,8 +843,8 @@ async fn private_stream_bulk() {
         assert!(origin.line().await.starts_with("READY "));
         for &weaver in order {
             if weaver {
-                for op in *b"WR" {
-                    if !dial_ops.split(',').any(|o| o.as_bytes() == [op]) {
+                for op in [Op::Write, Op::Read] {
+                    if !dial_ops.contains(&op) {
                         continue;
                     }
                     sink.command("SINK").await;
@@ -736,14 +863,14 @@ async fn private_stream_bulk() {
                     .unwrap()
                     .stream;
                     let started = Instant::now();
-                    let cell = format!("weaver-{sink_router}-{}", op as char);
+                    let cell = format!("weaver-{sink_router}-{op}");
                     mark(&cell, "start");
                     let transfer = async {
-                        let mut header = vec![op];
+                        let mut header = vec![op.byte()];
                         header.extend_from_slice(&(BULK as u64).to_be_bytes());
                         stream.write_all(&header).await.unwrap();
                         let mut ack = [0];
-                        if op == b'W' {
+                        if op == Op::Write {
                             stream.write_all(&data).await.unwrap();
                             stream.flush().await.unwrap();
                             stream.read_exact(&mut ack).await.unwrap();
@@ -760,11 +887,11 @@ async fn private_stream_bulk() {
                     watched(transfer, &mut [&mut sink, &mut origin]).await;
                     let took = started.elapsed();
                     mark(&cell, "end");
-                    let sunk = format!("SUNK {}", op as char);
+                    let sunk = format!("SUNK {op}");
                     expect_watched(&mut sink, &mut [&mut origin], &sunk).await;
                     expect_watched(&mut sink, &mut [&mut origin], "OK").await;
                     let after = counters();
-                    let label = if op == b'W' {
+                    let label = if op == Op::Write {
                         format!("weaver->{sink_router}")
                     } else {
                         format!("{sink_router}->weaver")
@@ -787,8 +914,8 @@ async fn private_stream_bulk() {
                     drop(stream);
                 }
             } else {
-                for op in ["W", "R"] {
-                    if !dial_ops.split(',').any(|o| o == op) {
+                for op in [Op::Write, Op::Read] {
+                    if !dial_ops.contains(&op) {
                         continue;
                     }
                     sink.command("SINK").await;
@@ -803,7 +930,7 @@ async fn private_stream_bulk() {
                     expect_watched(&mut sink, &mut [&mut origin], &sunk).await;
                     expect_watched(&mut sink, &mut [&mut origin], "OK").await;
                     let secs: f64 = moved.strip_prefix("MOVED ").unwrap().parse().unwrap();
-                    let label = if op == "W" {
+                    let label = if op == Op::Write {
                         format!("{other}->{sink_router}")
                     } else {
                         format!("{sink_router}->{other}")
@@ -833,13 +960,12 @@ async fn lab_net() -> Arc<dyn RouterNet> {
     let fixtures: Vec<_> = tokio::task::spawn_blocking(|| multi::fixtures().collect())
         .await
         .unwrap();
-    let ssu2 = match std::env::var("LAB_TRANSPORT").as_deref() {
-        Err(_) | Ok("ntcp2") => false,
-        Ok("ssu2") => true,
-        Ok(other) => panic!("unknown LAB_TRANSPORT {other}"),
+    let ssu2 = match setting("LAB_TRANSPORT", "ntcp2", Transport::named) {
+        Transport::Ntcp2 => false,
+        Transport::Ssu2 => true,
     };
     let mut peers = std::collections::HashMap::new();
-    for (name, endpoint, (net, _)) in fixtures {
+    for (router, endpoint, (net, _)) in fixtures {
         let net = if ssu2 {
             let child = tokio::process::Command::new("python3")
                 .current_dir(
@@ -848,7 +974,7 @@ async fn lab_net() -> Arc<dyn RouterNet> {
                         .unwrap()
                         .0,
                 )
-                .args(["-B", "tests/interop/lab.py", "udp", name])
+                .args(["-B", "tests/interop/lab.py", "udp", router.name()])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .kill_on_drop(true)
@@ -916,15 +1042,7 @@ async fn private(payload: Payload) {
         panic!("driver exited during transfer");
     };
     let handle = control.handle();
-    let clients = std::env::var("LAB_CLIENTS").unwrap_or_else(|_| "i2pd,java".into());
-    let clients: Vec<&'static str> = clients
-        .split(',')
-        .map(|client| match client {
-            "i2pd" => "i2pd",
-            "java" => "java",
-            other => panic!("unknown LAB_CLIENTS entry {other}"),
-        })
-        .collect();
+    let clients = lab_clients();
     let jobs = clients.iter().map(|&client| {
         job(
             handle.clone(),

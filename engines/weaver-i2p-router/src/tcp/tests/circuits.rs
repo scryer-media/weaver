@@ -11,13 +11,13 @@ use weaver_i2p_proto::tunnel::Delivery;
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_tunnels_i2pd() {
-    circuit("i2pd", Mode::Probe)
+    circuit(LabRouter::I2pd, Mode::Probe)
 }
 
 #[test]
 #[ignore = "requires the isolated reference routers"]
 fn private_tunnels_java() {
-    circuit("java", Mode::Probe)
+    circuit(LabRouter::Java, Mode::Probe)
 }
 
 /// lab.py transit and lab.py restart run this: it returns once every router
@@ -31,21 +31,14 @@ fn private_transit_ready() {
         .build()
         .unwrap();
     for name in names.split(',') {
-        let name = match name {
-            "i2pd" => "i2pd",
-            "java" => "java",
-            "east" => "east",
-            "west" => "west",
-            "north" => "north",
-            _ => panic!("unknown reference router {name}"),
-        };
-        runtime.block_on(transit_ready(name));
+        let router = name.parse().unwrap_or_else(|error| panic!("{error}"));
+        runtime.block_on(transit_ready(router));
     }
 }
 
 /// Sends one inbound build through `name` at a time, until it agrees. A
 /// refused request is repeated at i2pd's pool interval of five seconds.
-async fn transit_ready(name: &'static str) {
+async fn transit_ready(name: LabRouter) {
     let (net, wire) = pipe::peer(name);
     let peer = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
     let mut env = Lab;
@@ -96,19 +89,19 @@ mod measure;
 #[test]
 #[ignore = "manual paired measurements with up-multi on isolated network 77"]
 fn private_measure_i2pd() {
-    circuit("i2pd", Mode::Burst)
+    circuit(LabRouter::I2pd, Mode::Burst)
 }
 
 #[test]
 #[ignore = "manual paired measurements with up-multi on isolated network 77"]
 fn private_measure_java() {
-    circuit("java", Mode::Paced)
+    circuit(LabRouter::Java, Mode::Paced)
 }
 
 #[test]
 #[ignore = "manual loss measurement with up-multi on isolated network 77"]
 fn private_measure_java_burst() {
-    circuit("java", Mode::Burst)
+    circuit(LabRouter::Java, Mode::Burst)
 }
 
 enum Mode {
@@ -117,11 +110,11 @@ enum Mode {
     Burst,
 }
 
-fn circuit(name: &'static str, mode: Mode) {
+fn circuit(name: LabRouter, mode: Mode) {
     let (net, wire) = pipe::peer(name);
     let peer = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
     let (net, gateway) = if !matches!(mode, Mode::Probe) {
-        let (east, wire) = pipe::peer("east");
+        let (east, wire) = pipe::peer(LabRouter::East);
         let gateway = Verified::parse(wire.into(), wall(&Lab).unwrap()).unwrap();
         assert_ne!(gateway.hash(), peer.hash());
         (
@@ -202,13 +195,13 @@ async fn tunneled(
 }
 
 async fn exercise(
-    name: &str,
+    name: LabRouter,
     net: Arc<dyn RouterNet>,
     peer: Verified,
     gateway: Option<Verified>,
     limits: Limits,
 ) {
-    if gateway.is_some() && name == "i2pd" {
+    if gateway.is_some() && name == LabRouter::I2pd {
         measure::idle(net.clone()).await;
     }
     let mut env = Lab;

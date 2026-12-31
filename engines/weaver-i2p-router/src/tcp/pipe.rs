@@ -56,8 +56,80 @@ impl Engine {
     }
 }
 
+/// A reference router of the private lab, as `tests/interop/lab.py` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LabRouter {
+    I2pd,
+    Java,
+    /// `East`, `West` and `North` run i2pd too.
+    East,
+    West,
+    North,
+}
+
+/// A name that is no router of the lab.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown reference router {0}")]
+pub(crate) struct UnknownRouter(String);
+
+impl LabRouter {
+    pub(crate) const ALL: [Self; 5] = [Self::Java, Self::I2pd, Self::East, Self::West, Self::North];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::I2pd => "i2pd",
+            Self::Java => "java",
+            Self::East => "east",
+            Self::West => "west",
+            Self::North => "north",
+        }
+    }
+
+    /// Its one private endpoint, for NTCP2 and SSU2 alike.
+    pub(crate) fn endpoint(self) -> SocketAddr {
+        let (prefix, host) = match self {
+            Self::I2pd => (77, 2),
+            Self::Java => (77, 3),
+            Self::East => (78, 5),
+            Self::West => (79, 6),
+            Self::North => (76, 7),
+        };
+        SocketAddr::from(([10, prefix, 190, host], 19777))
+    }
+}
+
+impl std::fmt::Display for LabRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(self.name())
+    }
+}
+
+impl std::str::FromStr for LabRouter {
+    type Err = UnknownRouter;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|router| router.name() == name)
+            .ok_or_else(|| UnknownRouter(name.to_owned()))
+    }
+}
+
+#[test]
+fn a_lab_router_is_read_from_its_name_alone() {
+    for router in LabRouter::ALL {
+        assert_eq!(router.name().parse(), Ok(router));
+    }
+    for name in ["", "I2PD", " java", "south"] {
+        assert_eq!(
+            name.parse::<LabRouter>(),
+            Err(UnknownRouter(name.to_owned()))
+        );
+    }
+}
+
 struct Reference {
-    name: &'static str,
+    router: LabRouter,
     addr: SocketAddr,
     container: String,
     caps: watch::Sender<Capabilities>,
@@ -65,15 +137,7 @@ struct Reference {
 
 /// Load only the public record and the fixture's sidecar ID. Call from
 /// the blocking setup of the manual test.
-pub(super) fn peer(name: &'static str) -> (Arc<dyn RouterNet>, Vec<u8>) {
-    let (prefix, host) = match name {
-        "i2pd" => (77, 2),
-        "java" => (77, 3),
-        "east" => (78, 5),
-        "west" => (79, 6),
-        "north" => (76, 7),
-        _ => panic!("unknown fixture"),
-    };
+pub(super) fn peer(router: LabRouter) -> (Arc<dyn RouterNet>, Vec<u8>) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .find(|dir| dir.ends_with("weaver-i2p-router"))
@@ -82,10 +146,10 @@ pub(super) fn peer(name: &'static str) -> (Arc<dyn RouterNet>, Vec<u8>) {
     let container = fs::read_to_string(dir.join("pipe.id")).expect("start the private lab first");
     let container = container.trim();
     assert!(container.len() == 64 && container.bytes().all(|b| b.is_ascii_hexdigit()));
-    let info = fs::read(dir.join(format!("{name}.dat"))).expect("missing reference RouterInfo");
+    let info = fs::read(dir.join(format!("{router}.dat"))).expect("missing reference RouterInfo");
     let reference = Reference {
-        name,
-        addr: SocketAddr::from(([10, prefix, 190, host], 19777)),
+        router,
+        addr: router.endpoint(),
         container: container.to_owned(),
         caps: watch::Sender::new(Capabilities {
             generation: GENERATION,
@@ -120,7 +184,7 @@ impl RouterNet for Reference {
                     "python3",
                     "-c",
                     HELPER,
-                    self.name,
+                    self.router.name(),
                 ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

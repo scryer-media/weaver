@@ -10,7 +10,7 @@
 use crate::{
     DestHash, NETWORK,
     address::{Options, RouterHandle, Shape},
-    tcp::tests::torrent::multi,
+    tcp::tests::{LabRouter, torrent::multi},
 };
 use aws_lc_rs::digest::{SHA256, digest};
 use std::{path::Path, process::Stdio, time::Instant};
@@ -91,7 +91,7 @@ async fn read_echo(
 }
 
 async fn transfer(
-    role: &str,
+    origin: Origin,
     endpoint: &str,
     count: usize,
     mut tx: impl AsyncWrite + Unpin,
@@ -101,8 +101,8 @@ async fn transfer(
     let mut echo = vec![0; WAVE];
     let mut latencies = Vec::with_capacity(count);
     let mut max_gap = std::time::Duration::ZERO;
-    eprintln!("origin={role} stream=ready warmup_waves={WARMUP} planned_waves={count}");
-    let mut sampler = Helper::new("compare.py", role);
+    eprintln!("origin={origin} stream=ready warmup_waves={WARMUP} planned_waves={count}");
+    let mut sampler = Helper::new("compare.py", origin.name());
     // Complete the warmup before opening the measurement interval.
     let mut start = Instant::now();
     for wave in 0..count + WARMUP {
@@ -123,7 +123,7 @@ async fn transfer(
         .await;
         if result.is_err() || echo != data {
             panic!(
-                "origin={role} verified_waves={} unverified_waves={} failure={:?}",
+                "origin={origin} verified_waves={} unverified_waves={} failure={:?}",
                 latencies.len(),
                 count - latencies.len(),
                 result.err()
@@ -135,7 +135,7 @@ async fn transfer(
             let verified = latencies.len();
             if verified.is_multiple_of(128) {
                 eprintln!(
-                    "origin={role} verified_waves={verified}/{count} verified_payload_bytes={}",
+                    "origin={origin} verified_waves={verified}/{count} verified_payload_bytes={}",
                     verified * WAVE
                 );
             }
@@ -150,7 +150,7 @@ async fn transfer(
     latencies.sort_unstable_by(f64::total_cmp);
     let percentile = |p: usize| latencies[(count * p).div_ceil(100) - 1];
     eprintln!(
-        "origin={role} peer={endpoint} shape=2x2 quantity=1 variance=0 warmup={WARMUP} \
+        "origin={origin} peer={endpoint} shape=2x2 quantity=1 variance=0 warmup={WARMUP} \
          verified_payload_bytes={bytes} unverified_bytes=0 wave_bytes={WAVE} \
          elapsed_s={elapsed:.6} goodput_KiB_s={:.3} wave_rtt_ms_p50={:.3} \
          wave_rtt_ms_p95={:.3} wave_rtt_ms_p99={:.3} max_echo_gap_ms={:.3}",
@@ -160,6 +160,36 @@ async fn transfer(
         percentile(99),
         max_gap.as_secs_f64() * 1000.0
     );
+}
+
+/// The router a compared stream starts from, as `compare.py` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    I2pd,
+    Java,
+    Weaver,
+}
+
+impl Origin {
+    const ALL: [Self; 3] = [Self::I2pd, Self::Java, Self::Weaver];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::I2pd => "i2pd",
+            Self::Java => "java",
+            Self::Weaver => "weaver",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|origin| origin.name() == name)
+    }
+}
+
+impl std::fmt::Display for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(self.name())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -218,17 +248,18 @@ async fn compare(
     };
     let (mut peer, remote, hash) = receiver(echo).await;
     let waves = format!("{}\n", count + WARMUP);
-    let mut origins = vec!["i2pd", "weaver"];
+    let mut origins = vec![Origin::I2pd, Origin::Weaver];
     if matches!(echo, Echo::East) {
-        origins.insert(1, "java");
+        origins.insert(1, Origin::Java);
     }
     // Rotate the first sender between trials under changing host load.
     if let Ok(first) = std::env::var("WEAVER_I2P_COMPARE_FIRST") {
-        let start = origins.iter().position(|&role| role == first).unwrap();
+        let first = Origin::named(&first).expect("WEAVER_I2P_COMPARE_FIRST names an origin");
+        let start = origins.iter().position(|&origin| origin == first).unwrap();
         origins.rotate_left(start);
     }
-    for role in origins {
-        if role == "weaver" {
+    for origin in origins {
+        if origin == Origin::Weaver {
             let shape = Shape {
                 quantity: 1,
                 length: 2,
@@ -254,7 +285,7 @@ async fn compare(
                 .unwrap()
                 .stream;
             let (mut rx, mut tx) = tokio::io::split(stream);
-            transfer(role, endpoint, count, &mut tx, &mut rx).await;
+            transfer(origin, endpoint, count, &mut tx, &mut rx).await;
             peer.ready().await;
             // Sample before the final address can wind down. The counter
             // includes connection setup and warmup for this one origin.
@@ -266,7 +297,7 @@ async fn compare(
             );
             continue;
         }
-        let action = if role == "java" {
+        let action = if origin == Origin::Java {
             "java-origin"
         } else if matches!(echo, Echo::Matched) {
             "matched-origin"
@@ -279,7 +310,14 @@ async fn compare(
         reference.tx.write_all(remote.as_bytes()).await.unwrap();
         reference.tx.write_all(waves.as_bytes()).await.unwrap();
         reference.ready().await;
-        transfer(role, endpoint, count, &mut reference.tx, &mut reference.rx).await;
+        transfer(
+            origin,
+            endpoint,
+            count,
+            &mut reference.tx,
+            &mut reference.rx,
+        )
+        .await;
         peer.ready().await;
         reference.end().await;
     }
@@ -321,7 +359,9 @@ fn run_comparison(echo: Echo) {
     multi::observe_peers(
         None,
         crate::udp::fixture::Carrier::Sidecar,
-        |name| !matches!(echo, Echo::Matched) || matches!(name, "west" | "north"),
+        |router| {
+            !matches!(echo, Echo::Matched) || matches!(router, LabRouter::West | LabRouter::North)
+        },
         |handle, status| compare(handle, count, echo, status),
     );
 }
@@ -357,7 +397,7 @@ fn stream_pool<const STREAMS: usize, const WAVES: usize>(quantity: u8, pinned: b
     multi::observe_peers(
         None,
         crate::udp::fixture::Carrier::Sidecar,
-        |name| !pinned || matches!(name, "west" | "north"),
+        |router| !pinned || matches!(router, LabRouter::West | LabRouter::North),
         |handle, mut status| async move {
             let (mut peer, _, target) = receiver(Echo::EastViaJava).await;
             let shape = Shape {
