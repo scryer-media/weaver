@@ -22,7 +22,7 @@ use super::exclusions::torrent_not_excluded;
 use super::file_index::SaidSize;
 use super::persistence::update_column_tx;
 use super::queries::{TorrentDatabase, count};
-use super::snapshot::{BetweenReads, one_snapshot_tx};
+use super::snapshot::BetweenReads;
 use super::usenet_sources::usenet_job_titled_tx;
 
 /// How far the torrents looked for are.
@@ -158,7 +158,7 @@ pub fn title_held<T: TorrentDatabase + ?Sized>(
         SqlRuntime::run_read_transaction(&datastore, ReadLabel::TorrentTitleHeld, |tx| {
             let (name, between) = (Arc::clone(&name), between.clone());
             Box::pin(async move {
-                one_snapshot_tx(tx).await?;
+                tx.one_snapshot().await?;
                 let ended = torrents_titled_tx(tx, Held::Complete, &name, size, 1).await?;
                 if !ended.is_empty() || (usenet && usenet_job_titled_tx(tx, &name, size).await?) {
                     return Ok(TitleHeld::Whole);

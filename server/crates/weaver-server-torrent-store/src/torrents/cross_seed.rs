@@ -38,7 +38,7 @@ use super::queries::{
 };
 use super::service::LiveHeld;
 use super::shared::{Doubt, shared_paths};
-use super::snapshot::{BetweenReads, one_snapshot_tx};
+use super::snapshot::BetweenReads;
 use super::writes::TorrentDisk;
 
 // The most one read takes: a run of blocks on a solid-state volume, and a
@@ -312,7 +312,7 @@ pub fn alike<T: TorrentDatabase>(
         SqlRuntime::run_read_transaction(&datastore, ReadLabel::CrossSeedLookup, |tx| {
             let (walk, between) = (walk.clone(), between.clone());
             Box::pin(async move {
-                one_snapshot_tx(tx).await?;
+                tx.one_snapshot().await?;
                 let ended = walked_tx(tx, FilesOf::Ended, walk.clone()).await?;
                 between.pass().await;
                 Ok([ended, walked_tx(tx, FilesOf::Unfinished, walk).await?])
