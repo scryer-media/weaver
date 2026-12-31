@@ -691,10 +691,15 @@ fn sent_completed_files(
     }
 }
 
+// The place of `rel`, a path a record keeps, under `root`. Joined a part at
+// a time, so the path is written as the host writes one.
+fn under(root: &Location, rel: &str) -> Location {
+    rel.split('/').fold(root.clone(), |at, part| at.join(part))
+}
+
 // One completed file, at `rel` under `root`.
 fn completed_file(root: &Location, rel: String, size_bytes: u64) -> CompletedFile {
-    // Joined a part at a time, so the path is written as the host writes one.
-    let path = rel.split('/').fold(root.clone(), |at, part| at.join(part));
+    let path = under(root, &rel);
     CompletedFile {
         name: path
             .file_name()
@@ -1020,7 +1025,7 @@ impl JobOutputResult {
                 Ok(rows
                     .into_iter()
                     .map(|(rel_path, size_bytes)| {
-                        let path = root.join(&rel_path);
+                        let path = under(&root, &rel_path);
                         JobOutputFile {
                             name: path
                                 .file_name()
