@@ -9,7 +9,8 @@ The test controls a transient peer through lab.py peer java or lab.py peer i2pd.
 Use up-udp to also enable SSU2 and udp [java|i2pd] for framed datagrams.
 up-multi-tcp starts the up-multi routers with NTCP2 only.
 up-load and up-load-tcp raise every router's bandwidth to 64 MiB/s.
-Set WEAVER_I2P_TRACE_BUILDS=1 with up to log Java's transit refusals.
+Set WEAVER_I2P_TRACE_BUILDS=1 with up to log the transit requests Java drops
+or throttles. What it refuses while it starts writes no line.
 Run lab.py transit after up-load and before the ignored fault tests: it
 returns once every running router accepts a transit build.
 """
@@ -112,6 +113,7 @@ router.reseedDisable=true
 router.floodfillParticipant=true
 # The bundled bogon list includes this fixture's private subnet.
 router.blocklist.enable=false
+# Java takes no less than 90 seconds here, and 10 minutes when it is unset.
 router.rejectStartupTime=0
 router.clientConfigFile=/tmp/interop/clients.config
 router.inboundPool.length=0
@@ -235,7 +237,8 @@ def up(udp=False, multi=False, load=False):
     router = JAVA
     records = []
     if os.getenv("WEAVER_I2P_TRACE_BUILDS") == "1":
-        # Log each transit request Java drops or refuses, with its hops.
+        # The transit requests Java drops or throttles, with their hops. Its
+        # start-up refusal logs nothing, and other answers only at DEBUG.
         records += ["logger.record.net.i2p.router.tunnel.pool.BuildHandler=INFO",
                     "logger.record.net.i2p.router.RouterThrottleImpl=INFO"]
     if records:
@@ -320,9 +323,10 @@ i2np.udp.ipv6=false""")
 def await_transit(names):
     """Return once each router has accepted a one-hop transit build.
 
-    Java refuses every build for its first 90 seconds whatever
-    router.rejectStartupTime says. The probe is a throwaway Weaver router, so
-    no reference router's peer profile records those refusals.
+    Java refuses every build for its first 90 seconds: RouterThrottleImpl
+    raises a lower router.rejectStartupTime to that floor. The probe is a
+    throwaway Weaver router, so no reference router's peer profile records
+    those refusals.
     """
     subprocess.run(
         ["cargo", "test", "--locked", "--offline", "-p", "weaver-i2p-router",
