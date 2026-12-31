@@ -1079,8 +1079,9 @@ async fn a_result_refused_as_too_much_snoozes_its_source() {
         assert_eq!((searched.served.searches(), searched.last()), (1, None));
         assert_eq!(count(&searched.db, "cross_seed_snatches"), 2);
 
-        // Nothing is asked of it meanwhile, nor of the results left.
-        pass(left - 1).await;
+        // Nothing is asked of it meanwhile, nor of the results left. The
+        // clock runs between steps, so this stops well short of the end.
+        pass(left - SEARCH_SPACING_SECS).await;
         assert_eq!(searched.step().await, Step::Wait(Some(told)));
         assert_eq!(
             (searched.served.searches(), searched.served.fetched()),
