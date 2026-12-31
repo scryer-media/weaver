@@ -325,7 +325,8 @@ def await_transit(names):
     no reference router's peer profile records those refusals.
     """
     subprocess.run(
-        ["cargo", "test", "--locked", "--offline", "-p", "weaver-i2p-router", "--lib", "--",
+        ["cargo", "test", "--locked", "--offline", "-p", "weaver-i2p-router",
+         "--features", "test-support", "--lib", "--",
          "--ignored", "--exact", "tcp::tests::circuits::private_transit_ready", "--nocapture"],
         cwd=HERE.parents[1], env={**os.environ, "WEAVER_I2P_LAB_PEERS": ",".join(names)},
         check=True)
