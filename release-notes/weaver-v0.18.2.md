@@ -156,3 +156,68 @@ Everything below is new since 0.18.1.
   `gh attestation verify <file> --bundle weaver-provenance.sigstore.json --repo scryer-media/weaver`
 - **Checking the container image.**
   `gh attestation verify oci://ghcr.io/scryer-media/weaver@<digest> --repo scryer-media/weaver`
+
+## Integration changes
+
+For apps, scripts and tools that talk to Weaver.
+
+### GraphQL
+
+- **Nothing removed.** No field, argument, type or enum value was
+  removed or renamed.
+- **Subscriptions end on an error.** An error from a subscription's
+  stream now ends that subscription, as the GraphQL specification has
+  it. Subscribe again to go on.
+- **Falling behind `queueEvents`.** A subscriber further behind than
+  the event buffer holds is answered with the error code
+  `CURSOR_EXPIRED` and the subscription ends. Read the queue again, then
+  subscribe again.
+- **Timestamps.** A `DateTime` in UTC is written with `Z` in place of
+  `+00:00`. Both are RFC 3339.
+- **New enum values.** Clients must accept values they do not know:
+  - `JobStatusGql`: `SENDING`
+  - `QueuePhase`: `SENDING`
+  - `QueueWaitReason`: `SHARE_UNREACHABLE`, `SHARE_FULL`, `SHARE_BUSY`
+  - `EventKind`: `STAGED_DELIVERY_LEFT`, `MOVE_TO_COMPLETE_FAILED`
+  - `TorrentStateReason`: `COPY_FAILED`, `LINKED_FILES`,
+    `LISTED_FILES`, `LISTERS_UNKNOWN`
+  - `TorrentTrackerStatus`: `UNSUPPORTED`
+  - `TorrentPeerSource`: `OPERATOR`
+  - `NetworkConsumerKind`: `CROSS_SEED_SEARCH`, `I2P_BROWSING`,
+    `SIGN_IN`, `SHARE`, `SHARE_DISCOVERY`
+  - `ScriptKind`: `RULE`
+  - `ScriptQueueEvent`: `JOB_FINISHED`, `CROSS_SEED_ADDED`,
+    `CROSS_SEED_FAILED`
+  - `RssRuleActionGql`: `MATCH`
+- **New optional argument.** `saveProxyProfile(i2pFirstEnable:)`.
+- **New operations** for I2P, rules, webhooks, cross-seeds, SMB shares,
+  passkeys, one-time codes, single sign-on, linked apps, paired devices
+  and client import. The served schema lists them.
+
+### HTTP
+
+- **SABnzbd API** at `/sabnzbd/api` and `/api`.
+- **qBittorrent API.** Peers can be added and categories removed.
+- **Single sign-on** uses `/auth/oidc/start` and `/auth/oidc/callback`.
+  Register the callback with your provider.
+
+### Scripts
+
+New environment variables given to scripts:
+
+- **Job finished event:** `WEAVER_JOB_STATUS` (`complete`, `partial` or
+  `failed`), `WEAVER_JOB_STAGE`, `WEAVER_JOB_MESSAGE`,
+  `WEAVER_JOB_SIZE`, `WEAVER_JOB_DURATION`.
+- **Folder:** `WEAVER_DIRECTORY_KIND` says whether the job's folder is
+  on a share.
+- **Rule runs:** `WEAVER_RULE_ID`, `WEAVER_RULE_NAME`, `WEAVER_TAGS`.
+- **Upload jobs:** `WEAVER_UPLOAD_KIND`, `WEAVER_UPLOAD_STATUS`,
+  `WEAVER_UPLOAD_NZB`.
+- **Cross-seed events:** `WEAVER_CROSS_SEED_SOURCE_ID`,
+  `WEAVER_CROSS_SEED_SOURCE_KIND`, `WEAVER_CROSS_SEED_ORIGIN`,
+  `WEAVER_CROSS_SEED_OUTCOME`.
+
+### Server environment
+
+- No new setting is read from the environment.
+- `WEAVER_YENC_N1_ASM` is no longer read.
