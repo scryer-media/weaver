@@ -323,10 +323,7 @@ fn a_torrent_job_can_be_written_failed() {
     let row = store.job(id).unwrap().unwrap();
     assert_eq!(row.status, UploadStatus::Failed);
     assert_eq!(row.settled_at, Some(DAY_MS));
-    assert_eq!(
-        row.error_code.as_ref().map(|code| code.as_str()),
-        Some("TORRENT_NO_FILES")
-    );
+    assert_eq!(row.error_code, Some(TorrentCode::NoFiles.into()));
     assert_eq!(row.error_text.as_deref(), Some("the source holds no files"));
     assert_eq!(store.load_state(id).unwrap(), None);
     assert_eq!(
