@@ -7163,7 +7163,7 @@ dependencies = [
 
 [[package]]
 name = "weaver"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aho-corasick",
  "application-updater",
@@ -7243,7 +7243,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-dnssec"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aws-lc-rs",
  "ed25519-dalek",
@@ -7258,7 +7258,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-graph"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "bytes",
  "crc-turbo",
@@ -7271,7 +7271,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-i2p-interop"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -7297,7 +7297,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-i2p-proto"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -7316,7 +7316,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-i2p-router"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -7334,7 +7334,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-json"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "indexmap",
  "serde",
@@ -7344,7 +7344,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-log-throttle"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "parking_lot 0.13.0",
  "tracing",
@@ -7352,14 +7352,14 @@ dependencies = [
 
 [[package]]
 name = "weaver-model"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "weaver-nntp"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -7389,7 +7389,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-nzb"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "html-escape",
@@ -7403,7 +7403,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-objects"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aws-lc-rs",
  "brotli",
@@ -7430,7 +7430,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-posting"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "blake3-scryer-media",
@@ -7446,7 +7446,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-rules"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "regorus",
@@ -7455,7 +7455,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-api"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -7502,7 +7502,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-auth"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -7526,7 +7526,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-base"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "chrono",
  "crc-turbo",
@@ -7553,7 +7553,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-composition"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7639,7 +7639,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-core"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aes-gcm",
  "application-updater",
@@ -7709,7 +7709,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-cross-seed"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "tempfile",
  "thiserror 2.0.27",
@@ -7718,7 +7718,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-db"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -7749,7 +7749,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-disk"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "bytes",
  "cap-fs-ext",
@@ -7772,7 +7772,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-history"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -7791,7 +7791,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-i2p-list"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "artifact-trust",
  "tokio",
@@ -7799,7 +7799,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-import"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "serde",
  "thiserror 2.0.27",
@@ -7808,7 +7808,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-import-torrents"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "sha1 0.11.0",
  "sha2",
@@ -7818,7 +7818,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-ingest"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3-scryer-media",
  "brotli",
@@ -7848,7 +7848,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-jobs"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "bitvec",
  "blake3",
@@ -7874,7 +7874,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-migrations"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "chrono",
@@ -7903,7 +7903,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-net"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -7928,7 +7928,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-net-runtime"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -7978,7 +7978,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-oidc"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -7994,7 +7994,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-orchestration"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "axum",
@@ -8027,7 +8027,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-pipeline"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8113,7 +8113,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-posting"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "getrandom 0.4.4",
@@ -8135,7 +8135,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-posting-store"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "serde",
  "thiserror 2.0.27",
@@ -8148,7 +8148,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-postproc"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "chrono",
@@ -8185,7 +8185,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-rss"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "hex",
@@ -8197,7 +8197,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-rules"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "thiserror 2.0.27",
  "tokio",
@@ -8210,7 +8210,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-rules-jobs"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "tempfile",
@@ -8234,7 +8234,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-rules-store"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "thiserror 2.0.27",
  "weaver-server-composition",
@@ -8243,7 +8243,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-script-runtimes"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -8268,7 +8268,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-secrets"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "chrono",
  "getrandom 0.4.4",
@@ -8282,7 +8282,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-settings"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "crc-turbo",
@@ -8313,7 +8313,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-speedtest"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "chrono",
  "http",
@@ -8326,7 +8326,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-torrent-create"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "blake3",
  "bytes",
@@ -8348,7 +8348,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-torrent-store"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -8382,7 +8382,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-torrents"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8431,7 +8431,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-webhook-message"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -8445,7 +8445,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-server-webhooks"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -8469,7 +8469,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-torrent"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -8539,7 +8539,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-tunnel"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -8574,7 +8574,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-utp"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -8592,7 +8592,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-webrtc"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -8603,7 +8603,7 @@ dependencies = [
 
 [[package]]
 name = "weaver-yenc"
-version = "0.18.2"
+version = "0.18.3"
 dependencies = [
  "cc",
  "crc-turbo",
