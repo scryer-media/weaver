@@ -40,9 +40,9 @@ ISOLATION = {
 }[ENGINE]
 LABEL = "weaver.interop=ntcp2-77"
 IMAGES = {
-    "i2pd": "docker.io/purplei2p/i2pd@sha256:cd608e7f967cf76f87d2e86ef37673bb23132f72b3c8fe486d7e21a8dda89d60",
-    "java": "docker.io/geti2p/i2p@sha256:2150431b4555c88080032ca16161d8578c9282f208cdee37c521b79f9f497806",
-    "pipe": "docker.io/library/python@sha256:62dfff558065d2b648ff3cf8e22c3222b92f21d68006d2f3b6e3201260407f14",
+    "i2pd": "docker.io/purplei2p/i2pd@sha256:d7fd52d8adab97a561884d8ce743a4bc03e9abcb41d9c356a52eddaed612483c",
+    "java": "docker.io/geti2p/i2p@sha256:a2569d38e31f56934c6b2c6842ad1b0f1435218645140532ddf5ec0a51dd1e29",
+    "pipe": "docker.io/library/python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc",
 }
 # WEAVER_I2P_LAB_IMAGE_I2PD, _JAVA and _PIPE replace a pin on a host whose
 # platform it does not cover. A replacement is pinned by digest as well; the
