@@ -1621,23 +1621,25 @@ async fn a_short_disk_holds_a_torrent_whatever_it_fetched_in_this_run() {
     for job_id in [disk.job_id, second] {
         // A torrent shows its start from what was saved first: the view is
         // read once it has. Its join to its session rings nothing (neither
-        // the queue's row nor the service's carries it), so the wait looks
-        // again each turn until it has joined.
-        let torrent = loop {
+        // the queue's row nor the service's carries it), and naming its
+        // tracker takes it out of its session and joins it again, so the
+        // session it is in may be replaced while this waits. Each turn
+        // takes the session it is in now, waits for that one to start,
+        // and reads the view; a view that does not hold is read again at
+        // the next turn, from whichever session it is in then.
+        loop {
             let attached = service.inner.live.lock().await[&job_id]
                 .attached
                 .as_ref()
                 .map(|attached| Arc::clone(&attached.handle));
-            if let Some(torrent) = attached {
-                break torrent;
+            if let Some(torrent) = attached
+                && torrent.wait_until_initialized().await.is_ok()
+                && service.torrent(job_id).await.unwrap().stated == Some(Stated::DiskSpace)
+            {
+                break;
             }
             tokio::task::yield_now().await;
-        };
-        torrent.wait_until_initialized().await.unwrap();
-        view_once(service, job_id, |view| {
-            view.stated == Some(Stated::DiskSpace)
-        })
-        .await;
+        }
         assert!(not_running(service, job_id).await);
     }
     // The second fetched half of itself in a run before this one.
