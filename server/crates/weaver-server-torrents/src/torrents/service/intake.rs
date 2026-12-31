@@ -37,7 +37,7 @@ use crate::torrents::persistence::{
 };
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
-use crate::torrents::sessions::{RoutePlan, SessionError};
+use crate::torrents::sessions::{RouteKey, RoutePlan, SessionError};
 use crate::torrents::snatches::SnatchMade;
 use crate::torrents::{
     ContentLayout, Infohash, KeptIntent, TorrentCounters, TorrentInsert, TorrentIntent,
@@ -523,6 +523,23 @@ impl MagnetFetch {
     pub fn abort(&self) {
         self.task.abort();
     }
+}
+
+// Where a magnet's add under way is, for the other add of its hybrid on
+// another session (`TorrentService::adding_elsewhere`): the hashes it named
+// and its route.
+enum AddingElsewhere {
+    // Its route's session runs, and has its claim or is about to.
+    Running {
+        named: InfoHashes,
+        key: RouteKey,
+        session: Arc<Session>,
+    },
+    // Its fetch waits for its route's session, which claims nothing yet.
+    Opening {
+        named: InfoHashes,
+        key: RouteKey,
+    },
 }
 
 // Where a magnet's add stands once its metadata is in, for the step after
@@ -1194,11 +1211,13 @@ impl TorrentService {
     // hybrid added once by each of its hashes on two routes resolves as
     // one session resolves it (`weaver_torrent::Session::end_add`, the
     // operator's ruling of 2026-12-15): when the other is a magnet whose
-    // add is under way on another session than `on`, the add that named
-    // the v2 hash goes on and the other ends with the duplicate error. The
-    // add by the v2 hash ends the other's add on its session while that
-    // add still fetches, before its metadata hook begins, then fails it
-    // and waits for it to leave (`ended_as_duplicate`); the add by the v1
+    // add is under way on another session than `on`, that session open or
+    // still opening, the add that named the v2 hash goes on and the other
+    // ends with the duplicate error. The add by the v2 hash ends the
+    // other's add on its session while that add still fetches, before its
+    // metadata hook begins, or drops its fetch when that session is not
+    // open, so it claims nothing there once it is; then it fails the other
+    // and waits for it to leave (`ended_as_duplicate`). The add by the v1
     // hash ends itself. Anything else the duplicate check refuses.
     async fn duplicate_of_magnet(
         &self,
@@ -1217,55 +1236,75 @@ impl TorrentService {
             Some(on) if other != job_id => self.adding_elsewhere(other, on).await,
             _ => None,
         };
-        let Some((other_named, key, session)) = elsewhere else {
+        let Some(elsewhere) = elsewhere else {
             return Err(self.already(other).await);
         };
         if named.v2.is_none() {
             return Err(AddError::EndedFor(other));
         }
+        let (AddingElsewhere::Running {
+            named: other_named,
+            ref key,
+            ..
+        }
+        | AddingElsewhere::Opening {
+            named: other_named,
+            ref key,
+        }) = elsewhere;
         {
             let live = self.inner.live.lock().await;
             // Under the live lock: its metadata hook, which takes this lock
             // first, has done nothing yet, and is dropped where it waits.
-            if live.get(&other).is_some_and(|torrent| {
-                matches!(torrent.resolving, Some(Resolving::Fetching(_)))
-                    && torrent.route.key() == Some(&key)
-            }) {
-                session.end_add(other_named, weaver_torrent::AddEnded::Duplicate);
+            if let Some(torrent) = live.get(&other)
+                && let Some(Resolving::Fetching(fetch)) = &torrent.resolving
+                && torrent.route.key() == Some(key)
+            {
+                match &elsewhere {
+                    AddingElsewhere::Running { session, .. } => {
+                        session.end_add(other_named, weaver_torrent::AddEnded::Duplicate);
+                    }
+                    // It stays marked as fetching, so nothing fetches it
+                    // again before it is failed below.
+                    AddingElsewhere::Opening { .. } => {
+                        fetch.abort();
+                        self.inner.counters.fetch(FetchOutcome::Cancelled);
+                    }
+                }
             }
         }
         self.ended_as_duplicate(job_id, other_named).await;
         self.duplicate(unknown).await
     }
 
-    // The hashes `job_id` named, its route and that route's session, while
-    // it is a magnet without its metainfo whose add is under way on a
-    // session other than `on`.
-    async fn adding_elsewhere(
-        &self,
-        job_id: JobId,
-        on: &Arc<Session>,
-    ) -> Option<(
-        InfoHashes,
-        crate::torrents::sessions::RouteKey,
-        Arc<Session>,
-    )> {
-        let (named, key) = {
+    // Where the add of `job_id` is under way, while it is a magnet without
+    // its metainfo whose add is on a session other than `on`.
+    async fn adding_elsewhere(&self, job_id: JobId, on: &Arc<Session>) -> Option<AddingElsewhere> {
+        let (named, key, fetching) = {
             // Whether it has its metainfo is read once a metadata step of
             // it has set it.
             let live = self.live_for_edit(&[job_id]).await;
             let torrent = live.get(&job_id)?;
-            let adding = matches!(
-                torrent.resolving,
-                Some(Resolving::Fetching(_) | Resolving::Adding)
-            );
-            if !adding || torrent.removing || torrent.record.metainfo.is_some() {
+            let fetching = match &torrent.resolving {
+                Some(Resolving::Fetching(_)) => true,
+                Some(Resolving::Adding) => false,
+                Some(Resolving::Restarting | Resolving::Paused) | None => return None,
+            };
+            if torrent.removing || torrent.record.metainfo.is_some() {
                 return None;
             }
-            (hashes_of(&torrent.record), torrent.route.key()?.clone())
+            let key = torrent.route.key()?.clone();
+            (hashes_of(&torrent.record), key, fetching)
         };
-        let session = self.inner.sessions.running_on(&key).await?;
-        (!Arc::ptr_eq(&session, on)).then_some((named, key, session))
+        match self.inner.sessions.running_on(&key).await {
+            Some(session) if Arc::ptr_eq(&session, on) => None,
+            Some(session) => Some(AddingElsewhere::Running {
+                named,
+                key,
+                session,
+            }),
+            // One whose metadata is in had its session, which runs no more.
+            None => fetching.then_some(AddingElsewhere::Opening { named, key }),
+        }
     }
 
     /// The magnet whose add its session ended as a duplicate so that the

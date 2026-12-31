@@ -810,6 +810,104 @@ async fn a_hybrid_added_by_each_hash_on_two_routes_goes_on_as_its_v2_add_when_th
     a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(false, true).await;
 }
 
+// The finished job `job_id` ended in, once it is in history.
+async fn in_history(rig: &Rig, job_id: JobId) -> crate::history::JobHistoryRow {
+    let mut retired = rig.service.retired();
+    loop {
+        retired.borrow_and_update();
+        if let Some(row) = rig.db.get_job_history(job_id.0).unwrap() {
+            return row;
+        }
+        retired.changed().await.unwrap();
+    }
+}
+
+// A hybrid added once by each of its hashes, each on a route of its own,
+// the session of one still opening as the other's metadata comes in: the
+// add by its v1 hash ends in history with the duplicate error, and the add
+// by its v2 hash is the one torrent left, holding both hashes.
+async fn a_hybrid_whose_other_session_is_opening_goes_on_as_its_v2_add(v2_first: bool) {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    let (v1, v2) = (hashes.v1.unwrap(), hashes.v2.unwrap());
+    let xts = [
+        format!("urn:btih:{}", v1.as_string()),
+        format!("urn:btmh:1220{}", v2.as_string()),
+    ];
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.routes.route(TorrentScope::Category(1), 2);
+    rig.service.open().await.unwrap();
+    // The first add has its session, and its tracker has its `started`.
+    let first = fetching_by(&rig.service, &xts[usize::from(v2_first)], None).await;
+    let mut heard = first.heard.clone();
+    heard.wait_for(|heard| !heard.is_empty()).await.unwrap();
+    // The route of the second does not answer: its session is opening.
+    rig.routes.unanswered.send_replace(true);
+    let mut asked = rig.routes.asked.subscribe();
+    let before = *asked.borrow_and_update();
+    let second = fetching_by(&rig.service, &xts[usize::from(!v2_first)], Some("tv")).await;
+    asked.wait_for(|asked| *asked > before).await.unwrap();
+
+    first.open(seeder.clone());
+    let (by_v1, by_v2) = if v2_first {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    let history = in_history(&rig, by_v1.job_id).await;
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
+    assert_eq!(
+        history.error_message,
+        Some(weaver_torrent::AddEnded::Duplicate.to_string())
+    );
+    assert_eq!(
+        rig.db
+            .get_job_history(by_v2.job_id.0)
+            .unwrap()
+            .map(|row| row.error_message),
+        None
+    );
+    // The route answers: only the add by the v2 hash is left to use it.
+    rig.routes.unanswered.send_replace(false);
+    second.open(seeder);
+    rig.service
+        .fetches_ended(if v2_first { 1 } else { 2 })
+        .await;
+    let stored = rig.db.get_torrent(by_v2.job_id).unwrap().unwrap();
+    assert_eq!(
+        (stored.infohash_v1, stored.infohash_v2),
+        (Some(v1.0), Some(v2.0))
+    );
+    assert!(rig.db.get_torrent(by_v1.job_id).unwrap().is_none());
+    let left: Vec<JobId> = rig
+        .service
+        .torrents(None)
+        .await
+        .iter()
+        .map(|view| view.job_id)
+        .collect();
+    assert_eq!(left, [by_v2.job_id]);
+    rig.service.stop().await;
+    // An add dropped before its session opened never told its tracker.
+    if v2_first {
+        assert!(by_v1.hashes().is_empty());
+    }
+    seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v1_add_ends_for_a_v2_add_whose_session_is_still_opening() {
+    a_hybrid_whose_other_session_is_opening_goes_on_as_its_v2_add(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_ends_a_v1_add_whose_session_is_still_opening() {
+    a_hybrid_whose_other_session_is_opening_goes_on_as_its_v2_add(true).await;
+}
+
 // A paused magnet by the v1 hash `hex`, and those hashes.
 async fn paused_magnet(
     service: &TorrentService,
