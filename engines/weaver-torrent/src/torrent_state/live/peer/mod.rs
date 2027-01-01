@@ -1359,15 +1359,47 @@ impl std::fmt::Display for PeerState {
     }
 }
 
-impl PeerState {
-    pub fn name(&self) -> &'static str {
+/// Which state a [`PeerState`] is, without what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerStateKind {
+    Queued,
+    Connecting,
+    Live,
+    Dead,
+    NotNeeded,
+}
+
+impl PeerStateKind {
+    pub const fn as_str(self) -> &'static str {
         match self {
-            PeerState::Queued => "queued",
-            PeerState::Connecting(_) => "connecting",
-            PeerState::Live(_) => "live",
-            PeerState::Dead => "dead",
-            PeerState::NotNeeded => "not needed",
+            Self::Queued => "queued",
+            Self::Connecting => "connecting",
+            Self::Live => "live",
+            Self::Dead => "dead",
+            Self::NotNeeded => "not needed",
         }
+    }
+}
+
+impl serde::Serialize for PeerStateKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl PeerState {
+    pub fn kind(&self) -> PeerStateKind {
+        match self {
+            PeerState::Queued => PeerStateKind::Queued,
+            PeerState::Connecting(_) => PeerStateKind::Connecting,
+            PeerState::Live(_) => PeerStateKind::Live,
+            PeerState::Dead => PeerStateKind::Dead,
+            PeerState::NotNeeded => PeerStateKind::NotNeeded,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.kind().as_str()
     }
 }
 

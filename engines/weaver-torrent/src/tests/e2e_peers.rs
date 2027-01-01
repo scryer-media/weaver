@@ -116,7 +116,7 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
     };
     assert_eq!(
         live.per_peer_stats_snapshot(all).peers[&a.to_string()].state,
-        "dead"
+        crate::torrent_state::live::peer::PeerStateKind::Dead
     );
     assert_eq!(
         handle.resume_peers().context("no peer list")?.banned,

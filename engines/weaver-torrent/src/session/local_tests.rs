@@ -11,6 +11,7 @@ use tempfile::TempDir;
 
 use super::tests::seeding_with;
 use super::{AddTorrent, AddTorrentOptions, IpFilter, Session, SessionOptions};
+use crate::torrent_state::live::peer::PeerStateKind;
 
 // A session for the incoming-connection rule tests, with nothing that
 // reaches out.
@@ -875,12 +876,12 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     // Nothing below awaits, so no connection is attempted meanwhile. On A
     // the peer is no connect candidate, a tracker naming it again at its
     // port or another adds no candidate, and its connection is refused.
-    assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
+    assert_eq!(state(&a, "127.0.0.7:6881"), Some(PeerStateKind::Dead));
     a.add_peer(
         "127.0.0.7:6881".parse::<std::net::SocketAddr>().unwrap(),
         tracker,
     );
-    assert_eq!(state(&a, "127.0.0.7:6881"), Some("dead"));
+    assert_eq!(state(&a, "127.0.0.7:6881"), Some(PeerStateKind::Dead));
     a.add_peer(
         "127.0.0.7:7000".parse::<std::net::SocketAddr>().unwrap(),
         tracker,
@@ -897,7 +898,11 @@ async fn an_address_banned_for_bad_data_on_one_torrent_is_used_by_the_others() {
     // Each other torrent still dials it, and takes its connection.
     for b in &others {
         let private = b.info().info().private;
-        assert_eq!(state(b, "127.0.0.7:6881"), Some("queued"), "{private}");
+        assert_eq!(
+            state(b, "127.0.0.7:6881"),
+            Some(PeerStateKind::Queued),
+            "{private}"
+        );
         assert!(
             !b.peer_states()
                 .is_address_banned("127.0.0.7".parse().unwrap())
