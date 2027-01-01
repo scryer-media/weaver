@@ -240,7 +240,7 @@ struct Piece {
     coverage: Coverage,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(from = "Stored")]
 pub(crate) struct Kept {
     // Disjoint, keyed by start.
@@ -248,9 +248,23 @@ pub(crate) struct Kept {
     // Bumped whenever a range is wanted, so a delivery absorbed before its
     // range was wanted is absorbed again.
     generation: u64,
+    // Every part wanted since the last absorb, and whatever lies between
+    // them: what of a delivery already absorbed is worth absorbing again.
+    fresh: Option<ByteRange>,
     // Restored from pieces no `Kept` writes.
     torn: bool,
 }
+
+// What is kept, and not what a delivery in hand has still to be held to.
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        self.pieces == other.pieces
+            && self.generation == other.generation
+            && self.torn == other.torn
+    }
+}
+
+impl Eq for Kept {}
 
 // A piece as facts carry it: its range, its bytes from the range's start,
 // and how they arrived. One whose bytes have a hole is written as several
@@ -296,6 +310,7 @@ impl From<Stored> for Kept {
         let mut kept = Self {
             pieces: BTreeMap::new(),
             generation: stored.generation,
+            fresh: None,
             torn: false,
         };
         let mut last: Option<Piece> = None;
@@ -354,6 +369,24 @@ pub(crate) mod collected {
 
     pub(crate) fn count() -> usize {
         COLLECTED.with(Cell::get)
+    }
+}
+
+// How many kept bytes this thread held deliveries against, for a test.
+#[cfg(test)]
+pub(crate) mod compared {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COMPARED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn add(bytes: u64) {
+        COMPARED.with(|count| count.set(count.get() + bytes));
+    }
+
+    pub(crate) fn count() -> u64 {
+        COMPARED.with(Cell::get)
     }
 }
 
@@ -508,8 +541,16 @@ impl Kept {
             .collect();
         touching.reverse();
         if let [start] = touching.as_slice()
-            && self.pieces[start].range.covers(range)
+            && let Some(piece) = self.pieces.get_mut(start)
+            && piece.range.start <= range.start
         {
+            let end = piece.range.end;
+            if range.end <= end {
+                return;
+            }
+            // One piece that only reaches further keeps what it holds.
+            piece.range.end = range.end;
+            self.wanted(ByteRange::new(end, range.end));
             return;
         }
         let mut merged = range;
@@ -527,7 +568,19 @@ impl Kept {
             }
         }
         self.pieces.insert(merged.start, grown);
+        self.wanted(range);
+    }
+
+    fn wanted(&mut self, range: ByteRange) {
+        self.fresh = Some(self.fresh.map_or(range, |fresh| {
+            ByteRange::new(fresh.start.min(range.start), fresh.end.max(range.end))
+        }));
         self.generation += 1;
+    }
+
+    // What was wanted since the last absorb, as far as it lies in `range`.
+    pub(crate) fn wanted_in(&self, range: ByteRange) -> Option<ByteRange> {
+        self.fresh?.intersect(range)
     }
 
     // The wanted ranges inside `range`, clipped to it, in order.
@@ -586,6 +639,7 @@ impl Kept {
         bytes: &[u8],
         provenance: Provenance,
     ) -> Option<u64> {
+        self.fresh = None;
         let mut changed: Option<u64> = None;
         // The pieces meeting the range: those starting before its end, back
         // to the first that ends at or before its start.
@@ -600,6 +654,8 @@ impl Kept {
             };
             let from = &bytes
                 [(overlap.start - range.start) as usize..(overlap.end - range.start) as usize];
+            #[cfg(test)]
+            compared::add(overlap.len());
             // Bytes not in hand yet are not trusted either, so the first of
             // them is never missed.
             let trusted = first_untrusted(&piece.coverage, overlap, provenance);

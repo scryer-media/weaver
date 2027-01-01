@@ -120,6 +120,10 @@ pub struct Tar {
     // Facts written before it was kept hold none.
     #[serde(default)]
     reopened: Reopened,
+    // How far the entry at the cursor was read: read again from its start
+    // where facts bring none.
+    #[serde(skip)]
+    chain: Option<header::Chain>,
     // Moves whenever the walk changes what `locate` reads: the records, the
     // cursor, what it waits on, the end and the length.
     #[serde(skip)]
@@ -164,7 +168,7 @@ impl Tar {
     // Read entries from the cursor for as long as their headers are in.
     fn walk(&mut self, out: &mut Vec<Emit>) {
         while self.end.is_none() && !self.gone {
-            match header::read(&self.kept, self.cursor) {
+            match header::read(&self.kept, self.cursor, &mut self.chain) {
                 Read::Wait(range) => return self.wait(range, out),
                 Read::Damaged(block) => {
                     return self.wait(ByteRange::new(self.cursor, block.end), out);
@@ -387,7 +391,10 @@ impl Tar {
         if self.end.is_some() {
             return None;
         }
-        let header = matches!(header::read(&self.kept, self.cursor), Read::Damaged(_));
+        let header = matches!(
+            header::read(&self.kept, self.cursor, &mut self.chain.clone()),
+            Read::Damaged(_)
+        );
         let length = self.length.unwrap_or(self.reached);
         let unread = self.reopened == Reopened::Walking
             && self.cursor < length
@@ -435,15 +442,18 @@ impl Object for Tar {
         let range = delivery.range();
         self.reached = self.reached.max(range.end);
         // Reading a header can make the walk want more of this very delivery:
-        // the next header, an extension's data.
+        // the next header, an extension's data. What was wanted before is
+        // taken once; each look after takes only what the last one wanted.
+        let mut part = range;
         loop {
             let generation = self.kept.generation();
-            if self
-                .kept
-                .absorb(range, delivery.bytes, delivery.provenance)
-                .is_some()
-            {
-                self.rewind_if_changed(range, out);
+            let bytes = &delivery.bytes
+                [(part.start - range.start) as usize..(part.end - range.start) as usize];
+            if let Some(at) = self.kept.absorb(part, bytes, delivery.provenance) {
+                if self.chain.as_ref().is_some_and(|chain| chain.read_past(at)) {
+                    self.chain = None;
+                }
+                self.rewind_if_changed(part, out);
             }
             self.walk(out);
             if self.gone {
@@ -452,6 +462,10 @@ impl Object for Tar {
             if self.kept.generation() == generation {
                 break;
             }
+            let Some(wanted) = self.kept.wanted_in(range) else {
+                break;
+            };
+            part = wanted;
         }
         self.route(range, delivery.bytes, delivery.provenance, out);
     }

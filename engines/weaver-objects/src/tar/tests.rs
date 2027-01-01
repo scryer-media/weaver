@@ -1068,13 +1068,91 @@ fn a_header_whose_next_block_lies_past_any_position_is_unsupported() {
         kept.want(range);
         kept.absorb(range, &block, Provenance::Fresh);
         assert!(matches!(
-            super::header::read(&kept, last),
+            super::header::read(&kept, last, &mut None),
             super::header::Read::Unsupported
         ));
         assert!(matches!(
-            super::header::read(&kept, last + BLOCK as u64),
+            super::header::read(&kept, last + BLOCK as u64, &mut None),
             super::header::Read::Unsupported
         ));
         assert!(!super::header::is_zero_block(&kept, last + BLOCK as u64));
     }
+}
+
+// A name set behind a long chain of extension headers, each delivered on its
+// own and then all in one delivery: every header block is looked at a fixed
+// number of times however many stand before it, and the name still holds.
+#[test]
+fn a_chain_of_extension_headers_is_read_once() {
+    const CHAIN: usize = 2_000;
+    for piece in [BLOCK, usize::MAX] {
+        let mut writer = Writer::default();
+        let named = pax_record("path", "named.bin");
+        writer.raw(
+            header("PaxHeaders/x", "", named.len() as u64, b'x', Dialect::Ustar),
+            &named,
+        );
+        for _ in 0..CHAIN {
+            writer.raw(header("PaxHeaders/g", "", 0, b'g', Dialect::Ustar), &[]);
+        }
+        writer.file("short.bin", &payload(3, 100));
+        let mut owner = Owner::new(writer.finish().bytes);
+        let (looked, compared) = (
+            super::header::looked::count(),
+            crate::kept::compared::count(),
+        );
+        owner.whole(piece.min(owner.volume.len()));
+        let looked = super::header::looked::count() - looked;
+        let compared = crate::kept::compared::count() - compared;
+        assert_eq!(owner.members[&0].name, "named.bin");
+        assert!(
+            looked < 6 * CHAIN,
+            "{piece}: {looked} header blocks looked at"
+        );
+        let length = owner.volume.len() as u64;
+        assert!(
+            compared < 4 * length,
+            "{piece}: {compared} bytes of {length}"
+        );
+    }
+}
+
+// A repair of a header the chain was read past is seen: the chain is read
+// again from the entry's start.
+#[test]
+fn a_repaired_extension_header_is_read_again() {
+    let mut writer = Writer::default();
+    writer.pax("right.bin", &payload(3, 100));
+    let volume = writer.finish().bytes;
+    let mut wrong = volume.clone();
+    let record = volume
+        .windows(5)
+        .position(|window| window == b"right")
+        .unwrap();
+    wrong[record..record + 5].copy_from_slice(b"wrong");
+    let mut owner = Owner::new(volume);
+    let chain = ByteRange::new(0, 2 * BLOCK as u64);
+    owner.deliver_as(chain, Provenance::Damaged, Some(&wrong[..2 * BLOCK]));
+    owner.deliver_as(chain, Provenance::Repaired, None);
+    owner.whole(4096);
+    assert_eq!(owner.members[&0].name, "right.bin");
+}
+
+// Many empty entries in one delivery, none of them a file: what was kept for
+// those before is not held against the delivery again for each one after.
+#[test]
+fn skipped_entries_in_one_delivery_cost_their_own_bytes() {
+    const ENTRIES: usize = 2_000;
+    let mut writer = Writer::default();
+    for _ in 0..ENTRIES {
+        writer.raw(header("gone", "", 0, b'2', Dialect::Ustar), &[]);
+    }
+    writer.file("kept.bin", &payload(3, 100));
+    let mut owner = Owner::new(writer.finish().bytes);
+    let compared = crate::kept::compared::count();
+    owner.whole(owner.volume.len());
+    let compared = crate::kept::compared::count() - compared;
+    assert_eq!(owner.members[&0].name, "kept.bin");
+    let length = owner.volume.len() as u64;
+    assert!(compared < 4 * length, "{compared} bytes of {length}");
 }
