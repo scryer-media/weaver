@@ -1534,14 +1534,30 @@ mod tests {
     // still taken.
     #[test]
     fn refused_members_past_a_bound_are_counted_not_held() {
+        // The name's bytes go into the archive as given. The builder's own
+        // naming turns a backslash into a slash on Windows, and the member
+        // would then be one that is taken.
         let tar_of = |name: &str, refused: usize| {
             let mut tar = tar::Builder::new(Vec::new());
             for _ in 0..refused {
                 let mut header = tar::Header::new_gnu();
+                let field = header.as_old().name.len();
+                if name.len() > field {
+                    let mut long = tar::Header::new_gnu();
+                    long.as_mut_bytes()[..13].copy_from_slice(b"././@LongLink");
+                    long.set_entry_type(tar::EntryType::GNULongName);
+                    long.set_size(name.len() as u64 + 1);
+                    long.set_mode(0o644);
+                    long.set_cksum();
+                    tar.append(&long, [name.as_bytes(), b"\0"].concat().as_slice())
+                        .unwrap();
+                }
+                let short = name.len().min(field);
+                header.as_mut_bytes()[..short].copy_from_slice(&name.as_bytes()[..short]);
                 header.set_size(0);
                 header.set_mode(0o644);
-                tar.append_data(&mut header, name, std::io::empty())
-                    .unwrap();
+                header.set_cksum();
+                tar.append(&header, std::io::empty()).unwrap();
             }
             let nzb = minimal_nzb("kept");
             let mut header = tar::Header::new_gnu();
