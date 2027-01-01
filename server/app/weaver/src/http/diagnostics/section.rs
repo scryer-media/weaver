@@ -29,6 +29,7 @@ use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::{Database, SchedulerHandle};
 
 use super::archive::{Component, Form};
+use super::bounded::ComponentReason;
 use super::graphql::SchemaShape;
 use super::{
     ConfiguredDirs, GRAPHQL_COMPONENTS, GRAPHQL_WAIT, cached_stored_names, collect_config_files,
@@ -167,7 +168,7 @@ pub(crate) struct SectionFile {
     pub name: String,
     pub value: SectionValue,
     // The stable code for why it is missing or partial, where there is one.
-    pub reason: Option<&'static str>,
+    pub reason: Option<ComponentReason>,
     // What a file that was served is short of.
     pub partial: Option<String>,
 }

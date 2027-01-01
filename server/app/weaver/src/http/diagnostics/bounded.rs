@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 use weaver_server_core::StateError;
+use weaver_server_core::closed_words::{closed_words, deserialize_as_word, serialize_as_word};
 
 use super::graphql::FieldFault;
 
@@ -27,10 +28,22 @@ use super::graphql::FieldFault;
 // stalled, and the component says so instead of holding the package.
 pub(super) const DATABASE_WAIT: Duration = Duration::from_secs(3);
 
-// The read did not answer by its deadline.
-pub(super) const REASON_TIMED_OUT: &str = "timed_out";
-// The read answered with an error.
-pub(super) const REASON_READ_FAILED: &str = "read_failed";
+closed_words! {
+    // Why a component, or a value inside one, is missing.
+    ComponentReason {
+        // The read did not answer by its deadline.
+        TimedOut => "timed_out",
+        // The read answered with an error.
+        ReadFailed => "read_failed",
+        // A file's size could not be read.
+        Unreadable => "unreadable",
+        // The pipeline is no longer running.
+        PipelineStopped => "pipeline_stopped",
+    }
+}
+
+serialize_as_word!(ComponentReason);
+deserialize_as_word!(ComponentReason);
 
 // What a read of the package's sources stopped on.
 #[derive(Debug)]

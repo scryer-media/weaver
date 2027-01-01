@@ -13,6 +13,9 @@ use std::io::Write;
 
 use serde::{Deserialize, Serialize};
 
+use super::bounded::ComponentReason;
+use super::stored_read::{ReadStep, StepReason, StepState};
+
 // zstd level 10: roughly an order of magnitude smaller than the raw log text
 // for a few hundred milliseconds of CPU on the sizes this package carries.
 const ZSTD_LEVEL: i32 = 10;
@@ -24,7 +27,7 @@ pub(super) struct Component {
     pub(super) outcome: Result<Vec<u8>, String>,
     // A stable code for why there is no file, or why the file is partial,
     // beside the sentence in `outcome`. `None` where nothing tells it apart.
-    pub(super) reason: Option<&'static str>,
+    pub(super) reason: Option<ComponentReason>,
     // The component's form when the stand-in table cannot be built, set
     // where it is created and only for a component that names nothing by
     // construction: numbers, booleans and fixed codes, with no text read from
@@ -96,7 +99,7 @@ impl Component {
     // A component that failed for a reason a reader can tell apart.
     pub(super) fn failed_because(
         name: impl Into<String>,
-        reason: &'static str,
+        reason: ComponentReason,
         error: impl std::fmt::Display,
     ) -> Self {
         Self {
@@ -183,11 +186,10 @@ pub(super) struct ManifestTable {
 }
 
 // One step of the stand-in read.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ManifestStep {
-    pub(super) step: String,
-    // `complete`, `partial`, `failed` or `not_reached`.
-    pub(super) state: String,
+    pub(super) step: ReadStep,
+    pub(super) state: StepState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) read: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,7 +197,7 @@ pub(super) struct ManifestStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) reason: Option<String>,
+    pub(super) reason: Option<StepReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -213,7 +215,7 @@ pub(super) struct ManifestError {
     pub(super) error: String,
     // The stable code beside the sentence, when the failure has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) reason: Option<String>,
+    pub(super) reason: Option<ComponentReason>,
 }
 
 // The archive name, which is also the download filename.
@@ -252,7 +254,7 @@ pub(super) fn build_archive(
             Err(error) => errors.push(ManifestError {
                 name: component.name,
                 error,
-                reason: component.reason.map(str::to_string),
+                reason: component.reason,
             }),
         }
     }

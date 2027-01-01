@@ -49,4 +49,20 @@ macro_rules! serialize_as_word {
     };
 }
 
-pub use {closed_words, serialize_as_word};
+// Read a closed word back from the word itself; any other text is refused.
+#[macro_export]
+macro_rules! deserialize_as_word {
+    ($words:ty) => {
+        impl<'de> serde::Deserialize<'de> for $words {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let word =
+                    <std::borrow::Cow<'de, str> as serde::Deserialize>::deserialize(deserializer)?;
+                Self::parse(&word).ok_or_else(|| {
+                    <D::Error as serde::de::Error>::custom(format_args!("unknown word {word:?}"))
+                })
+            }
+        }
+    };
+}
+
+pub use {closed_words, deserialize_as_word, serialize_as_word};
