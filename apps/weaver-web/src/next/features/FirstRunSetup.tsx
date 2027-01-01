@@ -34,7 +34,7 @@ import { FIRST_RUN_CONNECTIONS_QUERY } from "@/graphql/networking";
 import { BrandLockup } from "@/lib/brand";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
-import { refusalMessage } from "@/lib/refusal";
+import { refusalCodeOf, refusalMessage } from "@/lib/refusal";
 import { tvSafe } from "@/lib/tv-safe-area";
 import { cn } from "@/lib/utils";
 import { firstRunIds, jobIds, testIds } from "@/next/testids";
@@ -176,13 +176,6 @@ interface ProviderForm {
     names?: string[];
   } | null;
 }
-
-/**
- * The code a save answers with when the provider's certificate names another
- * host. The step recognises it and runs a test, whose result carries the
- * certificate to trust.
- */
-const TLS_NAME_MISMATCH = "TLS_NAME_MISMATCH";
 
 const NEW_PROVIDER: ProviderForm = {
   host: "",
@@ -629,9 +622,10 @@ function ProviderStep({
       if (
         form.tls &&
         !form.certificate &&
-        result.error.graphQLErrors[0]?.extensions?.code === TLS_NAME_MISMATCH
+        refusalCodeOf(result.error) === "TLS_NAME_MISMATCH"
       ) {
-        // Show the certificate the way a test does, so it can be trusted here.
+        // The certificate names another host: show it the way a test does, so
+        // it can be trusted here.
         await runTest();
         return;
       }

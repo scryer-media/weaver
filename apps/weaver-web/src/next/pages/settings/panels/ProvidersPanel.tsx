@@ -34,7 +34,7 @@ import {
   type RoutingPolicy,
   type RoutingStatus,
 } from "@/lib/proxies";
-import { refusalMessage } from "@/lib/refusal";
+import { refusalCodeOf, refusalMessage } from "@/lib/refusal";
 import { Square } from "../../../components/chrome";
 import { RecordStatus } from "../../../components/cards";
 import { countLabel } from "../../../i18n/labels";
@@ -176,13 +176,6 @@ function postingInput(posting: PostingForm | null) {
       }
     : {};
 }
-
-/**
- * The code a save answers with when the provider's certificate names another
- * host. The editor recognises it and runs a test, whose result carries the
- * certificate to trust.
- */
-const TLS_NAME_MISMATCH = "TLS_NAME_MISMATCH";
 
 const NEW_SERVER: ServerForm = {
   host: "",
@@ -512,13 +505,13 @@ export function ProvidersPanel() {
     }
     setBusy(false);
     if (result.error) {
-      const code = result.error.graphQLErrors[0]?.extensions?.code;
       if (
         values.tls &&
         !values.certificateDerBase64 &&
-        code === TLS_NAME_MISMATCH
+        refusalCodeOf(result.error) === "TLS_NAME_MISMATCH"
       ) {
-        // Show the certificate the way a test does, so it can be trusted here.
+        // The certificate names another host: show it the way a test does, so
+        // it can be trusted here.
         await runTest();
         return;
       }

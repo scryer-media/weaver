@@ -60,6 +60,7 @@ import {
 } from "@/lib/hooks/use-stable-queue-eta";
 import { useTranslate } from "@/lib/context/translate-context";
 import { oidcReasonText } from "@/lib/oidc";
+import { refusalCode } from "@/lib/refusal";
 import { statusToken, type JobStatus } from "@/lib/status-tokens";
 import {
   crossSeedSearchNowKey,
@@ -875,7 +876,7 @@ export function DownloadsPage() {
     }
     const refused = new Set(
       answer.refused
-        .filter((entry) => entry.code !== "NOT_FOUND")
+        .filter((entry) => refusalCode(entry.code) !== "NOT_FOUND")
         .map((entry) => entry.id),
     );
     if ("ids" in target) {

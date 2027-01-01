@@ -12,8 +12,47 @@ export type FailedRequest = {
   }[];
 };
 
-/** The server asks for a password check first; its HTTP answers carry the same code. */
-export const REAUTH_REQUIRED = "REAUTH_REQUIRED";
+/** The refusals this build does something about. Any other is worded by its code alone. */
+export const REFUSAL_CODES = [
+  "CLIENT_CONFIG_INVALID",
+  "CONFLICT",
+  "DNS_PROFILE_IN_USE",
+  "I2P_ROUTE_AND_DNS_UNCONFIRMED",
+  "INVALID_INPUT",
+  "NOT_FOUND",
+  "ONE_TIME_CODE_INVALID",
+  "ONE_TIME_CODE_REQUIRED",
+  "OTHER_DEVICES_OFF",
+  "OTHER_DEVICES_UNAVAILABLE",
+  "PAIRED_DEVICES_FULL",
+  "PAIRING_CLOSED",
+  "PAIRING_PAUSED",
+  "PAIR_CODE_WRONG",
+  "PASSKEY_ALREADY_ADDED",
+  "PASSKEY_CEREMONY_EXPIRED",
+  "PASSKEY_REFUSED",
+  "PASSWORD_LOGIN_DISABLED",
+  "POSTING_DISABLED",
+  "POSTING_PASSWORD_NEEDS_KEY",
+  // The server asks for a password check first; its HTTP answers carry the same code.
+  "REAUTH_REQUIRED",
+  "TLS_NAME_MISMATCH",
+  "TORRENTS_DISABLED",
+  "WEBHOOK_HEADER_INVALID",
+  "WEBHOOK_SECRET_UNKNOWN",
+  "WEBHOOK_SECRET_UNUSABLE",
+  "WEBHOOK_TEMPLATE_INVALID",
+] as const;
+export type RefusalCode = (typeof REFUSAL_CODES)[number];
+
+/** The code an answer gives, or null for one this build does nothing about. */
+export const refusalCode = (code: unknown): RefusalCode | null =>
+  REFUSAL_CODES.find((known) => known === code) ?? null;
+
+/** The code a failed request was refused with, as `refusalCode` reads it. */
+export const refusalCodeOf = (
+  error: Pick<FailedRequest, "graphQLErrors"> | undefined,
+): RefusalCode | null => refusalCode(error?.graphQLErrors[0]?.extensions?.code);
 
 /** Where the sentence for a refusal's code lives in the dictionary. */
 export const refusalKey = (code: string) => `next.refusal.${code}`;
@@ -51,7 +90,7 @@ const named = (list: unknown) => Array.isArray(list) && list.length > 0;
 /** A profile in use names the routes, the proxies, or both that still follow it, each in its own sentence. */
 function sentenceKey(code: string, params: unknown): string {
   if (
-    code === "DNS_PROFILE_IN_USE" &&
+    refusalCode(code) === "DNS_PROFILE_IN_USE" &&
     typeof params === "object" &&
     params !== null
   ) {

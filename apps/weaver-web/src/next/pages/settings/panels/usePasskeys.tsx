@@ -12,6 +12,7 @@ import {
 } from "@/graphql/queries";
 import { androidApp } from "@/lib/android-bridge";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { refusalCodeOf } from "@/lib/refusal";
 import {
   createPasskey,
   passkeysSupported,
@@ -46,7 +47,7 @@ const PAGE = 50;
 
 function refusalText(t: Translate, error: CombinedError): string {
   const refusal = error.graphQLErrors[0];
-  return refusal?.extensions?.code === "PASSKEY_ALREADY_ADDED"
+  return refusalCodeOf(error) === "PASSKEY_ALREADY_ADDED"
     ? t("next.passkeys.duplicate")
     : (refusal?.message ?? error.message);
 }

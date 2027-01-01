@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { JobProtocol } from "../../lib/job-types.ts";
+import { refusalCode } from "../../lib/refusal.ts";
 import {
   isActiveStatus,
   QUEUE_ITEM_STATES,
@@ -409,7 +410,7 @@ export function conflictCount(
   error: GraphqlErrorLike | undefined,
 ): number | null {
   const extensions = error?.graphQLErrors?.[0]?.extensions;
-  if (extensions?.code !== "CONFLICT") return null;
-  const matched = Number(extensions.matched);
+  if (refusalCode(extensions?.code) !== "CONFLICT") return null;
+  const matched = Number(extensions?.matched);
   return Number.isFinite(matched) ? matched : null;
 }

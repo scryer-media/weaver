@@ -6,6 +6,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   codedSentence,
+  REFUSAL_CODES,
+  refusalCode,
+  refusalCodeOf,
   refusalKey,
   refusalMessage,
   refusalNamesSomething,
@@ -354,4 +357,33 @@ test("every kind of speed test failure but OTHER has a sentence here", () => {
     .filter((key) => key.startsWith(failureKey("")))
     .map((key) => key.slice(failureKey("").length));
   assert.deepEqual([...worded, "OTHER"].sort(), codes);
+});
+
+test("a code this build does nothing about reads as none", () => {
+  assert.equal(
+    refusalCodeOf(failed({ message: "", extensions: { code: "CONFLICT" } })),
+    "CONFLICT",
+  );
+  for (const code of ["LATER", "conflict", 7, null, undefined])
+    assert.equal(refusalCode(code), null);
+  assert.equal(refusalCodeOf(failed({ message: "no code" })), null);
+  assert.equal(refusalCodeOf(failed()), null);
+  assert.equal(refusalCodeOf(undefined), null);
+});
+
+test("every code this build decides by is one the daemon refuses with", () => {
+  const source = readFileSync(
+    new URL(
+      "../../../server/crates/weaver-server-db/src/persistence/refusal_code.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const sent = new Set(
+    [...source.matchAll(/=> "([A-Z0-9_]+)"/g)].map((match) => match[1]!),
+  );
+  assert.deepEqual(
+    REFUSAL_CODES.filter((code) => !sent.has(code)),
+    [],
+  );
 });

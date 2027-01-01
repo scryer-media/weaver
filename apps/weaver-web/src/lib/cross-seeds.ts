@@ -2,7 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
-import { refusalKey, refusalMessage, type FailedRequest } from "./refusal.ts";
+import {
+  refusalKey,
+  refusalMessage,
+  type FailedRequest,
+  type RefusalCode,
+} from "./refusal.ts";
 import { statusI18nKey } from "./status-tokens.ts";
 import { torrentStateLabelKey, type TorrentState } from "./torrents.ts";
 
@@ -346,7 +351,7 @@ export function searchSourceRefusalText(
   const named = typeof name === "string" ? name : null;
   // Deleted since its name was read, a secret is told without one.
   if (reason === "SECRET_UNKNOWN" && named === null)
-    return t(refusalKey("WEBHOOK_SECRET_UNKNOWN"));
+    return t(refusalKey("WEBHOOK_SECRET_UNKNOWN" satisfies RefusalCode));
   return t(SOURCE_REASON_LABELS[reason], {
     ...PLACEHOLDERS,
     name: named ?? "",
