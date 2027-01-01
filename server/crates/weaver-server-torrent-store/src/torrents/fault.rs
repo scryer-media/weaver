@@ -42,6 +42,12 @@ impl<E: fmt::Display> fmt::Display for Shared<E> {
     }
 }
 
+impl<E: std::error::Error> std::error::Error for Shared<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
 impl<E: fmt::Display> fmt::Debug for Shared<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.0)

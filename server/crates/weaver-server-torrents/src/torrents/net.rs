@@ -1398,7 +1398,7 @@ impl Carried {
             loop {
                 let result = completion.borrow_and_update().clone();
                 if let Some(result) = result {
-                    return result.map_err(|error| io::Error::other(error.to_string()));
+                    return result.map_err(io::Error::other);
                 }
                 completion
                     .changed()
