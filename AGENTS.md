@@ -212,6 +212,7 @@ Same result on slow, loaded, shared runner as idle workstation. Depends on speed
 - `[patch]`, or `path`/`git` dependency on crate outside repo: dev branch only, to prove change against unpublished crate.
 - Forbidden in release branch, release commit, tag: publish crate, pin published version, remove patch + its `Cargo.lock` entries.
 - Change adding one: say so in commit message, name crate version awaited.
+- Exception: `artifact-trust`, `smb-share`, `scryer-media-auth`. Not on crates.io and never will be. `git` dependency pinned by `tag` allowed in release branch, release commit, tag. Never `branch`, `rev` or `path` there. New crate on this list: operator approval.
 
 ## aws-lc-sys follows aws-lc-rs
 
