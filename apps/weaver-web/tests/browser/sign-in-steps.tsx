@@ -88,7 +88,7 @@ function answer(name: string, variables: Record<string, unknown>): unknown {
     case "AccessPolicy":
       return {
         accessPolicy: {
-          mode: "login_except_local",
+          mode: "LOGIN_EXCEPT_LOCAL",
           trustedNetworks: ["192.168.1.0/24"],
           editable: true,
           envPinned: false,

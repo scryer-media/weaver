@@ -63,10 +63,10 @@ export function useSecurityUpgradeForm(
   const [, setBindAddress] = useMutation(SET_HTTP_BIND_ADDRESS_MUTATION);
 
   const disabledReason = (candidate: AccessMode): string | null => {
-    if (state.strictSecurity && candidate !== "login_required") {
+    if (state.strictSecurity && candidate !== "LOGIN_REQUIRED") {
       return "WEAVER_STRICT_SECURITY is set in this deployment's environment, which refuses trusting access modes.";
     }
-    if (candidate === "no_login" && state.loginEnabled) {
+    if (candidate === "NO_LOGIN" && state.loginEnabled) {
       return "Your login stays. To remove it, disable login in Settings → Security first.";
     }
     return null;
@@ -124,7 +124,7 @@ export function useSecurityUpgradeForm(
     setSubmitting(true);
     // The upgrader's status quo: every browser signs in, exactly as before.
     // Storing it is what stops this wizard coming back.
-    if (!(await applyPolicy("login_required"))) {
+    if (!(await applyPolicy("LOGIN_REQUIRED"))) {
       setSubmitting(false);
       return;
     }

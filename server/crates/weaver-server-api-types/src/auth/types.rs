@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::net::SocketAddr;
 use weaver_server_api_core::refusal_code::RefusalCode;
 use weaver_server_core::auth::{ApiKeyRow, CallerScope, OauthScope};
+use weaver_server_core::security::AccessMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum ApiKeyScope {
@@ -160,12 +161,45 @@ pub fn exposed_without_login(login_enabled: bool, pending: std::net::IpAddr) -> 
     !login_enabled && !weaver_server_core::security::ip_is_loopback(pending)
 }
 
+/// How browsers are admitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, graphql_turbo::Enum)]
+#[graphql(name = "AccessMode")]
+pub enum AccessModeGql {
+    /// Every browser signs in.
+    LoginRequired,
+    /// Every browser signs in but one on a trusted network.
+    LoginExceptLocal,
+    /// There is no login; only this machine's own browsers get in.
+    NoLogin,
+}
+
+impl From<AccessMode> for AccessModeGql {
+    fn from(mode: AccessMode) -> Self {
+        match mode {
+            AccessMode::LoginRequired => Self::LoginRequired,
+            AccessMode::LoginExceptLocal => Self::LoginExceptLocal,
+            AccessMode::NoLogin => Self::NoLogin,
+        }
+    }
+}
+
+impl From<AccessModeGql> for AccessMode {
+    fn from(mode: AccessModeGql) -> Self {
+        match mode {
+            AccessModeGql::LoginRequired => Self::LoginRequired,
+            AccessModeGql::LoginExceptLocal => Self::LoginExceptLocal,
+            AccessModeGql::NoLogin => Self::NoLogin,
+        }
+    }
+}
+
 /// The browser-admission policy: mode, networks, and whether the UI may edit
 /// it (`WEAVER_TRUSTED_CIDRS` pins it read-only, like the bind variable).
 #[derive(Debug, Clone, graphql_turbo::SimpleObject)]
 pub struct AccessPolicyStatus {
-    /// `login_required`, `login_except_local`, or `no_login`.
-    pub mode: String,
+    /// Null while the environment supplies the trusted networks, and for a
+    /// stored mode this version does not know.
+    pub mode: Option<AccessModeGql>,
     /// The trusted networks in force right now (live — policy edits apply
     /// immediately, unlike the bind address).
     pub trusted_networks: Vec<String>,

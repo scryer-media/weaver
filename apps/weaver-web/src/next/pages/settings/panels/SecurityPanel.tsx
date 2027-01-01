@@ -27,6 +27,7 @@ import { noteLoginEnabled, useDeviceSession } from "@/lib/login-required";
 import { signInActions } from "@/lib/sign-in-actions";
 import { mintsOnArrival, takeApiKeyLink } from "@/lib/api-key-link";
 import { copyText } from "@/lib/clipboard";
+import type { AccessMode } from "@/lib/setup-flow";
 import { Square } from "../../../components/chrome";
 import { TouchFact } from "../../../components/cards";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -91,7 +92,7 @@ interface BindAddressStatus {
 }
 
 interface AccessPolicyStatus {
-  mode: string;
+  mode: AccessMode | null;
   trustedNetworks: string[];
   editable: boolean;
   envPinned: boolean;
@@ -144,10 +145,10 @@ interface ApiKey {
 }
 
 /** Labels are translation keys, resolved when the panel renders. */
-const ACCESS_MODES: { value: string; label: string }[] = [
-  { value: "login_required", label: "next.security.mode.required" },
-  { value: "login_except_local", label: "next.security.mode.exceptTrusted" },
-  { value: "no_login", label: "next.security.mode.noLogin" },
+const ACCESS_MODES: { value: AccessMode; label: string }[] = [
+  { value: "LOGIN_REQUIRED", label: "next.security.mode.required" },
+  { value: "LOGIN_EXCEPT_LOCAL", label: "next.security.mode.exceptTrusted" },
+  { value: "NO_LOGIN", label: "next.security.mode.noLogin" },
 ];
 
 const KEY_SCOPES: { value: string; label: string }[] = [
@@ -286,7 +287,7 @@ function SecurityPanelBody({
   const keys = keysData?.apiKeys ?? [];
 
   const [address, setAddress] = useState("");
-  const [mode, setMode] = useState("");
+  const [mode, setMode] = useState<AccessMode | null>(null);
   const [networks, setNetworks] = useState("");
   const [proxies, setProxies] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -384,7 +385,7 @@ function SecurityPanelBody({
   const revert = () => {
     setMcpDraft(null);
     setAddress(bind?.storedAddress ?? "");
-    setMode(policy?.mode ?? "");
+    setMode(policy?.mode ?? null);
     setNetworks(storedNetworks);
     setProxies(storedProxies);
     setDirty(false);
@@ -542,7 +543,7 @@ function SecurityPanelBody({
       const result = await setAccessPolicy({
         mode,
         trustedNetworks:
-          mode === "login_except_local" ? lines(networks) : undefined,
+          mode === "LOGIN_EXCEPT_LOCAL" ? lines(networks) : undefined,
       });
       if (needsPasswordCheck(result.error)) {
         setBusy(false);
@@ -864,16 +865,16 @@ function SecurityPanelBody({
           }
         : {
             kind: "select",
-            value: mode,
+            value: mode ?? "",
             options: ACCESS_MODES.map((option) => ({
               ...option,
               label: t(option.label),
             })),
             className: "min-w-0 sm:min-w-[320px]",
-            onChange: (next) => edit(() => setMode(next)),
+            onChange: (next) => edit(() => setMode(next as AccessMode)),
           },
     },
-    ...(!policy?.envPinned && mode === "login_except_local"
+    ...(!policy?.envPinned && mode === "LOGIN_EXCEPT_LOCAL"
       ? [
           {
             id: "trustedNetworks",

@@ -3056,7 +3056,7 @@ export const ACCESS_POLICY_QUERY = gql`
 `;
 
 export const SET_ACCESS_POLICY_MUTATION = gql`
-  mutation SetAccessPolicy($mode: String!, $trustedNetworks: [String!]) {
+  mutation SetAccessPolicy($mode: AccessMode!, $trustedNetworks: [String!]) {
     setAccessPolicy(mode: $mode, trustedNetworks: $trustedNetworks)
   }
 `;

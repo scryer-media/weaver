@@ -304,7 +304,7 @@ impl AuthMutation {
     async fn set_access_policy(
         &self,
         ctx: &Context<'_>,
-        mode: String,
+        mode: weaver_server_api_types::auth::types::AccessModeGql,
         trusted_networks: Option<Vec<String>>,
     ) -> Result<bool> {
         use weaver_server_core::security::{
@@ -326,9 +326,7 @@ impl AuthMutation {
                  precedence; change it there instead",
             ));
         }
-        let Some(parsed_mode) = AccessMode::parse_setting_value(mode.trim()) else {
-            return Err(invalid_input("unknown access mode"));
-        };
+        let parsed_mode = AccessMode::from(mode);
         if security.strict_security && !matches!(parsed_mode, AccessMode::LoginRequired) {
             return Err(graphql_error(
                 RefusalCode::StrictSecurity,
