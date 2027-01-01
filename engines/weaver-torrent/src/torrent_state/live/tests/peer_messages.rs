@@ -14,7 +14,7 @@ async fn the_padding_bits_of_a_bitfield_are_cleared_at_ingest() {
         .unwrap();
     let bitfield = h
         .peers
-        .with_live(peer.addr, |live| live.bitfield.clone())
+        .with_live(peer.addr, |live| live.pieces.bitfield(PIECES as usize))
         .unwrap();
     assert_eq!(bitfield.as_raw_slice(), [0b0100_0000]);
     assert_eq!(h.peers.availability.counts(), [0, 1]);
@@ -66,8 +66,11 @@ impl Harness {
 
     /// The pieces `peer` has, as its bitfield's bytes.
     fn pieces_of(&self, peer: &PeerHandler) -> Vec<u8> {
+        let total = self.lengths.total_pieces() as usize;
         self.peers
-            .with_live(peer.addr, |live| live.bitfield.as_raw_slice().to_vec())
+            .with_live(peer.addr, |live| {
+                live.pieces.bitfield(total).as_raw_slice().to_vec()
+            })
             .unwrap()
     }
 }
@@ -181,7 +184,9 @@ async fn have_all_and_have_none_are_bitfields_of_every_piece_and_of_none() {
     let peer = &peer;
     let bitfield = || {
         h.peers
-            .with_live(peer.addr, |live| (live.bitfield.clone(), live.seeder))
+            .with_live(peer.addr, |live| {
+                (live.pieces.bitfield(PIECES as usize), live.seeder)
+            })
             .unwrap()
     };
 
@@ -221,8 +226,8 @@ async fn a_dont_have_after_a_have_leaves_availability_as_before_the_have() {
         peer.on_received_message(dont_have(index)).await.unwrap();
     }
     assert_eq!(h.peers.availability.counts(), before);
-    let pieces = h.peers.with_live(peer.addr, |live| live.bitfield.clone());
-    assert!(pieces.unwrap().not_any());
+    let any = h.peers.with_live(peer.addr, |live| live.pieces.any());
+    assert_eq!(any, Some(false));
 }
 
 // libtorrent `peer_connection::incoming_dont_have`: a seed that loses a

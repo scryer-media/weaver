@@ -7,6 +7,7 @@
 
 mod allowed_fast;
 pub mod info;
+pub(crate) mod pieces;
 mod refused;
 pub mod stats;
 mod withdrawn;
@@ -46,6 +47,7 @@ use super::peers::connect_order::{
 use super::peers::holepunch::is_local;
 use super::peers::index::Indexed;
 use allowed_fast::AllowedFast;
+use pieces::PeerPieces;
 use refused::RefusedPieces;
 use stats::atomic::PeerCountersAtomic;
 use withdrawn::Withdrawn;
@@ -411,19 +413,6 @@ pub(crate) fn listen_address(addr: SocketAddr, kind: ConnectionKind) -> Option<S
     kind.capabilities()
         .source_port_is_listen_port
         .then_some(addr)
-}
-
-/// How the availability counts a live peer's pieces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Counted {
-    /// One by one.
-    Pieces,
-    /// Once, as a seed.
-    Whole,
-    /// One by one, after the peer lost a piece of a whole torrent. It stays
-    /// so if the piece comes back, or a peer that names one piece as lost
-    /// and had in turn would have every piece counted each time.
-    Broken,
 }
 
 /// A pieces stamp no peer took before, in this run of the process; see
@@ -1643,26 +1632,18 @@ pub(crate) struct LivePeerState {
     // set in v2.0.15 src/bt_peer_connection.cpp:2046-2053).
     told_listen_port: bool,
 
-    // The pieces the peer has. Empty until its first message, which makes
-    // them known: sized to the torrent from then on (libtorrent
-    // `peer_connection::m_have_piece` with `m_bitfield_received`).
-    pub bitfield: BF,
+    // The pieces the peer has. Changed by PeerStates alone, which keeps the
+    // availability and what is below in step.
+    pub(crate) pieces: PeerPieces,
 
-    // Whether the bitfield above covers the whole torrent, i.e. the peer is a seeder.
+    // Whether the pieces above are the whole torrent, i.e. the peer is a seeder.
     // Cached so that the aggregate seeder counter can be maintained on transitions
-    // instead of scanning every peer's bitfield on each stats call. Kept in sync
-    // with the bitfield by PeerStates::update_seeder_flag.
+    // instead of reading every peer's pieces on each stats call. Kept in sync
+    // with the pieces by PeerStates::update_seeder_flag.
     pub seeder: bool,
 
-    // How many pieces the bitfield above holds. Kept in sync with it by
-    // PeerStates, so no change to one piece counts them all.
-    pub(crate) held: usize,
-
-    // How the availability counts the pieces above.
-    pub(crate) counted: Counted,
-
     // A number no peer's pieces stood at before, taken anew with each change
-    // to the bitfield above by PeerStates::update_seeder_flag: what a reader
+    // to the pieces above by PeerStates::update_seeder_flag: what a reader
     // learned of the pieces holds while it reads the same.
     pub pieces_stamp: u64,
 
@@ -1888,10 +1869,8 @@ impl LivePeerState {
             ever_interested: false,
             outgoing,
             told_listen_port: false,
-            bitfield: BF::default(),
+            pieces: PeerPieces::default(),
             seeder: false,
-            held: 0,
-            counted: Counted::Pieces,
             pieces_stamp: next_pieces_stamp(),
             inflight_requests: Default::default(),
             requests_outstanding: Arc::default(),
@@ -2029,12 +2008,12 @@ impl LivePeerState {
     }
 
     pub fn has_full_torrent(&self, total_pieces: usize) -> bool {
-        self.held == total_pieces && self.bitfield.len() >= total_pieces
+        self.pieces.held(total_pieces) == total_pieces
     }
 
     /// Whether the peer only uploads: it said so, or has every piece
     /// (libtorrent `peer_connection::upload_only`; Have All sets the
-    /// bitfield, so `seeder` covers `m_have_all`).
+    /// pieces, so `seeder` covers `m_have_all`).
     pub fn is_upload_only(&self) -> bool {
         self.upload_only || self.seeder
     }
@@ -2175,7 +2154,7 @@ impl LivePeerState {
             },
             had: if self.seeder {
                 PeerHad::Seed
-            } else if self.bitfield.any() {
+            } else if self.pieces.any() {
                 PeerHad::Partial
             } else {
                 PeerHad::Nothing
@@ -2771,7 +2750,7 @@ impl LivePeerState {
             allowed_fast_set(ip, info_hash, lengths.total_pieces(), ALLOWED_FAST_SET_SIZE)
                 .into_iter()
                 .filter_map(|piece| lengths.validate_piece_index(piece))
-                .filter(|piece| self.bitfield.get(piece.get_usize()).is_none_or(|has| !*has))
+                .filter(|piece| !self.pieces.has(piece.get_usize()))
                 .collect()
         };
         for piece in &set {
@@ -3344,7 +3323,7 @@ mod tests {
         assert_eq!(end.had, PeerHad::Nothing);
         assert_eq!(end.took, UploadTaken::NotInterested);
 
-        live.bitfield = super::empty_bitfield(1);
+        live.pieces = super::PeerPieces::all_or_none(false);
         live.peer_interest(true, Instant::now());
         live.peer_interest(false, Instant::now());
         assert_eq!(live.ending(&counters).took, UploadTaken::Unserved);
@@ -3366,7 +3345,7 @@ mod tests {
             .uploaded_bytes
             .fetch_add(2 * 16384, Ordering::Relaxed);
 
-        live.bitfield.set(0, true);
+        live.pieces = super::PeerPieces::all_or_none(true);
         live.seeder = true;
         let end = live.ending(&counters);
         assert_eq!(end.had, PeerHad::Seed);

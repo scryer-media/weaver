@@ -11,20 +11,20 @@ use crate::{
     chunk_tracker::Moved,
     core::lengths::ValidPieceIndex,
     torrent_state::{
-        live::peer::Counted,
+        live::peer::pieces::{PeerPieces, Pieces},
         utils::{atomic_dec, atomic_inc},
     },
     type_aliases::BS,
 };
 
-/// One count per piece: the number of live peers whose bitfield holds it. A
-/// peer's bitfield is added when it is counted in and taken away once when it
+/// One count per piece: the number of live peers that have it. A
+/// peer's pieces are added when it is counted in and taken away once when it
 /// is counted out, so a count never outlives the connection that made it.
 ///
 /// A bitfield that holds every piece is counted once, in `seeds`, not piece
 /// by piece: a seed joins and leaves at the cost of one count, and moves no
 /// piece in the picker's order (libtorrent `inc_refcount_all`,
-/// `dec_refcount_all`, `break_one_seed`). [`Counted`] says which of the two
+/// `dec_refcount_all`, `break_one_seed`). [`Pieces`] says which of the two
 /// a peer is.
 ///
 /// Each change is also logged for the piece picker, which moves the pieces
@@ -126,18 +126,19 @@ impl Availability {
         }
     }
 
-    pub(super) fn add(&self, bitfield: &BS, counted: Counted) {
-        match counted {
-            Counted::Whole => self.seed_joins(),
-            Counted::Pieces | Counted::Broken => self.count(bitfield, atomic_inc),
+    pub(super) fn add(&self, pieces: &PeerPieces) {
+        match pieces.claim() {
+            Pieces::Untold | Pieces::Nothing => {}
+            Pieces::Everything => self.seed_joins(),
+            Pieces::Map(bytes) => self.count(BS::from_slice(bytes), atomic_inc),
         }
     }
 
-    /// `counted` is how the peer's pieces were counted in.
-    pub(super) fn remove(&self, bitfield: &BS, counted: Counted) {
-        match counted {
-            Counted::Whole => self.seed_leaves(),
-            Counted::Pieces | Counted::Broken => self.count(bitfield, atomic_dec),
+    pub(super) fn remove(&self, pieces: &PeerPieces) {
+        match pieces.claim() {
+            Pieces::Untold | Pieces::Nothing => {}
+            Pieces::Everything => self.seed_leaves(),
+            Pieces::Map(bytes) => self.count(BS::from_slice(bytes), atomic_dec),
         }
     }
 
@@ -205,12 +206,12 @@ mod tests {
     use super::*;
     use crate::type_aliases::BF;
 
-    fn bitfield(total: u32, pieces: &[usize]) -> BF {
+    fn has(total: u32, pieces: &[usize]) -> PeerPieces {
         let mut bf = BF::from_boxed_slice(vec![0u8; total.div_ceil(8) as usize].into_boxed_slice());
         for piece in pieces {
             bf.set(*piece, true);
         }
-        bf
+        PeerPieces::of(bf, total as usize)
     }
 
     #[test]
@@ -225,15 +226,15 @@ mod tests {
         // A HAVE and a small bitfield, counted in and out: each piece logged
         // after its count moved; taking the log empties it.
         availability.peer_has(5, None);
-        availability.add(&bitfield(8, &[1, 2]), Counted::Pieces);
+        availability.add(&has(8, &[1, 2]));
         assert_eq!(availability.take_moved(), moved(&[5, 1, 2]));
-        availability.remove(&bitfield(8, &[1, 2]), Counted::Pieces);
+        availability.remove(&has(8, &[1, 2]));
         assert_eq!(availability.take_moved(), moved(&[1, 2]));
         assert_eq!(availability.counts(), [0, 0, 0, 0, 0, 1, 0, 0]);
 
         // Past half the pieces the log names them all, and stays so until
         // taken.
-        availability.add(&bitfield(8, &[0, 1, 2]), Counted::Pieces);
+        availability.add(&has(8, &[0, 1, 2]));
         availability.peer_has(3, None);
         availability.peer_has(4, None);
         let all = Moved {
@@ -241,7 +242,7 @@ mod tests {
             all: true,
         };
         assert_eq!(availability.take_moved(), all);
-        availability.add(&bitfield(8, &[0, 1, 2, 3, 4, 5, 6, 7]), Counted::Whole);
+        availability.add(&has(8, &[0, 1, 2, 3, 4, 5, 6, 7]));
         availability.peer_has(6, None);
         assert_eq!(availability.take_moved(), all);
         assert_eq!(availability.take_moved(), Moved::default());

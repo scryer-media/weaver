@@ -32,7 +32,7 @@ use crate::{
 
 use super::{
     choker::CHOKED_REQUEST_GRACE,
-    peer::{Close, PeerState, Refused, UploadLedger, empty_bitfield, ingest_bitfield},
+    peer::{Close, PeerState, Refused, UploadLedger, ingest_bitfield},
     peers::holepunch::is_local,
 };
 
@@ -546,7 +546,7 @@ impl PeerHandler {
                 crate::Result::Ok(
                     !had && live.allowed_fast_from_peer.insert(piece)
                         && live.choked_by_peer
-                        && (first || live.bitfield.get(piece.get_usize()).is_some_and(|b| *b)),
+                        && (first || live.pieces.has(piece.get_usize())),
                 )
             })
             .transpose()?;
@@ -633,17 +633,10 @@ impl PeerHandler {
 
     /// Have All and Have None stand for a bitfield of every bit set or none
     /// (libtorrent `peer_connection::incoming_have_all`,
-    /// `incoming_have_none`), and replace any the peer sent before.
-    /// What the peer said already is not built again: the message is five
-    /// bytes, whatever the torrent holds.
+    /// `incoming_have_none`), and replace any the peer sent before. None is
+    /// built: the message is five bytes, whatever the torrent holds.
     pub(super) fn on_have_all_or_none(&self, all: bool) -> anyhow::Result<()> {
-        let total_pieces = self.state.lengths.total_pieces();
-        let again = self.state.peers.says_again(self.addr, all);
-        if again == Some(false) {
-            let mut bitfield = empty_bitfield(total_pieces);
-            bitfield[..total_pieces as usize].fill(all);
-            self.state.peers.update_bitfield(self.addr, bitfield);
-        }
+        self.state.peers.has_all_or_none(self.addr, all);
         self.on_bitfield_notify.notify_waiters();
         Ok(())
     }

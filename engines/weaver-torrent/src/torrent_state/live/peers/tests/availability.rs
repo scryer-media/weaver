@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use super::*;
+use crate::torrent_state::live::peer::pieces::Pieces;
 
 #[test]
 fn full_bitfield_counts_as_seeder_and_is_uncounted_on_disconnect() {
@@ -302,20 +303,43 @@ fn a_piece_lost_and_had_in_turn_counts_the_others_once() {
     assert_eq!(availability(&peers), [1; TOTAL_PIECES]);
 }
 
-// A peer that says again that it has every piece, or none, changes nothing
-// and has nothing built for it.
+// A peer that says it has every piece, then none, over and over has no map
+// built and no piece counted for it, and one that says the same again is
+// known.
 #[test]
-fn a_whole_claim_said_again_is_known() {
+fn a_claim_of_every_piece_or_none_maps_nothing() {
     let peers = make_peer_states();
     let (a, _rx_a) = add_live_peer(&peers, "127.0.0.1:1234");
-    assert_eq!(peers.says_again(a.into(), false), Some(false));
-    peers.update_bitfield(a.into(), empty_bitfield()).unwrap();
-    assert_eq!(peers.says_again(a.into(), false), Some(true));
-    assert_eq!(peers.says_again(a.into(), true), Some(false));
-    peers.update_bitfield(a.into(), full_bitfield()).unwrap();
-    assert_eq!(peers.says_again(a.into(), true), Some(true));
-    assert_eq!(peers.says_again(a.into(), false), Some(false));
-    assert_eq!(availability(&peers), [1; TOTAL_PIECES]);
+    let (b, _rx_b) = add_live_peer(&peers, "127.0.0.2:1235");
+    peers.update_bitfield(b.into(), bitfield_of(&[2])).unwrap();
+    let is = |claimed: Pieces<&[u8]>| {
+        peers
+            .with_live(a.into(), |live| live.pieces.claim() == claimed)
+            .unwrap()
+    };
+    let counted = || {
+        peers
+            .availability
+            .counted_whole
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = counted();
+    assert!(is(Pieces::Untold));
+    for _ in 0..50 {
+        for _ in 0..2 {
+            peers.has_all_or_none(a.into(), false).unwrap();
+            assert!(is(Pieces::Nothing));
+            assert_eq!(availability(&peers), [0, 0, 1, 0, 0, 0, 0, 0]);
+            assert_eq!(live_seeders(&peers), (0, 0));
+        }
+        for _ in 0..2 {
+            peers.has_all_or_none(a.into(), true).unwrap();
+            assert!(is(Pieces::Everything));
+            assert_eq!(availability(&peers), [1, 1, 2, 1, 1, 1, 1, 1]);
+            assert_eq!(live_seeders(&peers), (1, 1));
+        }
+    }
+    assert_eq!(counted(), before);
 }
 
 #[test]

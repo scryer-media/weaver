@@ -284,7 +284,7 @@ impl PieceTracker {
         Self::with_rng(chunks, StdRng::from_seed(seed))
     }
 
-    fn with_rng(mut chunks: ChunkTracker, mut rng: StdRng) -> Self {
+    pub(crate) fn with_rng(mut chunks: ChunkTracker, mut rng: StdRng) -> Self {
         chunks.start_picking(StdRng::from_rng(&mut rng));
         let slots = Arc::new(PieceSlots::new(
             *chunks.get_lengths(),

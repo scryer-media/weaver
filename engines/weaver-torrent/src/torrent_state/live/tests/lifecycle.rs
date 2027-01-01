@@ -115,7 +115,7 @@ impl Harness {
         let total = self.lengths.total_pieces() as usize;
         self.peers
             .with_live(peer.addr, |live| {
-                live.bitfield[..total].iter().by_vals().collect()
+                (0..total).map(|piece| live.pieces.has(piece)).collect()
             })
             .unwrap()
     }

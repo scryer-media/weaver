@@ -1,0 +1,2703 @@
+seed 5
+0 allows 10 true a8b023d7b281463f
+0 all 4fdd9876a2bff665
+1 all but 9 Completed 7ad209160ea659c0
+3 picks none 7ad209160ea659c0
+3 picks suggested none 7ad209160ea659c0
+2 picks reverse none 7ad209160ea659c0
+3 lost 25 7ad209160ea659c0
+4 refuses 11 7ad209160ea659c0
+5 anew 7ad209160ea659c0
+1 have 21 Known 7ad209160ea659c0
+2 picks reverse none 7ad209160ea659c0
+3 allows 25 true 7ad209160ea659c0
+2 picks parole none 7ad209160ea659c0
+1 picks reverse sequential suggested 21 7ad209160ea659c0
+4 have 15 Gained 78816af8c0791e63
+0 picks 20 78816af8c0791e63
+2 allows 1 true 78816af8c0791e63
+2 has and refuses 23 f8009ff17563dc78
+0 have 12 Known f8009ff17563dc78
+0 chokes f8009ff17563dc78
+2 all but 12 Completed c63fe53d7f3aa8f6
+4 all but 9 Completed b2e09016a5610bd0
+1 have 16 Known b2e09016a5610bd0
+5 allows 13 true b2e09016a5610bd0
+2 allows 24 true b2e09016a5610bd0
+1 allows 7 true b2e09016a5610bd0
+2 anew 067f27641af7d1b3
+0 waits 20 067f27641af7d1b3
+0 given back 20 067f27641af7d1b3
+5 all 76fcfae6197fd702
+1 all but 25 Completed 76fcfae6197fd702
+4 picks sequential suggested 20 76fcfae6197fd702
+3 lost 3 76fcfae6197fd702
+4 waits 20 76fcfae6197fd702
+4 allows 21 true 76fcfae6197fd702
+0 allows 19 true 76fcfae6197fd702
+4 given back 20 76fcfae6197fd702
+4 super-seed None 76fcfae6197fd702
+2 refuses 7 76fcfae6197fd702
+3 chokes 76fcfae6197fd702
+2 chokes 76fcfae6197fd702
+3 picks stream choked none 76fcfae6197fd702
+5 picks suggested 20 76fcfae6197fd702
+5 failed 20 76fcfae6197fd702
+2 picks reverse sequential suggested choked none 76fcfae6197fd702
+1 lost 13 1b978486accc759b
+5 allows 9 true 1b978486accc759b
+1 given back 21 1b978486accc759b
+4 super-seed None 1b978486accc759b
+0 refuses 15 1b978486accc759b
+2 all but 17 Completed 6399539b00c10c34
+4 none 0a628d1767dd2ec3
+1 allows 2 true 0a628d1767dd2ec3
+3 anew 0a628d1767dd2ec3
+5 picks 21 0a628d1767dd2ec3
+2 allows 18 true 0a628d1767dd2ec3
+2 picks reverse choked 18 0a628d1767dd2ec3
+2 allows 14 true 0a628d1767dd2ec3
+0 picks suggested choked 10 0a628d1767dd2ec3
+4 picks reverse sequential none 0a628d1767dd2ec3
+4 picks parole none 0a628d1767dd2ec3
+1 allows 21 true 0a628d1767dd2ec3
+5 chokes 0a628d1767dd2ec3
+5 allows 7 true 0a628d1767dd2ec3
+1 chokes 0a628d1767dd2ec3
+0 failed 10 0a628d1767dd2ec3
+0 refuses 26 0a628d1767dd2ec3
+5 allows 5 true 0a628d1767dd2ec3
+3 all but 18 Completed 70e0228222436a9a
+1 picks stream choked 7 70e0228222436a9a
+0 allows 4 true 70e0228222436a9a
+2 anew 01858a9b35d95c29
+3 bitfield 6 ce9bdf7df5e63381
+4 picks parole sequential suggested none ce9bdf7df5e63381
+5 waits 21 ce9bdf7df5e63381
+2 chokes ce9bdf7df5e63381
+0 picks reverse sequential suggested choked 4 ce9bdf7df5e63381
+1 bitfield 1 b3e78fd54de25e18
+5 allows 27 true b3e78fd54de25e18
+1 given back 7 b3e78fd54de25e18
+4 picks parole none b3e78fd54de25e18
+0 all but 3 Completed b3e78fd54de25e18
+4 have 1 Gained d7b24c9f801fc473
+5 lost 11 4aa604514ecfa788
+4 allows 19 true 4aa604514ecfa788
+3 picks parole sequential 20 4aa604514ecfa788
+0 failed 4 4aa604514ecfa788
+0 super-seed None 4aa604514ecfa788
+2 unchokes 4aa604514ecfa788
+4 allows 17 true 4aa604514ecfa788
+0 refuses 0 4aa604514ecfa788
+3 bitfield 0 2a087f3b3ed8af4f
+5 have 10 Known 2a087f3b3ed8af4f
+2 picks parole none 2a087f3b3ed8af4f
+2 anew 2a087f3b3ed8af4f
+3 allows 14 true 2a087f3b3ed8af4f
+2 bitfield 1 187bb1e23ef6b3df
+5 allows 28 true 187bb1e23ef6b3df
+1 have 15 Known 187bb1e23ef6b3df
+2 picks sequential 2 187bb1e23ef6b3df
+2 waits 2 187bb1e23ef6b3df
+4 chokes 187bb1e23ef6b3df
+2 failed 2 187bb1e23ef6b3df
+5 allows 8 true 187bb1e23ef6b3df
+2 allows 4 true 187bb1e23ef6b3df
+3 chokes 187bb1e23ef6b3df
+4 picks choked none 187bb1e23ef6b3df
+2 have 4 Gained f5b83b0249b8ba9a
+5 allows 13 false f5b83b0249b8ba9a
+0 unchokes f5b83b0249b8ba9a
+2 lost 16 f5b83b0249b8ba9a
+2 picks sequential suggested 2 f5b83b0249b8ba9a
+4 picks parole choked none f5b83b0249b8ba9a
+3 waits 20 f5b83b0249b8ba9a
+0 picks reverse 7 f5b83b0249b8ba9a
+3 have 28 Gained a5517291ea7fdfc9
+2 waits 2 a5517291ea7fdfc9
+5 allows 21 true a5517291ea7fdfc9
+3 has and refuses 18 ca199d558e10db75
+3 allows 1 true ca199d558e10db75
+5 waits 21 ca199d558e10db75
+5 none 64af4e2137fbe4e9
+2 all 7e3ae4de11731ed5
+0 allows 5 true 7e3ae4de11731ed5
+1 picks choked none 7e3ae4de11731ed5
+5 waits 21 7e3ae4de11731ed5
+5 failed 21 7e3ae4de11731ed5
+5 super-seed Some(9) 7e3ae4de11731ed5
+1 allows 14 true 7e3ae4de11731ed5
+3 waits 20 7e3ae4de11731ed5
+4 picks choked none 7e3ae4de11731ed5
+2 all 7e3ae4de11731ed5
+0 waits 7 7e3ae4de11731ed5
+2 waits 2 7e3ae4de11731ed5
+4 allows 21 false 7e3ae4de11731ed5
+1 allows 27 true 7e3ae4de11731ed5
+4 unchokes 7e3ae4de11731ed5
+2 lost 4 f075f3cea9d30684
+5 picks suggested stream choked none f075f3cea9d30684
+2 all but 22 Completed 7e3ae4de11731ed5
+4 bitfield 3 a0c889101a039506
+1 all but 19 Completed 4b321bffeee4f130
+5 all 6479825fbb9b4d5b
+4 allows 16 true 6479825fbb9b4d5b
+3 allows 23 true 6479825fbb9b4d5b
+0 waits 7 6479825fbb9b4d5b
+3 waits 20 6479825fbb9b4d5b
+3 failed 20 6479825fbb9b4d5b
+4 picks suggested 20 6479825fbb9b4d5b
+4 chokes 6479825fbb9b4d5b
+5 anew 4b321bffeee4f130
+0 failed 7 4b321bffeee4f130
+0 picks reverse sequential 21 4b321bffeee4f130
+5 chokes 4b321bffeee4f130
+2 allows 21 true 4b321bffeee4f130
+1 allows 20 true 4b321bffeee4f130
+3 unchokes 4b321bffeee4f130
+3 none 340e6283b5a7ed8f
+2 failed 2 340e6283b5a7ed8f
+5 picks sequential suggested choked none 340e6283b5a7ed8f
+5 super-seed Some(3) 340e6283b5a7ed8f
+1 refuses 4 340e6283b5a7ed8f
+3 picks suggested stream none 340e6283b5a7ed8f
+5 anew 340e6283b5a7ed8f
+5 has and refuses 11 d2e0334670bd4694
+1 allows 16 true d2e0334670bd4694
+0 has and refuses 6 352394eb2b37b87a
+0 has and refuses 7 36bac6f3571ba23e
+2 picks 8 36bac6f3571ba23e
+0 allows 14 true 36bac6f3571ba23e
+3 picks suggested stream none 36bac6f3571ba23e
+3 super-seed Some(12) 36bac6f3571ba23e
+4 had 20 36bac6f3571ba23e
+5 allows 4 true 36bac6f3571ba23e
+2 all 36bac6f3571ba23e
+2 all but 0 Completed 36bac6f3571ba23e
+1 picks suggested choked 7 36bac6f3571ba23e
+1 all but 23 Completed 36bac6f3571ba23e
+5 has and refuses 9 a519cca5b06f2a6e
+2 failed 8 a519cca5b06f2a6e
+4 super-seed Some(12) a519cca5b06f2a6e
+3 refuses 22 a519cca5b06f2a6e
+1 waits 7 a519cca5b06f2a6e
+3 anew a519cca5b06f2a6e
+4 bitfield 0 1d573a6891e569ae
+2 bitfield 0 7c0be730873b3a55
+5 bitfield 1 39dc944aa34dea35
+2 have 22 Gained c16fe3bbf571c23c
+4 allows 10 true c16fe3bbf571c23c
+5 chokes c16fe3bbf571c23c
+0 have 12 Gained ca81b53cfb5f3859
+5 picks choked 4 ca81b53cfb5f3859
+3 chokes ca81b53cfb5f3859
+4 allows 23 true ca81b53cfb5f3859
+1 failed 7 ca81b53cfb5f3859
+1 unchokes ca81b53cfb5f3859
+1 chokes ca81b53cfb5f3859
+5 had 4 ca81b53cfb5f3859
+3 anew ca81b53cfb5f3859
+1 picks stream choked 7 ca81b53cfb5f3859
+0 anew 839601ae96594121
+4 unchokes 839601ae96594121
+3 picks none 839601ae96594121
+1 refuses 20 839601ae96594121
+3 picks none 839601ae96594121
+2 lost 18 839601ae96594121
+3 picks reverse sequential none 839601ae96594121
+2 allows 21 false 839601ae96594121
+1 allows 24 true 839601ae96594121
+1 refuses 22 839601ae96594121
+3 picks parole none 839601ae96594121
+0 allows 4 false 839601ae96594121
+4 allows 28 true 839601ae96594121
+4 picks parole none 839601ae96594121
+3 allows 15 true 839601ae96594121
+0 all but 2 Completed 6b43f77599c2706e
+5 picks choked none 6b43f77599c2706e
+2 anew 243e23855cac7e21
+2 all 1b7025567c1ec954
+4 all 1b3fbbf1f2b234c1
+5 picks sequential suggested choked none 1b3fbbf1f2b234c1
+1 allows 11 true 1b3fbbf1f2b234c1
+1 have 3 Known 1b3fbbf1f2b234c1
+5 picks parole sequential choked none 1b3fbbf1f2b234c1
+3 allows 3 true 1b3fbbf1f2b234c1
+1 lost 4 d715d012efb07aba
+3 picks suggested none d715d012efb07aba
+4 allows 4 false d715d012efb07aba
+5 unchokes d715d012efb07aba
+5 allows 9 true d715d012efb07aba
+3 picks parole sequential suggested none d715d012efb07aba
+0 picks reverse parole suggested 21 d715d012efb07aba
+2 picks suggested 8 d715d012efb07aba
+0 allows 1 true d715d012efb07aba
+1 unchokes d715d012efb07aba
+4 have 10 Known d715d012efb07aba
+2 all d715d012efb07aba
+5 lost 12 d715d012efb07aba
+0 given back 21 d715d012efb07aba
+3 allows 20 false d715d012efb07aba
+1 lost 19 8477a26ccb108e89
+0 lost 3 4b795e6197027c56
+1 bitfield 5 957bffaa79d7b2a6
+3 all 316fa50cf0e597a7
+0 allows 4 false 316fa50cf0e597a7
+2 allows 13 true 316fa50cf0e597a7
+2 allows 14 true 316fa50cf0e597a7
+4 chokes 316fa50cf0e597a7
+3 picks sequential 21 316fa50cf0e597a7
+3 lost 26 052fd27112312cce
+2 waits 8 052fd27112312cce
+4 all but 23 Completed 052fd27112312cce
+0 bitfield 6 c85f1d93e1ac3efa
+3 have 20 Known c85f1d93e1ac3efa
+5 allows 15 true c85f1d93e1ac3efa
+3 allows 9 true c85f1d93e1ac3efa
+5 allows 13 true c85f1d93e1ac3efa
+5 picks sequential stream 13 c85f1d93e1ac3efa
+3 failed 21 c85f1d93e1ac3efa
+2 all c85f1d93e1ac3efa
+2 chokes c85f1d93e1ac3efa
+2 bitfield 2 8f7f4ca921ffabf8
+4 allows 12 true 8f7f4ca921ffabf8
+0 allows 18 true 8f7f4ca921ffabf8
+4 picks choked 21 8f7f4ca921ffabf8
+5 allows 5 true 8f7f4ca921ffabf8
+1 allows 22 true 8f7f4ca921ffabf8
+4 waits 21 8f7f4ca921ffabf8
+4 bitfield 8 8f7f4ca921ffabf8
+1 allows 13 true 8f7f4ca921ffabf8
+3 picks sequential suggested stream 9 8f7f4ca921ffabf8
+2 allows 1 true 8f7f4ca921ffabf8
+0 allows 1 false 8f7f4ca921ffabf8
+4 waits 21 8f7f4ca921ffabf8
+4 all but 0 Completed 8f7f4ca921ffabf8
+1 chokes 8f7f4ca921ffabf8
+4 has and refuses 6 1a5d138c1cf1fd0f
+5 all ed7e717c60e70ec0
+3 given back 9 ed7e717c60e70ec0
+2 allows 19 true ed7e717c60e70ec0
+0 have 25 Known ed7e717c60e70ec0
+5 allows 16 true ed7e717c60e70ec0
+5 anew 398197f37f9dc248
+3 super-seed Some(26) 398197f37f9dc248
+5 picks none 398197f37f9dc248
+4 waits 21 398197f37f9dc248
+2 unchokes 398197f37f9dc248
+2 allows 1 false 398197f37f9dc248
+1 anew 6415986a3ba6397f
+5 picks suggested stream none 6415986a3ba6397f
+5 allows 1 true 6415986a3ba6397f
+5 picks parole suggested none 6415986a3ba6397f
+4 waits 21 6415986a3ba6397f
+0 chokes 6415986a3ba6397f
+2 waits 8 6415986a3ba6397f
+5 allows 16 true 6415986a3ba6397f
+5 picks none 6415986a3ba6397f
+5 have 2 Gained 5f5a68d9d0a31280
+4 lost 24 5f5a68d9d0a31280
+4 have 6 Known 5f5a68d9d0a31280
+3 picks parole sequential stream 6 5f5a68d9d0a31280
+5 have 14 Gained 3e0a4200c339606b
+5 bitfield 1 17a5c5a8282d99cf
+5 chokes 17a5c5a8282d99cf
+5 picks suggested choked 1 17a5c5a8282d99cf
+4 allows 27 true 17a5c5a8282d99cf
+0 picks parole choked none 17a5c5a8282d99cf
+1 allows 13 true 17a5c5a8282d99cf
+4 unchokes 17a5c5a8282d99cf
+3 all bfa47a77140d149b
+3 given back 6 bfa47a77140d149b
+2 all fdce1fc735ace963
+4 waits 21 fdce1fc735ace963
+1 super-seed Some(3) fdce1fc735ace963
+3 have 13 Known fdce1fc735ace963
+0 unchokes fdce1fc735ace963
+0 chokes fdce1fc735ace963
+5 all but 17 Completed 227fd3cf90300bd4
+2 failed 8 227fd3cf90300bd4
+1 all 991fc34a0a71b17b
+4 allows 22 true 991fc34a0a71b17b
+5 allows 24 true 991fc34a0a71b17b
+0 bitfield 7 d55f6e04251e9e1c
+0 have 23 Known d55f6e04251e9e1c
+3 lost 2 3f5d49e98b36bed5
+4 failed 21 3f5d49e98b36bed5
+0 picks parole choked 18 3f5d49e98b36bed5
+5 allows 14 true 3f5d49e98b36bed5
+2 lost 9 c9411867f526f816
+5 have 27 Known c9411867f526f816
+0 all bcfc9339c20c7534
+3 allows 22 true bcfc9339c20c7534
+3 refuses 27 bcfc9339c20c7534
+0 has and refuses 7 7901d3acdb6ea00e
+3 picks suggested 21 7901d3acdb6ea00e
+0 waits 18 7901d3acdb6ea00e
+4 picks sequential 6 7901d3acdb6ea00e
+5 super-seed None 7901d3acdb6ea00e
+2 allows 6 true 7901d3acdb6ea00e
+2 picks 7 7901d3acdb6ea00e
+2 allows 16 true 7901d3acdb6ea00e
+0 allows 20 false 7901d3acdb6ea00e
+2 super-seed Some(9) 7901d3acdb6ea00e
+4 bitfield 0 b43bf826ff986b69
+4 waits 6 b43bf826ff986b69
+1 refuses 17 b43bf826ff986b69
+2 waits 7 b43bf826ff986b69
+0 all but 1 Completed 494aae4f12e2cc09
+0 allows 3 true 494aae4f12e2cc09
+1 picks stream 13 494aae4f12e2cc09
+4 chokes 494aae4f12e2cc09
+2 chokes 494aae4f12e2cc09
+5 unchokes 494aae4f12e2cc09
+5 allows 0 true 494aae4f12e2cc09
+4 waits 6 494aae4f12e2cc09
+0 all 494aae4f12e2cc09
+3 chokes 494aae4f12e2cc09
+0 unchokes 494aae4f12e2cc09
+3 had 21 494aae4f12e2cc09
+0 waits 18 494aae4f12e2cc09
+3 have 3 Known 494aae4f12e2cc09
+1 super-seed None 494aae4f12e2cc09
+3 bitfield 3 91ea5d08d442a685
+1 given back 13 91ea5d08d442a685
+0 have 10 Known 91ea5d08d442a685
+2 allows 5 true 91ea5d08d442a685
+2 all but 26 Completed 6d980d0cc40faf02
+5 all but 22 Completed 6d980d0cc40faf02
+5 chokes 6d980d0cc40faf02
+0 lost 26 bd6b0985be5a9911
+0 had 18 bd6b0985be5a9911
+3 picks choked none bd6b0985be5a9911
+4 anew bd6b0985be5a9911
+0 allows 12 true bd6b0985be5a9911
+5 unchokes bd6b0985be5a9911
+4 has and refuses 13 7b55ecb6fb249e78
+3 picks parole choked none 7b55ecb6fb249e78
+5 allows 6 true 7b55ecb6fb249e78
+2 given back 7 7b55ecb6fb249e78
+4 refuses 26 7b55ecb6fb249e78
+0 all but 0 Completed 1c3ce16f409d6ab5
+0 all 1c3ce16f409d6ab5
+0 none 4613fee0c87b00d8
+4 picks retried 13 4613fee0c87b00d8
+3 unchokes 4613fee0c87b00d8
+1 have 8 Known 4613fee0c87b00d8
+0 chokes 4613fee0c87b00d8
+2 all but 8 Completed 4613fee0c87b00d8
+5 waits 1 4613fee0c87b00d8
+1 lost 17 1e14aecf7f6ea083
+4 had 13 1e14aecf7f6ea083
+4 lost 25 1e14aecf7f6ea083
+1 picks parole sequential suggested stream 25 1e14aecf7f6ea083
+5 waits 1 1e14aecf7f6ea083
+4 refuses 8 1e14aecf7f6ea083
+2 picks stream choked 6 1e14aecf7f6ea083
+1 chokes 1e14aecf7f6ea083
+4 allows 11 true 1e14aecf7f6ea083
+5 lost 17 aeb334f4fb42c870
+4 allows 20 false aeb334f4fb42c870
+5 allows 24 false aeb334f4fb42c870
+2 bitfield 5 cb1f49b6279de146
+3 allows 19 true cb1f49b6279de146
+3 picks 28 cb1f49b6279de146
+2 unchokes cb1f49b6279de146
+2 has and refuses 14 f4305314a99d95b3
+3 none 69f5160d55177b53
+1 all 2b69080f0a510fef
+0 picks sequential choked none 2b69080f0a510fef
+2 all but 16 Completed 87f35c94d034fe0f
+5 failed 1 87f35c94d034fe0f
+5 have 3 Known 87f35c94d034fe0f
+1 allows 11 true 87f35c94d034fe0f
+5 picks reverse suggested 9 87f35c94d034fe0f
+3 waits 28 87f35c94d034fe0f
+1 allows 5 true 87f35c94d034fe0f
+0 none 87f35c94d034fe0f
+3 super-seed Some(17) 87f35c94d034fe0f
+4 chokes 87f35c94d034fe0f
+2 allows 14 true 87f35c94d034fe0f
+3 have 22 Gained d5a92f45d536635e
+5 have 2 Known d5a92f45d536635e
+5 all but 18 Completed 800521d401057613
+2 chokes 800521d401057613
+4 unchokes 800521d401057613
+2 waits 6 800521d401057613
+3 has and refuses 22 800521d401057613
+4 picks none 800521d401057613
+1 given back 25 800521d401057613
+2 allows 19 false 800521d401057613
+1 unchokes 800521d401057613
+3 has and refuses 2 327a519a55140407
+4 all but 28 Completed ee29cecbb68db22b
+2 given back 6 ee29cecbb68db22b
+0 picks choked none ee29cecbb68db22b
+4 all ee29cecbb68db22b
+0 none ee29cecbb68db22b
+1 all ee29cecbb68db22b
+3 allows 11 true ee29cecbb68db22b
+0 allows 12 false ee29cecbb68db22b
+3 has and refuses 13 e88512e6c22cd3e7
+3 failed 28 e88512e6c22cd3e7
+5 bitfield 6 2e0990a9629054af
+1 picks 7 2e0990a9629054af
+4 refuses 19 2e0990a9629054af
+4 chokes 2e0990a9629054af
+0 all but 13 Completed 3f514d95e6272db8
+1 waits 7 3f514d95e6272db8
+0 allows 25 true 3f514d95e6272db8
+5 allows 23 true 3f514d95e6272db8
+3 have 24 Gained 98bdd59bb7d458b1
+1 chokes 98bdd59bb7d458b1
+4 unchokes 98bdd59bb7d458b1
+5 lost 17 2991c8609e25d880
+2 picks sequential choked 1 2991c8609e25d880
+4 allows 9 true 2991c8609e25d880
+2 lost 4 2a35ba503643e00b
+1 all but 15 Completed 2a35ba503643e00b
+0 unchokes 2a35ba503643e00b
+0 allows 15 true 2a35ba503643e00b
+1 bitfield 3 8a725ef6df9d84f3
+3 refuses 23 8a725ef6df9d84f3
+4 anew 451eda8fff393e06
+3 allows 16 true 451eda8fff393e06
+2 allows 9 true 451eda8fff393e06
+4 bitfield 5 832cb3605367420b
+4 all but 28 Completed 8a725ef6df9d84f3
+1 refuses 25 8a725ef6df9d84f3
+4 all but 4 Completed 8a725ef6df9d84f3
+1 allows 24 true 8a725ef6df9d84f3
+2 failed 1 8a725ef6df9d84f3
+3 all but 8 Completed 1ab3617d7d297020
+4 picks parole 6 1ab3617d7d297020
+5 waits 9 1ab3617d7d297020
+5 none e0fb156d2b03f744
+5 allows 2 true e0fb156d2b03f744
+4 allows 23 true e0fb156d2b03f744
+1 all fbd496c106a0cffe
+2 picks choked 16 fbd496c106a0cffe
+4 allows 0 true fbd496c106a0cffe
+5 chokes fbd496c106a0cffe
+5 unchokes fbd496c106a0cffe
+5 chokes fbd496c106a0cffe
+2 given back 16 fbd496c106a0cffe
+4 allows 21 false fbd496c106a0cffe
+0 picks 8 fbd496c106a0cffe
+0 have 0 Known fbd496c106a0cffe
+4 has and refuses 5 1fb4c7552247b6c8
+3 allows 13 false 1fb4c7552247b6c8
+0 refuses 26 1fb4c7552247b6c8
+3 picks suggested 10 1fb4c7552247b6c8
+4 allows 5 true 1fb4c7552247b6c8
+5 waits 9 1fb4c7552247b6c8
+0 super-seed None 1fb4c7552247b6c8
+2 unchokes 1fb4c7552247b6c8
+0 given back 8 1fb4c7552247b6c8
+4 allows 23 false 1fb4c7552247b6c8
+0 lost 5 48942260a84beda1
+4 failed 6 48942260a84beda1
+3 super-seed None 48942260a84beda1
+1 allows 3 true 48942260a84beda1
+2 lost 21 a349c1e986fbc222
+2 chokes a349c1e986fbc222
+4 chokes a349c1e986fbc222
+5 bitfield 5 10aaecfc31246763
+5 waits 9 10aaecfc31246763
+3 all 10aaecfc31246763
+3 waits 10 10aaecfc31246763
+4 picks parole choked none 10aaecfc31246763
+1 had 7 10aaecfc31246763
+0 picks 8 10aaecfc31246763
+4 picks sequential suggested choked none 10aaecfc31246763
+4 unchokes 10aaecfc31246763
+1 bitfield 8 10aaecfc31246763
+4 picks sequential retried 5 10aaecfc31246763
+2 picks sequential choked 1 10aaecfc31246763
+0 anew 7c04061713ed9013
+1 picks choked 11 7c04061713ed9013
+3 given back 10 7c04061713ed9013
+1 allows 0 true 7c04061713ed9013
+4 waits 5 7c04061713ed9013
+3 picks parole 6 7c04061713ed9013
+4 all 5a357615b7823887
+5 allows 9 true 5a357615b7823887
+0 chokes 5a357615b7823887
+2 waits 1 5a357615b7823887
+1 allows 19 true 5a357615b7823887
+0 lost 5 5a357615b7823887
+3 waits 6 5a357615b7823887
+3 allows 0 true 5a357615b7823887
+4 waits 5 5a357615b7823887
+2 anew 0212229fbe38d84a
+0 unchokes 0212229fbe38d84a
+4 have 14 Known 0212229fbe38d84a
+3 given back 6 0212229fbe38d84a
+2 bitfield 1 165d00f94be1018b
+3 picks suggested stream 22 165d00f94be1018b
+4 given back 5 165d00f94be1018b
+5 allows 10 true 165d00f94be1018b
+0 anew 165d00f94be1018b
+0 allows 3 true 165d00f94be1018b
+4 picks reverse parole stream 1 165d00f94be1018b
+3 failed 22 165d00f94be1018b
+2 picks reverse 0 165d00f94be1018b
+1 waits 11 165d00f94be1018b
+1 unchokes 165d00f94be1018b
+2 all 0050ca720870916b
+3 picks parole 8 0050ca720870916b
+5 super-seed Some(11) 0050ca720870916b
+2 waits 0 0050ca720870916b
+5 all 4c8a9ced6f321a73
+5 super-seed None 4c8a9ced6f321a73
+4 failed 1 4c8a9ced6f321a73
+3 waits 8 4c8a9ced6f321a73
+2 allows 28 true 4c8a9ced6f321a73
+3 given back 8 4c8a9ced6f321a73
+3 allows 23 true 4c8a9ced6f321a73
+3 bitfield 5 4a3a088d5d826116
+1 waits 11 4a3a088d5d826116
+4 have 21 Known 4a3a088d5d826116
+0 picks none 4a3a088d5d826116
+1 waits 11 4a3a088d5d826116
+1 all 4a3a088d5d826116
+2 chokes 4a3a088d5d826116
+3 all but 5 Completed 4c8a9ced6f321a73
+0 all but 26 Completed cd1c1cc18a17ff94
+1 waits 11 cd1c1cc18a17ff94
+0 allows 0 true cd1c1cc18a17ff94
+1 have 25 Known cd1c1cc18a17ff94
+1 given back 11 cd1c1cc18a17ff94
+0 chokes cd1c1cc18a17ff94
+0 allows 27 true cd1c1cc18a17ff94
+3 all cd1c1cc18a17ff94
+4 allows 19 true cd1c1cc18a17ff94
+0 allows 0 false cd1c1cc18a17ff94
+0 have 9 Known cd1c1cc18a17ff94
+1 super-seed None cd1c1cc18a17ff94
+4 picks reverse 8 cd1c1cc18a17ff94
+2 had 0 cd1c1cc18a17ff94
+2 picks reverse parole choked 28 cd1c1cc18a17ff94
+3 allows 10 true cd1c1cc18a17ff94
+0 picks choked 27 cd1c1cc18a17ff94
+3 allows 1 true cd1c1cc18a17ff94
+3 all cd1c1cc18a17ff94
+3 refuses 26 cd1c1cc18a17ff94
+3 picks 6 cd1c1cc18a17ff94
+5 failed 9 cd1c1cc18a17ff94
+1 allows 23 true cd1c1cc18a17ff94
+2 super-seed None cd1c1cc18a17ff94
+1 have 26 Known cd1c1cc18a17ff94
+2 allows 28 false cd1c1cc18a17ff94
+5 refuses 14 cd1c1cc18a17ff94
+3 super-seed None cd1c1cc18a17ff94
+4 waits 8 cd1c1cc18a17ff94
+4 all cd1c1cc18a17ff94
+3 lost 22 c098f135745d72dd
+4 waits 8 c098f135745d72dd
+1 picks suggested 9 c098f135745d72dd
+3 allows 28 true c098f135745d72dd
+2 allows 15 true c098f135745d72dd
+0 waits 27 c098f135745d72dd
+0 waits 27 c098f135745d72dd
+5 picks suggested choked 10 c098f135745d72dd
+4 waits 8 c098f135745d72dd
+2 lost 14 116225958c2c8f16
+4 waits 8 116225958c2c8f16
+4 super-seed None 116225958c2c8f16
+5 failed 10 116225958c2c8f16
+5 bitfield 7 62d87a5346657963
+3 allows 5 true 62d87a5346657963
+3 have 7 Known 62d87a5346657963
+0 allows 18 false 62d87a5346657963
+3 bitfield 3 5b06eac5c0e8a72b
+1 allows 25 true 5b06eac5c0e8a72b
+0 unchokes 5b06eac5c0e8a72b
+1 refuses 23 5b06eac5c0e8a72b
+0 bitfield 2 56914a7e89f2ce88
+5 picks choked 16 56914a7e89f2ce88
+4 super-seed None 56914a7e89f2ce88
+2 lost 15 886aea7bec9c17c3
+5 had 16 886aea7bec9c17c3
+2 super-seed Some(15) 886aea7bec9c17c3
+5 allows 11 true 886aea7bec9c17c3
+3 allows 8 true 886aea7bec9c17c3
+3 chokes 886aea7bec9c17c3
+1 none f4ee880fb4695df8
+0 allows 23 true f4ee880fb4695df8
+1 allows 7 false f4ee880fb4695df8
+2 all but 19 Completed f1120675d0ded03e
+2 lost 27 6d659c795052e6a9
+3 waits 6 6d659c795052e6a9
+5 allows 25 true 6d659c795052e6a9
+1 all dc04ecb653314cb0
+1 given back 9 dc04ecb653314cb0
+1 picks parole suggested 9 dc04ecb653314cb0
+1 waits 9 dc04ecb653314cb0
+1 have 17 Known dc04ecb653314cb0
+4 refuses 8 dc04ecb653314cb0
+1 chokes dc04ecb653314cb0
+4 allows 3 true dc04ecb653314cb0
+2 allows 1 true dc04ecb653314cb0
+3 super-seed Some(24) dc04ecb653314cb0
+0 chokes dc04ecb653314cb0
+4 failed 8 dc04ecb653314cb0
+2 unchokes dc04ecb653314cb0
+2 failed 28 dc04ecb653314cb0
+2 allows 3 true dc04ecb653314cb0
+4 picks 12 dc04ecb653314cb0
+3 all but 17 Completed d3e07bfe3e8126cd
+2 chokes d3e07bfe3e8126cd
+5 picks suggested choked 11 d3e07bfe3e8126cd
+0 unchokes d3e07bfe3e8126cd
+0 refuses 8 d3e07bfe3e8126cd
+5 allows 19 true d3e07bfe3e8126cd
+2 allows 14 true d3e07bfe3e8126cd
+2 picks choked 28 d3e07bfe3e8126cd
+5 lost 12 d3e07bfe3e8126cd
+5 have 19 Known d3e07bfe3e8126cd
+4 anew fbaade795c44b566
+5 all 4eaef073c7775213
+4 refuses 15 4eaef073c7775213
+1 lost 22 6c7c03b7ac910a8a
+1 all but 28 Completed 4eaef073c7775213
+0 all but 2 Completed f6222369ff807318
+1 waits 9 f6222369ff807318
+3 allows 5 false f6222369ff807318
+5 failed 11 f6222369ff807318
+5 have 25 Known f6222369ff807318
+3 have 7 Known f6222369ff807318
+1 unchokes f6222369ff807318
+3 lost 26 b3070787989ce381
+3 allows 17 true b3070787989ce381
+2 all 3ac6ecdd21c58f2a
+3 allows 18 false 3ac6ecdd21c58f2a
+1 chokes 3ac6ecdd21c58f2a
+3 allows 5 false 3ac6ecdd21c58f2a
+5 picks choked 2 3ac6ecdd21c58f2a
+5 all 3ac6ecdd21c58f2a
+4 picks sequential stream none 3ac6ecdd21c58f2a
+0 failed 27 3ac6ecdd21c58f2a
+2 have 14 Known 3ac6ecdd21c58f2a
+1 allows 11 false 3ac6ecdd21c58f2a
+5 bitfield 3 f7a3dc479337ef50
+4 picks sequential none f7a3dc479337ef50
+2 bitfield 2 964ac2434019afaa
+2 waits 28 964ac2434019afaa
+1 unchokes 964ac2434019afaa
+3 all 94be6af74e80cd1b
+4 picks none 94be6af74e80cd1b
+1 bitfield 6 4fa14fb0bb06c457
+1 lost 3 2305ef6f1fc820fa
+1 all 94be6af74e80cd1b
+1 waits 9 94be6af74e80cd1b
+1 allows 8 true 94be6af74e80cd1b
+2 refuses 28 94be6af74e80cd1b
+1 anew 2d7e90dda8f1077a
+3 refuses 11 2d7e90dda8f1077a
+4 bitfield 3 8fab68a934f179f1
+2 have 1 Gained 317f4351691b462e
+4 has and refuses 19 636aa500a6cadc66
+0 refuses 21 636aa500a6cadc66
+3 has and refuses 11 0eb53226862747c4
+5 all but 26 Completed 348f1c5d880b9ca2
+0 none 175b746674d46a45
+5 allows 15 true 175b746674d46a45
+1 picks reverse parole none 175b746674d46a45
+4 lost 8 175b746674d46a45
+2 had 28 175b746674d46a45
+5 waits 2 175b746674d46a45
+1 picks sequential none 175b746674d46a45
+1 allows 23 true 175b746674d46a45
+5 waits 2 175b746674d46a45
+4 all 561c268ab48e88c1
+2 super-seed Some(3) 561c268ab48e88c1
+0 allows 10 true 561c268ab48e88c1
+4 bitfield 8 561c268ab48e88c1
+1 picks sequential none 561c268ab48e88c1
+3 allows 15 false 561c268ab48e88c1
+2 allows 4 false 561c268ab48e88c1
+2 picks parole choked 1 561c268ab48e88c1
+4 anew 7c08244cf9b8758c
+1 lost 10 7c08244cf9b8758c
+5 all but 8 Completed 7c08244cf9b8758c
+5 all 7c08244cf9b8758c
+1 has and refuses 16 d70a86276337f477
+3 waits 6 d70a86276337f477
+2 failed 1 d70a86276337f477
+0 picks reverse sequential none d70a86276337f477
+2 unchokes d70a86276337f477
+5 allows 16 false d70a86276337f477
+4 allows 12 true d70a86276337f477
+5 had 2 d70a86276337f477
+3 failed 6 d70a86276337f477
+2 all 8fa6c9064e6e1794
+0 chokes 8fa6c9064e6e1794
+1 none 12d84d7a96c5d475
+4 picks suggested none 12d84d7a96c5d475
+3 bitfield 7 e7cbadf6dd7bb298
+5 refuses 23 e7cbadf6dd7bb298
+1 allows 0 false e7cbadf6dd7bb298
+3 allows 4 false e7cbadf6dd7bb298
+0 picks choked none e7cbadf6dd7bb298
+2 bitfield 7 aa2b75804475259f
+0 picks choked none aa2b75804475259f
+4 anew aa2b75804475259f
+3 unchokes aa2b75804475259f
+5 allows 28 false aa2b75804475259f
+1 allows 23 false aa2b75804475259f
+2 allows 4 false aa2b75804475259f
+1 picks sequential none aa2b75804475259f
+3 all bed4662e7f79b462
+0 allows 10 false bed4662e7f79b462
+4 lost 23 bed4662e7f79b462
+2 picks sequential 1 bed4662e7f79b462
+3 have 9 Known bed4662e7f79b462
+4 chokes bed4662e7f79b462
+2 allows 25 true bed4662e7f79b462
+5 picks reverse choked 6 bed4662e7f79b462
+5 allows 18 false bed4662e7f79b462
+4 bitfield 2 2fbf374c5bdcf822
+5 super-seed None 2fbf374c5bdcf822
+2 lost 10 c3424fe1b951b0c5
+1 picks reverse none c3424fe1b951b0c5
+5 bitfield 2 3d8979a66e261bf5
+3 picks 9 3d8979a66e261bf5
+0 lost 21 3d8979a66e261bf5
+1 picks parole sequential none 3d8979a66e261bf5
+5 all but 23 Completed c3424fe1b951b0c5
+3 lost 20 7dfc921f0fe33ef6
+3 super-seed Some(20) 7dfc921f0fe33ef6
+2 all d1130ef1453cfbd8
+1 allows 6 true d1130ef1453cfbd8
+1 lost 18 d1130ef1453cfbd8
+2 allows 28 false d1130ef1453cfbd8
+5 unchokes d1130ef1453cfbd8
+3 all but 22 Completed c6aa99006665b105
+2 given back 1 c6aa99006665b105
+5 given back 6 c6aa99006665b105
+0 allows 17 true c6aa99006665b105
+0 picks suggested choked none c6aa99006665b105
+4 bitfield 6 0665ae03a559b909
+0 refuses 6 0665ae03a559b909
+0 allows 24 true 0665ae03a559b909
+2 all but 13 Completed 0665ae03a559b909
+1 lost 0 0665ae03a559b909
+4 all but 12 Completed ec3b5e03a05acc32
+2 picks 6 ec3b5e03a05acc32
+5 all ec3b5e03a05acc32
+5 have 16 Known ec3b5e03a05acc32
+3 failed 9 ec3b5e03a05acc32
+2 all but 7 Completed ec3b5e03a05acc32
+5 all but 22 Completed ec3b5e03a05acc32
+3 refuses 0 ec3b5e03a05acc32
+0 super-seed Some(5) ec3b5e03a05acc32
+5 super-seed None ec3b5e03a05acc32
+1 refuses 21 ec3b5e03a05acc32
+5 picks sequential 1 ec3b5e03a05acc32
+3 allows 11 true ec3b5e03a05acc32
+1 super-seed Some(15) ec3b5e03a05acc32
+5 lost 22 05ef2a3e8f52d03b
+1 all but 4 Completed 4b227dcf6982d4ea
+5 allows 7 false 4b227dcf6982d4ea
+0 all but 5 Completed 27635c3b187d75a9
+2 chokes 27635c3b187d75a9
+2 bitfield 8 27635c3b187d75a9
+3 chokes 27635c3b187d75a9
+2 waits 6 27635c3b187d75a9
+1 picks reverse suggested 9 27635c3b187d75a9
+0 unchokes 27635c3b187d75a9
+1 chokes 27635c3b187d75a9
+3 allows 25 true 27635c3b187d75a9
+5 all but 27 Completed cd1c1cc18a17ff94
+1 failed 9 cd1c1cc18a17ff94
+5 given back 1 cd1c1cc18a17ff94
+5 picks suggested 9 cd1c1cc18a17ff94
+2 unchokes cd1c1cc18a17ff94
+0 picks stream 11 cd1c1cc18a17ff94
+2 allows 2 false cd1c1cc18a17ff94
+3 unchokes cd1c1cc18a17ff94
+4 picks choked none cd1c1cc18a17ff94
+5 all but 19 Completed cd1c1cc18a17ff94
+3 anew fa6ff54a9061413d
+4 allows 11 true fa6ff54a9061413d
+1 picks sequential choked 23 fa6ff54a9061413d
+1 have 21 Known fa6ff54a9061413d
+3 all but 5 Completed cd1c1cc18a17ff94
+2 all but 6 Completed cd1c1cc18a17ff94
+0 allows 4 false cd1c1cc18a17ff94
+3 chokes cd1c1cc18a17ff94
+5 all but 3 Completed cd1c1cc18a17ff94
+5 allows 18 false cd1c1cc18a17ff94
+4 unchokes cd1c1cc18a17ff94
+1 allows 13 false cd1c1cc18a17ff94
+2 allows 28 false cd1c1cc18a17ff94
+4 picks suggested stream 25 cd1c1cc18a17ff94
+0 all but 3 Completed cd1c1cc18a17ff94
+5 allows 19 false cd1c1cc18a17ff94
+1 failed 23 cd1c1cc18a17ff94
+5 allows 6 false cd1c1cc18a17ff94
+4 waits 25 cd1c1cc18a17ff94
+1 refuses 4 cd1c1cc18a17ff94
+4 have 14 Known cd1c1cc18a17ff94
+0 allows 16 false cd1c1cc18a17ff94
+1 picks choked 23 cd1c1cc18a17ff94
+5 have 25 Known cd1c1cc18a17ff94
+1 waits 23 cd1c1cc18a17ff94
+1 waits 23 cd1c1cc18a17ff94
+5 refuses 17 cd1c1cc18a17ff94
+4 waits 25 cd1c1cc18a17ff94
+1 waits 23 cd1c1cc18a17ff94
+5 allows 16 false cd1c1cc18a17ff94
+2 allows 25 false cd1c1cc18a17ff94
+2 lost 13 43d14317ca8f3ec7
+0 allows 4 false 43d14317ca8f3ec7
+3 picks sequential choked none 43d14317ca8f3ec7
+4 lost 4 e4e00e9e59efdd8c
+4 bitfield 4 13f4a5a49fc36f73
+1 unchokes 13f4a5a49fc36f73
+0 chokes 13f4a5a49fc36f73
+2 allows 1 false 13f4a5a49fc36f73
+3 super-seed None 13f4a5a49fc36f73
+1 lost 13 298138c9b4bd4050
+0 given back 11 298138c9b4bd4050
+4 have 23 Known 298138c9b4bd4050
+2 waits 6 298138c9b4bd4050
+0 allows 11 true 298138c9b4bd4050
+3 picks reverse choked none 298138c9b4bd4050
+0 picks choked 11 298138c9b4bd4050
+0 waits 11 298138c9b4bd4050
+0 unchokes 298138c9b4bd4050
+5 given back 9 298138c9b4bd4050
+4 allows 16 false 298138c9b4bd4050
+3 super-seed None 298138c9b4bd4050
+3 picks sequential choked none 298138c9b4bd4050
+5 allows 0 false 298138c9b4bd4050
+4 failed 25 298138c9b4bd4050
+1 waits 23 298138c9b4bd4050
+4 allows 15 true 298138c9b4bd4050
+3 unchokes 298138c9b4bd4050
+2 bitfield 7 72fc89a1ed1b9afc
+1 anew c536879c09fab0bc
+5 allows 13 false c536879c09fab0bc
+3 picks suggested 8 c536879c09fab0bc
+1 bitfield 6 b66a8fef4a253cd7
+0 all but 6 Completed b66a8fef4a253cd7
+5 allows 1 false b66a8fef4a253cd7
+5 allows 15 false b66a8fef4a253cd7
+1 all d652e5941e1aad47
+2 allows 17 true d652e5941e1aad47
+0 chokes d652e5941e1aad47
+0 super-seed None d652e5941e1aad47
+3 waits 8 d652e5941e1aad47
+4 allows 15 false d652e5941e1aad47
+0 waits 11 d652e5941e1aad47
+3 allows 5 true d652e5941e1aad47
+1 refuses 15 d652e5941e1aad47
+5 allows 4 false d652e5941e1aad47
+5 have 10 Known d652e5941e1aad47
+2 allows 28 false d652e5941e1aad47
+0 bitfield 5 4ed3e42ce88ad35e
+seed 23
+5 picks stream none a8b023d7b281463f
+4 picks suggested none a8b023d7b281463f
+1 picks none a8b023d7b281463f
+2 allows 8 true a8b023d7b281463f
+4 refuses 17 a8b023d7b281463f
+0 refuses 15 a8b023d7b281463f
+2 anew a8b023d7b281463f
+2 picks parole sequential none a8b023d7b281463f
+5 picks suggested stream none a8b023d7b281463f
+3 super-seed Some(22) a8b023d7b281463f
+4 picks suggested none a8b023d7b281463f
+2 anew a8b023d7b281463f
+1 allows 8 true a8b023d7b281463f
+5 have 4 Gained 7bb56f759b6ba624
+1 picks none 7bb56f759b6ba624
+3 picks suggested none 7bb56f759b6ba624
+0 chokes 7bb56f759b6ba624
+2 lost 0 7bb56f759b6ba624
+5 chokes 7bb56f759b6ba624
+5 allows 28 true 7bb56f759b6ba624
+2 picks suggested none 7bb56f759b6ba624
+2 chokes 7bb56f759b6ba624
+5 have 23 Gained e84e63ac9e6fe41f
+2 picks reverse sequential suggested choked none e84e63ac9e6fe41f
+5 picks choked none e84e63ac9e6fe41f
+0 all bdbd0a35db33f861
+2 picks choked none bdbd0a35db33f861
+0 anew e84e63ac9e6fe41f
+4 picks none e84e63ac9e6fe41f
+3 allows 9 true e84e63ac9e6fe41f
+1 super-seed Some(0) e84e63ac9e6fe41f
+3 allows 19 true e84e63ac9e6fe41f
+2 bitfield 5 6c701803e79ef5f3
+4 have 24 Gained 9f8e54a42d489c4e
+2 picks reverse choked none 9f8e54a42d489c4e
+5 picks choked none 9f8e54a42d489c4e
+1 picks parole none 9f8e54a42d489c4e
+5 picks suggested choked none 9f8e54a42d489c4e
+1 allows 26 true 9f8e54a42d489c4e
+0 all but 8 Completed 2e447fe5cd2d062c
+1 picks none 2e447fe5cd2d062c
+2 anew 78da6ae6261ca400
+0 all but 7 Completed 78da6ae6261ca400
+1 lost 25 78da6ae6261ca400
+1 lost 11 78da6ae6261ca400
+0 chokes 78da6ae6261ca400
+4 has and refuses 15 2bad8ca1f6c0ea40
+0 picks reverse parole choked none 2bad8ca1f6c0ea40
+0 have 6 Known 2bad8ca1f6c0ea40
+2 all but 8 Completed 945ad26a305c221d
+4 anew f60e022a786aa0a2
+0 bitfield 5 11eb2b1d478f9008
+0 allows 23 true 11eb2b1d478f9008
+2 all but 20 Completed 11eb2b1d478f9008
+4 chokes 11eb2b1d478f9008
+5 allows 0 true 11eb2b1d478f9008
+4 picks parole suggested choked none 11eb2b1d478f9008
+2 all 11eb2b1d478f9008
+3 picks parole suggested none 11eb2b1d478f9008
+5 picks reverse parole choked none 11eb2b1d478f9008
+3 chokes 11eb2b1d478f9008
+4 picks parole stream choked none 11eb2b1d478f9008
+2 allows 19 true 11eb2b1d478f9008
+3 picks stream choked none 11eb2b1d478f9008
+1 allows 17 true 11eb2b1d478f9008
+3 has and refuses 17 1c61246adc812f03
+2 chokes 1c61246adc812f03
+2 allows 5 true 1c61246adc812f03
+2 allows 10 true 1c61246adc812f03
+2 bitfield 0 91b841b005194645
+2 have 13 Gained b1effa5c7dd90c0c
+1 all 4503b0bede69cb0c
+3 all but 19 Completed 1a108a2a7be80c42
+5 all c615a08e3359cbc7
+0 allows 25 true c615a08e3359cbc7
+3 have 26 Known c615a08e3359cbc7
+3 allows 5 true c615a08e3359cbc7
+5 picks choked 0 c615a08e3359cbc7
+5 allows 6 true c615a08e3359cbc7
+4 have 27 Gained b4cb526eb1ef6036
+4 all 980eb0fc2289fc74
+1 chokes 980eb0fc2289fc74
+1 bitfield 8 980eb0fc2289fc74
+4 allows 2 true 980eb0fc2289fc74
+4 have 6 Known 980eb0fc2289fc74
+0 picks sequential stream choked 23 980eb0fc2289fc74
+1 unchokes 980eb0fc2289fc74
+3 unchokes 980eb0fc2289fc74
+4 allows 17 true 980eb0fc2289fc74
+3 have 6 Known 980eb0fc2289fc74
+5 waits 0 980eb0fc2289fc74
+1 picks suggested 21 980eb0fc2289fc74
+2 picks sequential choked none 980eb0fc2289fc74
+0 allows 16 true 980eb0fc2289fc74
+3 allows 14 true 980eb0fc2289fc74
+4 unchokes 980eb0fc2289fc74
+1 waits 21 980eb0fc2289fc74
+1 lost 26 d48139d1dbc0a97d
+4 refuses 28 d48139d1dbc0a97d
+2 picks suggested choked none d48139d1dbc0a97d
+4 picks reverse 20 d48139d1dbc0a97d
+0 waits 23 d48139d1dbc0a97d
+1 chokes d48139d1dbc0a97d
+2 allows 19 false d48139d1dbc0a97d
+4 allows 9 true d48139d1dbc0a97d
+1 allows 16 true d48139d1dbc0a97d
+5 allows 21 true d48139d1dbc0a97d
+0 have 4 Known d48139d1dbc0a97d
+3 chokes d48139d1dbc0a97d
+1 waits 21 d48139d1dbc0a97d
+5 allows 1 true d48139d1dbc0a97d
+4 waits 20 d48139d1dbc0a97d
+4 have 10 Known d48139d1dbc0a97d
+3 bitfield 4 03d417aef254561c
+2 allows 24 true 03d417aef254561c
+3 super-seed Some(21) 03d417aef254561c
+0 given back 23 03d417aef254561c
+1 have 11 Known 03d417aef254561c
+5 allows 1 false 03d417aef254561c
+1 waits 21 03d417aef254561c
+5 waits 0 03d417aef254561c
+3 picks choked 9 03d417aef254561c
+3 waits 9 03d417aef254561c
+2 allows 17 true 03d417aef254561c
+4 super-seed None 03d417aef254561c
+5 allows 27 true 03d417aef254561c
+5 unchokes 03d417aef254561c
+1 anew 0548b1a72cfa22a8
+5 given back 0 0548b1a72cfa22a8
+1 all 89c735c8d4a77c15
+5 picks 21 89c735c8d4a77c15
+1 all but 26 Completed 89c735c8d4a77c15
+3 had 9 89c735c8d4a77c15
+5 allows 27 false 89c735c8d4a77c15
+1 picks suggested 7 89c735c8d4a77c15
+4 failed 20 89c735c8d4a77c15
+0 unchokes 89c735c8d4a77c15
+1 failed 7 89c735c8d4a77c15
+2 allows 24 false 89c735c8d4a77c15
+0 picks reverse 20 89c735c8d4a77c15
+0 had 20 89c735c8d4a77c15
+5 given back 21 89c735c8d4a77c15
+5 allows 12 true 89c735c8d4a77c15
+0 have 8 Known 89c735c8d4a77c15
+5 allows 0 false 89c735c8d4a77c15
+3 picks reverse choked 5 89c735c8d4a77c15
+2 allows 26 true 89c735c8d4a77c15
+1 allows 8 true 89c735c8d4a77c15
+5 picks suggested 21 89c735c8d4a77c15
+2 allows 23 true 89c735c8d4a77c15
+3 waits 5 89c735c8d4a77c15
+1 picks suggested 7 89c735c8d4a77c15
+0 lost 8 de04a254791aadf8
+5 lost 15 20057bc7893f90ef
+1 allows 17 true 20057bc7893f90ef
+1 refuses 20 20057bc7893f90ef
+1 waits 7 20057bc7893f90ef
+2 picks reverse suggested choked none 20057bc7893f90ef
+3 had 5 20057bc7893f90ef
+4 have 14 Known 20057bc7893f90ef
+0 picks 6 20057bc7893f90ef
+3 refuses 27 20057bc7893f90ef
+1 waits 7 20057bc7893f90ef
+0 chokes 20057bc7893f90ef
+1 lost 19 34a6d5f8be0ae068
+1 allows 0 true 34a6d5f8be0ae068
+4 lost 9 e6298b0d10b5326a
+0 allows 9 false e6298b0d10b5326a
+1 had 7 e6298b0d10b5326a
+4 chokes e6298b0d10b5326a
+4 picks parole stream choked 17 e6298b0d10b5326a
+0 had 6 e6298b0d10b5326a
+4 had 17 e6298b0d10b5326a
+4 picks choked 2 e6298b0d10b5326a
+5 allows 27 false e6298b0d10b5326a
+4 failed 2 e6298b0d10b5326a
+4 unchokes e6298b0d10b5326a
+1 lost 10 a1c7d5e297665209
+1 chokes a1c7d5e297665209
+2 have 25 Gained aadd98fbb28b2ec4
+4 picks reverse suggested 8 aadd98fbb28b2ec4
+3 picks stream choked 14 aadd98fbb28b2ec4
+4 super-seed Some(9) aadd98fbb28b2ec4
+0 refuses 27 aadd98fbb28b2ec4
+0 picks suggested choked 16 aadd98fbb28b2ec4
+5 allows 15 true aadd98fbb28b2ec4
+4 allows 18 true aadd98fbb28b2ec4
+2 allows 24 false aadd98fbb28b2ec4
+2 unchokes aadd98fbb28b2ec4
+1 allows 26 true aadd98fbb28b2ec4
+5 all 2b7d08370974a250
+2 bitfield 7 f01a8413db890da9
+5 waits 21 f01a8413db890da9
+3 failed 14 f01a8413db890da9
+0 have 3 Known f01a8413db890da9
+2 picks 10 f01a8413db890da9
+1 super-seed Some(10) f01a8413db890da9
+1 picks choked 0 f01a8413db890da9
+0 super-seed Some(10) f01a8413db890da9
+0 allows 15 true f01a8413db890da9
+4 failed 8 f01a8413db890da9
+4 all c4675ae8d09d8a0e
+1 waits 0 c4675ae8d09d8a0e
+5 all c4675ae8d09d8a0e
+0 allows 10 true c4675ae8d09d8a0e
+4 picks stream 14 c4675ae8d09d8a0e
+4 allows 22 true c4675ae8d09d8a0e
+2 waits 10 c4675ae8d09d8a0e
+2 have 0 Known c4675ae8d09d8a0e
+5 chokes c4675ae8d09d8a0e
+5 bitfield 5 24410daab83d88f3
+2 waits 10 24410daab83d88f3
+0 had 16 24410daab83d88f3
+5 failed 21 24410daab83d88f3
+4 chokes 24410daab83d88f3
+3 unchokes 24410daab83d88f3
+4 refuses 10 24410daab83d88f3
+5 unchokes 24410daab83d88f3
+0 picks choked 15 24410daab83d88f3
+4 waits 14 24410daab83d88f3
+2 waits 10 24410daab83d88f3
+3 picks stream 8 24410daab83d88f3
+5 allows 26 true 24410daab83d88f3
+4 had 14 24410daab83d88f3
+2 given back 10 24410daab83d88f3
+3 allows 17 false 24410daab83d88f3
+4 picks parole sequential choked 2 24410daab83d88f3
+5 super-seed Some(10) 24410daab83d88f3
+4 allows 8 true 24410daab83d88f3
+0 allows 25 false 24410daab83d88f3
+0 unchokes 24410daab83d88f3
+5 bitfield 4 c91b04724d441b18
+2 chokes c91b04724d441b18
+0 allows 20 false c91b04724d441b18
+2 picks reverse choked 19 c91b04724d441b18
+0 lost 25 c91b04724d441b18
+3 waits 8 c91b04724d441b18
+4 anew 0f7c66e406ac7d2a
+5 has and refuses 18 b92b692938b7310a
+1 super-seed Some(10) b92b692938b7310a
+1 lost 19 b92b692938b7310a
+5 picks retried 18 b92b692938b7310a
+2 anew e976825112c2d073
+1 allows 9 false e976825112c2d073
+0 super-seed Some(10) e976825112c2d073
+1 allows 0 false e976825112c2d073
+0 waits 15 e976825112c2d073
+3 allows 21 true e976825112c2d073
+1 failed 0 e976825112c2d073
+0 refuses 4 e976825112c2d073
+4 have 9 Gained 053b2d8f48d80dea
+0 allows 22 true 053b2d8f48d80dea
+0 allows 11 true 053b2d8f48d80dea
+1 picks choked 0 053b2d8f48d80dea
+5 chokes 053b2d8f48d80dea
+5 refuses 13 053b2d8f48d80dea
+0 super-seed Some(10) 053b2d8f48d80dea
+4 anew e976825112c2d073
+2 picks parole none e976825112c2d073
+1 anew b54da57c910a4d80
+1 none b54da57c910a4d80
+0 lost 12 b85ee576178f1acd
+5 allows 8 true b85ee576178f1acd
+3 all but 16 Completed 9e4c7395709bb579
+3 waits 8 9e4c7395709bb579
+2 allows 15 true 9e4c7395709bb579
+5 refuses 4 9e4c7395709bb579
+1 all but 8 Completed 36d7fb6389d3c9fc
+2 picks reverse sequential none 36d7fb6389d3c9fc
+4 lost 3 36d7fb6389d3c9fc
+2 allows 1 true 36d7fb6389d3c9fc
+2 refuses 2 36d7fb6389d3c9fc
+2 chokes 36d7fb6389d3c9fc
+4 all 1a65de45bf674dd7
+1 picks sequential suggested stream 0 1a65de45bf674dd7
+5 lost 23 1a65de45bf674dd7
+4 chokes 1a65de45bf674dd7
+3 failed 8 1a65de45bf674dd7
+0 have 6 Known 1a65de45bf674dd7
+3 allows 20 false 1a65de45bf674dd7
+2 all but 16 Completed 1911d62b8cb3bad8
+1 refuses 25 1911d62b8cb3bad8
+0 chokes 1911d62b8cb3bad8
+2 allows 1 false 1911d62b8cb3bad8
+0 given back 15 1911d62b8cb3bad8
+2 allows 6 false 1911d62b8cb3bad8
+3 chokes 1911d62b8cb3bad8
+3 have 9 Known 1911d62b8cb3bad8
+4 picks parole choked none 1911d62b8cb3bad8
+1 lost 9 e06da65de4fda181
+4 picks sequential choked none e06da65de4fda181
+4 all but 20 Completed e06da65de4fda181
+5 have 19 Gained c9337f337882d7d2
+2 bitfield 5 f9cc77db012a8d8c
+4 all f9cc77db012a8d8c
+0 allows 6 false f9cc77db012a8d8c
+5 allows 4 true f9cc77db012a8d8c
+1 all but 20 Completed 46a6a3f97d4f9019
+1 failed 0 46a6a3f97d4f9019
+4 lost 0 95a1978485ca18f2
+5 anew 242a2476dfaacf2a
+4 refuses 7 242a2476dfaacf2a
+0 bitfield 3 30038cd295f2ddb6
+3 none bb7b2d58f2bc33e3
+2 all 7f7b285c10effab3
+0 picks choked 11 7f7b285c10effab3
+0 failed 11 7f7b285c10effab3
+2 none 08df842356ddff22
+3 bitfield 5 6ef4c4cb8c5a279d
+0 allows 8 true 6ef4c4cb8c5a279d
+1 all 6ef4c4cb8c5a279d
+5 picks stream none 6ef4c4cb8c5a279d
+4 picks parole choked none 6ef4c4cb8c5a279d
+5 lost 9 6ef4c4cb8c5a279d
+3 all b8a65b9410e46035
+2 unchokes b8a65b9410e46035
+2 chokes b8a65b9410e46035
+4 bitfield 0 c9cf0ae6ed914d91
+1 have 18 Known c9cf0ae6ed914d91
+1 super-seed None c9cf0ae6ed914d91
+5 picks none c9cf0ae6ed914d91
+4 unchokes c9cf0ae6ed914d91
+4 allows 21 true c9cf0ae6ed914d91
+5 picks sequential none c9cf0ae6ed914d91
+5 picks sequential none c9cf0ae6ed914d91
+1 picks reverse stream 26 c9cf0ae6ed914d91
+2 anew c9cf0ae6ed914d91
+5 picks parole none c9cf0ae6ed914d91
+3 picks stream choked 21 c9cf0ae6ed914d91
+0 allows 27 true c9cf0ae6ed914d91
+5 chokes c9cf0ae6ed914d91
+1 chokes c9cf0ae6ed914d91
+4 chokes c9cf0ae6ed914d91
+3 waits 21 c9cf0ae6ed914d91
+4 allows 4 true c9cf0ae6ed914d91
+1 bitfield 4 44b5b6139da1fbd9
+1 super-seed Some(28) 44b5b6139da1fbd9
+1 super-seed Some(25) 44b5b6139da1fbd9
+4 picks parole stream choked none 44b5b6139da1fbd9
+5 allows 12 true 44b5b6139da1fbd9
+2 all 7515f054a06e9f0e
+2 picks 8 7515f054a06e9f0e
+0 unchokes 7515f054a06e9f0e
+3 refuses 13 7515f054a06e9f0e
+4 have 9 Gained a4e0b4dc420c7485
+0 allows 23 false a4e0b4dc420c7485
+2 allows 1 true a4e0b4dc420c7485
+2 anew 8a4c0daa8f51fccc
+3 all but 17 Completed 8a4c0daa8f51fccc
+2 picks none 8a4c0daa8f51fccc
+3 failed 21 8a4c0daa8f51fccc
+2 have 10 Gained 5d7fc83b58b30405
+4 lost 5 5d7fc83b58b30405
+3 picks sequential choked 21 5d7fc83b58b30405
+1 allows 12 true 5d7fc83b58b30405
+2 allows 5 false 5d7fc83b58b30405
+2 picks 10 5d7fc83b58b30405
+2 chokes 5d7fc83b58b30405
+1 allows 22 true 5d7fc83b58b30405
+1 had 26 5d7fc83b58b30405
+3 lost 9 c56be046f4e5fa6d
+0 all but 16 Completed cfde65b6569a24da
+0 has and refuses 14 6ab2c53128e28169
+1 picks choked 22 6ab2c53128e28169
+1 allows 3 true 6ab2c53128e28169
+2 failed 10 6ab2c53128e28169
+2 have 19 Gained e1dad43615be6c38
+3 waits 21 e1dad43615be6c38
+2 anew 59d9e0a72f2a9724
+3 allows 19 false 59d9e0a72f2a9724
+1 has and refuses 0 05068eacd0364c48
+5 picks suggested choked none 05068eacd0364c48
+1 all but 0 Completed b81064b47eb3cc6b
+1 bitfield 6 23faa74753261e54
+1 allows 24 true 23faa74753261e54
+1 failed 22 23faa74753261e54
+4 have 1 Gained 4ee67ababe4f9eb5
+4 have 19 Gained 393d621a49a84b0c
+1 allows 4 true 393d621a49a84b0c
+2 picks none 393d621a49a84b0c
+3 waits 21 393d621a49a84b0c
+2 refuses 25 393d621a49a84b0c
+2 has and refuses 28 5cde81792e2d2e41
+4 picks reverse sequential suggested choked none 5cde81792e2d2e41
+1 allows 0 true 5cde81792e2d2e41
+4 have 21 Gained b1102e159a192374
+3 unchokes b1102e159a192374
+3 chokes b1102e159a192374
+4 allows 5 false b1102e159a192374
+1 picks suggested choked 0 b1102e159a192374
+2 picks suggested retried 28 b1102e159a192374
+4 unchokes b1102e159a192374
+3 allows 23 true b1102e159a192374
+2 allows 4 true b1102e159a192374
+4 picks sequential 1 b1102e159a192374
+1 waits 0 b1102e159a192374
+4 chokes b1102e159a192374
+1 super-seed Some(17) b1102e159a192374
+5 picks suggested choked none b1102e159a192374
+5 all but 23 Completed a3bd91d04d152584
+4 allows 10 true a3bd91d04d152584
+0 allows 21 true a3bd91d04d152584
+4 have 17 Gained 02da805346c76d35
+0 refuses 0 02da805346c76d35
+3 refuses 24 02da805346c76d35
+4 bitfield 5 3b2cec28d0c674e8
+0 picks reverse none 3b2cec28d0c674e8
+2 chokes 3b2cec28d0c674e8
+0 picks stream none 3b2cec28d0c674e8
+1 all but 2 Completed da0b59e0760e95a6
+0 picks none da0b59e0760e95a6
+2 allows 19 true da0b59e0760e95a6
+2 allows 18 true da0b59e0760e95a6
+4 failed 1 da0b59e0760e95a6
+4 picks stream choked 4 da0b59e0760e95a6
+5 allows 17 false da0b59e0760e95a6
+2 all a115a894f85b2c08
+2 refuses 23 a115a894f85b2c08
+0 picks reverse none a115a894f85b2c08
+5 picks choked 12 a115a894f85b2c08
+0 picks none a115a894f85b2c08
+4 none 98aa88967b8f4f28
+4 allows 1 true 98aa88967b8f4f28
+5 none 69b8e9f48bb26e5b
+1 all but 6 Completed 69b8e9f48bb26e5b
+5 allows 19 true 69b8e9f48bb26e5b
+1 lost 13 0f4f8bff93531c6c
+5 given back 12 0f4f8bff93531c6c
+2 have 7 Known 0f4f8bff93531c6c
+1 bitfield 6 f5cd5695913519f7
+3 lost 13 d0566ae036c60f18
+3 waits 21 d0566ae036c60f18
+1 super-seed Some(28) d0566ae036c60f18
+4 allows 0 true d0566ae036c60f18
+2 waits 28 d0566ae036c60f18
+4 allows 11 true d0566ae036c60f18
+4 waits 4 d0566ae036c60f18
+1 waits 0 d0566ae036c60f18
+0 picks none d0566ae036c60f18
+1 unchokes d0566ae036c60f18
+3 unchokes d0566ae036c60f18
+5 picks reverse choked none d0566ae036c60f18
+3 waits 21 d0566ae036c60f18
+2 refuses 17 d0566ae036c60f18
+1 has and refuses 1 688cefa4f6958580
+5 picks choked none 688cefa4f6958580
+1 allows 3 false 688cefa4f6958580
+4 have 12 Gained 1c70376128ffbf65
+3 have 10 Known 1c70376128ffbf65
+2 waits 28 1c70376128ffbf65
+5 allows 3 true 1c70376128ffbf65
+1 given back 0 1c70376128ffbf65
+2 allows 15 true 1c70376128ffbf65
+5 unchokes 1c70376128ffbf65
+2 lost 27 4f7fa9fdfedc00f7
+4 allows 12 true 4f7fa9fdfedc00f7
+3 failed 21 4f7fa9fdfedc00f7
+4 waits 4 4f7fa9fdfedc00f7
+0 allows 14 false 4f7fa9fdfedc00f7
+3 chokes 4f7fa9fdfedc00f7
+2 bitfield 8 1c70376128ffbf65
+5 bitfield 3 0fb5567f96797fe9
+5 picks parole sequential 21 0fb5567f96797fe9
+2 anew 9320a0d74729cecf
+5 anew ea9172861386edbb
+1 allows 2 true ea9172861386edbb
+3 picks parole choked 21 ea9172861386edbb
+1 have 3 Gained 0fb21125d739d338
+1 bitfield 8 1a58961e645fd678
+2 picks none 1a58961e645fd678
+4 lost 20 1a58961e645fd678
+5 all c88b969d1959e83f
+5 picks suggested 8 c88b969d1959e83f
+2 all 0a43a79e340a192a
+5 allows 8 true 0a43a79e340a192a
+3 unchokes 0a43a79e340a192a
+0 picks parole suggested none 0a43a79e340a192a
+2 picks reverse 12 0a43a79e340a192a
+2 allows 1 true 0a43a79e340a192a
+1 picks 13 0a43a79e340a192a
+4 unchokes 0a43a79e340a192a
+2 waits 12 0a43a79e340a192a
+3 given back 21 0a43a79e340a192a
+2 lost 24 8bd13cee42a8241f
+1 chokes 8bd13cee42a8241f
+2 has and refuses 24 a4b14372d98e1754
+2 bitfield 6 d8ac7013450879bc
+3 have 23 Known d8ac7013450879bc
+3 anew 5729ce339666560d
+4 refuses 12 5729ce339666560d
+5 allows 13 true 5729ce339666560d
+0 super-seed Some(26) 5729ce339666560d
+3 all 0ae022a4eb3dcf26
+4 chokes 0ae022a4eb3dcf26
+2 allows 23 true 0ae022a4eb3dcf26
+5 super-seed None 0ae022a4eb3dcf26
+1 allows 15 true 0ae022a4eb3dcf26
+2 lost 5 b5bc9ded97689c3b
+5 given back 8 b5bc9ded97689c3b
+1 failed 13 b5bc9ded97689c3b
+5 allows 14 false b5bc9ded97689c3b
+1 all but 14 Completed b5bc9ded97689c3b
+0 allows 2 true b5bc9ded97689c3b
+1 allows 1 true b5bc9ded97689c3b
+1 lost 18 58b7897496f74f32
+3 allows 21 true 58b7897496f74f32
+1 allows 5 false 58b7897496f74f32
+5 chokes 58b7897496f74f32
+2 allows 10 true 58b7897496f74f32
+3 picks 21 58b7897496f74f32
+2 chokes 58b7897496f74f32
+2 had 12 58b7897496f74f32
+2 picks reverse parole choked 10 58b7897496f74f32
+5 all 58b7897496f74f32
+4 all 130d23e5de6be1e4
+1 allows 5 false 130d23e5de6be1e4
+2 bitfield 0 5966362455320620
+3 has and refuses 2 b23452ec3984d216
+2 lost 26 b23452ec3984d216
+2 waits 10 b23452ec3984d216
+4 unchokes b23452ec3984d216
+4 waits 4 b23452ec3984d216
+1 refuses 26 b23452ec3984d216
+0 picks parole none b23452ec3984d216
+2 all but 20 Completed 69775fd14dc00ea9
+1 picks parole suggested choked 0 69775fd14dc00ea9
+1 allows 13 true 69775fd14dc00ea9
+1 allows 10 true 69775fd14dc00ea9
+5 all 69775fd14dc00ea9
+0 allows 11 false 69775fd14dc00ea9
+4 anew eaafe2beab5c4a12
+4 picks reverse sequential none eaafe2beab5c4a12
+0 all 7fba3428b1ff95d4
+0 chokes 7fba3428b1ff95d4
+0 bitfield 0 5ca33dfbb5f6d3c9
+4 chokes 5ca33dfbb5f6d3c9
+0 allows 18 true 5ca33dfbb5f6d3c9
+2 waits 10 5ca33dfbb5f6d3c9
+0 anew 5ca33dfbb5f6d3c9
+3 allows 5 false 5ca33dfbb5f6d3c9
+4 have 5 Gained 5d84427958d8164a
+5 have 12 Known 5d84427958d8164a
+3 failed 21 5d84427958d8164a
+2 have 8 Known 5d84427958d8164a
+4 all but 24 Completed 811864be92df72f8
+0 chokes 811864be92df72f8
+1 bitfield 7 1eb5fe3d273baa77
+2 all but 11 Completed 1eb5fe3d273baa77
+0 all but 17 Completed 3fe7e396291bb670
+3 picks retried 2 3fe7e396291bb670
+4 picks sequential choked none 3fe7e396291bb670
+5 have 16 Known 3fe7e396291bb670
+0 unchokes 3fe7e396291bb670
+0 allows 22 true 3fe7e396291bb670
+2 have 21 Known 3fe7e396291bb670
+5 have 8 Known 3fe7e396291bb670
+1 had 0 3fe7e396291bb670
+4 picks parole suggested choked none 3fe7e396291bb670
+2 waits 10 3fe7e396291bb670
+2 allows 4 true 3fe7e396291bb670
+1 unchokes 3fe7e396291bb670
+5 lost 3 2f3803ba46a9d6f5
+5 have 1 Known 2f3803ba46a9d6f5
+0 allows 2 true 2f3803ba46a9d6f5
+1 picks 21 2f3803ba46a9d6f5
+4 all but 2 Completed 2f3803ba46a9d6f5
+3 has and refuses 19 5af0b61221fbd585
+1 chokes 5af0b61221fbd585
+4 unchokes 5af0b61221fbd585
+3 all but 9 Completed 45185668d955a171
+2 all but 25 Completed 45185668d955a171
+0 allows 15 true 45185668d955a171
+3 bitfield 7 0f44f724a5a7448d
+2 waits 10 0f44f724a5a7448d
+4 chokes 0f44f724a5a7448d
+5 have 4 Known 0f44f724a5a7448d
+2 have 19 Known 0f44f724a5a7448d
+0 picks reverse 8 0f44f724a5a7448d
+2 bitfield 5 1b1815cdbc1932e6
+3 waits 2 1b1815cdbc1932e6
+2 has and refuses 15 0a3891ff54732891
+2 given back 10 0a3891ff54732891
+5 allows 6 false 0a3891ff54732891
+2 allows 18 true 0a3891ff54732891
+0 super-seed None 0a3891ff54732891
+3 failed 2 0a3891ff54732891
+4 picks choked none 0a3891ff54732891
+0 allows 1 true 0a3891ff54732891
+1 waits 21 0a3891ff54732891
+4 allows 17 false 0a3891ff54732891
+3 chokes 0a3891ff54732891
+2 all 0f44f724a5a7448d
+2 all 0f44f724a5a7448d
+1 unchokes 0f44f724a5a7448d
+0 bitfield 3 b9144f4cdc583c51
+4 bitfield 8 b9144f4cdc583c51
+4 picks parole suggested choked none b9144f4cdc583c51
+0 allows 12 false b9144f4cdc583c51
+5 picks suggested choked 13 b9144f4cdc583c51
+3 allows 28 true b9144f4cdc583c51
+2 lost 2 265b461c81a51924
+2 picks reverse choked 1 265b461c81a51924
+2 anew ebcc6c50b5f17090
+5 allows 21 true ebcc6c50b5f17090
+5 unchokes ebcc6c50b5f17090
+3 allows 24 true ebcc6c50b5f17090
+5 have 12 Known ebcc6c50b5f17090
+1 allows 19 true ebcc6c50b5f17090
+0 waits 8 ebcc6c50b5f17090
+1 all but 12 Completed 548b40a8610f92aa
+4 allows 6 false 548b40a8610f92aa
+4 picks suggested choked none 548b40a8610f92aa
+2 chokes 548b40a8610f92aa
+1 waits 21 548b40a8610f92aa
+5 failed 13 548b40a8610f92aa
+0 all 7d9357e817e23a10
+0 chokes 7d9357e817e23a10
+0 failed 8 7d9357e817e23a10
+0 allows 19 true 7d9357e817e23a10
+1 allows 23 true 7d9357e817e23a10
+5 allows 28 true 7d9357e817e23a10
+5 chokes 7d9357e817e23a10
+2 picks choked none 7d9357e817e23a10
+3 has and refuses 9 a0a1397ceb777f00
+4 allows 28 true a0a1397ceb777f00
+5 picks choked 8 a0a1397ceb777f00
+2 all 971405b7dba5b23d
+0 picks parole suggested choked 2 971405b7dba5b23d
+4 lost 4 a28407710a374964
+2 super-seed None a28407710a374964
+1 has and refuses 22 b24254abb18ecfc6
+5 given back 8 b24254abb18ecfc6
+3 have 19 Gained 1d3d3d16a86548ef
+3 allows 18 true 1d3d3d16a86548ef
+1 allows 0 false 1d3d3d16a86548ef
+2 picks sequential choked none 1d3d3d16a86548ef
+1 waits 21 1d3d3d16a86548ef
+2 refuses 6 1d3d3d16a86548ef
+4 has and refuses 4 b928256a167afec0
+1 all but 1 Completed a9f743b7b76a4f62
+3 unchokes a9f743b7b76a4f62
+3 bitfield 1 d2800e645c49fecd
+5 picks reverse sequential choked 8 d2800e645c49fecd
+0 anew b323b8e4233b5fe2
+2 picks stream choked none b323b8e4233b5fe2
+5 unchokes b323b8e4233b5fe2
+1 lost 23 02efba237b6b0fb3
+5 lost 16 e50f02f316b6074c
+3 allows 26 false e50f02f316b6074c
+0 picks sequential none e50f02f316b6074c
+4 refuses 15 e50f02f316b6074c
+3 picks 18 e50f02f316b6074c
+4 picks sequential choked none e50f02f316b6074c
+1 had 21 e50f02f316b6074c
+0 picks none e50f02f316b6074c
+5 waits 8 e50f02f316b6074c
+1 all but 2 Completed d90e330841d576f7
+5 all 36b967cae07f2a1f
+2 have 15 Known 36b967cae07f2a1f
+2 unchokes 36b967cae07f2a1f
+1 all 36b967cae07f2a1f
+0 picks sequential none 36b967cae07f2a1f
+4 lost 6 36b967cae07f2a1f
+3 lost 23 18a291c6a2a4fd3c
+4 all but 28 Completed e8414283e90ff6ca
+4 super-seed None e8414283e90ff6ca
+3 failed 18 e8414283e90ff6ca
+2 picks parole stream 1 e8414283e90ff6ca
+3 all but 3 Completed 4c8a9ced6f321a73
+4 have 9 Known 4c8a9ced6f321a73
+1 picks 15 4c8a9ced6f321a73
+5 allows 22 true 4c8a9ced6f321a73
+5 allows 12 false 4c8a9ced6f321a73
+5 bitfield 1 68b88d744730b4da
+4 picks reverse suggested choked 28 68b88d744730b4da
+3 picks 10 68b88d744730b4da
+4 allows 1 true 68b88d744730b4da
+5 allows 4 true 68b88d744730b4da
+4 allows 2 true 68b88d744730b4da
+1 allows 23 false 68b88d744730b4da
+3 given back 10 68b88d744730b4da
+1 all 68b88d744730b4da
+0 refuses 15 68b88d744730b4da
+0 bitfield 5 0248f726a5025481
+2 allows 22 true 0248f726a5025481
+5 anew aaa9afca6c5cc6dd
+3 allows 7 false aaa9afca6c5cc6dd
+1 all but 28 Completed aaa9afca6c5cc6dd
+0 have 23 Gained ce6932835fe8a6ba
+5 picks parole sequential none ce6932835fe8a6ba
+2 has and refuses 16 e6954fc2b596e748
+0 all 7abb7089113bd78d
+4 unchokes 7abb7089113bd78d
+3 picks reverse 8 7abb7089113bd78d
+0 allows 25 true 7abb7089113bd78d
+4 allows 1 false 7abb7089113bd78d
+3 bitfield 5 62f1375674b129b2
+4 waits 28 62f1375674b129b2
+0 picks reverse parole 11 62f1375674b129b2
+0 waits 11 62f1375674b129b2
+2 had 1 62f1375674b129b2
+3 failed 8 62f1375674b129b2
+4 have 27 Known 62f1375674b129b2
+3 allows 17 false 62f1375674b129b2
+4 chokes 62f1375674b129b2
+4 waits 28 62f1375674b129b2
+1 all but 4 Completed 62f1375674b129b2
+3 chokes 62f1375674b129b2
+2 allows 7 false 62f1375674b129b2
+2 allows 23 true 62f1375674b129b2
+4 all 62f1375674b129b2
+0 allows 14 false 62f1375674b129b2
+2 allows 14 false 62f1375674b129b2
+5 picks parole stream none 62f1375674b129b2
+2 picks reverse suggested stream none 62f1375674b129b2
+0 all but 25 Completed 62f1375674b129b2
+0 allows 28 true 62f1375674b129b2
+1 failed 15 62f1375674b129b2
+1 allows 26 false 62f1375674b129b2
+2 all 40f28b3b1d7bca6c
+1 allows 25 true 40f28b3b1d7bca6c
+1 refuses 20 40f28b3b1d7bca6c
+3 unchokes 40f28b3b1d7bca6c
+2 bitfield 6 96439c3c9d735dab
+1 bitfield 3 b3f9bb6dc7f1751b
+1 lost 11 223939893a87b1fe
+5 super-seed Some(26) 223939893a87b1fe
+0 has and refuses 4 460b4ee02e9be814
+5 picks none 460b4ee02e9be814
+0 waits 11 460b4ee02e9be814
+1 lost 0 cc6110f50293a4a3
+4 super-seed None cc6110f50293a4a3
+0 have 28 Gained 4f18a2aca5c62b32
+4 all 4f18a2aca5c62b32
+2 picks reverse 8 4f18a2aca5c62b32
+3 allows 22 true 4f18a2aca5c62b32
+3 picks 15 4f18a2aca5c62b32
+4 allows 8 true 4f18a2aca5c62b32
+1 allows 19 false 4f18a2aca5c62b32
+4 had 28 4f18a2aca5c62b32
+0 super-seed Some(0) 4f18a2aca5c62b32
+2 waits 8 4f18a2aca5c62b32
+5 picks sequential none 4f18a2aca5c62b32
+4 picks reverse sequential choked 2 4f18a2aca5c62b32
+0 given back 11 4f18a2aca5c62b32
+0 anew 7e0d1fb4ffde1a5a
+0 chokes 7e0d1fb4ffde1a5a
+1 allows 21 false 7e0d1fb4ffde1a5a
+1 chokes 7e0d1fb4ffde1a5a
+1 picks stream choked 19 7e0d1fb4ffde1a5a
+4 allows 6 false 7e0d1fb4ffde1a5a
+4 super-seed None 7e0d1fb4ffde1a5a
+2 allows 18 true 7e0d1fb4ffde1a5a
+5 chokes 7e0d1fb4ffde1a5a
+4 given back 2 7e0d1fb4ffde1a5a
+5 picks choked none 7e0d1fb4ffde1a5a
+3 waits 15 7e0d1fb4ffde1a5a
+3 anew 9ccd1e4c310b0772
+0 picks choked none 9ccd1e4c310b0772
+0 refuses 22 9ccd1e4c310b0772
+4 picks suggested choked 2 9ccd1e4c310b0772
+2 chokes 9ccd1e4c310b0772
+3 allows 2 true 9ccd1e4c310b0772
+0 have 20 Gained c9d00c90abd54ed7
+5 lost 0 c9d00c90abd54ed7
+4 have 3 Known c9d00c90abd54ed7
+0 allows 20 false c9d00c90abd54ed7
+1 allows 3 false c9d00c90abd54ed7
+3 allows 5 false c9d00c90abd54ed7
+0 all da6d4291c6c6e16f
+4 bitfield 3 9eb39e2d22daeb22
+3 picks suggested none 9eb39e2d22daeb22
+0 picks stream choked none 9eb39e2d22daeb22
+3 allows 24 true 9eb39e2d22daeb22
+5 all e3a881ef2e6074e9
+5 all e3a881ef2e6074e9
+5 picks stream choked none e3a881ef2e6074e9
+0 have 17 Known e3a881ef2e6074e9
+1 waits 19 e3a881ef2e6074e9
+0 allows 25 true e3a881ef2e6074e9
+5 allows 21 false e3a881ef2e6074e9
+3 picks suggested none e3a881ef2e6074e9
+1 have 5 Gained 71a38e23576162c0
+4 allows 9 false 71a38e23576162c0
+1 waits 19 71a38e23576162c0
+1 allows 10 false 71a38e23576162c0
+2 allows 3 true 71a38e23576162c0
+2 waits 8 71a38e23576162c0
+4 had 2 71a38e23576162c0
+0 have 7 Known 71a38e23576162c0
+4 unchokes 71a38e23576162c0
+1 lost 21 8d65aae08f49a7f5
+0 allows 20 false 8d65aae08f49a7f5
+0 have 9 Known 8d65aae08f49a7f5
+0 allows 12 false 8d65aae08f49a7f5
+3 picks reverse sequential stream none 8d65aae08f49a7f5
+5 bitfield 5 8d6ddbf93d6ce8be
+5 allows 27 true 8d6ddbf93d6ce8be
+0 bitfield 4 7c1412774765b205
+3 picks sequential none 7c1412774765b205
+3 all but 14 Completed 2624caa28a613ae9
+1 had 19 2624caa28a613ae9
+1 allows 21 false 2624caa28a613ae9
+5 allows 16 false 2624caa28a613ae9
+3 have 21 Known 2624caa28a613ae9
+4 chokes 2624caa28a613ae9
+3 picks suggested 27 2624caa28a613ae9
+0 picks parole choked 25 2624caa28a613ae9
+3 given back 27 2624caa28a613ae9
+3 lost 24 e8ae920b4ea4b331
+3 allows 18 true e8ae920b4ea4b331
+2 allows 15 true e8ae920b4ea4b331
+3 picks sequential stream 22 e8ae920b4ea4b331
+4 picks suggested choked none e8ae920b4ea4b331
+3 chokes e8ae920b4ea4b331
+1 picks parole sequential suggested choked 3 e8ae920b4ea4b331
+0 allows 21 false e8ae920b4ea4b331
+1 allows 27 true e8ae920b4ea4b331
+4 refuses 2 e8ae920b4ea4b331
+4 allows 4 true e8ae920b4ea4b331
+4 super-seed Some(0) e8ae920b4ea4b331
+2 allows 6 false e8ae920b4ea4b331
+5 picks parole choked none e8ae920b4ea4b331
+2 given back 8 e8ae920b4ea4b331
+1 waits 3 e8ae920b4ea4b331
+4 all but 21 Completed aa6c13c85b636dd7
+1 allows 1 false aa6c13c85b636dd7
+3 all but 1 Completed 43090094ead6f7be
+3 waits 22 43090094ead6f7be
+3 given back 22 43090094ead6f7be
+4 none efc66b4e779dc875
+1 all 58221bf297fc7db9
+4 super-seed Some(0) 58221bf297fc7db9
+3 picks suggested stream choked 18 58221bf297fc7db9
+1 all 58221bf297fc7db9
+3 allows 28 false 58221bf297fc7db9
+0 super-seed Some(20) 58221bf297fc7db9
+3 allows 13 true 58221bf297fc7db9
+2 picks sequential choked 22 58221bf297fc7db9
+0 allows 20 false 58221bf297fc7db9
+1 failed 3 58221bf297fc7db9
+4 all cec7738ac3bcc7fc
+2 has and refuses 9 99fca128ec186959
+4 all 99fca128ec186959
+0 allows 22 true 99fca128ec186959
+3 waits 18 99fca128ec186959
+3 all 99fca128ec186959
+3 super-seed None 99fca128ec186959
+2 have 13 Gained 6aa2c62cca847194
+1 super-seed None 6aa2c62cca847194
+5 bitfield 3 2e5da3cf7ef08ed0
+0 failed 25 2e5da3cf7ef08ed0
+4 picks reverse choked 8 2e5da3cf7ef08ed0
+4 all 2e5da3cf7ef08ed0
+3 waits 18 2e5da3cf7ef08ed0
+0 all but 6 Completed e44a261712ab1f02
+0 unchokes e44a261712ab1f02
+3 have 28 Known e44a261712ab1f02
+5 have 7 Gained 00729fd24c74f707
+0 bitfield 7 e858c1a2188cee5b
+2 allows 27 true e858c1a2188cee5b
+2 unchokes e858c1a2188cee5b
+3 waits 18 e858c1a2188cee5b
+0 have 21 Gained d13cbd66d0f40d92
+3 unchokes d13cbd66d0f40d92
+4 bitfield 8 d13cbd66d0f40d92
+5 all but 20 Completed 6d5f5d549412d47c
+4 waits 8 6d5f5d549412d47c
+1 have 2 Known 6d5f5d549412d47c
+3 chokes 6d5f5d549412d47c
+1 allows 28 false 6d5f5d549412d47c
+4 waits 8 6d5f5d549412d47c
+3 had 18 6d5f5d549412d47c
+5 picks choked 27 6d5f5d549412d47c
+5 waits 27 6d5f5d549412d47c
+3 have 22 Known 6d5f5d549412d47c
+2 waits 22 6d5f5d549412d47c
+4 all but 25 Completed 6d5f5d549412d47c
+2 lost 24 6d5f5d549412d47c
+3 all 6d5f5d549412d47c
+5 allows 7 false 6d5f5d549412d47c
+4 all 6d5f5d549412d47c
+3 lost 28 0e27c2b98e463969
+5 has and refuses 23 ee5abf19e7b4bfe5
+2 chokes ee5abf19e7b4bfe5
+1 allows 18 false ee5abf19e7b4bfe5
+4 allows 6 false ee5abf19e7b4bfe5
+0 picks 11 ee5abf19e7b4bfe5
+5 super-seed Some(20) ee5abf19e7b4bfe5
+5 have 16 Gained a982c9e5b66052ac
+1 allows 11 true a982c9e5b66052ac
+5 waits 27 a982c9e5b66052ac
+2 given back 22 a982c9e5b66052ac
+4 unchokes a982c9e5b66052ac
+1 picks sequential choked 3 a982c9e5b66052ac
+2 allows 24 true a982c9e5b66052ac
+4 have 3 Known a982c9e5b66052ac
+1 refuses 21 a982c9e5b66052ac
+3 unchokes a982c9e5b66052ac
+2 unchokes a982c9e5b66052ac
+seed 1031
+3 super-seed Some(6) a8b023d7b281463f
+5 allows 7 true a8b023d7b281463f
+2 picks none a8b023d7b281463f
+3 have 25 Gained 4b4f53353fd5ee9c
+5 picks suggested stream none 4b4f53353fd5ee9c
+2 picks sequential suggested none 4b4f53353fd5ee9c
+1 chokes 4b4f53353fd5ee9c
+5 chokes 4b4f53353fd5ee9c
+5 have 27 Gained 63cda2691ce92f17
+3 picks sequential suggested 25 63cda2691ce92f17
+0 super-seed Some(22) 63cda2691ce92f17
+0 picks parole stream none 63cda2691ce92f17
+4 all but 24 Completed ab31759309f6a82d
+3 waits 25 ab31759309f6a82d
+0 super-seed Some(16) ab31759309f6a82d
+0 allows 19 true ab31759309f6a82d
+5 none c88fea8949e556ee
+4 picks sequential 21 c88fea8949e556ee
+5 allows 10 true c88fea8949e556ee
+4 waits 21 c88fea8949e556ee
+0 super-seed Some(20) c88fea8949e556ee
+1 picks reverse choked none c88fea8949e556ee
+2 allows 21 true c88fea8949e556ee
+3 have 3 Gained 829fe08201a27b49
+1 picks reverse stream choked none 829fe08201a27b49
+0 picks sequential suggested none 829fe08201a27b49
+3 waits 25 829fe08201a27b49
+0 none 829fe08201a27b49
+1 bitfield 0 829fe08201a27b49
+2 none 829fe08201a27b49
+2 all 64d03a917fec5c46
+2 super-seed None 64d03a917fec5c46
+5 picks sequential choked none 64d03a917fec5c46
+4 allows 25 true 64d03a917fec5c46
+3 failed 25 64d03a917fec5c46
+1 picks sequential choked none 64d03a917fec5c46
+1 bitfield 7 a5dc481e0a8869cb
+3 picks reverse 3 a5dc481e0a8869cb
+0 chokes a5dc481e0a8869cb
+3 have 5 Gained 16177f1b6d3c21a6
+2 allows 28 true 16177f1b6d3c21a6
+4 all 16177f1b6d3c21a6
+0 have 27 Gained 65f8f9009f291b29
+2 picks sequential suggested 20 65f8f9009f291b29
+5 allows 15 true 65f8f9009f291b29
+3 all but 20 Completed 5070b75379459b3d
+4 allows 24 true 5070b75379459b3d
+2 super-seed None 5070b75379459b3d
+3 have 0 Known 5070b75379459b3d
+4 waits 21 5070b75379459b3d
+4 all but 23 Completed 5070b75379459b3d
+4 refuses 8 5070b75379459b3d
+1 allows 19 true 5070b75379459b3d
+3 allows 1 true 5070b75379459b3d
+3 allows 6 true 5070b75379459b3d
+4 super-seed None 5070b75379459b3d
+2 allows 7 true 5070b75379459b3d
+5 allows 23 true 5070b75379459b3d
+3 given back 3 5070b75379459b3d
+1 picks reverse choked 19 5070b75379459b3d
+1 have 6 Known 5070b75379459b3d
+5 picks choked none 5070b75379459b3d
+2 chokes 5070b75379459b3d
+2 super-seed None 5070b75379459b3d
+2 allows 5 true 5070b75379459b3d
+4 waits 21 5070b75379459b3d
+1 bitfield 8 53a16cdfd96c68ed
+3 picks reverse 8 53a16cdfd96c68ed
+2 allows 6 true 53a16cdfd96c68ed
+1 allows 18 true 53a16cdfd96c68ed
+3 given back 8 53a16cdfd96c68ed
+3 picks 8 53a16cdfd96c68ed
+2 allows 18 true 53a16cdfd96c68ed
+2 allows 9 true 53a16cdfd96c68ed
+1 bitfield 6 1c02db8485ced661
+0 allows 4 true 1c02db8485ced661
+1 all but 11 Completed 53a16cdfd96c68ed
+3 allows 5 true 53a16cdfd96c68ed
+3 waits 8 53a16cdfd96c68ed
+1 unchokes 53a16cdfd96c68ed
+1 failed 19 53a16cdfd96c68ed
+1 all but 22 Completed 53a16cdfd96c68ed
+2 had 20 53a16cdfd96c68ed
+0 super-seed Some(1) 53a16cdfd96c68ed
+2 picks reverse suggested choked 6 53a16cdfd96c68ed
+3 waits 8 53a16cdfd96c68ed
+2 given back 6 53a16cdfd96c68ed
+0 picks choked none 53a16cdfd96c68ed
+0 all 2d0b501adea6a0b9
+2 bitfield 5 e540608bc39e5586
+3 anew 82d219f123a33b5f
+5 super-seed Some(22) 82d219f123a33b5f
+1 lost 19 a568a2ffdaa84a3a
+5 picks choked none a568a2ffdaa84a3a
+1 allows 14 true a568a2ffdaa84a3a
+5 super-seed Some(19) a568a2ffdaa84a3a
+4 all but 2 Completed a568a2ffdaa84a3a
+1 all 82d219f123a33b5f
+4 allows 8 true 82d219f123a33b5f
+0 picks reverse choked 19 82d219f123a33b5f
+0 all but 8 Completed 82d219f123a33b5f
+1 none 846fcd17b6bf563e
+0 allows 25 true 846fcd17b6bf563e
+2 allows 11 true 846fcd17b6bf563e
+1 bitfield 1 f3a35207b56b80c6
+0 have 1 Known f3a35207b56b80c6
+4 all f3a35207b56b80c6
+4 have 16 Known f3a35207b56b80c6
+3 super-seed Some(8) f3a35207b56b80c6
+5 picks reverse parole stream choked none f3a35207b56b80c6
+3 all 513d12dd1cc32ba3
+5 picks choked none 513d12dd1cc32ba3
+3 picks reverse parole stream 2 513d12dd1cc32ba3
+5 all but 20 Completed 711c2d00faf1505e
+5 all but 16 Completed 711c2d00faf1505e
+0 allows 20 false 711c2d00faf1505e
+2 picks parole choked 7 711c2d00faf1505e
+1 have 15 Gained 60fa300bba8ba663
+2 allows 13 true 60fa300bba8ba663
+5 picks choked 10 60fa300bba8ba663
+1 picks 4 60fa300bba8ba663
+4 has and refuses 20 92996da31887b8b7
+0 had 19 92996da31887b8b7
+0 allows 4 false 92996da31887b8b7
+1 have 1 Gained a380ed6d55c42be0
+3 all but 26 Completed a380ed6d55c42be0
+4 all d03dbc0f47ebae2a
+3 allows 3 true d03dbc0f47ebae2a
+0 picks choked 25 d03dbc0f47ebae2a
+2 allows 10 true d03dbc0f47ebae2a
+0 unchokes d03dbc0f47ebae2a
+3 allows 0 true d03dbc0f47ebae2a
+1 all but 28 Completed 6b1baed392badff7
+2 had 7 6b1baed392badff7
+1 have 25 Known 6b1baed392badff7
+1 have 20 Known 6b1baed392badff7
+3 given back 2 6b1baed392badff7
+4 allows 26 true 6b1baed392badff7
+5 given back 10 6b1baed392badff7
+2 allows 13 false 6b1baed392badff7
+0 chokes 6b1baed392badff7
+5 picks choked 10 6b1baed392badff7
+3 has and refuses 12 702c11a7fd8375ab
+1 lost 19 3ab5d6ebd2169914
+2 refuses 10 3ab5d6ebd2169914
+0 have 6 Known 3ab5d6ebd2169914
+3 picks reverse stream retried 12 3ab5d6ebd2169914
+1 bitfield 1 cecf0bf6b409fba3
+2 all but 12 Completed 0b179b008d4d4f48
+2 all but 28 Completed 0b179b008d4d4f48
+5 had 10 0b179b008d4d4f48
+4 lost 28 1c4e4a476b9a3e23
+2 picks sequential choked 5 1c4e4a476b9a3e23
+5 allows 1 true 1c4e4a476b9a3e23
+3 waits 12 1c4e4a476b9a3e23
+0 allows 20 false 1c4e4a476b9a3e23
+4 all but 21 Completed 0b179b008d4d4f48
+3 all but 4 Completed 1be3cf69a543398a
+4 have 9 Known 1be3cf69a543398a
+2 allows 8 true 1be3cf69a543398a
+4 allows 18 true 1be3cf69a543398a
+2 given back 5 1be3cf69a543398a
+1 allows 27 true 1be3cf69a543398a
+4 have 21 Known 1be3cf69a543398a
+0 bitfield 0 1c7a02c744c6edbb
+0 allows 24 true 1c7a02c744c6edbb
+2 allows 22 true 1c7a02c744c6edbb
+0 waits 25 1c7a02c744c6edbb
+4 allows 3 true 1c7a02c744c6edbb
+5 allows 18 true 1c7a02c744c6edbb
+5 picks choked 1 1c7a02c744c6edbb
+3 given back 12 1c7a02c744c6edbb
+0 all 1be3cf69a543398a
+4 all but 18 Completed 1be3cf69a543398a
+1 super-seed Some(9) 1be3cf69a543398a
+1 has and refuses 10 f0a58916b648d8ae
+3 allows 1 true f0a58916b648d8ae
+2 bitfield 0 1e1f3ee7c94db6df
+3 all but 13 Completed 1e1f3ee7c94db6df
+2 super-seed Some(0) 1e1f3ee7c94db6df
+1 allows 19 false 1e1f3ee7c94db6df
+5 super-seed None 1e1f3ee7c94db6df
+2 picks sequential choked none 1e1f3ee7c94db6df
+5 unchokes 1e1f3ee7c94db6df
+2 refuses 23 1e1f3ee7c94db6df
+4 waits 21 1e1f3ee7c94db6df
+3 picks reverse suggested 9 1e1f3ee7c94db6df
+4 have 7 Known 1e1f3ee7c94db6df
+1 had 4 1e1f3ee7c94db6df
+3 all 1e1f3ee7c94db6df
+0 super-seed None 1e1f3ee7c94db6df
+2 bitfield 6 c659134f4f05c22c
+3 all but 9 Completed c659134f4f05c22c
+0 waits 25 c659134f4f05c22c
+4 allows 7 false c659134f4f05c22c
+1 bitfield 1 e9da6e85111f9748
+1 anew 4297793cbf3ddc0d
+2 have 12 Gained bbdd9fc830ed3312
+2 allows 6 false bbdd9fc830ed3312
+1 refuses 5 bbdd9fc830ed3312
+3 bitfield 8 bbdd9fc830ed3312
+0 super-seed None bbdd9fc830ed3312
+0 bitfield 7 1cf05557265ab78d
+5 waits 1 1cf05557265ab78d
+1 allows 12 true 1cf05557265ab78d
+3 had 9 1cf05557265ab78d
+1 all d90a358b7a310844
+5 allows 7 false d90a358b7a310844
+3 allows 26 true d90a358b7a310844
+5 given back 1 d90a358b7a310844
+2 unchokes d90a358b7a310844
+3 allows 7 false d90a358b7a310844
+5 allows 22 true d90a358b7a310844
+2 bitfield 5 13dfc5011076fbf7
+5 have 8 Known 13dfc5011076fbf7
+1 all 13dfc5011076fbf7
+4 refuses 6 13dfc5011076fbf7
+1 chokes 13dfc5011076fbf7
+0 refuses 17 13dfc5011076fbf7
+1 picks choked 12 13dfc5011076fbf7
+1 waits 12 13dfc5011076fbf7
+0 anew d7443ca598c08e43
+1 failed 12 d7443ca598c08e43
+2 picks suggested 8 d7443ca598c08e43
+2 chokes d7443ca598c08e43
+2 waits 8 d7443ca598c08e43
+4 have 18 Known d7443ca598c08e43
+5 have 9 Known d7443ca598c08e43
+4 all but 3 Completed d7443ca598c08e43
+3 picks parole suggested 0 d7443ca598c08e43
+5 have 19 Known d7443ca598c08e43
+2 all 4c8a9ced6f321a73
+0 allows 9 false 4c8a9ced6f321a73
+4 waits 21 4c8a9ced6f321a73
+1 all but 26 Completed 4c8a9ced6f321a73
+0 picks reverse sequential none 4c8a9ced6f321a73
+5 anew 60c5e873c690329a
+1 picks choked 12 60c5e873c690329a
+5 allows 11 true 60c5e873c690329a
+2 super-seed None 60c5e873c690329a
+1 given back 12 60c5e873c690329a
+3 has and refuses 0 dbede08b0dbd681c
+2 allows 17 true dbede08b0dbd681c
+4 chokes dbede08b0dbd681c
+2 have 25 Known dbede08b0dbd681c
+4 unchokes dbede08b0dbd681c
+2 anew 31503eba71ce5f09
+0 all 8422d854d5c5d850
+0 picks 6 8422d854d5c5d850
+0 allows 17 true 8422d854d5c5d850
+1 picks choked 12 8422d854d5c5d850
+4 bitfield 0 18cb1c88141de2e9
+1 had 12 18cb1c88141de2e9
+2 picks sequential none 18cb1c88141de2e9
+0 waits 6 18cb1c88141de2e9
+3 chokes 18cb1c88141de2e9
+2 allows 22 true 18cb1c88141de2e9
+3 waits 0 18cb1c88141de2e9
+0 all 18cb1c88141de2e9
+2 allows 26 true 18cb1c88141de2e9
+0 chokes 18cb1c88141de2e9
+4 waits 21 18cb1c88141de2e9
+3 waits 0 18cb1c88141de2e9
+1 lost 11 ff28c12c0a824ff2
+2 super-seed Some(11) ff28c12c0a824ff2
+1 allows 19 false ff28c12c0a824ff2
+1 allows 0 true ff28c12c0a824ff2
+4 chokes ff28c12c0a824ff2
+1 anew 84311bc230221cea
+2 picks none 84311bc230221cea
+4 allows 24 false 84311bc230221cea
+4 super-seed Some(21) 84311bc230221cea
+5 picks none 84311bc230221cea
+4 allows 0 true 84311bc230221cea
+0 unchokes 84311bc230221cea
+3 given back 0 84311bc230221cea
+1 allows 0 true 84311bc230221cea
+0 none f54f1162f00f133c
+2 picks parole sequential none f54f1162f00f133c
+1 picks sequential none f54f1162f00f133c
+0 allows 9 false f54f1162f00f133c
+5 allows 27 true f54f1162f00f133c
+2 chokes f54f1162f00f133c
+3 picks choked none f54f1162f00f133c
+3 unchokes f54f1162f00f133c
+2 picks reverse suggested choked none f54f1162f00f133c
+4 waits 21 f54f1162f00f133c
+1 picks none f54f1162f00f133c
+2 bitfield 5 bbf4e993927de5b1
+0 all d040e911ac5e631b
+4 have 21 Gained 3eec566b061efa96
+2 anew 723a4b3a8d3e8f8b
+5 picks reverse sequential none 723a4b3a8d3e8f8b
+2 allows 13 true 723a4b3a8d3e8f8b
+3 have 3 Gained 361ffd2155b0b0c4
+4 allows 10 false 361ffd2155b0b0c4
+3 picks reverse sequential 0 361ffd2155b0b0c4
+0 super-seed None 361ffd2155b0b0c4
+3 allows 14 true 361ffd2155b0b0c4
+1 picks stream none 361ffd2155b0b0c4
+0 chokes 361ffd2155b0b0c4
+0 allows 18 true 361ffd2155b0b0c4
+4 waits 21 361ffd2155b0b0c4
+3 chokes 361ffd2155b0b0c4
+5 allows 14 true 361ffd2155b0b0c4
+3 allows 21 true 361ffd2155b0b0c4
+4 lost 3 361ffd2155b0b0c4
+4 waits 21 361ffd2155b0b0c4
+3 waits 0 361ffd2155b0b0c4
+4 all ad72d7e743288b42
+3 has and refuses 24 038e6ae1274cba57
+0 has and refuses 16 a6f5e221493315cf
+3 bitfield 6 ed25a0bd7fc5656c
+1 picks reverse none ed25a0bd7fc5656c
+5 have 6 Gained 8159da30d0ccdc6b
+4 all 8159da30d0ccdc6b
+4 have 22 Known 8159da30d0ccdc6b
+5 all but 23 Completed a54d7a638ea7c93f
+3 all 572d827343ea6b24
+2 all 845adc9863eddb45
+0 refuses 9 845adc9863eddb45
+2 all but 12 Completed 845adc9863eddb45
+5 chokes 845adc9863eddb45
+4 failed 21 845adc9863eddb45
+0 super-seed Some(25) 845adc9863eddb45
+0 allows 9 false 845adc9863eddb45
+3 lost 15 c1c86f7f392fece2
+4 picks sequential choked 3 c1c86f7f392fece2
+2 picks 21 c1c86f7f392fece2
+5 allows 2 true c1c86f7f392fece2
+2 anew b198b5b8b23ba6df
+2 picks reverse none b198b5b8b23ba6df
+5 super-seed None b198b5b8b23ba6df
+0 waits 6 b198b5b8b23ba6df
+4 refuses 8 b198b5b8b23ba6df
+3 unchokes b198b5b8b23ba6df
+1 chokes b198b5b8b23ba6df
+0 unchokes b198b5b8b23ba6df
+4 unchokes b198b5b8b23ba6df
+1 bitfield 0 b198b5b8b23ba6df
+0 chokes b198b5b8b23ba6df
+3 allows 15 true b198b5b8b23ba6df
+5 none aaeec5ec99d74304
+5 lost 26 aaeec5ec99d74304
+0 all but 18 Completed 7c80e357e5fc1d2e
+2 bitfield 3 9fb155dfed5f24d1
+4 waits 3 9fb155dfed5f24d1
+4 have 7 Known 9fb155dfed5f24d1
+1 picks stream choked none 9fb155dfed5f24d1
+3 failed 0 9fb155dfed5f24d1
+5 picks sequential choked none 9fb155dfed5f24d1
+4 allows 13 true 9fb155dfed5f24d1
+4 has and refuses 3 e8023b59a65bb079
+4 all but 22 Completed 9fb155dfed5f24d1
+1 all 8d721c2c1560e9c2
+2 have 9 Gained 9608121211f2d873
+2 all af2a7aee6ffa9b9c
+5 super-seed Some(15) af2a7aee6ffa9b9c
+2 all af2a7aee6ffa9b9c
+3 have 19 Known af2a7aee6ffa9b9c
+0 waits 6 af2a7aee6ffa9b9c
+4 failed 3 af2a7aee6ffa9b9c
+1 allows 12 false af2a7aee6ffa9b9c
+5 unchokes af2a7aee6ffa9b9c
+5 allows 15 true af2a7aee6ffa9b9c
+5 picks none af2a7aee6ffa9b9c
+0 unchokes af2a7aee6ffa9b9c
+3 allows 25 true af2a7aee6ffa9b9c
+1 picks parole suggested choked 0 af2a7aee6ffa9b9c
+3 picks sequential 21 af2a7aee6ffa9b9c
+1 failed 0 af2a7aee6ffa9b9c
+4 chokes af2a7aee6ffa9b9c
+2 picks 8 af2a7aee6ffa9b9c
+4 picks reverse sequential choked 0 af2a7aee6ffa9b9c
+0 failed 6 af2a7aee6ffa9b9c
+4 allows 3 true af2a7aee6ffa9b9c
+5 bitfield 3 c568e9a1d1fa844c
+3 had 21 c568e9a1d1fa844c
+5 anew af2a7aee6ffa9b9c
+5 allows 9 false af2a7aee6ffa9b9c
+2 chokes af2a7aee6ffa9b9c
+3 lost 4 0d6c724626561165
+3 allows 16 true 0d6c724626561165
+5 picks parole none 0d6c724626561165
+4 all but 25 Completed 0d6c724626561165
+0 picks 6 0d6c724626561165
+2 waits 8 0d6c724626561165
+2 allows 27 true 0d6c724626561165
+0 super-seed None 0d6c724626561165
+1 unchokes 0d6c724626561165
+1 chokes 0d6c724626561165
+0 have 14 Known 0d6c724626561165
+0 super-seed None 0d6c724626561165
+0 allows 10 false 0d6c724626561165
+4 waits 0 0d6c724626561165
+1 picks choked none 0d6c724626561165
+3 refuses 15 0d6c724626561165
+2 lost 13 b2ff1529810cf2fc
+3 allows 7 false b2ff1529810cf2fc
+0 allows 20 false b2ff1529810cf2fc
+3 super-seed Some(4) b2ff1529810cf2fc
+5 allows 15 true b2ff1529810cf2fc
+4 bitfield 1 ff309753c8faa70e
+3 chokes ff309753c8faa70e
+1 super-seed None ff309753c8faa70e
+5 allows 13 true ff309753c8faa70e
+0 chokes ff309753c8faa70e
+3 all 4c245b98900e2970
+0 unchokes 4c245b98900e2970
+0 allows 23 true 4c245b98900e2970
+2 all but 21 Completed 1b4c34f1f5376095
+1 picks stream choked none 1b4c34f1f5376095
+1 super-seed None 1b4c34f1f5376095
+5 refuses 10 1b4c34f1f5376095
+3 allows 13 true 1b4c34f1f5376095
+3 has and refuses 5 563f7b59a866c8d1
+3 allows 27 true 563f7b59a866c8d1
+3 allows 27 false 563f7b59a866c8d1
+2 waits 8 563f7b59a866c8d1
+1 unchokes 563f7b59a866c8d1
+2 have 10 Known 563f7b59a866c8d1
+2 failed 8 563f7b59a866c8d1
+5 picks reverse none 563f7b59a866c8d1
+4 waits 0 563f7b59a866c8d1
+0 all 563f7b59a866c8d1
+4 all but 22 Completed d65e03f0f650a729
+3 picks stream choked none d65e03f0f650a729
+2 have 19 Known d65e03f0f650a729
+3 bitfield 3 73c33b2fc96dc3bc
+3 allows 17 true 73c33b2fc96dc3bc
+2 super-seed None 73c33b2fc96dc3bc
+5 allows 1 true 73c33b2fc96dc3bc
+0 have 14 Known 73c33b2fc96dc3bc
+1 has and refuses 9 f9510c93249fa65a
+5 picks none f9510c93249fa65a
+2 allows 3 true f9510c93249fa65a
+1 allows 19 false f9510c93249fa65a
+5 chokes f9510c93249fa65a
+0 have 21 Known f9510c93249fa65a
+1 picks stream none f9510c93249fa65a
+4 all but 27 Completed f9510c93249fa65a
+5 picks sequential choked none f9510c93249fa65a
+1 allows 11 true f9510c93249fa65a
+4 waits 0 f9510c93249fa65a
+2 none 856c3d0d8dab399f
+4 unchokes 856c3d0d8dab399f
+3 bitfield 1 050b4cb988b5ed6e
+2 super-seed Some(27) 050b4cb988b5ed6e
+1 refuses 15 050b4cb988b5ed6e
+3 picks choked none 050b4cb988b5ed6e
+3 picks suggested choked none 050b4cb988b5ed6e
+4 have 3 Known 050b4cb988b5ed6e
+5 allows 28 true 050b4cb988b5ed6e
+5 allows 2 true 050b4cb988b5ed6e
+5 picks reverse suggested choked none 050b4cb988b5ed6e
+0 allows 15 true 050b4cb988b5ed6e
+1 chokes 050b4cb988b5ed6e
+4 chokes 050b4cb988b5ed6e
+0 have 4 Known 050b4cb988b5ed6e
+2 has and refuses 28 574a432875ac402d
+2 has and refuses 16 3b0396f6ec3a2d85
+3 have 0 Gained ed18ef3f408c4670
+5 unchokes ed18ef3f408c4670
+0 chokes ed18ef3f408c4670
+2 picks choked none ed18ef3f408c4670
+1 picks sequential choked none ed18ef3f408c4670
+0 waits 6 ed18ef3f408c4670
+4 super-seed None ed18ef3f408c4670
+5 picks none ed18ef3f408c4670
+4 given back 0 ed18ef3f408c4670
+2 unchokes ed18ef3f408c4670
+0 given back 6 ed18ef3f408c4670
+3 have 5 Gained 92367e33079bb1ed
+4 super-seed None 92367e33079bb1ed
+0 bitfield 7 5beb6e3f32ff3e21
+1 refuses 6 5beb6e3f32ff3e21
+0 anew 28cb0908bfaed974
+3 has and refuses 10 0b76de5523f01090
+0 have 3 Gained dbec91ea822fd701
+4 allows 5 true dbec91ea822fd701
+1 unchokes dbec91ea822fd701
+4 all but 13 Completed dbec91ea822fd701
+4 picks reverse choked 3 dbec91ea822fd701
+1 picks sequential none dbec91ea822fd701
+3 allows 8 true dbec91ea822fd701
+5 lost 2 dbec91ea822fd701
+2 allows 24 true dbec91ea822fd701
+3 all d499ca7e494d4389
+5 super-seed Some(11) d499ca7e494d4389
+0 allows 12 false d499ca7e494d4389
+1 allows 11 false d499ca7e494d4389
+5 allows 2 false d499ca7e494d4389
+4 given back 3 d499ca7e494d4389
+2 all but 2 Completed 16c5318a11eac6e1
+3 picks reverse choked 8 16c5318a11eac6e1
+4 picks sequential choked 0 16c5318a11eac6e1
+4 unchokes 16c5318a11eac6e1
+1 picks none 16c5318a11eac6e1
+4 anew ebc6efd74590808e
+2 has and refuses 2 581d51599ea5e47c
+3 have 9 Known 581d51599ea5e47c
+1 have 1 Gained ec5b778a80240af7
+0 allows 28 true ec5b778a80240af7
+1 picks stream 1 ec5b778a80240af7
+3 unchokes ec5b778a80240af7
+2 refuses 2 ec5b778a80240af7
+3 waits 8 ec5b778a80240af7
+3 failed 8 ec5b778a80240af7
+5 lost 27 ec5b778a80240af7
+0 picks 3 ec5b778a80240af7
+1 failed 1 ec5b778a80240af7
+1 allows 8 true ec5b778a80240af7
+3 allows 17 false ec5b778a80240af7
+4 picks reverse none ec5b778a80240af7
+4 have 21 Gained d9156a2ce822883e
+4 allows 20 false d9156a2ce822883e
+5 have 20 Gained df39055a08279c99
+5 have 23 Gained fe2c5508a955d75a
+1 super-seed Some(17) fe2c5508a955d75a
+2 lost 12 fe2c5508a955d75a
+3 super-seed None fe2c5508a955d75a
+0 waits 3 fe2c5508a955d75a
+0 all but 18 Completed b486773bc859939c
+5 chokes b486773bc859939c
+1 refuses 6 b486773bc859939c
+1 picks suggested 1 b486773bc859939c
+5 none 2cefdbc60fdf83b4
+1 failed 1 2cefdbc60fdf83b4
+4 allows 8 true 2cefdbc60fdf83b4
+5 picks reverse choked none 2cefdbc60fdf83b4
+4 allows 13 true 2cefdbc60fdf83b4
+2 allows 22 true 2cefdbc60fdf83b4
+3 all 2cefdbc60fdf83b4
+1 have 18 Gained 16d3c5cdfbdefa75
+1 have 26 Gained 3b2f8c26dd937270
+3 allows 2 true 3b2f8c26dd937270
+0 has and refuses 13 664bd8ef5812f252
+0 all but 15 Completed 3b2f8c26dd937270
+0 waits 3 3b2f8c26dd937270
+2 picks suggested retried 2 3b2f8c26dd937270
+4 picks parole stream none 3b2f8c26dd937270
+0 have 18 Known 3b2f8c26dd937270
+3 allows 17 false 3b2f8c26dd937270
+3 all but 4 Completed 3b2f8c26dd937270
+0 allows 1 true 3b2f8c26dd937270
+0 super-seed None 3b2f8c26dd937270
+3 allows 24 true 3b2f8c26dd937270
+2 super-seed Some(24) 3b2f8c26dd937270
+4 bitfield 1 8408de08d67a4f37
+1 picks sequential suggested 1 8408de08d67a4f37
+2 waits 2 8408de08d67a4f37
+4 picks suggested 28 8408de08d67a4f37
+1 allows 5 true 8408de08d67a4f37
+0 all 8408de08d67a4f37
+5 have 11 Gained 0d50b9946a0c859a
+0 bitfield 2 5b2c6f1fdc33e929
+0 chokes 5b2c6f1fdc33e929
+4 lost 26 5b2c6f1fdc33e929
+2 waits 2 5b2c6f1fdc33e929
+0 bitfield 7 b91f2c5b90095e98
+0 failed 3 b91f2c5b90095e98
+0 have 2 Known b91f2c5b90095e98
+3 lost 5 e3153fc35488d8d8
+2 failed 2 e3153fc35488d8d8
+3 all but 26 Completed b91f2c5b90095e98
+3 allows 9 false b91f2c5b90095e98
+4 given back 28 b91f2c5b90095e98
+5 allows 3 true b91f2c5b90095e98
+3 have 10 Known b91f2c5b90095e98
+4 have 4 Gained 30a64191e2575dd5
+2 bitfield 4 58fe81df735769d9
+1 anew 58332ba45cf6e051
+0 lost 1 19493188f5ea98c4
+4 allows 2 true 19493188f5ea98c4
+3 super-seed None 19493188f5ea98c4
+2 picks 6 19493188f5ea98c4
+1 picks reverse none 19493188f5ea98c4
+3 allows 7 false 19493188f5ea98c4
+0 refuses 18 19493188f5ea98c4
+5 refuses 27 19493188f5ea98c4
+5 unchokes 19493188f5ea98c4
+2 lost 23 19493188f5ea98c4
+5 bitfield 3 258344b339d969fb
+1 chokes 258344b339d969fb
+4 lost 13 258344b339d969fb
+1 picks choked none 258344b339d969fb
+3 have 18 Known 258344b339d969fb
+0 refuses 27 258344b339d969fb
+1 allows 22 true 258344b339d969fb
+4 chokes 258344b339d969fb
+2 failed 6 258344b339d969fb
+5 have 23 Known 258344b339d969fb
+3 lost 24 75c5bba38b4ff13b
+1 unchokes 75c5bba38b4ff13b
+1 allows 13 true 75c5bba38b4ff13b
+2 refuses 27 75c5bba38b4ff13b
+2 all but 15 Completed 01a643d66f28aba0
+3 refuses 26 01a643d66f28aba0
+3 allows 26 true 01a643d66f28aba0
+3 picks 8 01a643d66f28aba0
+1 picks none 01a643d66f28aba0
+0 refuses 19 01a643d66f28aba0
+1 all 370ed3ec538b6e3b
+1 allows 26 true 370ed3ec538b6e3b
+5 chokes 370ed3ec538b6e3b
+2 lost 15 15dee947904dbc36
+0 has and refuses 4 02ff7d2ab3314f8f
+0 allows 24 true 02ff7d2ab3314f8f
+2 chokes 02ff7d2ab3314f8f
+5 super-seed Some(2) 02ff7d2ab3314f8f
+5 all but 15 Completed a807fd6550c095f6
+2 picks choked 22 a807fd6550c095f6
+1 picks 6 a807fd6550c095f6
+0 picks suggested choked none a807fd6550c095f6
+4 allows 4 false a807fd6550c095f6
+5 allows 16 true a807fd6550c095f6
+2 had 22 a807fd6550c095f6
+4 allows 20 false a807fd6550c095f6
+5 picks sequential choked 1 a807fd6550c095f6
+5 have 15 Known a807fd6550c095f6
+5 all but 22 Completed a807fd6550c095f6
+4 have 13 Gained 3ab2d9bf33269e89
+1 waits 6 3ab2d9bf33269e89
+5 allows 27 true 3ab2d9bf33269e89
+1 failed 6 3ab2d9bf33269e89
+1 allows 12 false 3ab2d9bf33269e89
+5 super-seed None 3ab2d9bf33269e89
+0 picks suggested stream choked none 3ab2d9bf33269e89
+0 all 6ef5a33e61250d41
+5 waits 1 6ef5a33e61250d41
+3 have 27 Known 6ef5a33e61250d41
+5 have 8 Known 6ef5a33e61250d41
+4 picks choked 13 6ef5a33e61250d41
+0 bitfield 7 5ef18b176933910d
+3 waits 8 5ef18b176933910d
+4 unchokes 5ef18b176933910d
+1 chokes 5ef18b176933910d
+1 picks choked 26 5ef18b176933910d
+4 waits 13 5ef18b176933910d
+3 allows 12 false 5ef18b176933910d
+4 super-seed Some(21) 5ef18b176933910d
+4 allows 17 true 5ef18b176933910d
+3 anew 8298f2eb3dfdb5d5
+3 refuses 10 8298f2eb3dfdb5d5
+1 all but 25 Completed 8298f2eb3dfdb5d5
+0 picks suggested choked 28 8298f2eb3dfdb5d5
+5 all 8298f2eb3dfdb5d5
+4 allows 12 false 8298f2eb3dfdb5d5
+4 none a7c23ddfe47806f5
+5 have 9 Known a7c23ddfe47806f5
+4 allows 28 true a7c23ddfe47806f5
+4 allows 14 true a7c23ddfe47806f5
+0 waits 28 a7c23ddfe47806f5
+4 all 4af1578bb3c53dcc
+4 waits 13 4af1578bb3c53dcc
+5 lost 23 dd42d7e7004d5a0b
+3 picks sequential none dd42d7e7004d5a0b
+3 super-seed Some(19) dd42d7e7004d5a0b
+0 failed 28 dd42d7e7004d5a0b
+5 waits 1 dd42d7e7004d5a0b
+1 waits 26 dd42d7e7004d5a0b
+3 all 46c5846b0f637954
+4 chokes 46c5846b0f637954
+5 waits 1 46c5846b0f637954
+5 allows 8 true 46c5846b0f637954
+5 refuses 20 46c5846b0f637954
+5 given back 1 46c5846b0f637954
+2 unchokes 46c5846b0f637954
+1 waits 26 46c5846b0f637954
+2 has and refuses 4 4e8f676440fdaf2d
+5 have 9 Known 4e8f676440fdaf2d
+4 bitfield 8 4e8f676440fdaf2d
+1 had 26 4e8f676440fdaf2d
+5 super-seed Some(23) 4e8f676440fdaf2d
+2 all but 15 Completed 42e8d556448677a9
+0 allows 2 true 42e8d556448677a9
+0 refuses 12 42e8d556448677a9
+3 picks parole 6 42e8d556448677a9
+3 allows 14 true 42e8d556448677a9
+5 allows 6 true 42e8d556448677a9
+3 chokes 42e8d556448677a9
+3 waits 6 42e8d556448677a9
+1 picks suggested choked none 42e8d556448677a9
+3 none a68b60f5aebc55ea
+0 super-seed Some(14) a68b60f5aebc55ea
+1 all a68b60f5aebc55ea
+1 allows 23 true a68b60f5aebc55ea
+1 picks choked 23 a68b60f5aebc55ea
+5 unchokes a68b60f5aebc55ea
+5 picks sequential 0 a68b60f5aebc55ea
+1 allows 27 true a68b60f5aebc55ea
+5 given back 0 a68b60f5aebc55ea
+4 super-seed None a68b60f5aebc55ea
+0 unchokes a68b60f5aebc55ea
+1 unchokes a68b60f5aebc55ea
+2 allows 19 false a68b60f5aebc55ea
+2 all a68b60f5aebc55ea
+0 chokes a68b60f5aebc55ea
+2 all but 2 Completed a68b60f5aebc55ea
+1 given back 23 a68b60f5aebc55ea
+3 all but 22 Completed 42e8d556448677a9
+2 picks reverse sequential 0 42e8d556448677a9
+3 all but 5 Completed 42e8d556448677a9
+1 refuses 24 42e8d556448677a9
+5 chokes 42e8d556448677a9
+1 super-seed None 42e8d556448677a9
+3 allows 23 true 42e8d556448677a9
+1 chokes 42e8d556448677a9
+1 unchokes 42e8d556448677a9
+3 had 6 42e8d556448677a9
+1 refuses 20 42e8d556448677a9
+2 failed 0 42e8d556448677a9
+1 refuses 0 42e8d556448677a9
+4 have 2 Known 42e8d556448677a9
+1 picks sequential 1 42e8d556448677a9
+0 has and refuses 24 1af6560730b19205
+1 waits 1 1af6560730b19205
+4 super-seed None 1af6560730b19205
+5 picks choked 8 1af6560730b19205
+3 picks parole sequential suggested choked 14 1af6560730b19205
+3 unchokes 1af6560730b19205
+1 chokes 1af6560730b19205
+2 picks suggested 5 1af6560730b19205
+3 all but 21 Completed 1af6560730b19205
+0 unchokes 1af6560730b19205
+0 picks reverse parole 24 1af6560730b19205
+4 bitfield 2 583c2a4a02c8ae50
+3 allows 0 true 583c2a4a02c8ae50
+0 have 22 Gained e2c5dd5605964ebd
+1 waits 1 e2c5dd5605964ebd
+2 bitfield 3 137998e7d72f7332
+1 all 137998e7d72f7332
+2 had 5 137998e7d72f7332
+1 all 137998e7d72f7332
+5 anew b8e4f3d0559d366a
+4 allows 11 true b8e4f3d0559d366a
+2 allows 28 true b8e4f3d0559d366a
+5 have 3 Gained 73df3d430b1e8c83
+5 have 3 Known 73df3d430b1e8c83
+5 bitfield 0 b8e4f3d0559d366a
+3 failed 14 b8e4f3d0559d366a
+3 picks 8 b8e4f3d0559d366a
+3 waits 8 b8e4f3d0559d366a
+5 lost 24 b8e4f3d0559d366a
+3 have 12 Known b8e4f3d0559d366a
+4 allows 22 false b8e4f3d0559d366a
+2 allows 5 false b8e4f3d0559d366a
+3 chokes b8e4f3d0559d366a
+5 picks none b8e4f3d0559d366a
+5 all b79b50ba2f5242ab
+4 bitfield 1 5053f09283e200e2
+3 given back 8 5053f09283e200e2
+1 anew 2eedd621cc2c5731
+3 picks suggested choked 0 2eedd621cc2c5731
+1 picks sequential suggested none 2eedd621cc2c5731
+5 have 9 Known 2eedd621cc2c5731
+2 picks suggested 8 2eedd621cc2c5731
+3 allows 5 false 2eedd621cc2c5731
+3 have 14 Known 2eedd621cc2c5731
+5 chokes 2eedd621cc2c5731
+2 allows 25 true 2eedd621cc2c5731
+3 refuses 10 2eedd621cc2c5731
+4 allows 9 false 2eedd621cc2c5731
+2 given back 8 2eedd621cc2c5731
+5 picks choked none 2eedd621cc2c5731
+5 picks suggested choked none 2eedd621cc2c5731
+5 none a5a9c282c19cc0ae
+5 unchokes a5a9c282c19cc0ae
+5 all but 6 Completed 2eedd621cc2c5731
+1 lost 3 2eedd621cc2c5731
+3 given back 0 2eedd621cc2c5731
+1 allows 7 false 2eedd621cc2c5731
+5 allows 22 false 2eedd621cc2c5731
+5 allows 9 false 2eedd621cc2c5731
+1 picks parole none 2eedd621cc2c5731
+5 allows 3 true 2eedd621cc2c5731
+3 refuses 7 2eedd621cc2c5731
+5 allows 15 true 2eedd621cc2c5731
+2 allows 15 true 2eedd621cc2c5731
+2 chokes 2eedd621cc2c5731
+4 allows 2 false 2eedd621cc2c5731
+5 picks reverse 8 2eedd621cc2c5731
+3 allows 6 false 2eedd621cc2c5731
+5 failed 8 2eedd621cc2c5731
+3 has and refuses 0 cfd4fac0c3b27bed
+3 have 15 Gained cdc153092cfb25de
+5 none c0dc79f731037caa
+3 allows 5 false c0dc79f731037caa
+3 picks sequential suggested choked none c0dc79f731037caa
+5 allows 11 true c0dc79f731037caa
+1 chokes c0dc79f731037caa
+0 waits 24 c0dc79f731037caa
+0 had 24 c0dc79f731037caa
+3 picks choked none c0dc79f731037caa
+2 unchokes c0dc79f731037caa
+1 picks suggested choked none c0dc79f731037caa
+0 picks sequential none c0dc79f731037caa
+5 allows 24 false c0dc79f731037caa
+5 allows 15 false c0dc79f731037caa
+0 all a1581e9cd2831254
+4 unchokes a1581e9cd2831254
+1 picks sequential stream choked none a1581e9cd2831254
+2 allows 10 false a1581e9cd2831254
+0 anew e09ee564bf3a4332
+5 allows 17 true e09ee564bf3a4332
+2 chokes e09ee564bf3a4332
+5 super-seed Some(27) e09ee564bf3a4332
+0 picks reverse none e09ee564bf3a4332
+5 chokes e09ee564bf3a4332
+0 picks sequential none e09ee564bf3a4332
+1 picks parole suggested choked none e09ee564bf3a4332
+0 picks parole stream none e09ee564bf3a4332
+4 allows 7 false e09ee564bf3a4332
+3 picks suggested stream choked none e09ee564bf3a4332
+2 super-seed Some(16) e09ee564bf3a4332
+3 all but 14 Completed 26bd0b8fb52a18c2
+1 lost 15 26bd0b8fb52a18c2
+0 all but 12 Completed 8da2951d7dbc3477
+0 have 1 Known 8da2951d7dbc3477
+0 none 26bd0b8fb52a18c2
+4 given back 13 26bd0b8fb52a18c2
+1 have 14 Gained 456091637d1e1159
+0 allows 6 false 456091637d1e1159
+3 allows 11 true 456091637d1e1159
+5 anew 456091637d1e1159
+4 picks sequential 2 456091637d1e1159
+2 picks choked 15 456091637d1e1159
+2 waits 15 456091637d1e1159
+3 allows 9 false 456091637d1e1159
+3 all 456091637d1e1159
+3 anew 4442804e2de160ad
+1 unchokes 4442804e2de160ad
+1 all 71baddca1c92d80a
+0 picks sequential none 71baddca1c92d80a
+1 picks stream 8 71baddca1c92d80a
+0 allows 25 true 71baddca1c92d80a
+1 all but 0 Completed 71baddca1c92d80a
+1 failed 8 71baddca1c92d80a
+2 waits 15 71baddca1c92d80a
+3 picks reverse sequential suggested none 71baddca1c92d80a
+2 waits 15 71baddca1c92d80a
+3 none 71baddca1c92d80a
+5 refuses 15 71baddca1c92d80a
+5 have 17 Gained d554c9ee467be3f9
+0 picks reverse none d554c9ee467be3f9
+1 have 18 Known d554c9ee467be3f9
+4 failed 2 d554c9ee467be3f9
+5 picks suggested 17 d554c9ee467be3f9
+4 picks 14 d554c9ee467be3f9
+5 have 0 Gained dabf791c75df4726
+5 refuses 16 dabf791c75df4726
+4 chokes dabf791c75df4726
+0 picks none dabf791c75df4726
+2 unchokes dabf791c75df4726
+1 picks 8 dabf791c75df4726
+2 given back 15 dabf791c75df4726
+3 chokes dabf791c75df4726
+1 refuses 27 dabf791c75df4726
+1 allows 11 true dabf791c75df4726
+4 given back 14 dabf791c75df4726
+2 all 132a017720bcaf17
+3 lost 27 132a017720bcaf17
+0 bitfield 3 b5076981c34b7ee0
+5 all af2e0bb9c1611e59
+2 allows 23 true af2e0bb9c1611e59
+2 none 0173fd74dd0be336
+5 lost 3 af2dcc1378a66477
+2 all 59e522254b9d0c2c
+1 bitfield 1 7885f2fd56fe2e72
+3 refuses 25 7885f2fd56fe2e72
+2 picks 1 7885f2fd56fe2e72
+3 unchokes 7885f2fd56fe2e72
+3 picks parole suggested none 7885f2fd56fe2e72
+0 bitfield 5 2a4877f4bf0e6253
+1 anew 0afd3275edae4ac8
+5 failed 17 0afd3275edae4ac8
+3 allows 14 true 0afd3275edae4ac8
+1 allows 20 false 0afd3275edae4ac8
+5 picks sequential stream 18 0afd3275edae4ac8
+1 have 8 Gained e7e5efff770efc17
+4 unchokes e7e5efff770efc17
+1 picks 8 e7e5efff770efc17
+0 have 17 Gained 9911c79aa6158cba
+3 picks sequential none 9911c79aa6158cba
+0 picks 3 9911c79aa6158cba
+3 allows 7 false 9911c79aa6158cba
+5 allows 14 true 9911c79aa6158cba
+3 chokes 9911c79aa6158cba
+4 chokes 9911c79aa6158cba
+2 chokes 9911c79aa6158cba
+3 picks reverse sequential choked none 9911c79aa6158cba
+2 anew 659a9ac86c086c0c
+1 allows 25 true 659a9ac86c086c0c
+3 picks sequential suggested choked none 659a9ac86c086c0c
+2 has and refuses 16 ea31a9684cf2bb91
+2 allows 5 false ea31a9684cf2bb91
+4 all but 6 Completed da6be88c17f81cc2
+5 all but 22 Completed 4b405a31a878f4dd
+5 allows 25 true 4b405a31a878f4dd
+4 have 24 Known 4b405a31a878f4dd

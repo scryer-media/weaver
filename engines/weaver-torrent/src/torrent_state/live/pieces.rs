@@ -16,7 +16,7 @@ use crate::{
     type_aliases::PeerHandle,
 };
 
-use super::peer::LivePeerState;
+use super::peer::{LivePeerState, pieces::Pieces};
 
 use super::{FLUSH_BITV_EVERY_BYTES, TorrentStateLive};
 
@@ -37,8 +37,15 @@ impl TorrentStateLive {
         let interesting = !self.upload_mode() && {
             let g = self.lock_read("update_interest");
             g.get_chunks().is_ok_and(|chunks| {
-                let has = |p: ValidPieceIndex| live.bitfield.get(p.get_usize()).is_some_and(|b| *b);
-                chunks.wants_any_of(&live.bitfield)
+                let has = |p: ValidPieceIndex| live.pieces.has(p.get_usize());
+                let wanted = match live.pieces.claim() {
+                    Pieces::Untold | Pieces::Nothing => false,
+                    // A piece is wanted and lacked until the download is
+                    // finished.
+                    Pieces::Everything => !chunks.is_finished(),
+                    Pieces::Map(bytes) => chunks.wants_any_of(bytes),
+                };
+                wanted
                     || self
                         .streams
                         .iter_next_pieces(&self.lengths)
@@ -73,7 +80,7 @@ impl TorrentStateLive {
             // Ours now, it is no longer the peer's to offer (libtorrent
             // `peer_connection::announce_piece`).
             live.allowed_fast_from_peer.remove(piece);
-            if live.is_interesting() && live.bitfield.get(piece.get_usize()).is_some_and(|b| *b) {
+            if live.is_interesting() && live.pieces.has(piece.get_usize()) {
                 if live.seeder && seeders_interesting {
                     return;
                 }

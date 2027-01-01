@@ -89,7 +89,7 @@ impl PeerHandler {
                         asked_whole.push(piece);
                     }
                 }
-                let bf = &live.bitfield;
+                let has = |p: ValidPieceIndex| live.pieces.has(p.get_usize());
                 let allowed_fast = &live.allowed_fast_from_peer;
                 let was_end_game = pieces.chunks().every_queued_piece_started();
                 // The refused piece asked of the peer again.
@@ -112,7 +112,7 @@ impl PeerHandler {
                                 .iter_next_pieces(&self.state.lengths),
                             // Only a piece that can be checked once it arrives.
                             peer_has_piece: |p| {
-                                bf.get(p.get() as usize).map(|v| *v) == Some(true)
+                                has(p)
                                     && self.state.metadata.can_verify(p)
                                     && (!choked || allowed_fast.contains(p))
                                     && !asked_whole.contains(&p)
@@ -147,7 +147,7 @@ impl PeerHandler {
                     if matches!(picked, AcquireResult::NoneAvailable) && retried.is_none() {
                         // Nothing else can be asked of the peer.
                         retried = live.refusal_to_retry(|p| {
-                            bf[p.get_usize()]
+                            has(p)
                                 && self.state.metadata.can_verify(p)
                                 && pieces.may_reserve(p, on_parole)
                         });
@@ -230,8 +230,7 @@ impl PeerHandler {
     /// read, and its bitfield sized to the torrent.
     pub(super) async fn wait_for_bitfield(&self) {
         self.wait_for_any_notify(&self.on_bitfield_notify, || {
-            self.live(|live| !live.bitfield.is_empty())
-                .unwrap_or_default()
+            self.live(|live| live.pieces.told()).unwrap_or_default()
         })
         .await;
     }
@@ -312,9 +311,7 @@ impl PeerHandler {
                 return Err(Error::Timeout(what.step()));
             }
             if !known {
-                known = self
-                    .live(|live| !live.bitfield.is_empty())
-                    .unwrap_or_default();
+                known = self.live(|live| live.pieces.told()).unwrap_or_default();
                 if !known {
                     continue;
                 }
