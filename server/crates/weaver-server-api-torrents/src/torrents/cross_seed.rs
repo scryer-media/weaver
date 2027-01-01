@@ -24,7 +24,9 @@ use super::mutation::torrent_source;
 use weaver_server_api_core::auth::invalid_input;
 use weaver_server_api_core::observability::state_error;
 use weaver_server_api_types::jobs::types::ms_to_datetime;
-use weaver_server_api_types::resolve::cross_seed::{bad_cursor, cursor_parts, page_limit};
+use weaver_server_api_types::resolve::cross_seed::{
+    CursorList, bad_cursor, cursor_parts, page_limit,
+};
 use weaver_server_api_types::resolve::torrents::{add_error, service};
 use weaver_server_api_types::settings::types::TorrentCrossSeedMatchGql;
 use weaver_server_api_types::torrents::types::TorrentSourceInput;
@@ -40,13 +42,12 @@ fn snatch_cursor(place: &SnatchPlace) -> String {
         guid_hash,
     } = place;
     let guid_hash = hex::encode(guid_hash);
-    URL_SAFE_NO_PAD.encode(format!(
-        "{SNATCH_CURSOR}:{at}:{origin}:{origin_id}:{guid_hash}"
-    ))
+    let list = CursorList::Snatches.as_str();
+    URL_SAFE_NO_PAD.encode(format!("{list}:{at}:{origin}:{origin_id}:{guid_hash}"))
 }
 
 fn snatch_place(cursor: &str) -> Result<SnatchPlace> {
-    let [at, origin, origin_id, guid_hash] = cursor_parts(cursor, SNATCH_CURSOR)?;
+    let [at, origin, origin_id, guid_hash] = cursor_parts(cursor, CursorList::Snatches)?;
     Ok(SnatchPlace {
         at: at.parse().map_err(|_| bad_cursor())?,
         origin,
@@ -54,8 +55,6 @@ fn snatch_place(cursor: &str) -> Result<SnatchPlace> {
         guid_hash: hex::decode(guid_hash).map_err(|_| bad_cursor())?,
     })
 }
-
-const SNATCH_CURSOR: &str = "snatch";
 
 /// How far the fetch of an item's .torrent is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
@@ -885,7 +884,6 @@ pub(super) async fn submit(
 
 #[cfg(test)]
 mod tests {
-    use weaver_server_api_types::resolve::cross_seed::MADE_CURSOR;
     use weaver_server_core::torrents::model::{CrossSeedSourceKind, LinkKind};
     use weaver_server_db::persistence::StoreFault;
 
@@ -1158,7 +1156,7 @@ mod tests {
         };
         let cursor = snatch_cursor(&place);
         assert_eq!(snatch_place(&cursor).unwrap(), place);
-        assert!(cursor_parts::<4>(&cursor, MADE_CURSOR).is_err());
+        assert!(cursor_parts::<4>(&cursor, CursorList::Made).is_err());
         for refused in [
             "cross:5",
             "snatch:5:1",

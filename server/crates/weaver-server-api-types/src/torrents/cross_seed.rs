@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::resolve::cross_seed::{MADE_CURSOR, bad_cursor, cursor_parts, page_limit};
+use crate::resolve::cross_seed::{CursorList, bad_cursor, cursor_parts, page_limit};
 use crate::resolve::torrents::{MagnetShare, refuse_detail_only, service, shown_of};
 use crate::torrents::types::TorrentGql;
 use base64::Engine;
@@ -115,7 +115,7 @@ impl CrossSeedPageGql {
         refuse_detail_only(&field, "crossSeeds")?;
         let after = after
             .map(|cursor| {
-                let [job_id] = cursor_parts(cursor, MADE_CURSOR)?;
+                let [job_id] = cursor_parts(cursor, CursorList::Made)?;
                 job_id.parse().map(JobId).map_err(|_| bad_cursor())
             })
             .transpose()?;
@@ -145,10 +145,9 @@ impl CrossSeedPageGql {
                     .map_err(state_error)?;
                 let more = ids.len() > self.limit;
                 ids.truncate(self.limit);
-                let next_cursor = ids
-                    .last()
-                    .filter(|_| more)
-                    .map(|last| URL_SAFE_NO_PAD.encode(format!("{MADE_CURSOR}:{}", last.0)));
+                let next_cursor = ids.last().filter(|_| more).map(|last| {
+                    URL_SAFE_NO_PAD.encode(format!("{}:{}", CursorList::Made.as_str(), last.0))
+                });
                 let items = service
                     .views_of(ids, self.shown)
                     .await

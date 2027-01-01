@@ -15,19 +15,33 @@ pub fn bad_cursor() -> graphql_turbo::Error {
     )
 }
 
-// The parts of a cursor of the list `kind`.
-pub fn cursor_parts<const N: usize>(cursor: &str, kind: &str) -> Result<[String; N]> {
+// The list a cursor is one of, as the cursor names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorList {
+    Made,
+    Snatches,
+}
+
+impl CursorList {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Made => "cross",
+            Self::Snatches => "snatch",
+        }
+    }
+}
+
+// The parts of a cursor of `list`.
+pub fn cursor_parts<const N: usize>(cursor: &str, list: CursorList) -> Result<[String; N]> {
     let decoded = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| bad_cursor())?;
     let decoded = String::from_utf8(decoded).map_err(|_| bad_cursor())?;
     let mut parts = decoded.split(':').map(str::to_owned);
-    if parts.next().as_deref() != Some(kind) {
+    if parts.next().as_deref() != Some(list.as_str()) {
         return Err(bad_cursor());
     }
     let parts: Vec<_> = parts.collect();
     parts.try_into().map_err(|_| bad_cursor())
 }
-
-pub const MADE_CURSOR: &str = "cross";
 
 pub fn page_limit(first: Option<u32>) -> usize {
     first
