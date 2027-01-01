@@ -7,6 +7,8 @@ pub use weaver_server_jobs::jobs::assembly;
 pub mod diagnostic_names;
 pub mod diagnostic_tables;
 pub use weaver_server_jobs::jobs::download_summary;
+pub use weaver_server_jobs::jobs::give_up_reason;
+pub use weaver_server_jobs::jobs::stored_word;
 mod download_summary_persistence;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use download_summary_persistence::JobsDownloadSummaryPersistenceInternalQueries;

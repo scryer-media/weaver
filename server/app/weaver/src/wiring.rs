@@ -504,7 +504,7 @@ mod tests {
             job_id: JobId(7),
             member: "lantern.tar".to_string(),
             container: "tar".to_string(),
-            reason: "unrepairable".to_string(),
+            reason: weaver_server_core::jobs::give_up_reason::GiveUpReason::Unrepairable,
         })
         .unwrap();
         drop(tx);

@@ -7,7 +7,7 @@ use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use tracing::{debug, info, warn};
-use weaver_graph::recovery::{RepairOutcome, SetRuling};
+use weaver_graph::recovery::{RepairOutcome, SetRuling, UnboundReason};
 use weaver_graph::slots::AskerId;
 use weaver_graph::{MemberId, NodeId, Why};
 use weaver_server_db::persistence::WriteLabel;
@@ -31,6 +31,7 @@ use crate::pipeline::{Pipeline, TerminalReconciliation, health_milli};
 use crate::post_processing::model::PipelineFailureStage;
 use std::collections::{BTreeMap, HashSet};
 use weaver_server_base::events::model::{NotRepairable, PipelineEvent};
+use weaver_server_base::jobs::give_up_reason::UnusedSetReason;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 use weaver_server_base::operations::instrumentation::{JobStageKind, StageOutcomeKind};
 
@@ -283,6 +284,16 @@ fn log_set_rulings(job_id: JobId, job: &GraphJob) {
     }
 }
 
+fn unused_set_reason(reason: UnboundReason) -> UnusedSetReason {
+    match reason {
+        UnboundReason::NoSet => UnusedSetReason::NoSet,
+        UnboundReason::Undescribed => UnusedSetReason::Undescribed,
+        UnboundReason::Unreadable => UnusedSetReason::Unreadable,
+        UnboundReason::TooLarge => UnusedSetReason::TooLarge,
+        UnboundReason::Unmatched => UnusedSetReason::Unmatched,
+    }
+}
+
 // Every recovery set the job ends with that bound no file, said once, when
 // the root is done, as its object gives the reason: a line of the log and
 // an event of the job's each.
@@ -296,21 +307,21 @@ fn unused_sets(job_id: JobId, job: &GraphJob) -> Vec<PipelineEvent> {
                 .writer()
                 .set_name(tree, node)
                 .map_or_else(|| kind.to_string(), str::to_owned);
-            let reason = unbound.reason.label();
+            let reason = unused_set_reason(unbound.reason);
             info!(
                 job_id = job_id.0,
                 node = node.0,
                 kind = %kind,
                 set = %set,
                 recovery_set_id = unbound.id.as_deref().unwrap_or(""),
-                reason = reason,
+                reason = reason.as_str(),
                 "{}",
                 weaver_server_base::events::model::recovery_set_unused_message(&set, reason)
             );
             PipelineEvent::RecoverySetUnused {
                 job_id,
                 set,
-                reason: reason.to_owned(),
+                reason,
             }
         })
         .collect()
@@ -1373,8 +1384,7 @@ impl Pipeline {
                         job_id,
                         member: given_back.member,
                         container: given_back.container,
-                        reason: crate::pipeline::graph::checkpoint::why_name(given_back.why)
-                            .to_owned(),
+                        reason: crate::pipeline::graph::checkpoint::give_up_reason(given_back.why),
                     });
                 }
                 // The queue fetches it again as first dispatched.

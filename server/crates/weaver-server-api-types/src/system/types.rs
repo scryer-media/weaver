@@ -6,6 +6,7 @@ use crate::history::types::{
 };
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, SimpleObject};
 use serde::{Deserialize, Serialize};
+use weaver_server_core::jobs::give_up_reason::GiveUpReason;
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use weaver_server_core::operations::{
     DirectoryBrowseEntry as CoreDirectoryBrowseEntry,
@@ -886,7 +887,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 kind: EventKindGql::ArchiveDemoted,
                 job_id: Some(job_id.0),
                 file_id: None,
-                message: archive_demoted_message(member, container, reason),
+                message: archive_demoted_message(member, container, *reason),
             },
             PipelineEvent::RecoverySetUnused {
                 job_id,
@@ -897,7 +898,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: weaver_server_core::events::model::recovery_set_unused_message(
-                    set, reason,
+                    set, *reason,
                 ),
             },
             PipelineEvent::SfvMismatch {
@@ -975,22 +976,26 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
 // An archive demotion as the job's event log says it: the member, why the
 // archive was given up on in plain words, and the reason's label with the
 // archive's kind for anyone matching on them.
-pub fn archive_demoted_message(member: &str, container: &str, reason: &str) -> String {
+pub fn archive_demoted_message(member: &str, container: &str, reason: GiveUpReason) -> String {
     let why = match reason {
-        "compressed" => "its bytes are compressed",
-        "tail_unreachable" => "its index could not be reached",
-        "encrypted_header" => "its header is encrypted and no password opened it",
-        "encrypted" => "it is encrypted",
-        "unbounded_entry" => "its size is not declared",
-        "not_a_file" => "it is not a file",
-        "unrepairable" => "its damage could not be repaired",
-        "first_bytes_lost" => "its first bytes were lost",
-        "holds_breached" => "its held bytes went over budget",
-        "unsupported" => "the archive layout is not supported",
-        "unmapped" => "the archive never placed it",
-        "too_deep" => "the archive is nested too deep",
-        "invalid_archive" => "the archive failed validation",
-        _ => "of an unnamed reason",
+        GiveUpReason::Compressed => "its bytes are compressed",
+        GiveUpReason::TailUnreachable => "its index could not be reached",
+        GiveUpReason::EncryptedHeader => "its header is encrypted and no password opened it",
+        GiveUpReason::Encrypted => "it is encrypted",
+        GiveUpReason::UnboundedEntry => "its size is not declared",
+        GiveUpReason::NotAFile => "it is not a file",
+        GiveUpReason::Unrepairable => "its damage could not be repaired",
+        GiveUpReason::FirstBytesLost => "its first bytes were lost",
+        GiveUpReason::HoldsBreached => "its held bytes went over budget",
+        GiveUpReason::Unsupported => "the archive layout is not supported",
+        GiveUpReason::Unmapped => "the archive never placed it",
+        GiveUpReason::TooDeep => "the archive is nested too deep",
+        GiveUpReason::InvalidArchive => "the archive failed validation",
+        GiveUpReason::Unfound
+        | GiveUpReason::Scattered
+        | GiveUpReason::TooLarge
+        | GiveUpReason::OverMachine
+        | GiveUpReason::Packed => "of an unnamed reason",
     };
     let name = if member.is_empty() {
         "a member"
@@ -1708,31 +1713,32 @@ mod tests {
 #[cfg(test)]
 mod archive_demoted_tests {
     use super::archive_demoted_message;
+    use weaver_server_core::jobs::give_up_reason::GiveUpReason;
 
     // Every reason the graph can give an archive up for has words of its own.
     #[test]
     fn every_demotion_reason_is_said_in_words() {
         for reason in [
-            "compressed",
-            "tail_unreachable",
-            "encrypted_header",
-            "encrypted",
-            "unbounded_entry",
-            "not_a_file",
-            "unrepairable",
-            "first_bytes_lost",
-            "holds_breached",
-            "unsupported",
-            "unmapped",
-            "too_deep",
-            "invalid_archive",
+            GiveUpReason::Compressed,
+            GiveUpReason::TailUnreachable,
+            GiveUpReason::EncryptedHeader,
+            GiveUpReason::Encrypted,
+            GiveUpReason::UnboundedEntry,
+            GiveUpReason::NotAFile,
+            GiveUpReason::Unrepairable,
+            GiveUpReason::FirstBytesLost,
+            GiveUpReason::HoldsBreached,
+            GiveUpReason::Unsupported,
+            GiveUpReason::Unmapped,
+            GiveUpReason::TooDeep,
+            GiveUpReason::InvalidArchive,
         ] {
             let message = archive_demoted_message("pack.bin", "rar_store", reason);
             assert!(!message.contains("unnamed"), "{message}");
             assert!(message.ends_with(&format!("({reason})")), "{message}");
         }
         assert_eq!(
-            archive_demoted_message("notes.bin", "", "holds_breached"),
+            archive_demoted_message("notes.bin", "", GiveUpReason::HoldsBreached),
             "notes.bin: archive given up because its held bytes went over budget (holds_breached)"
         );
     }

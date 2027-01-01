@@ -4,11 +4,13 @@
 #![deny(clippy::await_holding_lock)]
 
 pub mod clock;
+pub mod closed_words;
 pub mod e2e_clock;
 pub mod e2e_failpoint;
 pub mod error;
 pub mod events;
 pub mod jobs {
+    pub mod give_up_reason;
     pub mod graph_checkpoint;
     pub mod ids;
     pub mod job_failure;
