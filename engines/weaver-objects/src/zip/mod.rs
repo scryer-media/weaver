@@ -127,8 +127,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    Budget, ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId,
-    Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
+    Budget, ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located,
+    MemberId, Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex,
+    Weight, Why,
 };
 use zeroize::Zeroizing;
 
