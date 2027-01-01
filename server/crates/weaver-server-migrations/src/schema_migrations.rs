@@ -516,6 +516,9 @@ pub async fn apply_version_range<H: SqliteMigrationHooks>(
         && !unapplied.is_empty())
     .then(|| crate::schema_upgrade::UpgradeProgress::start(unapplied.len()));
     for migration in unapplied {
+        if let Some(progress) = &progress {
+            progress.begin(&migration.description);
+        }
         apply_single_migration::<H>(pool, migration, payload_bytes, install_kind).await?;
         if let Some(progress) = progress.as_mut() {
             progress.advance();

@@ -43,6 +43,7 @@ import media.scryer.weaver.WeaverApplication
 import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.FilePickers
 import media.scryer.weaver.core.HiddenRelease
+import media.scryer.weaver.core.InboundReads
 import media.scryer.weaver.core.KeyboardInset
 import media.scryer.weaver.core.NetworkCarriers
 import media.scryer.weaver.core.Origins
@@ -423,8 +424,8 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             toast(R.string.incoming_unsupported)
             return
         }
-        val reading = app.inboundReads.submit {
-            val outcome = Incoming.read(app, sources)
+        val admission = app.inboundReads.submit(asksSender = sources.any { it is Incoming.Source.Content }) {
+            val outcome = Incoming.read(app, app.inboundReads.watch, sources)
             main.post {
                 when (outcome.ending) {
                     Incoming.Ending.TOO_LARGE -> toast(R.string.incoming_too_large)
@@ -443,7 +444,11 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                 flushPending()
             }
         }
-        if (!reading) toast(R.string.incoming_full)
+        when (admission) {
+            InboundReads.Admission.TAKEN -> Unit
+            InboundReads.Admission.FULL -> toast(R.string.incoming_full)
+            InboundReads.Admission.SENDERS_STUCK -> toast(R.string.incoming_unreadable)
+        }
     }
 
     private fun flushPending() {

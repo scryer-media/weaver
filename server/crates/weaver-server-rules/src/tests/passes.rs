@@ -1175,3 +1175,36 @@ async fn matches_of_jobs_no_source_has_go_after_the_first_sweep() {
     assert_eq!(bench.store.writes(), before + 5);
     assert_eq!(bench.service.list().await.unwrap()[0].matches, 2);
 }
+
+// Rules that agree on a script have it run once for a job, by the first of
+// them, so no call holds a run twice. The match of each goes with it.
+#[tokio::test]
+async fn a_script_several_rules_decide_on_is_asked_for_once_for_a_job() {
+    const RUN: &str = "run_script := \"notify\" if input.job.size_bytes > 100";
+    let bench = Bench::new().await;
+    let first = bench.add_enabled("first", RUN).await;
+    let second = bench.add_enabled("second", RUN).await;
+    bench.jobs().set(1, &[size(200)]);
+    bench.jobs().set(2, &[size(300)]);
+    bench.settle().await;
+    let run = |job| planned(first, job, Action::RunScript("notify".into()));
+    let mut asked = bench.actions.all();
+    asked.sort_by_key(|planned| planned.job);
+    assert_eq!(asked, [run(1), run(2)]);
+
+    let mut acted = bench.actions.acted();
+    acted.sort_by_key(|row| (row.rule_id, row.job_id));
+    let given: Vec<_> = acted
+        .iter()
+        .map(|row| (row.rule_id, row.job_id, row.state))
+        .collect();
+    assert_eq!(
+        given,
+        [
+            (first, JobId(1), Acted),
+            (first, JobId(2), Acted),
+            (second, JobId(1), Acted),
+            (second, JobId(2), Acted),
+        ]
+    );
+}

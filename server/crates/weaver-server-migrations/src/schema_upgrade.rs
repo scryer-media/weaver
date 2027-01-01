@@ -10,18 +10,25 @@
 // before an upgrade publishes too: it takes as long as the database is large,
 // and nothing else answers while it runs.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use tokio::sync::watch;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaUpgrade {
     // No upgrade is being applied.
     Idle,
     // The backup taken before an upgrade is being written.
     BackingUp,
-    // `applied` of the `total` pending migrations are in.
-    Running { applied: usize, total: usize },
+    // `applied` of the `total` pending migrations are in, and `change` says
+    // what the one being applied does. One migration may be a single long
+    // statement, such as an index built over a large table, that tells nothing
+    // of how far it is.
+    Running {
+        applied: usize,
+        total: usize,
+        change: Option<Arc<str>>,
+    },
 }
 
 static PROGRESS: LazyLock<watch::Sender<SchemaUpgrade>> =
@@ -46,7 +53,11 @@ impl UpgradeProgress {
     }
 
     fn start_on(sender: &'static watch::Sender<SchemaUpgrade>, total: usize) -> Self {
-        sender.send_replace(SchemaUpgrade::Running { applied: 0, total });
+        sender.send_replace(SchemaUpgrade::Running {
+            applied: 0,
+            total,
+            change: None,
+        });
         Self {
             sender,
             applied: 0,
@@ -54,11 +65,22 @@ impl UpgradeProgress {
         }
     }
 
+    // The next migration is being applied, which does what `change` says.
+    pub fn begin(&self, change: &str) {
+        self.publish(Some(change.into()));
+    }
+
+    // The migration begun last is in.
     pub fn advance(&mut self) {
         self.applied = (self.applied + 1).min(self.total);
+        self.publish(None);
+    }
+
+    fn publish(&self, change: Option<Arc<str>>) {
         self.sender.send_replace(SchemaUpgrade::Running {
             applied: self.applied,
             total: self.total,
+            change,
         });
     }
 }
@@ -107,7 +129,17 @@ mod tests {
             *receiver.borrow(),
             SchemaUpgrade::Running {
                 applied: 0,
-                total: 2
+                total: 2,
+                change: None
+            }
+        );
+        progress.begin("An index");
+        assert_eq!(
+            *receiver.borrow(),
+            SchemaUpgrade::Running {
+                applied: 0,
+                total: 2,
+                change: Some("An index".into())
             }
         );
         progress.advance();
@@ -117,7 +149,8 @@ mod tests {
             *receiver.borrow(),
             SchemaUpgrade::Running {
                 applied: 2,
-                total: 2
+                total: 2,
+                change: None
             }
         );
         drop(progress);

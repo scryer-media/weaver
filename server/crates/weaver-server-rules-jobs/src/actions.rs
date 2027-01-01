@@ -17,7 +17,7 @@ use weaver_server_pipeline::SchedulerHandle;
 use weaver_server_posting::PostingError;
 use weaver_server_posting_store::{UploadKind, check_tags};
 use weaver_server_rules::{Action, JobActions, Planned};
-use weaver_server_rules_store::{ActionResult, ScriptRun};
+use weaver_server_rules_store::{ActionResult, Candidate, ScriptRun};
 use weaver_server_settings::tags::{TagsQueries, clean_tag};
 use weaver_server_torrent_create::TorrentCreateError;
 use weaver_server_torrents::torrents::model::CrossSeedSourceKind;
@@ -61,8 +61,13 @@ impl RuleSearches for RssService {
 /// Runs scripts of the operator's for jobs, for the rules that decided it.
 pub trait RuleScripts: Send + Sync + 'static {
     /// Takes on all of `runs` in one call, and answers for each in the order
-    /// given.
-    fn run(&self, runs: Vec<ScriptRun>) -> impl Future<Output = Vec<ActionResult>> + Send;
+    /// given. `acted` are matches to record with the runs of their jobs, those
+    /// the runs come of among them.
+    fn run(
+        &self,
+        runs: Vec<ScriptRun>,
+        acted: Vec<Candidate>,
+    ) -> impl Future<Output = Vec<ActionResult>> + Send;
 }
 
 pub struct Actions<S, X> {
@@ -563,7 +568,7 @@ impl<S: RuleScripts, X: RuleSearches> Actions<S, X> {
 }
 
 impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
-    async fn apply(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
+    async fn apply(&self, planned: Vec<Planned>, acted: Vec<Candidate>) -> Vec<ActionResult> {
         // One nothing answers for has failed.
         let mut answers = Answers(vec![ActionResult::Failed; planned.len()]);
         let named = planned.iter().map(|planned| queue_id(planned.job));
@@ -603,7 +608,8 @@ impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
         // Last, so a script finds the job as its rules left it.
         if !kinds.scripts.is_empty() {
             let (places, runs): (Vec<usize>, Vec<ScriptRun>) = kinds.scripts.into_iter().unzip();
-            for (place, result) in places.into_iter().zip(self.scripts.run(runs).await) {
+            let results = self.scripts.run(runs, acted).await;
+            for (place, result) in places.into_iter().zip(results) {
                 answers.put(place, result);
             }
         }

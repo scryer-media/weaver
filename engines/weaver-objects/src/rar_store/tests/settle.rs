@@ -8,6 +8,7 @@
 use weaver_graph::{ByteRange, Delivery, Object, Provenance, VolumeIndex};
 
 use super::super::counts;
+use super::super::walk::behind;
 use super::owner::Owner;
 use super::writer::{Item, Options, Version, write};
 use super::{PASSWORD, find, no_trouble, posted_whole, store};
@@ -309,6 +310,7 @@ fn a_delivery_packed_with_headers_is_read_in_a_few_looks() {
         let mut owner = Owner::named(store(), volumes);
         owner.bind(0);
         counts::take();
+        behind::take();
         // Cut inside a header, so the second delivery reads on from the
         // first's last bytes.
         owner.deliver(0, ByteRange::new(0, length / 2));
@@ -316,6 +318,15 @@ fn a_delivery_packed_with_headers_is_read_in_a_few_looks() {
         let counted = counts::take();
         assert!(counted.walks <= 64, "{version:?}: {} walks", counted.walks);
         assert!(counted.syncs <= 64, "{version:?}: {} syncs", counted.syncs);
+        // Collected from the start on each look, a RAR4 volume's headers would
+        // be read again and again: many times what is kept of them. Each look
+        // reads on from the last.
+        let behind = behind::take();
+        let held: u64 = behind.iter().map(|walk| walk.held).sum();
+        let read: u64 = behind.iter().map(|walk| walk.read).sum();
+        println!("{version:?}: {held} bytes before the cursor, {read} of them read again");
+        assert!(held > length, "{version:?}: {held} of {length}");
+        assert_eq!(read, 0, "{version:?}");
         let kept = &owner.object.volumes[&VolumeIndex(0)].kept;
         let data = (MEMBERS * SIZE) as u64;
         assert!(

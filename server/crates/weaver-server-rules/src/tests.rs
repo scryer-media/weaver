@@ -241,6 +241,8 @@ impl JobSource for FakeSource {
 struct Applied {
     // Each call's.
     calls: Mutex<Vec<Vec<Planned>>>,
+    // The matches every call was given.
+    acted: Mutex<Vec<Candidate>>,
     // What to answer for a job, when not that it was applied.
     answers: Mutex<HashMap<JobId, ActionResult>>,
     // When set, a call says it began and waits to be let on.
@@ -264,6 +266,10 @@ impl FakeActions {
         self.calls().concat()
     }
 
+    fn acted(&self) -> Vec<Candidate> {
+        self.0.acted.lock().unwrap().clone()
+    }
+
     fn answer(&self, job: u64, result: ActionResult) {
         self.0.answers.lock().unwrap().insert(JobId(job), result);
     }
@@ -279,7 +285,7 @@ impl FakeActions {
 }
 
 impl JobActions for FakeActions {
-    async fn apply(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
+    async fn apply(&self, planned: Vec<Planned>, acted: Vec<Candidate>) -> Vec<ActionResult> {
         let gate = self.0.gate.lock().unwrap().take();
         if let Some(gate) = gate {
             gate.begun.add_permits(1);
@@ -296,6 +302,7 @@ impl JobActions for FakeActions {
                 .collect()
         };
         self.0.calls.lock().unwrap().push(planned);
+        self.0.acted.lock().unwrap().extend(acted);
         results
     }
 }

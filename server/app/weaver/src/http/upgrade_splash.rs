@@ -18,7 +18,7 @@
 // because by then there is no server left to fetch it from.
 //
 // Nothing here is authenticated because nothing here is private: the page
-// shows a count of migrations. Every non-page request is refused with 503, so
+// shows a count of migrations and what the one running does. Every non-page request is refused with 503, so
 // an integration retries rather than mistaking the holding page for Weaver.
 
 use std::borrow::Cow;
@@ -263,12 +263,17 @@ fn splash_resource(state: &SplashState, resource: &str) -> Response {
     };
     match resource {
         "/status" => {
-            let body = match *state.progress.borrow() {
+            let body = match &*state.progress.borrow() {
                 SchemaUpgrade::BackingUp => weaver_json::json!({ "state": "backing_up" }),
-                SchemaUpgrade::Running { applied, total } => weaver_json::json!({
+                SchemaUpgrade::Running {
+                    applied,
+                    total,
+                    change,
+                } => weaver_json::json!({
                     "state": "upgrading",
                     "applied": applied,
                     "total": total,
+                    "change": change.as_deref(),
                 }),
                 // The migrations are in and the rest of startup is running.
                 SchemaUpgrade::Idle => weaver_json::json!({ "state": "starting" }),
@@ -352,6 +357,7 @@ h1 { margin: 28px 0 0; font: 600 22px/1.3 "Sora Variable", ui-sans-serif, system
 p { margin: 8px 0 0; color: #a09d96; }
 .meter { width: 100%; height: 2px; margin-top: 24px; background: #33343a; }
 .meter span { display: block; width: 0; height: 100%; background: #3fb39c; transition: width 400ms ease; }
+.change:empty { display: none; }
 .note { margin-top: 20px; font-size: 12px; color: #84817a; }
 button {
   height: 34px; margin-top: 24px; padding: 0 16px; border: 0; border-radius: 0; cursor: pointer;
@@ -371,6 +377,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
   </picture>
   <h1>Upgrading the database</h1>
   <p id="progress" role="status" aria-live="polite">Applying changes</p>
+  <p class="change" id="change"></p>
   <div class="meter" aria-hidden="true"><span id="meter"></span></div>
   <p class="note">Leave Weaver running. This page opens it when the upgrade is done.</p>
 </main>
@@ -392,6 +399,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
   // install that takes a while.
   var LOST_AFTER_MS = 60000;
   var progress = document.getElementById("progress");
+  var change = document.getElementById("change");
   var meter = document.getElementById("meter");
   var unanswered = null;
 
@@ -404,6 +412,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
   }
   function starting() {
     progress.textContent = "Starting Weaver";
+    change.textContent = "";
     meter.style.width = "100%";
   }
   function silent() {
@@ -435,9 +444,11 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
         unanswered = null;
         if (body && body.state === "upgrading") {
           progress.textContent = "Applying change " + Math.min(body.applied + 1, body.total) + " of " + body.total;
+          change.textContent = body.change || "";
           meter.style.width = (body.total ? (body.applied / body.total) * 100 : 0) + "%";
         } else if (body && body.state === "backing_up") {
           progress.textContent = "Backing up first";
+          change.textContent = "";
           meter.style.width = "0%";
         } else if (body && body.state === "starting") {
           starting();
@@ -557,6 +568,7 @@ mod tests {
             SchemaUpgrade::Running {
                 applied: 1,
                 total: 4,
+                change: Some("An index".into()),
             },
             "/weaver/",
         );
@@ -581,6 +593,7 @@ mod tests {
             SchemaUpgrade::Running {
                 applied: 1,
                 total: 4,
+                change: Some("An index".into()),
             },
             "",
         );
@@ -591,7 +604,9 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({ "state": "upgrading", "applied": 1, "total": 4 })
+            serde_json::json!({
+                "state": "upgrading", "applied": 1, "total": 4, "change": "An index"
+            })
         );
 
         sender.send_replace(SchemaUpgrade::Idle);
@@ -605,6 +620,7 @@ mod tests {
             SchemaUpgrade::Running {
                 applied: 0,
                 total: 1,
+                change: None,
             },
             "/weaver",
         );
@@ -651,6 +667,7 @@ mod tests {
         sender.send_replace(SchemaUpgrade::Running {
             applied: 0,
             total: 2,
+            change: None,
         });
         let (_, _, body) = get(&app, "/__weaver/upgrade/status", "*/*").await;
         crate::http::json_response::tests::written_as_before(body.as_bytes());
@@ -685,6 +702,7 @@ mod tests {
         let (_sender, receiver) = watch::channel(SchemaUpgrade::Running {
             applied: 0,
             total: 1,
+            change: None,
         });
         let task = tokio::spawn(async move {
             let _ = axum::serve(
