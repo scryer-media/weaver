@@ -73,7 +73,7 @@ async fn a_member_past_its_byte_cap_fails_naming_member_bytes() {
     let graph = run(&scenario).await;
     assert_refused(&graph, "member_bytes");
     // Counted once, under its reason.
-    assert_eq!(graph.rejections, [0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(graph.rejections, [1, 0, 0, 0, 0, 0, 0]);
 }
 
 // A stored member whose header declares more than the cap, of which only
@@ -434,6 +434,8 @@ async fn a_member_the_extension_policy_rejects_fails_the_job_at_any_depth() {
             graph.status
         );
         assert_eq!(graph.failure_cause, Some(JobFailureCode::UnwantedContent));
+        // Counted once, under its own reason.
+        assert_eq!(graph.rejections, [0, 0, 0, 0, 0, 0, 1]);
         assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     }
 }

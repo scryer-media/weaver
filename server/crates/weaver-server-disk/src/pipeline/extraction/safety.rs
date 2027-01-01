@@ -203,17 +203,16 @@ impl ExtractionRejectionReason {
         }
     }
 
-    // The class the rejection counter counts it under: none for a
-    // content-policy refusal, which it does not count.
-    pub const fn counted_as(self) -> Option<ExtractionRejectionClass> {
+    // The class the rejection counter counts it under.
+    pub const fn counted_as(self) -> ExtractionRejectionClass {
         match self {
-            Self::MemberBytes => Some(ExtractionRejectionClass::MemberBytes),
-            Self::JobBytes => Some(ExtractionRejectionClass::JobBytes),
-            Self::Ratio => Some(ExtractionRejectionClass::Ratio),
-            Self::Entries => Some(ExtractionRejectionClass::Entries),
-            Self::Deadline => Some(ExtractionRejectionClass::Deadline),
-            Self::Memory => Some(ExtractionRejectionClass::Memory),
-            Self::ContentPolicy => None,
+            Self::MemberBytes => ExtractionRejectionClass::MemberBytes,
+            Self::JobBytes => ExtractionRejectionClass::JobBytes,
+            Self::Ratio => ExtractionRejectionClass::Ratio,
+            Self::Entries => ExtractionRejectionClass::Entries,
+            Self::Deadline => ExtractionRejectionClass::Deadline,
+            Self::Memory => ExtractionRejectionClass::Memory,
+            Self::ContentPolicy => ExtractionRejectionClass::ContentPolicy,
         }
     }
 }

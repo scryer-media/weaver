@@ -809,9 +809,8 @@ impl Pipeline {
             return false;
         };
         metrics::failed(rejection.reason().as_str());
-        if let Some(class) = rejection.reason().counted_as() {
-            self.metrics.note_extraction_rejection(class);
-        }
+        self.metrics
+            .note_extraction_rejection(rejection.reason().counted_as());
         self.transition_postprocessing_status(
             job_id,
             JobStatus::Extracting,

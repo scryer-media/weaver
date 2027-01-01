@@ -1424,7 +1424,8 @@ pub struct Outcome {
     // Every pipeline event the job's run sent, in order.
     pub events: Vec<PipelineEvent>,
     // The extraction refusals the run counted, in the metric's reason order.
-    pub rejections: [u64; 9],
+    pub rejections:
+        [u64; weaver_server_base::operations::metrics::ExtractionRejectionClass::ALL.len()],
     // The pipeline's metrics as the run left them.
     pub metrics: weaver_server_base::operations::metrics::MetricsSnapshot,
     // The password the job's history says an archive opened with.

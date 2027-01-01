@@ -35,13 +35,13 @@ fn metrics_snapshot() {
 #[test]
 fn extraction_rejections_are_counted_by_stable_reason() {
     let metrics = PipelineMetrics::new();
-    metrics.note_extraction_rejection(ExtractionRejectionClass::UnsafePath);
-    metrics.note_extraction_rejection(ExtractionRejectionClass::UnsafePath);
-    metrics.note_extraction_rejection(ExtractionRejectionClass::DiskReserve);
+    metrics.note_extraction_rejection(ExtractionRejectionClass::MemberBytes);
+    metrics.note_extraction_rejection(ExtractionRejectionClass::MemberBytes);
+    metrics.note_extraction_rejection(ExtractionRejectionClass::ContentPolicy);
 
     assert_eq!(
         metrics.extraction_rejections().map(|(_, count)| count),
-        [2, 0, 0, 0, 0, 0, 0, 0, 1]
+        [2, 0, 0, 0, 0, 0, 1]
     );
 }
 

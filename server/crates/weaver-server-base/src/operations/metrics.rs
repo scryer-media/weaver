@@ -61,15 +61,13 @@ crate::closed_words::closed_words! {
     // What the extraction guards refuse an archive for, as the exported
     // counter tells its reasons apart.
     ExtractionRejectionClass {
-        UnsafePath => "unsafe_path",
-        UnsupportedEntry => "unsupported_entry",
         MemberBytes => "member_bytes",
         JobBytes => "job_bytes",
         Ratio => "ratio",
         Entries => "entries",
         Deadline => "deadline",
         Memory => "memory",
-        DiskReserve => "disk_reserve",
+        ContentPolicy => "content_policy",
     }
 }
 

@@ -2260,7 +2260,7 @@ fn fully_populated_render() -> String {
         count: 2,
     }];
     let rejections = [
-        (ExtractionRejectionClass::UnsafePath, 1u64),
+        (ExtractionRejectionClass::ContentPolicy, 1u64),
         (ExtractionRejectionClass::Ratio, 2u64),
     ];
     let post_processing = sample_post_processing_metrics();
