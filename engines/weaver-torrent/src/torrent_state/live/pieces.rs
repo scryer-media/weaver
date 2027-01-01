@@ -67,10 +67,13 @@ impl TorrentStateLive {
     pub(super) fn update_interest_of_holders(&self, piece: ValidPieceIndex) {
         let mut seeders_interesting = false;
         self.peers.for_each_live_mut(|_, peer| {
-            if let Some(live) = peer.get_live_mut()
-                && live.is_interesting()
-                && live.bitfield.get(piece.get_usize()).is_some_and(|b| *b)
-            {
+            let Some(live) = peer.get_live_mut() else {
+                return;
+            };
+            // Ours now, it is no longer the peer's to offer (libtorrent
+            // `peer_connection::announce_piece`).
+            live.allowed_fast_from_peer.remove(piece);
+            if live.is_interesting() && live.bitfield.get(piece.get_usize()).is_some_and(|b| *b) {
                 if live.seeder && seeders_interesting {
                     return;
                 }

@@ -531,20 +531,28 @@ impl PeerHandler {
             trace!(index, "allowed fast names no piece of the torrent");
             return Ok(());
         };
-        if self
-            .state
-            .lock_read("on_allowed_fast")
-            .get_chunks()?
-            .is_piece_have(piece)
-        {
-            return Ok(());
+        // Read under the peer's entry, which the piece leaves once we have
+        // it: it is had before and not named, or named before and taken out.
+        let asks = self
+            .live_mut("on_allowed_fast", |live| {
+                let had = self
+                    .state
+                    .lock_read("on_allowed_fast")
+                    .get_chunks()?
+                    .is_piece_have(piece);
+                // Only a piece the peer has, while it chokes us, is one more
+                // to ask it for; the first one opens the peer to requests.
+                let first = live.allowed_fast_from_peer.is_empty();
+                crate::Result::Ok(
+                    !had && live.allowed_fast_from_peer.insert(piece)
+                        && live.choked_by_peer
+                        && (first || live.bitfield.get(piece.get_usize()).is_some_and(|b| *b)),
+                )
+            })
+            .transpose()?;
+        if asks == Some(true) {
+            self.notify_request_slots_changed();
         }
-        self.live_mut("on_allowed_fast", |live| {
-            if !live.allowed_fast_from_peer.contains(&piece) {
-                live.allowed_fast_from_peer.push(piece);
-            }
-        });
-        self.notify_request_slots_changed();
         Ok(())
     }
 

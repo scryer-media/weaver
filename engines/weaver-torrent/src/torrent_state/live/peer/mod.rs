@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 pub mod info;
+mod allowed_fast;
 mod refused;
 pub mod stats;
 mod withdrawn;
@@ -44,6 +45,7 @@ use super::peers::connect_order::{
 };
 use super::peers::holepunch::is_local;
 use super::peers::index::Indexed;
+use allowed_fast::AllowedFast;
 use refused::RefusedPieces;
 use stats::atomic::PeerCountersAtomic;
 use withdrawn::Withdrawn;
@@ -1742,7 +1744,7 @@ pub(crate) struct LivePeerState {
 
     // The pieces the peer lets us fetch while it chokes us (libtorrent
     // `m_allowed_fast`).
-    pub allowed_fast_from_peer: Vec<ValidPieceIndex>,
+    pub allowed_fast_from_peer: AllowedFast,
 
     // The pieces the peer suggested, the latest first (libtorrent
     // `m_suggested_pieces`).
@@ -1869,7 +1871,7 @@ impl LivePeerState {
             connection_kind,
             fast: false,
             allowed_fast_to_peer: None,
-            allowed_fast_from_peer: Vec::new(),
+            allowed_fast_from_peer: AllowedFast::default(),
             suggested: Vec::new(),
             encryption: Encryption::None,
             download_rate: rate_estimator(),
@@ -2364,9 +2366,7 @@ impl LivePeerState {
             };
         }
         let piece = chunk.piece_index;
-        let allowed = self.allowed_fast_from_peer.len();
-        self.allowed_fast_from_peer.retain(|p| *p != piece);
-        let was_allowed = self.allowed_fast_from_peer.len() != allowed;
+        let was_allowed = self.allowed_fast_from_peer.remove(piece);
         if !self.choked_by_peer {
             self.suggested.retain(|p| *p != piece);
             if !was_allowed {
