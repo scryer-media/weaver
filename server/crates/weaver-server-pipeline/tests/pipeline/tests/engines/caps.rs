@@ -149,6 +149,32 @@ async fn an_archive_past_the_entry_cap_fails_naming_entries() {
     assert_refused(&graph, "entries");
 }
 
+// Links are no members, so nothing of them is announced: the archive that
+// lists them is still held to the job's entry limit.
+#[tokio::test]
+async fn an_archive_of_links_past_the_entry_cap_fails_naming_entries() {
+    let mut writer = ::zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = ::zip::write::SimpleFileOptions::default();
+    for index in 0..5 {
+        writer
+            .add_symlink(format!("ember{index}"), "ember.bin", options)
+            .unwrap();
+    }
+    let archive = writer.finish().unwrap().into_inner();
+    let scenario = Scenario::new(vec![Post::plain("lantern.zip", archive)])
+        .limits(limits(|limits| limits.max_entries = 3));
+    let graph = run(&scenario).await;
+    assert_refused(&graph, "entries");
+    assert!(
+        graph
+            .failure
+            .as_deref()
+            .is_some_and(|failure| failure.ends_with("archive contains 5 entries, limit is 3")),
+        "{:?}",
+        graph.failure
+    );
+}
+
 // One member in `lantern.tar`, named `levels` directories deep.
 fn deep_scenario(levels: usize, edit: impl FnOnce(&mut ExtractionLimits)) -> Scenario {
     let name = format!("{}beacon.bin", "a/".repeat(levels));

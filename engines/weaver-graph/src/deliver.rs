@@ -235,6 +235,12 @@ pub enum Why {
         needed: u64,
         memory: u64,
     },
+    // It lists more entries than its owner lets one archive hold: `entries`,
+    // as far as they were counted, against the owner's `limit`.
+    TooMany {
+        entries: u64,
+        limit: u64,
+    },
 }
 
 impl Why {
@@ -252,7 +258,8 @@ impl Why {
             | Why::InvalidArchive
             | Why::Scattered
             | Why::TooLarge { .. }
-            | Why::OverMachine { .. } => true,
+            | Why::OverMachine { .. }
+            | Why::TooMany { .. } => true,
             Why::TailUnreachable
             | Why::UnboundedEntry
             | Why::NotAFile
@@ -301,7 +308,8 @@ impl Why {
             | Why::InvalidArchive
             | Why::Scattered
             | Why::TooLarge { .. }
-            | Why::OverMachine { .. } => false,
+            | Why::OverMachine { .. }
+            | Why::TooMany { .. } => false,
         }
     }
 }
@@ -451,6 +459,10 @@ mod tests {
             Why::OverMachine {
                 needed: 64 << 30,
                 memory: 32 << 30,
+            },
+            Why::TooMany {
+                entries: 11,
+                limit: 10,
             },
         ];
         let delivered = [

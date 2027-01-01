@@ -18,7 +18,7 @@ use std::sync::Arc;
 use ::zip::ZipArchive;
 use ::zip::read::{ArchiveOffset, Config, ZipFileEntry};
 use ::zip::result::{ZipError, ZipResult};
-use weaver_graph::{VolumeIndex, Why};
+use weaver_graph::{Budget, VolumeIndex, Why};
 
 use crate::engine::Joined;
 use crate::zip::records::{
@@ -167,8 +167,9 @@ impl Image {
     // From the set's tail, as soon as it lands: the end record is in the
     // last volume's own tail, where its declared length puts it, and says
     // how many disks come before it; every place in a spanned set is the
-    // length of the disks before it. No volume needs to close first.
-    pub(super) fn open(joined: Joined) -> Result<Image, Unopened> {
+    // length of the disks before it. No volume needs to close first. A
+    // directory that names more than `budget` lets it is refused unread.
+    pub(super) fn open(joined: Joined, budget: &Budget) -> Result<Image, Unopened> {
         let (last, length, start, found) = loop {
             let bound = joined.bound()?;
             let Some(&last) = bound.last() else {
@@ -233,14 +234,19 @@ impl Image {
         }
         lengths.push((last, length));
         let disks = Disks::new(&joined, lengths);
-        match Self::shaped(disks.clone(), disk, start, found) {
+        match Self::shaped(disks.clone(), disk, (start, found), budget) {
             Err(Unopened::Refused(why)) => Err(refused(why, &disks)),
             shaped => shaped,
         }
     }
 
     // The image of the disks, the end record found at `start` of the last.
-    fn shaped(disks: Disks, last: u32, start: u64, found: End) -> Result<Image, Unopened> {
+    fn shaped(
+        disks: Disks,
+        last: u32,
+        (start, found): (u64, End),
+        budget: &Budget,
+    ) -> Result<Image, Unopened> {
         let base = |disk: u32| disks.base(disk);
         // Where the records after the directory start.
         let mut after = base(last)
@@ -269,6 +275,11 @@ impl Image {
         // the set bound.
         if end.this_disk != last {
             return Err(Unopened::Refused(Why::Unsupported));
+        }
+        if end.size <= after
+            && let Some(why) = budget.over_listing(end.listed(), end.held())
+        {
+            return Err(Unopened::Refused(why));
         }
         // A directory runs no further than the records after it.
         let directory = base(end.directory_disk)

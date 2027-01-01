@@ -1102,3 +1102,68 @@ fn volumes_longer_together_than_any_position_go_to_an_engine() {
         );
     }
 }
+
+// An archive of links alone, which are no members, and what a store granted
+// `budget` says of it read from its directory or from the front.
+fn links_read(walked: bool, budget: weaver_graph::Budget) -> Owner {
+    let names: Vec<String> = (0..6).map(|index| format!("link{index}")).collect();
+    let links: Vec<Entry<'_>> = names
+        .iter()
+        .map(|name| Entry::Link(name, "alpha.bin"))
+        .collect();
+    let mut owner = Owner::single(Zip::new().within(budget), write(&links));
+    if walked {
+        owner.pull = Pull::Unseekable;
+        owner.frames(0, 4096);
+        owner.close(0);
+    } else {
+        owner.whole(4096);
+    }
+    owner
+}
+
+#[test]
+fn a_zip_that_lists_more_entries_than_allowed_is_refused() {
+    for walked in [false, true] {
+        let allowed = |limit| weaver_graph::Budget {
+            entries: Some(limit),
+            ..Default::default()
+        };
+        no_trouble(&links_read(walked, allowed(6)));
+        let refused = links_read(walked, allowed(5));
+        assert!(
+            has(
+                &refused,
+                &Emit::Refuse(Why::TooMany {
+                    entries: 6,
+                    limit: 5
+                })
+            ),
+            "walked {walked}: {:?}",
+            refused.said
+        );
+    }
+}
+
+#[test]
+fn a_zip_whose_entries_hold_more_memory_than_granted_is_refused() {
+    for walked in [false, true] {
+        let granted = |memory| weaver_graph::Budget {
+            memory_bytes: Some(memory),
+            ..Default::default()
+        };
+        no_trouble(&links_read(walked, granted(1 << 20)));
+        let refused = links_read(walked, granted(1 << 10));
+        assert!(
+            refused.said.iter().any(|emit| matches!(
+                emit,
+                Emit::Refuse(Why::TooLarge {
+                    needed: Some(needed),
+                    allowed: Some(1024)
+                }) if *needed > 1024
+            )),
+            "walked {walked}: {:?}",
+            refused.said
+        );
+    }
+}

@@ -125,6 +125,19 @@ impl Zip {
             if said.length == 0 && end - data > ENVELOPE_LIMIT {
                 return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
             }
+            let Some(map) = &mut self.map else {
+                return;
+            };
+            let left = if said.length == 0 { end - data } else { 0 };
+            let holds = map
+                .walked_holds()
+                .saturating_add(records::held(range.len(), 1))
+                .saturating_add(left);
+            let listed = map.entries.len() as u64 + 1;
+            if let Some(why) = self.budget.over_listing(listed, holds) {
+                return self.give_up(Emit::Refuse(why), out);
+            }
+            map.holds = Some(holds);
             self.basis.push((range, crc32(&bytes)));
             let member = MemberId(self.members.len() as u32);
             let length = self.announce(member, &header, out);

@@ -4029,14 +4029,40 @@ fn a_member_given_back_logs_object_refused() {
     );
 }
 
+#[test]
+fn a_listing_over_the_entry_limit_fails_the_job() {
+    use crate::pipeline::extraction::ExtractionRejectionReason;
+    let mut job = Job::new(PLENTY);
+    let (_, child) = bound_store(&mut job);
+    let mut build = job.build();
+    let refused = job.writer.said(
+        &mut job.tree,
+        &mut build,
+        &Source,
+        child,
+        Emit::Refuse(Why::TooMany {
+            entries: 6,
+            limit: 5,
+        }),
+        &mut job.out,
+    );
+    assert!(refused.is_err());
+    let refusal = job.writer.refusal().expect("refused");
+    assert_eq!(refusal.reason(), ExtractionRejectionReason::Entries);
+}
+
 // Every reason an object can give a member back for reaches the job's
 // events, with the member and the archive that gave it back; the same
 // reason again says nothing new. A volume refused as scattered is not
 // given back: it moves to the namespace above (`Why::gives_back`), and
-// says nothing.
+// says nothing. One of too many entries fails the job instead, as the
+// job's entry limit does (`a_listing_over_the_entry_limit_fails_the_job`).
 #[test]
 fn every_reason_a_member_is_given_back_for_is_noted_once() {
-    for why in crate::pipeline::graph::checkpoint::REASONS {
+    let given_back = crate::pipeline::graph::checkpoint::REASONS
+        .into_iter()
+        .filter(|why| !matches!(why, Why::TooMany { .. }));
+    for why in given_back {
         let mut job = Job::new(PLENTY);
         let (_, child) = bound_store(&mut job);
         for _ in 0..2 {

@@ -2414,7 +2414,7 @@ fn provenance_named(name: &str) -> Option<Provenance> {
     .find(|provenance| provenance_name(*provenance) == name)
 }
 
-pub const REASONS: [Why; 18] = [
+pub const REASONS: [Why; 19] = [
     Why::Compressed,
     Why::TailUnreachable,
     Why::EncryptedHeader,
@@ -2439,6 +2439,10 @@ pub const REASONS: [Why; 18] = [
         memory: 0,
     },
     Why::Packed,
+    Why::TooMany {
+        entries: 0,
+        limit: 0,
+    },
 ];
 
 pub fn why_name(why: Why) -> &'static str {
@@ -2461,6 +2465,7 @@ pub fn why_name(why: Why) -> &'static str {
         Why::TooLarge { .. } => "too_large",
         Why::OverMachine { .. } => "over_machine",
         Why::Packed => "packed",
+        Why::TooMany { .. } => "too_many",
     }
 }
 
@@ -2468,7 +2473,8 @@ pub fn why_name(why: Why) -> &'static str {
 // large the sizes it carried, each `-` where it said none, as
 // `too_large:2147483648:-`; for a decode the machine cannot hold, what it
 // needed and the machine's memory, as `over_machine:68719476736:34359738368`;
-// for a set short of a volume, the volume, as `unfound:2`.
+// for a set short of a volume, the volume, as `unfound:2`; for an archive of
+// too many entries, how many and the limit, as `too_many:1000001:1000000`.
 pub fn why_text(why: Why) -> String {
     let size = |size: Option<u64>| size.map_or_else(|| "-".to_owned(), |size| size.to_string());
     match why {
@@ -2479,6 +2485,7 @@ pub fn why_text(why: Why) -> String {
         Why::OverMachine { needed, memory } => {
             format!("{}:{needed}:{memory}", why_name(why))
         }
+        Why::TooMany { entries, limit } => format!("{}:{entries}:{limit}", why_name(why)),
         why => why_name(why).to_owned(),
     }
 }
@@ -2490,7 +2497,10 @@ pub fn why_named(text: &str) -> Option<Why> {
             .filter(|why| {
                 !matches!(
                     why,
-                    Why::TooLarge { .. } | Why::OverMachine { .. } | Why::Unfound { .. }
+                    Why::TooLarge { .. }
+                        | Why::OverMachine { .. }
+                        | Why::TooMany { .. }
+                        | Why::Unfound { .. }
                 )
             })
             .find(|why| why_name(*why) == text);
@@ -2513,6 +2523,10 @@ pub fn why_named(text: &str) -> Option<Why> {
         "over_machine" => Some(Why::OverMachine {
             needed: needed.parse().ok()?,
             memory: allowed.parse().ok()?,
+        }),
+        "too_many" => Some(Why::TooMany {
+            entries: needed.parse().ok()?,
+            limit: allowed.parse().ok()?,
         }),
         _ => None,
     }

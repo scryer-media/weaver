@@ -2469,6 +2469,11 @@ impl NamespaceWriter {
                 // A member handed to an engine is read by it: the archive was
                 // not given up on.
                 let given_up = matches!(effect, Effect::Refused { .. });
+                // An archive that alone lists more than the job may extract
+                // is the job's own limit breached.
+                if let Why::TooMany { entries, .. } = *why {
+                    return Err(self.caps.lists(entries).into());
+                }
                 self.refuse(tree, *node, *member, *why, given_up);
                 // The engine the refusal handed the member to took it over.
                 if matches!(effect, Effect::NeedsEngine { .. })

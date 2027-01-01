@@ -24,7 +24,7 @@ mod tests;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Coverage, Delivery, Durable, Emit, Evidenced, Extent, Facts, Kind, Located,
+    Budget, ByteRange, Coverage, Delivery, Durable, Emit, Evidenced, Extent, Facts, Kind, Located,
     MemberId, Object, Placement, Provenance, Pull, Seek, Standing, VolumeIndex, Why,
 };
 
@@ -56,7 +56,23 @@ struct Record {
     crc: u32,
 }
 
+// What the walk keeps of one entry in memory: its headers, its padding, its
+// data where that is envelope, and what is recorded of it and its member.
+fn held(headers: ByteRange, data: ByteRange, end: u64, carries: bool) -> u64 {
+    const RECORDED: u64 = (size_of::<Record>() + size_of::<Out>()) as u64;
+    let kept = if carries { 0 } else { data.len() };
+    headers
+        .len()
+        .saturating_add(kept)
+        .saturating_add(end - data.end)
+        .saturating_add(RECORDED)
+}
+
 impl Record {
+    fn held(&self) -> u64 {
+        held(self.headers(), self.data, self.end, self.carries)
+    }
+
     fn headers(&self) -> ByteRange {
         ByteRange::new(self.start, self.data.start)
     }
@@ -124,6 +140,13 @@ pub struct Tar {
     // where facts bring none.
     #[serde(skip)]
     chain: Option<header::Chain>,
+    // What the entries walked may number and hold.
+    #[serde(skip)]
+    budget: Budget,
+    // What the entries walked hold, as `held` says of each; added up again
+    // after a restore or a rewind.
+    #[serde(skip)]
+    holds: Option<u64>,
     // Moves whenever the walk changes what `locate` reads: the records, the
     // cursor, what it waits on, the end and the length.
     #[serde(skip)]
@@ -154,6 +177,21 @@ impl Durable for Tar {
 impl Tar {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // Held to what `budget` grants.
+    pub fn within(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    fn holds(&mut self) -> u64 {
+        *self.holds.get_or_insert_with(|| {
+            self.records
+                .iter()
+                .map(Record::held)
+                .fold(0, u64::saturating_add)
+        })
     }
 
     fn give_up(&mut self, why: Why, out: &mut Vec<Emit>) {
@@ -193,6 +231,12 @@ impl Tar {
         if self.lost.meets(range) {
             return self.give_up(Why::Unrepairable, out);
         }
+        // What is waited on is kept from the entry's start, every extension
+        // ahead of its header with it, however many there are.
+        let holds = self.holds().saturating_add(range.len());
+        if let Some(why) = self.budget.over_listing(self.records.len() as u64, holds) {
+            return self.give_up(why, out);
+        }
         if self.ahead != Some(range) {
             self.placed.moved();
         }
@@ -212,11 +256,19 @@ impl Tar {
         if !carries && data.len() > ENVELOPE_LIMIT {
             return self.give_up(Why::Unsupported, out);
         }
+        let headers = ByteRange::new(self.cursor, entry.data);
+        let holds = self
+            .holds()
+            .saturating_add(held(headers, data, end, carries));
+        let entries = self.records.len() as u64 + 1;
+        if let Some(why) = self.budget.over_listing(entries, holds) {
+            return self.give_up(why, out);
+        }
+        self.holds = Some(holds);
         if !carries {
             self.kept.want(data);
         }
         self.kept.want(ByteRange::new(data.end, end));
-        let headers = ByteRange::new(self.cursor, entry.data);
         let member = (entry.body != Body::Skipped).then(|| self.announce(entry, data, out));
         self.records.push(Record {
             start: self.cursor,
@@ -308,6 +360,7 @@ impl Tar {
 
     fn rewind(&mut self, index: usize, out: &mut Vec<Emit>) {
         let undone = self.records.split_off(index);
+        self.holds = None;
         self.cursor = undone[0].start;
         out.extend(
             undone

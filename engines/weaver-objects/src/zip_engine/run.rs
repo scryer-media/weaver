@@ -49,11 +49,11 @@ impl Extraction for Run {
         self: Box<Self>,
         volumes: Arc<dyn Volumes>,
         sink: &mut Sink<'_>,
-        _: weaver_graph::Budget,
+        budget: weaver_graph::Budget,
     ) {
         let joined = Joined::member_by_member(volumes);
         let failed = joined.failure();
-        let image = match Image::open(joined.clone()) {
+        let image = match Image::open(joined.clone(), &budget) {
             Ok(image) => image,
             Err(Unopened::Refused(why)) if !failed.load(Ordering::Acquire) => {
                 sink(Emit::Refuse(why));

@@ -127,7 +127,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId,
+    Budget, ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId,
     Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
 };
 use zeroize::Zeroizing;
@@ -209,6 +209,9 @@ pub struct Zip {
     // asked every time.
     #[serde(skip)]
     placed: Placed,
+    // What its entries may number and hold.
+    #[serde(skip)]
+    budget: Budget,
 }
 
 impl Durable for Zip {
@@ -261,6 +264,12 @@ impl Durable for Zip {
 impl Zip {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // Held to what `budget` grants.
+    pub fn within(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
     }
 
     // The disk the directory ends: the one named last, or the only one

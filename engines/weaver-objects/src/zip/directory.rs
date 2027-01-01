@@ -107,6 +107,11 @@ impl Zip {
         let Some(start) = start else {
             return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
         };
+        // One that names more than the grant lets it is refused before any of
+        // it is asked for.
+        if let Some(why) = self.budget.over_listing(end.listed(), end.held()) {
+            return self.give_up(Emit::Refuse(why), out);
+        }
         // The directory is held as its bytes arrive, and its entries are
         // read from where it is held, once all of it is in.
         let range = ByteRange::at(start, end.size);
@@ -263,6 +268,25 @@ impl Zip {
                 streams,
                 expected: Some(header.clone()),
             });
+        }
+        // What entries with nothing to stream leave before the next is kept
+        // with the directory.
+        let left = map
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.streams)
+            .map(|(index, entry)| {
+                map.stretch_end(index)
+                    .saturating_sub(entry.header)
+                    .min(ENVELOPE_LIMIT)
+            })
+            .sum::<u64>();
+        let listed = centrals.len() as u64;
+        let bytes = centrals.last().map_or(0, |central| central.span.end as u64);
+        let holds = records::held(bytes, listed).saturating_add(left);
+        if let Some(why) = self.budget.over_listing(listed, holds) {
+            return self.give_up(Emit::Refuse(why), out);
         }
         // Every byte that is no member's is kept, so the posted volumes can
         // be rebuilt from the members and the envelope.

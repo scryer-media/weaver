@@ -594,11 +594,7 @@ impl Caps {
         self.extracting(tree, node)?;
         self.charge(tree, node, member);
         if self.entries > self.limits.max_entries {
-            let detail = format!(
-                "archive contains {} entries, limit is {}",
-                self.entries, self.limits.max_entries
-            );
-            return Err(self.breach(ExtractionRejectionReason::Entries, detail));
+            return Err(self.lists(self.entries));
         }
         if self.resident > self.limits.max_memory_bytes {
             let detail = format!(
@@ -608,6 +604,16 @@ impl Caps {
             return Err(self.breach(ExtractionRejectionReason::Memory, detail));
         }
         Ok(())
+    }
+
+    // The job was found to hold `entries`, more than it may: counted as its
+    // members were announced, or listed by one archive before any was.
+    pub(crate) fn lists(&mut self, entries: u64) -> ExtractionFailure {
+        let detail = format!(
+            "archive contains {entries} entries, limit is {}",
+            self.limits.max_entries
+        );
+        self.breach(ExtractionRejectionReason::Entries, detail)
     }
 
     // The member's namespace as it stands now: its count of members and

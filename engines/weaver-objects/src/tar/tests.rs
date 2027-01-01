@@ -1156,3 +1156,80 @@ fn skipped_entries_in_one_delivery_cost_their_own_bytes() {
     let length = owner.volume.len() as u64;
     assert!(compared < 4 * length, "{compared} bytes of {length}");
 }
+
+// What a tar granted `budget` says of a volume, besides its members.
+fn said_within(volume: Vec<u8>, budget: weaver_graph::Budget) -> Vec<Emit> {
+    let mut owner = Owner::new(volume);
+    owner.tar = std::mem::take(&mut owner.tar).within(budget);
+    owner.deliver(ByteRange::new(0, owner.volume.len() as u64));
+    owner.said
+}
+
+fn refused(said: &[Emit]) -> Option<Why> {
+    said.iter().find_map(|emit| match emit {
+        Emit::Refuse(why) => Some(*why),
+        _ => None,
+    })
+}
+
+// Links are no members, and count as the entries they are.
+fn links(count: usize) -> Vec<u8> {
+    let mut writer = Writer::default();
+    for index in 0..count {
+        let name = format!("link{index}");
+        writer.entry(header(&name, "", 0, b'2', Dialect::Ustar), &[]);
+    }
+    writer.finish().bytes
+}
+
+#[test]
+fn a_tar_of_more_entries_than_allowed_is_refused() {
+    let allowed = |limit| weaver_graph::Budget {
+        entries: Some(limit),
+        ..Default::default()
+    };
+    assert_eq!(refused(&said_within(links(6), allowed(6))), None);
+    assert_eq!(
+        refused(&said_within(links(6), allowed(5))),
+        Some(Why::TooMany {
+            entries: 6,
+            limit: 5
+        })
+    );
+}
+
+// The entries' headers, and the extensions ahead of one header however many
+// there are, are held to the memory granted.
+#[test]
+fn a_tar_whose_headers_hold_more_memory_than_granted_is_refused() {
+    let granted = |memory| weaver_graph::Budget {
+        memory_bytes: Some(memory),
+        ..Default::default()
+    };
+    let mut chained = Writer::default();
+    for _ in 0..8 {
+        let long = vec![b'y'; 4 * BLOCK];
+        chained.raw(
+            header("././@LongLink", "", long.len() as u64, b'L', Dialect::Gnu),
+            &long,
+        );
+    }
+    chained.file("last.bin", &payload(1, 100));
+    let chained = chained.finish().bytes;
+    for volume in [links(40), chained] {
+        assert_eq!(
+            refused(&said_within(volume.clone(), granted(1 << 20))),
+            None
+        );
+        assert!(
+            matches!(
+                refused(&said_within(volume, granted(8 << 10))),
+                Some(Why::TooLarge {
+                    needed: Some(needed),
+                    allowed: Some(8192)
+                }) if needed > 8192
+            ),
+            "a tar over its grant is refused"
+        );
+    }
+}

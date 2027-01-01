@@ -180,6 +180,7 @@ impl Pipeline {
             hardware: self
                 .graph_hardware
                 .clone()
+                .within(&self.extraction_limits)
                 .on_intermediate(&self.storage_capacity),
             metrics: Arc::clone(&self.metrics),
             extraction_limits: Arc::clone(&self.extraction_limits),

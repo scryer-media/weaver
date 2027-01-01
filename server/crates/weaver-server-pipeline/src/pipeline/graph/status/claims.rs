@@ -937,7 +937,7 @@ fn why_code(why: Why) -> JobFailureCode {
         Why::TooLarge { .. } | Why::OverMachine { .. } => JobFailureCode::MemoryLimit,
         Why::Unrepairable => JobFailureCode::RepairFailed,
         Why::FirstBytesLost => JobFailureCode::MissingArticles,
-        Why::HoldsBreached => JobFailureCode::ExtractionLimit,
+        Why::HoldsBreached | Why::TooMany { .. } => JobFailureCode::ExtractionLimit,
         Why::Compressed
         | Why::TailUnreachable
         | Why::UnboundedEntry
@@ -980,6 +980,9 @@ fn withheld_because(name: &str, why: Why, given: bool) -> String {
                 human_bytes(needed),
                 human_bytes(memory)
             );
+        }
+        Why::TooMany { entries, limit } => {
+            return format!("contains {entries} entries, limit is {limit}");
         }
         _ => "was refused",
     };

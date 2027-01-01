@@ -291,22 +291,58 @@ fn a_zip_extracts_its_files_in_directory_order_and_skips_the_rest() {
     assert_eq!(run(&mut ZipEngine::new(), vec![plain()]), plain_said());
 }
 
-#[test]
-fn a_directory_opens_whatever_memory_the_run_is_granted() {
+fn run_granted(budget: weaver_graph::Budget) -> Vec<Said> {
     let mut emits = Vec::new();
     let mut sink = |emit| {
         emits.push(emit);
         true
     };
-    ZipEngine::new().start().run(
-        Gate::whole(vec![plain()]),
-        &mut sink,
-        weaver_graph::Budget {
-            memory_bytes: Some(1),
-            ..Default::default()
-        },
+    ZipEngine::new()
+        .start()
+        .run(Gate::whole(vec![plain()]), &mut sink, budget);
+    said(&emits)
+}
+
+// A directory is read by a run granted what its entries hold, and refused
+// unread by one granted a byte less, which says what it needs.
+#[test]
+fn a_directory_is_held_to_the_memory_the_run_is_granted() {
+    let needed = records::find_end(&plain()).unwrap().held();
+    let granted = |memory| weaver_graph::Budget {
+        memory_bytes: Some(memory),
+        ..Default::default()
+    };
+    assert_eq!(run_granted(granted(needed)), plain_said());
+    super::image::peak::take();
+    assert_eq!(
+        run_granted(granted(needed - 1)),
+        vec![Said::Refuse(Why::TooLarge {
+            needed: Some(needed),
+            allowed: Some(needed - 1)
+        })]
     );
-    assert_eq!(said(&emits), plain_said());
+    assert_eq!(super::image::peak::take(), 0, "none of it was read");
+}
+
+// The link the archive lists is no member, and counts as an entry.
+#[test]
+fn a_directory_of_more_entries_than_allowed_is_refused_unread() {
+    let entries = records::find_end(&plain()).unwrap().entries;
+    assert!(entries > 3, "{entries}");
+    let allowed = |limit| weaver_graph::Budget {
+        entries: Some(limit),
+        ..Default::default()
+    };
+    assert_eq!(run_granted(allowed(entries)), plain_said());
+    super::image::peak::take();
+    assert_eq!(
+        run_granted(allowed(entries - 1)),
+        vec![Said::Refuse(Why::TooMany {
+            entries,
+            limit: entries - 1
+        })]
+    );
+    assert_eq!(super::image::peak::take(), 0, "none of it was read");
 }
 
 #[test]
@@ -950,7 +986,10 @@ fn run_far(set: Sparse) -> Vec<Said> {
 // The rewritten directory, as the store's own reader reads it, for a set
 // whose image opens.
 fn rewritten(set: Sparse) -> Vec<records::Central> {
-    let image = match super::image::Image::open(crate::engine::Joined::new(Arc::new(set))) {
+    let image = match super::image::Image::open(
+        crate::engine::Joined::new(Arc::new(set)),
+        &Default::default(),
+    ) {
         Ok(image) => image,
         Err(_) => panic!("the set opens as an image"),
     };

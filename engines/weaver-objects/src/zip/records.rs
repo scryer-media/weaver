@@ -68,6 +68,32 @@ pub(crate) struct End {
     pub(crate) wide: bool,
 }
 
+impl End {
+    // The most entries the directory can hold: as many as it says, and no
+    // more than its bytes have room for.
+    pub(crate) fn listed(&self) -> u64 {
+        self.entries.min(self.size / CENTRAL_LEN as u64)
+    }
+
+    // What reading the directory holds in memory.
+    pub(crate) fn held(&self) -> u64 {
+        held(self.size, self.listed())
+    }
+}
+
+// What a reader holds of `entries` whose headers take `bytes`: the bytes
+// and, each at most once more, the names as read, as said and as kept to be
+// checked, with what is recorded of every entry. The zip library's own
+// records of an entry are no larger than the two counted here.
+pub(crate) fn held(bytes: u64, entries: u64) -> u64 {
+    const RECORDED: u64 = (size_of::<Central>()
+        + size_of::<super::map::Entry>()
+        + size_of::<super::map::Out>()) as u64;
+    bytes
+        .saturating_mul(4)
+        .saturating_add(entries.saturating_mul(RECORDED))
+}
+
 // The end record in a volume's tail: the last signature whose comment runs
 // exactly to the end, so a signature inside a comment or inside stored data
 // is not taken for it.
