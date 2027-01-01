@@ -4,26 +4,23 @@
 // The scripts rules run: checked and answered for at once, then run apart
 // from the pass that asked for them.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::watch;
 use weaver_server_composition::post_processing::events::EventContext;
-use weaver_server_composition::post_processing::instances::{
-    InstanceTrigger, PostProcessingInstancesQueries,
-};
+use weaver_server_composition::post_processing::instances::PostProcessingInstancesQueries;
 use weaver_server_composition::post_processing::rule::{RuleRun, run_rule_instance};
 use weaver_server_composition::{Database, StateError};
+use weaver_server_jobs::jobs::JobId;
 use weaver_server_pipeline::SharedPipelineState;
-use weaver_server_posting::PostingError;
-use weaver_server_rules_store::{
-    ActionResult, JobId as RuleJobId, RuleId, RulesStore, RulesStoreError,
-};
+use weaver_server_rules_store::{ActionResult, RuleId, RulesStore, RulesStoreError};
 use weaver_server_settings::settings::model::SharedConfig;
 use weaver_server_torrents::torrents::service::TorrentService;
 
 use crate::places::{Places, Taken};
-use crate::{RuleScripts, Uploads, queue_id};
+use crate::{RuleScripts, ScriptRun, Uploads, queue_id};
 
 /// Runs the operator's scripts for rules, a few at a time.
 ///
@@ -85,31 +82,68 @@ impl Scripts {
     }
 }
 
+// The jobs of some runs, as their scripts are told of them.
+#[derive(Default)]
+struct Jobs {
+    found: BTreeMap<JobId, EventContext>,
+    // Whether there are any could not be read.
+    unread: BTreeSet<JobId>,
+}
+
 impl Inner {
-    // None when there is no such job.
-    async fn context(&self, job: RuleJobId) -> Result<Option<EventContext>, PostingError> {
-        let id = queue_id(job);
-        if let Some(job) = self.state.script_job(id) {
-            return Ok(Some(EventContext::for_rule(&job)));
+    // The jobs of `runs`, those that are no download in one read.
+    async fn jobs(&self, runs: &[ScriptRun]) -> Jobs {
+        let mut jobs = Jobs::default();
+        let mut rest = BTreeSet::new();
+        for id in runs.iter().map(|run| queue_id(run.job)) {
+            if jobs.found.contains_key(&id) {
+                continue;
+            }
+            match self.state.script_job(id) {
+                Some(job) => {
+                    jobs.found.insert(id, EventContext::for_rule(&job));
+                }
+                None => {
+                    rest.insert(id);
+                }
+            }
         }
         if let Some(torrents) = &self.torrents
-            && let Some(context) = torrents.rule_script_context(id).await
+            && !rest.is_empty()
         {
-            return Ok(Some(context));
+            let asked: Vec<JobId> = rest.iter().copied().collect();
+            for (id, context) in torrents.rule_script_contexts(&asked).await {
+                rest.remove(&id);
+                jobs.found.insert(id, context);
+            }
         }
-        let Some(uploads) = &self.uploads else {
-            return Ok(None);
-        };
-        let upload = uploads.posting.job(id.0).await?;
-        Ok(upload.as_ref().map(EventContext::for_upload_rule))
+        if let Some(uploads) = &self.uploads
+            && !rest.is_empty()
+        {
+            match uploads
+                .posting
+                .jobs_of(rest.iter().map(|id| id.0).collect())
+                .await
+            {
+                Ok(rows) => jobs.found.extend(
+                    rows.iter()
+                        .map(|row| (JobId(row.id), EventContext::for_upload_rule(row))),
+                ),
+                Err(error) => {
+                    tracing::warn!(%error, "the jobs of rules' scripts could not be looked up");
+                    jobs.unread = rest;
+                }
+            }
+        }
+        jobs
     }
 
-    // Whether a rule may run the instance now.
-    async fn may_run(&self, instance_id: Arc<str>) -> Result<bool, StateError> {
+    // The instances of `runs` a rule may run now, in one read.
+    async fn instances(&self, runs: &[ScriptRun]) -> Result<BTreeSet<String>, StateError> {
+        let asked: BTreeSet<&str> = runs.iter().map(|run| &*run.instance_id).collect();
+        let asked: Vec<String> = asked.into_iter().map(str::to_owned).collect();
         let db = self.db.clone();
-        let found = blocking(move || db.script_instance(&instance_id)).await?;
-        Ok(found
-            .is_some_and(|instance| instance.enabled && instance.trigger == InstanceTrigger::Rule))
+        blocking(move || db.rule_script_instances(&asked)).await
     }
 
     // None when the rule was deleted meanwhile.
@@ -181,30 +215,39 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl RuleScripts for Scripts {
-    async fn run(&self, job: RuleJobId, rule: RuleId, instance_id: Arc<str>) -> ActionResult {
-        let context = match self.0.context(job).await {
-            Ok(Some(context)) => context,
-            Ok(None) => return ActionResult::JobGone,
+    async fn run(&self, runs: Vec<ScriptRun>) -> Vec<ActionResult> {
+        let jobs = self.0.jobs(&runs).await;
+        let instances = match self.0.instances(&runs).await {
+            Ok(instances) => Some(instances),
             Err(error) => {
-                tracing::warn!(rule = rule.0, job = job.0, %error, "the job of a rule's script could not be looked up");
-                return ActionResult::Failed;
+                tracing::warn!(%error, "the scripts of rules could not be looked up");
+                None
             }
         };
-        match self.0.may_run(Arc::clone(&instance_id)).await {
-            Ok(true) => {}
-            Ok(false) => return ActionResult::NotApplicable,
-            Err(error) => {
-                tracing::warn!(rule = rule.0, instance = &*instance_id, %error, "a rule's script could not be looked up");
-                return ActionResult::Failed;
-            }
-        }
-        let inner = Arc::clone(&self.0);
-        let taken = self.0.places.take(move |stopped| async move {
-            inner.run(context, rule, instance_id, stopped).await
-        });
-        match taken {
-            Taken::Accepted => ActionResult::Applied,
-            Taken::Full | Taken::Stopped => ActionResult::Failed,
-        }
+        runs.into_iter()
+            .map(|run| {
+                let id = queue_id(run.job);
+                let Some(context) = jobs.found.get(&id).cloned() else {
+                    return if jobs.unread.contains(&id) {
+                        ActionResult::Failed
+                    } else {
+                        ActionResult::JobGone
+                    };
+                };
+                match &instances {
+                    Some(instances) if instances.contains(&*run.instance_id) => {}
+                    Some(_) => return ActionResult::NotApplicable,
+                    None => return ActionResult::Failed,
+                }
+                let inner = Arc::clone(&self.0);
+                let taken = self.0.places.take(move |stopped| async move {
+                    inner.run(context, run.rule, run.instance_id, stopped).await
+                });
+                match taken {
+                    Taken::Accepted => ActionResult::Applied,
+                    Taken::Full | Taken::Stopped => ActionResult::Failed,
+                }
+            })
+            .collect()
     }
 }

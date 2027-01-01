@@ -143,7 +143,9 @@ impl JobSource for TorrentSource {
         }
         // Gone between the two looks at the rows.
         gone.extend(left);
-        reader.given.extend(jobs.iter().map(|facts| JobId(facts.id.0)));
+        reader
+            .given
+            .extend(jobs.iter().map(|facts| JobId(facts.id.0)));
         for id in &gone {
             reader.given.remove(id);
         }

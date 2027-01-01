@@ -1227,6 +1227,12 @@ impl PostingService {
         blocking(move || Ok(inner.store.job(id)?)).await
     }
 
+    // Each job of `ids` there is, in no order.
+    pub async fn jobs_of(&self, ids: Vec<u64>) -> Result<Vec<UploadJobRow>, PostingError> {
+        let inner = Arc::clone(&self.inner);
+        blocking(move || Ok(inner.store.jobs_of(&ids)?)).await
+    }
+
     pub async fn defaults(&self) -> Result<PostingSettings, PostingError> {
         let inner = Arc::clone(&self.inner);
         blocking(move || Ok(inner.store.defaults()?)).await

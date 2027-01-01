@@ -15,7 +15,7 @@ use weaver_server_composition::post_processing::model::{
     PostProcessingSettings, QueueEvent, ScriptKind, ScriptName, ScriptStatus,
 };
 use weaver_server_composition::post_processing::output::{
-    PostProcessingOutputQueries, ScriptRun, ScriptRunFilter,
+    PostProcessingOutputQueries, ScriptRun as RunRecord, ScriptRunFilter,
 };
 use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_pipeline::SharedPipelineState;
@@ -24,7 +24,7 @@ use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleFamily, Ru
 use weaver_server_settings::settings::model::{Config, SharedConfig};
 
 use super::{Rig, info, known_to_tags, rig, uploads};
-use crate::{RuleScripts, Scripts, Uploads, rule_id};
+use crate::{RuleScripts, ScriptRun, Scripts, Uploads, rule_id};
 
 const JOB: u64 = 900_001;
 const NOBODY: u64 = 900_009;
@@ -157,7 +157,22 @@ impl Bench {
         (id, ready, release)
     }
 
-    fn runs(&self) -> Vec<ScriptRun> {
+    fn ask(&self, job: RuleJobId, instance_id: &Arc<str>) -> ScriptRun {
+        ScriptRun {
+            job,
+            rule: self.rule,
+            instance_id: Arc::clone(instance_id),
+        }
+    }
+
+    // What one run alone is answered.
+    async fn run(&self, job: RuleJobId, instance_id: &Arc<str>) -> ActionResult {
+        let answers = self.scripts.run(vec![self.ask(job, instance_id)]).await;
+        assert_eq!(answers.len(), 1);
+        answers[0]
+    }
+
+    fn runs(&self) -> Vec<RunRecord> {
         self.rig
             .db
             .script_runs(
@@ -189,8 +204,7 @@ async fn a_script_is_answered_for_before_it_ends() {
     let torrent = rule_id(bench.rig.add("a torrent").await);
     let (id, ready, release) = bench.held();
     for job in [RuleJobId(JOB), torrent] {
-        let ran = bench.scripts.run(job, bench.rule, Arc::clone(&id)).await;
-        assert_eq!(ran, Applied);
+        assert_eq!(bench.run(job, &id).await, Applied);
         assert_eq!(
             told(&ready).await,
             format!("{} {} Tidy up", job.0, bench.rule.0)
@@ -240,11 +254,7 @@ async fn an_uploads_script_is_told_of_the_upload() {
     };
 
     script("{ pwd -P; env; }");
-    let run = |job| {
-        bench
-            .scripts
-            .run(RuleJobId(job), bench.rule, Arc::clone(&id))
-    };
+    let run = |job| bench.run(RuleJobId(job), &id);
     assert_eq!(run(post).await, Applied);
     let said = told(&ready).await;
     let (cwd, env) = said.split_once('\n').unwrap();
@@ -287,14 +297,17 @@ async fn an_uploads_script_is_told_of_the_upload() {
 async fn a_stop_cancels_a_script_that_runs() {
     let bench = bench().await;
     let (id, ready, _release) = bench.held();
-    let run = |id| bench.scripts.run(RuleJobId(JOB), bench.rule, id);
-    assert_eq!(run(Arc::clone(&id)).await, Applied);
+    assert_eq!(bench.run(RuleJobId(JOB), &id).await, Applied);
     told(&ready).await;
     bench.scripts.stop().await;
     let runs = bench.runs();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].result.status, ScriptStatus::Cancelled);
-    assert_eq!(run(id).await, Failed, "nothing is started after a stop");
+    assert_eq!(
+        bench.run(RuleJobId(JOB), &id).await,
+        Failed,
+        "nothing is started after a stop"
+    );
     assert_eq!(bench.runs().len(), 1);
 }
 
@@ -312,8 +325,44 @@ async fn what_cannot_run_is_refused_at_once() {
         (RuleJobId(JOB), &"nope".into(), NotApplicable),
         (torrent, &off, NotApplicable),
     ] {
-        let ran = bench.scripts.run(job, bench.rule, Arc::clone(instance));
-        assert_eq!(ran.await, answer, "{job:?} {instance}");
+        assert_eq!(bench.run(job, instance).await, answer, "{job:?} {instance}");
     }
     assert!(bench.runs().is_empty());
+}
+
+// However many uploads one call names, they are read in one statement, and
+// each run is answered at its place.
+#[tokio::test]
+async fn the_uploads_of_one_call_are_read_together() {
+    let bench = bench().await;
+    let on = bench.instance(InstanceTrigger::Rule, true);
+    let off = bench.instance(InstanceTrigger::Rule, false);
+    let posts = ["one", "two", "three"].map(|name| rule_id(bench.uploads.post(name)));
+    let store = bench.uploads.posting.store();
+    // Refused, so none is under way to read anything.
+    bench.scripts.stop().await;
+    let before = store.reads();
+    let answers = bench
+        .scripts
+        .run(vec![
+            bench.ask(posts[0], &on),
+            bench.ask(RuleJobId(NOBODY), &on),
+            bench.ask(posts[1], &off),
+            bench.ask(RuleJobId(JOB), &off),
+            bench.ask(posts[2], &on),
+            bench.ask(posts[0], &off),
+        ])
+        .await;
+    assert_eq!(
+        answers,
+        [
+            Failed,
+            JobGone,
+            NotApplicable,
+            NotApplicable,
+            Failed,
+            NotApplicable
+        ]
+    );
+    assert_eq!(store.reads(), before + 1);
 }
