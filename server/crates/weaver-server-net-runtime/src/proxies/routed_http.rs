@@ -204,6 +204,13 @@ async fn check_host(
             path.pin(host, addresses.clone());
             Ok(addresses)
         }
+        // The name is the exit's to resolve, so there is no address to check;
+        // one that is plainly local is refused by its name.
+        Resolution::Unresolved
+            if !allow_private_network && weaver_torrent::network::is_local_name(host) =>
+        {
+            Err(AdmitError::Private)
+        }
         Resolution::Unresolved => Ok(Vec::new()),
     }
 }

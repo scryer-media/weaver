@@ -379,7 +379,7 @@ pub(crate) fn local_trackers() -> bool {
 /// `localhost` or a name under it, a name of a single label (`nas`), or a
 /// name under `lan`, `local`, `internal` or `home.arpa`. Case is ignored,
 /// and so is one trailing dot.
-pub(crate) fn is_local_name(host: &str) -> bool {
+pub fn is_local_name(host: &str) -> bool {
     let host = host.trim_suffix('.').to_ascii_lowercase();
     !host.contains('.')
         || ["localhost", "lan", "local", "internal", "home.arpa"]
