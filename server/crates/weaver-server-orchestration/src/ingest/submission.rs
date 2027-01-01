@@ -20,7 +20,7 @@ use weaver_server_base::security::RuntimeSecurityConfig;
 
 use super::persisted_nzb;
 use crate::ingest::{
-    NzbFetchFault, SubmissionOptions, SubmitNzbError, append_original_title_metadata,
+    IntakeStep, NzbFetchFault, SubmissionOptions, SubmitNzbError, append_original_title_metadata,
     derive_release_name, nzb_password_candidates, strip_nzb_source_suffix,
 };
 use crate::jobs::{
@@ -975,7 +975,7 @@ where
         super::persisted_nzb::persist_decoded_nzb_reader_to_zstd(&mut source)
     })
     .await
-    .map_err(|error| SubmitNzbError::Upload(std::io::Error::other(error)))?;
+    .map_err(|error| SubmitNzbError::stopped(IntakeStep::Read, error))?;
     let prepared = match persist_result {
         Ok(values) => values,
         Err(super::persisted_nzb::PersistedNzbError::Io(error)) => {
@@ -1221,7 +1221,7 @@ async fn submit_scanned_nzb(
         result
     })
     .await
-    .map_err(|error| SubmitNzbError::Save(std::io::Error::other(error)))?
+    .map_err(|error| SubmitNzbError::stopped(IntakeStep::Save, error))?
     .map_err(|error| match error {
         persisted_nzb::PersistedNzbError::Io(error) => SubmitNzbError::Save(error),
         persisted_nzb::PersistedNzbError::Parse(error) => SubmitNzbError::Parse(error),

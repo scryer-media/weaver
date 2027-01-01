@@ -31,8 +31,8 @@ pub use persisted_nzb::{
     parse_persisted_nzb_bytes, persist_decoded_nzb_reader_to_zstd,
 };
 pub use submission_options::{
-    NzbFetchFault, SubmissionInvalid, SubmissionOptions, SubmitMetadataError, SubmitNzbError,
-    UnknownPriority, init_job_counter, next_submission_job_id,
+    IntakeStep, NzbFetchFault, SubmissionInvalid, SubmissionOptions, SubmitMetadataError,
+    SubmitNzbError, UnknownPriority, init_job_counter, next_submission_job_id,
 };
 pub use torrent_fetch::{TorrentFetchError, fetch_torrent_url};
 pub use weaver_server_ingest::watch_folder::intake::{

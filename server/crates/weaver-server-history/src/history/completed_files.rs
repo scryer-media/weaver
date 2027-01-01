@@ -19,6 +19,7 @@
 use std::collections::HashSet;
 use std::io;
 
+use weaver_server_db::persistence::StateError;
 use weaver_server_disk::store::{Cause, Disk, DiskError, EntryKind, Location};
 
 use super::output_files::{is_ownership_marker, is_scratch_dir};
@@ -38,6 +39,45 @@ pub struct CompletedFilesPage {
     pub more: bool,
 }
 
+/// Why a page of completed files was not read.
+#[derive(Debug)]
+pub enum CompletedFilesFault {
+    /// The folder, or an entry of it, was not read.
+    Folder(std::io::Error),
+    /// Which files were left not whole was not read from the database.
+    LeftOut(StateError),
+}
+
+impl std::fmt::Display for CompletedFilesFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Folder(error) => error.fmt(formatter),
+            Self::LeftOut(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CompletedFilesFault {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Folder(error) => error.source(),
+            Self::LeftOut(error) => error.source(),
+        }
+    }
+}
+
+impl From<std::io::Error> for CompletedFilesFault {
+    fn from(error: std::io::Error) -> Self {
+        Self::Folder(error)
+    }
+}
+
+impl From<StateError> for CompletedFilesFault {
+    fn from(error: StateError) -> Self {
+        Self::LeftOut(error)
+    }
+}
+
 // The fewest paths the walk gathers before it asks which were left not whole.
 const LOOKAHEAD_BATCH: usize = 256;
 
@@ -50,8 +90,8 @@ pub fn completed_files_page(
     root: &Location,
     after: Option<&str>,
     limit: usize,
-    mut incomplete: impl FnMut(Vec<String>) -> io::Result<HashSet<String>>,
-) -> io::Result<CompletedFilesPage> {
+    mut incomplete: impl FnMut(Vec<String>) -> Result<HashSet<String>, StateError>,
+) -> Result<CompletedFilesPage, CompletedFilesFault> {
     let Some(mut walk) = PathOrderWalk::after(root, after)? else {
         return Ok(CompletedFilesPage::default());
     };
@@ -289,7 +329,7 @@ mod tests {
         std::fs::write(path, vec![b'x'; bytes]).unwrap();
     }
 
-    fn none(_: Vec<String>) -> io::Result<HashSet<String>> {
+    fn none(_: Vec<String>) -> Result<HashSet<String>, StateError> {
         Ok(HashSet::new())
     }
 
@@ -511,7 +551,10 @@ mod tests {
         Disk::local()
             .write_blocking(&root.join("c.mkv"), b"x")
             .unwrap_err();
-        let away = completed_files_page(&root, None, 10, none).unwrap_err();
+        let Err(CompletedFilesFault::Folder(away)) = completed_files_page(&root, None, 10, none)
+        else {
+            panic!("the folder is out of reach");
+        };
         assert_eq!(DiskError::from(away).cause(), Cause::Offline);
     }
 }
